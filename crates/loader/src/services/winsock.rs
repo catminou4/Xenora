@@ -2140,12 +2140,16 @@ fn register_adapters(registry: &mut ImportRegistry, state: &Arc<ServicesState>) 
             ServiceStatus::Partial,
             move |args, cpu, memory| {
                 let result = (|| {
+                    // `group` and `dwFlags` are 32-bit arguments: the ABI
+                    // lets the caller leave the upper half of their stack
+                    // slots unwritten, so the checks read the width the
+                    // signature declares, exactly as the kernel would.
                     if args.get(3, memory).map_err(|_| WSAEFAULT)? != 0
-                        || args.get(4, memory).map_err(|_| WSAEFAULT)? != 0
+                        || args.get(4, memory).map_err(|_| WSAEFAULT)? as u32 != 0
                     {
                         return Err(WSAEINVAL);
                     }
-                    if args.get(5, memory).map_err(|_| WSAEFAULT)? != 0 {
+                    if args.get(5, memory).map_err(|_| WSAEFAULT)? as u32 != 0 {
                         return Err(WSAEOPNOTSUPP);
                     }
                     let mut net = wsasocket.winsock.lock().expect("guest Winsock state");
@@ -3360,6 +3364,23 @@ fn wsasocket_adapter_fdisset_and_address_formatting() {
     assert!(handle != INVALID_SOCKET && handle != 0);
     assert_eq!(
         call(&mut memory, "WSASocketA", &[2, 2, 17, 1, 0, 0]),
+        INVALID_SOCKET
+    );
+    // `group` and `dwFlags` are 32-bit arguments, so the ABI leaves the
+    // upper halves of their stack slots unwritten: garbage there must not
+    // fail or taint the creation, exactly as the kernel reads the width
+    // the signature declares. busybox-w32's sockets reach WSASocket with
+    // exactly such halves, and the full-width comparison refused them
+    // with WSAEINVAL before the width fix.
+    let garbage = call(
+        &mut memory,
+        "WSASocketA",
+        &[2, 2, 17, 0, 0x1_0000_0000, 0xdead_beef_0000_0000],
+    );
+    assert!(garbage != INVALID_SOCKET && garbage != 0);
+    // A genuinely nonzero group still refuses, width or no width.
+    assert_eq!(
+        call(&mut memory, "WSASocketA", &[2, 2, 17, 0, 1, 0]),
         INVALID_SOCKET
     );
     // __WSAFDIsSet scans the count-prefixed array.
