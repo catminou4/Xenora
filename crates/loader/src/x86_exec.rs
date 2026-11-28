@@ -623,18 +623,52 @@ pub fn execute(
             write_rm(cpu, memory, insn, value)?;
         }
         Op::Bt | Op::Bts | Op::Btr | Op::Btc => {
-            let (a, index) = operands(cpu, memory, insn)?;
-            let bit = 1u64 << (index & (8 * u64::from(size) - 1));
-            let value = match insn.op {
-                Op::Bts => a | bit,
-                Op::Btr => a & !bit,
-                Op::Btc => a ^ bit,
-                _ => a,
+            let width = 8 * u64::from(insn.rm_size);
+            let memory_unit = if insn.encoding == Encoding::RmReg {
+                match rm_operand(insn)? {
+                    RmOperand::Mem(operand) => Some(address(cpu, &operand)),
+                    RmOperand::Reg(_) => None,
+                }
+            } else {
+                None
             };
-            if insn.op != Op::Bt {
-                write_rm(cpu, memory, insn, value)?;
+            if let Some(base) = memory_unit {
+                // Bit-string addressing of a memory destination with a
+                // register index (SDM Vol. 2A 3.1.1.9): the operand-sized unit
+                // holding the indexed bit is read, wherever it lies relative
+                // to the nominal operand. The signed index divides by the
+                // operand width rounding towards negative infinity.
+                let index = read_reg(cpu, insn.reg, size);
+                let signed = sign_extend(index, size) as i64;
+                let unit = signed.div_euclid(width as i64);
+                let bit_in_unit = signed.rem_euclid(width as i64);
+                let unit_address = base.wrapping_add_signed(unit * (width / 8) as i64);
+                let a = read_mem(memory, unit_address, insn.rm_size)?;
+                let bit = 1u64 << bit_in_unit;
+                let value = match insn.op {
+                    Op::Bts => a | bit,
+                    Op::Btr => a & !bit,
+                    Op::Btc => a ^ bit,
+                    _ => a,
+                };
+                if insn.op != Op::Bt {
+                    write_mem(memory, unit_address, insn.rm_size, value)?;
+                }
+                cpu.flags.cf = a & bit != 0;
+            } else {
+                let (a, index) = operands(cpu, memory, insn)?;
+                let bit = 1u64 << (index & (width - 1));
+                let value = match insn.op {
+                    Op::Bts => a | bit,
+                    Op::Btr => a & !bit,
+                    Op::Btc => a ^ bit,
+                    _ => a,
+                };
+                if insn.op != Op::Bt {
+                    write_rm(cpu, memory, insn, value)?;
+                }
+                cpu.flags.cf = a & bit != 0;
             }
-            cpu.flags.cf = a & bit != 0;
         }
         Op::Bsf | Op::Bsr => {
             let value = read_rm(cpu, memory, insn)?;

@@ -3059,11 +3059,6 @@ const GROUPS: &[(&str, &str)] = &[
 /// the ECX-count forms E0 through E3 stay refused honestly because their
 /// narrow implicit registers are not modelled.
 const UNSUPPORTED: &[(&str, usize)] = &[
-    ("bt_memory_negative_offset", 0),
-    ("bt_memory_positive_offset_beyond_operand", 0),
-    ("bt_memory_register_offset_can_fault", 0),
-    ("btr16_memory_negative_16bit_offset", 0),
-    ("bts_memory_negative_offset", 0),
     ("enter_leave_round_trip", 0),
     ("maskmovdqu_selects_bytes", 0),
     ("movddup_movsldup_movshdup", 0),

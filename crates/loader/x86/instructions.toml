@@ -1088,15 +1088,15 @@ opcode = 0xBD
 enc = "reg_rm"
 size = "v"
 
-# Bit tests with a register index address memory beyond the operand when the
-# destination is memory, so that form is register-only here.
+# Bit tests with a register index use bit-string addressing for a memory
+# destination: SDM Vol. 2A 3.1.1.9 reads the operand-sized unit holding the
+# indexed bit, which may lie beyond the nominal operand in either direction.
 [[form]]
 op = "bt"
 map = "0f"
 opcode = 0xA3
 enc = "rm_reg"
 size = "v"
-register_only = true
 
 [[form]]
 op = "bts"
@@ -1104,7 +1104,6 @@ map = "0f"
 opcode = 0xAB
 enc = "rm_reg"
 size = "v"
-register_only = true
 
 [[form]]
 op = "btr"
@@ -1112,7 +1111,6 @@ map = "0f"
 opcode = 0xB3
 enc = "rm_reg"
 size = "v"
-register_only = true
 
 [[form]]
 op = "btc"
@@ -1120,7 +1118,6 @@ map = "0f"
 opcode = 0xBB
 enc = "rm_reg"
 size = "v"
-register_only = true
 
 [[form]]
 op = "cmpxchg"
