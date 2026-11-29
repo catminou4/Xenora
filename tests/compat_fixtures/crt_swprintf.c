@@ -2,7 +2,7 @@
 //
 // A hosted C program for #459: the wide buffer forms of printf. swprintf
 // counts in wide units, %s is the wide string and %S the narrow one in a
-// wide format, and truncation follows the standard snprintf rules. Prints
+// wide format, and the bounded form terminates the prefix on truncation. Prints
 // how many checks passed on stderr and returns the first that failed, or 0.
 #include <stdio.h>
 #include <wchar.h>
@@ -40,14 +40,16 @@ int main(void) {
     check(swprintf(buf, 80, L"%*d", 6, 9) == 6 && same_wide(buf, L"     9"), "star width");
     check(swprintf(buf, 80, L"%.2s", L"abcdef") == 2 && same_wide(buf, L"ab"), "precision on wide string");
 
-    // Truncation answers -1 in the CRT's default mode, as Microsoft's
-    // swprintf page describes, and the buffer is left terminated where the
-    // text was cut.
+    // Default swprintf reports truncation and terminates the prefix within
+    // the capacity. Keep a guard in the unit immediately past it.
+    buf[4] = L'!';
     int n = swprintf(buf, 4, L"abcdef");
-    check(n == -1 && buf[0] == L'a' && buf[2] == L'c' && buf[3] == L'd',
-          "truncation writes count characters without a terminator");
-    // There is no size query in this mode: a null buffer answers -1.
-    check(swprintf(NULL, 0, L"%d%d", 1, 22) == -1, "no size query by default");
+    check(n == -1 && buf[0] == L'a' && buf[1] == L'b' && buf[2] == L'c' &&
+          buf[3] == L'\0' && buf[4] == L'!',
+          "default truncation terminates within capacity");
+    // This MinGW wrapper returns -1 for a null buffer and zero capacity
+    // before calling the common UCRT service.
+    check(swprintf(NULL, 0, L"%d%d", 1, 22) == -1, "MinGW rejects the size query");
 
     fprintf(stderr, "crt-swprintf: %u/%u checks passed\n", passed, total);
     return (int)first;
