@@ -917,6 +917,9 @@ impl DbtEngine {
                 missed_slot: 0,
                 code_start: self.code_start,
                 code_end: self.code_end,
+                block_start: 0,
+                block_end: 0,
+                smc_stop: 0,
                 exit_reason: None,
                 helper_instructions: 0,
                 guest_memory_calls: 0,
@@ -1342,6 +1345,14 @@ fn emit_translation_words(
     // first block of its chain. Every block has the same prologue and
     // epilogue, so any of them can return from that frame.
     let body = asm.current_offset();
+    // Publish the block's own source range for `note_store`: a store into it
+    // ends the block at the next instruction boundary. Links enter here too,
+    // so every block of a chain refreshes the range as it takes over.
+    let block_start = insns.first().map_or(rip, |insn| insn.rip);
+    asm.load_imm_64(X9, block_start);
+    asm.str_uoff_64(X9, X20, BLOCK_CTX_BLOCK_START_OFFSET);
+    asm.load_imm_64(X9, rip);
+    asm.str_uoff_64(X9, X20, BLOCK_CTX_BLOCK_END_OFFSET);
 
     let guards = std::mem::take(fault_guards);
     let mut emitter = Emitter {
@@ -1350,13 +1361,25 @@ fn emit_translation_words(
         portable: true,
     };
     debug_assert!(emitter.fault_guards.is_empty());
+    // Once an instruction behind may have written memory, the instructions
+    // ahead run only after proving the block's own source bytes intact: a
+    // store into them invalidates the translation of everything still ahead.
+    // Memory operands over-approximate the stores; the check is a load and a
+    // not-taken branch when no store hit the block.
+    let mut memory_write_behind = false;
     for (index, insn) in insns.iter().enumerate() {
+        if memory_write_behind {
+            emitter.smc_guard(insn, index);
+        }
         let flags = flags_live_after(insns, index);
         if is_native(insn) {
             emitter.lower(insn, index, flags);
         } else {
             emitter.call_semantics(insn, index);
         }
+        memory_write_behind |= !is_native(insn)
+            || matches!(insn.rm, Some(RmOperand::Mem(_)))
+            || matches!(insn.op, Op::Push | Op::Call);
     }
     let Emitter {
         asm,
@@ -1391,8 +1414,10 @@ fn emit_translation_words(
     // of instructions that completed before the fault.
     let epilogue = asm.current_offset();
     // A translatable x86 instruction has at most one memory operand, and its
-    // read-modify-write forms can therefore emit at most two guards.
-    debug_assert!(guards.len() <= MAX_BLOCK_INSTRUCTIONS * 2);
+    // read-modify-write forms can therefore emit at most two fault guards,
+    // plus one self-modifying-code boundary guard per instruction but the
+    // first.
+    debug_assert!(guards.len() <= MAX_BLOCK_INSTRUCTIONS * 3);
     for &index in &guards {
         asm.patch_b(index, epilogue as i32 - index as i32);
     }
@@ -1725,6 +1750,24 @@ impl Emitter<'_> {
 
     fn guard(&mut self, insn: &Insn, completed: usize) {
         emit_fault_guard(self.asm, &mut self.fault_guards, completed, insn.rip);
+    }
+
+    /// Leave the block at the boundary before `insn` when a store behind hit
+    /// the block's own source bytes: the guest state of the completed
+    /// instructions is committed, so the dispatcher revalidates the source
+    /// and retranslates from `insn` onward.
+    fn smc_guard(&mut self, insn: &Insn, completed: usize) {
+        self.asm.ldr_uoff_64(X5, X20, BLOCK_CTX_SMC_STOP_OFFSET);
+        let skip = self.asm.current_offset();
+        self.asm.cbz_64(X5, 0);
+        self.asm.load_imm_64(X6, insn.rip);
+        self.asm.str_uoff_64(X6, X19, RIP_OFFSET);
+        self.asm.load_imm_64(X0, completed as u64);
+        let exit = self.asm.current_offset();
+        self.asm.b(0);
+        self.fault_guards.push(exit);
+        let resume = self.asm.current_offset();
+        self.asm.patch_cbz_64(skip, X5, resume as i32 - skip as i32);
     }
 
     /// Execute through the shared semantics.
@@ -2542,6 +2585,17 @@ struct BlockContext {
     /// See [`DbtEngine::code_start`].
     code_start: u64,
     code_end: u64,
+    /// Source range of the block currently executing, written by every block
+    /// when it is entered: a store overlapping it must end the block at the
+    /// next instruction boundary, because the rest of the block was already
+    /// translated from the old bytes.
+    block_start: u64,
+    block_end: u64,
+    /// Set to 1 by `note_store` when a store overlaps the running block's own
+    /// source range, or unconditionally by the shared semantics, which may
+    /// store anywhere. Translated code tests this word before executing the
+    /// next guest instruction.
+    smc_stop: u64,
     exit_reason: Option<ExitReason>,
     /// Instructions executed through [`execute_helper`].
     helper_instructions: u64,
@@ -2558,6 +2612,9 @@ const BLOCK_CTX_HEADROOM_OFFSET: u32 = std::mem::offset_of!(BlockContext, headro
 const BLOCK_CTX_LINKS_FOLLOWED_OFFSET: u32 =
     std::mem::offset_of!(BlockContext, links_followed) as u32;
 const BLOCK_CTX_MISSED_SLOT_OFFSET: u32 = std::mem::offset_of!(BlockContext, missed_slot) as u32;
+const BLOCK_CTX_BLOCK_START_OFFSET: u32 = std::mem::offset_of!(BlockContext, block_start) as u32;
+const BLOCK_CTX_BLOCK_END_OFFSET: u32 = std::mem::offset_of!(BlockContext, block_end) as u32;
+const BLOCK_CTX_SMC_STOP_OFFSET: u32 = std::mem::offset_of!(BlockContext, smc_stop) as u32;
 
 fn check_guest_address(ctx: *mut BlockContext, address: u64, size: u8) -> bool {
     if x86_exec::canonical_access(address, size) {
@@ -2574,6 +2631,15 @@ fn note_store(ctx: *mut BlockContext, address: u64, size: u64) {
     unsafe {
         if address < (*ctx).code_end && address.saturating_add(size) > (*ctx).code_start {
             (*ctx).epoch = STOPPED_EPOCH;
+        }
+        // A store into the running block's own source bytes invalidates the
+        // translation of every instruction still ahead in it. The block must
+        // leave at the next instruction boundary instead of running the stale
+        // translation (Intel SDM Vol. 3A, "Self-Modifying Code": the write
+        // invalidates the prefetch, so the next instruction executes the new
+        // bytes).
+        if address < (*ctx).block_end && address.saturating_add(size) > (*ctx).block_start {
+            (*ctx).smc_stop = 1;
         }
     }
 }
@@ -2711,6 +2777,11 @@ extern "C" fn execute_helper(ctx: *mut BlockContext, cpu: *mut CpuState, insn: *
         // The shared semantics may store anywhere, translated code included,
         // without passing through `note_store`.
         (*ctx).epoch = STOPPED_EPOCH;
+        // Such a store may hit the running block itself. Which instructions
+        // write memory, and where, is a property of the full shared decoder
+        // rather than of the subset the translator lowers, so the block
+        // conservatively leaves at the next boundary either way.
+        (*ctx).smc_stop = 1;
         match x86_exec::execute(&mut *cpu, &mut *(*ctx).memory_ptr, &*insn) {
             Ok(None) => {}
             Ok(Some(reason)) => record_exit(ctx, reason),
@@ -3348,6 +3419,39 @@ mod tests {
         assert_eq!(engine.fault_guard_scratch.capacity(), capacity);
         assert_eq!(engine.fault_guard_scratch.len(), 0);
         assert_eq!(first.start, second.start);
+    }
+
+    #[test]
+    fn store_rewriting_later_bytes_of_the_same_block_matches_the_interpreter() {
+        // mov byte [rip+0], 0xF4 rewrites the first byte of the `inc eax`
+        // that follows it into HLT. The interpreter retires two instructions
+        // and halts with RAX clear; the translated block must agree instead
+        // of running the stale increment it already compiled.
+        let code = [
+            0xC6, 0x05, 0x00, 0x00, 0x00, 0x00, 0xF4, // mov byte [rip+0], 0xF4
+            0xFF, 0xC0, // inc eax (becomes hlt after the store)
+            0xF4, // hlt
+        ];
+        let expected = interpreted(&code, MemoryPermissions::READ_WRITE_EXECUTE, 64);
+        for linking in [false, true] {
+            let (actual, _) = translated(&code, MemoryPermissions::READ_WRITE_EXECUTE, 64, linking);
+            assert_eq!(
+                actual.exit_reason, expected.exit_reason,
+                "linking {linking}: exit reason"
+            );
+            assert_eq!(
+                actual.instructions_executed, expected.instructions_executed,
+                "linking {linking}: retired instructions"
+            );
+            assert_eq!(
+                actual.final_state.rip, expected.final_state.rip,
+                "linking {linking}: final rip"
+            );
+            assert_eq!(
+                actual.final_state.gpr[0], expected.final_state.gpr[0],
+                "linking {linking}: final rax"
+            );
+        }
     }
 
     #[test]

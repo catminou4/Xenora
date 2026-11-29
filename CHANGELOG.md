@@ -6,6 +6,17 @@ exact revision and known limitations.
 
 ## [Unreleased]
 
+### Fixed
+
+- The ARM64 DBT no longer runs a stale translation when a guest store
+  rewrites instruction bytes later in the same translated block: a store
+  overlapping the running block's own source range now ends the block at the
+  next instruction boundary, so the dispatcher revalidates the source and
+  retranslates instead of executing the old decoding of the remaining
+  instructions. The interpreter and the DBT now agree on the
+  self-modifying-code sequences the `cpu_engines` fuzz target documented.
+
+
 ### Added
 - V5 acceptance now verifies `frame/two-draws` on the reference and both Metal runtimes, since draws accumulate in the render target (#1612). The expected frame, fixture and tolerances are unchanged.
 - `ucrtbase.dll` and the CRT conversion API set expose narrow C-locale `strtod`. The AMD64 service returns in XMM0, recognizes decimal and hexadecimal subjects, `INF` and `NAN` spellings, malformed-exponent rollback and nonconversions, and writes the exact end pointer. Decimal conversion is correctly rounded; hexadecimal conversion rounds exact input bits to nearest, ties to even. A nonzero finite input that rounds to zero or infinity reports `ERANGE`. Original compiled guests verify API-set and canonical binding, exact values and end positions, no-conversion and range behavior, and controls on the one-ulp and malformed-exponent boundaries (#1493).
