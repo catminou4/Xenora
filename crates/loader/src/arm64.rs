@@ -214,6 +214,16 @@ impl Arm64Assembler {
         );
     }
 
+    /// ASR (immediate, 64-bit): ASR Xd, Xn, #shift (SBFM Xd, Xn, #shift, #63)
+    pub fn asr_imm_64(&mut self, xd: u8, xn: u8, shift: u8) {
+        self.emit(
+            0x9340fc00
+                | ((u32::from(shift) & 0x3f) << 16)
+                | ((u32::from(xn) & 0x1f) << 5)
+                | (u32::from(xd) & 0x1f),
+        );
+    }
+
     /// CSET Wd, cond (CSINC Wd, WZR, WZR, inverted cond)
     pub fn cset_32(&mut self, wd: u8, cond: Condition) {
         self.emit(0x1a9f_07e0 | (((cond as u32) ^ 1) << 12) | (u32::from(wd) & 0x1f));

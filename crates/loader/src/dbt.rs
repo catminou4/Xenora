@@ -2160,17 +2160,57 @@ impl Emitter<'_> {
             }
             Op::Bt => {
                 // BT sets the carry flag from the tested bit and leaves the
-                // other flags undefined (Intel SDM Volume 2B, "BT"). The bit
-                // index comes from the register operand and is masked to the
-                // operand width.
-                self.load_rm(X9, insn, completed);
-                self.zero_extend(X9, insn.size);
-                self.load_reg(X10, insn.reg);
-                self.asm.load_imm_64(X13, u64::from(8 * insn.size - 1));
-                self.asm.and_reg_64(X10, X10, X13);
-                self.asm.load_imm_64(X11, 1);
-                self.asm.lslv_64(X11, X11, X10);
-                self.asm.tst_reg_64(X9, X11);
+                // other flags undefined (Intel SDM Volume 2B, "BT").
+                let bit_string = insn.encoding == Encoding::RmReg
+                    && matches!(insn.rm, Some(RmOperand::Mem(_)));
+                if bit_string {
+                    // Bit-string addressing of a memory destination (SDM
+                    // Vol. 2A 3.1.1.9): the signed index divides by the
+                    // operand width rounding towards negative infinity, and
+                    // the operand-sized unit holding the indexed bit is read
+                    // wherever it lies relative to the nominal operand.
+                    let width = 8 * u64::from(insn.rm_size);
+                    let log2width = width.trailing_zeros() as u8;
+                    if let Some(RmOperand::Mem(operand)) = insn.rm {
+                        self.load_reg(X10, insn.reg);
+                        // The signed index, sign-extended from the operand width.
+                        match insn.size {
+                            8 => {}
+                            4 => self.asm.sxtw_64(X10, X10),
+                            _ => self.asm.sxth_64(X10, X10),
+                        }
+                        // The bit position inside the unit is the Euclidean
+                        // remainder, a bitwise AND for the power-of-two width.
+                        self.asm.load_imm_64(X13, width - 1);
+                        self.asm.and_reg_64(X11, X10, X13);
+                        self.asm.load_imm_64(X13, 1);
+                        self.asm.lslv_64(X21, X13, X11);
+                        // The unit index is the Euclidean quotient, an
+                        // arithmetic shift for the power-of-two width; each
+                        // unit is width/8 bytes.
+                        self.asm.asr_imm_64(X12, X10, log2width);
+                        self.effective_address(&operand, true);
+                        self.asm
+                            .add_reg_shifted_64(X1, X1, X12, log2width - 3);
+                        self.call_helper(load_helper(insn.rm_size));
+                        self.guard(insn, completed);
+                        self.asm.mov_reg_64(X9, X0);
+                        self.asm.tst_reg_64(X9, X21);
+                    } else {
+                        unreachable!()
+                    }
+                } else {
+                    // A register destination or an immediate index masks the
+                    // index to the operand width.
+                    self.load_rm(X9, insn, completed);
+                    self.zero_extend(X9, insn.size);
+                    self.load_reg(X10, insn.reg);
+                    self.asm.load_imm_64(X13, u64::from(8 * insn.size - 1));
+                    self.asm.and_reg_64(X10, X10, X13);
+                    self.asm.load_imm_64(X11, 1);
+                    self.asm.lslv_64(X11, X11, X10);
+                    self.asm.tst_reg_64(X9, X11);
+                }
                 if flags {
                     self.asm.cset_32(X12, Condition::Ne);
                     self.asm.strb_uoff(X12, X19, CF);
