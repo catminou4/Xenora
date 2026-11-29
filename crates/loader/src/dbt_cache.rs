@@ -486,6 +486,12 @@ impl PersistentTranslationCache {
 
     /// Read and fully verify one entry. Missing entries return `None`; a
     /// present but stale or damaged file is a rejection, not a silent miss.
+    ///
+    /// The miss fast path never touches the lock file: one open attempt
+    /// answers existence, because insertions are atomic renames and the
+    /// digest verification is the integrity mechanism. Attaching an empty
+    /// cache therefore costs one failed open per lookup instead of the lock
+    /// file creation, shared flock and unlock triple.
     pub fn lookup(
         &self,
         identity: &CacheIdentity,
@@ -499,13 +505,15 @@ impl PersistentTranslationCache {
         }
         let key = identity.file_key(start_rip, block_limit);
         let path = self.entry_path(key);
-        let _lock = FileLock::new(&self.lock_path(), false)?;
         self.stats.reads.fetch_add(1, Ordering::Relaxed);
-        if !path.exists() {
-            return Ok(None);
-        }
+        let mut file = match File::open(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        let _lock = FileLock::new(&self.lock_path(), false)?;
         let mut bytes = Vec::new();
-        File::open(&path)?.read_to_end(&mut bytes)?;
+        file.read_to_end(&mut bytes)?;
         let translation = match CachedTranslation::decode(&bytes, identity) {
             Ok(translation) => translation,
             Err(error) => {
@@ -679,6 +687,24 @@ mod tests {
 
     fn identity() -> CacheIdentity {
         default_identity(b"guest code")
+    }
+
+    #[test]
+    fn misses_on_an_empty_cache_never_create_the_lock_file() {
+        let path = root("miss-fast-path");
+        let cache = PersistentTranslationCache::open(&path, CacheLimits::default()).unwrap();
+        let identity = identity();
+        let memory = GuestMemory::new();
+        for rip in (0x1000..0x1100).step_by(8) {
+            assert_eq!(cache.lookup(&identity, rip, 16, &memory).unwrap(), None);
+        }
+        assert_eq!(cache.stats().snapshot().reads, 32);
+        assert_eq!(cache.stats().snapshot().hits, 0);
+        assert!(
+            !path.join(".lock").exists(),
+            "a miss-only workload must not create the lock file"
+        );
+        fs::remove_dir_all(&path).unwrap();
     }
 
     #[test]
