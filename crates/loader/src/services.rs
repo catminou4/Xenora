@@ -44,6 +44,7 @@ mod graphics;
 mod heap;
 mod locale;
 pub(crate) mod modules;
+mod msvc_condition;
 mod msvc_ctype;
 mod msvc_ios_lifecycle;
 mod msvc_locale;
@@ -1054,6 +1055,7 @@ pub fn register_standard_services(registry: &mut ImportRegistry, state: Arc<Serv
     msvc_stl::register(registry, &state);
     msvc_lockit::register(registry);
     msvc_mutex::register(registry, &state);
+    msvc_condition::register(registry, &state);
     msvc_ctype::register(registry);
     let locale_state = msvc_locale::shared_state();
     msvc_ios_lifecycle::register(registry, Arc::clone(&locale_state));
