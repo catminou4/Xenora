@@ -520,9 +520,11 @@ pub(super) fn print_to_wide_buffer(
         return Ok(Ok(len as i32));
     }
     if count != 0 {
-        let capacity = count - u64::from(!legacy);
+        // The legacy form is the documented default: the terminator is
+        // reserved only when the explicit standard mode is requested.
+        let capacity = count - u64::from(standard);
         units.truncate(len.min(capacity) as usize);
-        if !legacy || len < count {
+        if standard || len < count {
             units.push(0);
         }
         let mut stored = Vec::with_capacity(units.len() * 2);
@@ -531,7 +533,7 @@ pub(super) fn print_to_wide_buffer(
         }
         memory.write_bytes(buffer, &stored).map_err(fault)?;
     }
-    Ok(Ok(if standard || len < count || (legacy && len == count) {
+    Ok(Ok(if standard || len <= count {
         len as i32
     } else {
         -1
