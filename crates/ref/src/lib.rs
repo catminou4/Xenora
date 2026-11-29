@@ -1705,6 +1705,7 @@ pub fn decode(code: &[u8]) -> Result<Vec<DecodedInstruction>, ReferenceError> {
                     || *flags & 0xf0 != 0
                     || *op_lo & 0x3 != 0
                     || *ssamp & 0xfc != 0
+                    || *flags & 0xf == 0
                 {
                     return Err(error(offset, "unsupported MIMG encoding or data mask"));
                 }
@@ -3046,6 +3047,22 @@ mod tests {
                 (f32::from(texel_byte(mip, x, y, component)) / 255.0).to_bits()
             })
             .collect()
+    }
+
+    #[test]
+    fn malformed_image_sample_with_empty_data_mask_is_a_controlled_error() {
+        // Fuzzer-derived input: the MIMG word carries DMASK = 0, so the
+        // register-span arithmetic `vdata + components - 1` would underflow
+        // without the bounded-scope refusal. The malformed encoding must be
+        // a controlled decode error, never a host panic.
+        let crash: [u8; 22] = [
+            0x70, 0x3f, 0x8c, 0xbf, 0x08, 0x00, 0x90, 0xf0, 0x3e, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x20, 0x92, 0x80, 0x03, 0x00, 0x80,
+        ];
+        assert!(
+            decode(&crash).is_err(),
+            "empty data mask must be a controlled decode error"
+        );
     }
 
     #[test]
