@@ -11,6 +11,7 @@ from qa.cpu_inventory import (
     assembly_fixture_texts,
     parse_fixture_mnemonics,
     parse_native_ops,
+    parse_targeted_test_ops,
 )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -90,6 +91,29 @@ class CpuInventory(unittest.TestCase):
             self.assertNotIn(op, missing)
         self.assertIn("vzeroupper", self.inv.fixture_mnemonics)
         self.assertIn("vfmadd132ps", self.inv.fixture_mnemonics)
+
+    def test_targeted_harness_operations_are_not_reported_missing(self):
+        targeted = parse_targeted_test_ops((ROOT / "crates/loader/tests/x86_integer.rs").read_text())
+        for op in (
+            "cld",
+            "cmps",
+            "cmpxchg8b",
+            "jrcxz",
+            "lods",
+            "loop",
+            "loope",
+            "loopne",
+            "movs",
+            "rcpps",
+            "rcpss",
+            "rsqrtps",
+            "rsqrtss",
+            "scas",
+            "std",
+            "stos",
+        ):
+            self.assertIn(op, targeted)
+        self.assertEqual(self.inv.ops_missing_fixture_evidence, [])
 
     def test_vex_spelling_aliases_are_exact(self):
         self.assertTrue(mnemonic_covers_op("vfmadd132ps", "fmadd132p"))

@@ -20,6 +20,7 @@ from typing import Any
 REGISTRY_REL = Path("crates/loader/x86/instructions.toml")
 GENERATOR_REL = Path("crates/loader/generate_x86.py")
 DBT_REL = Path("crates/loader/src/dbt.rs")
+INTEGER_TEST_REL = Path("crates/loader/tests/x86_integer.rs")
 FIXTURE_DIR_REL = Path("crates/loader/tests/x86")
 
 # Documented intentional rejections (docs/cpu/instruction-registry.md).
@@ -149,6 +150,22 @@ def _rust_op_to_registry(name: str) -> str:
     return "".join(out).replace("__", "_")
 
 
+def parse_targeted_test_ops(x86_integer_text: str) -> set[str]:
+    """Operations whose forms are covered outside the LLVM assembly fixtures.
+
+    `x86_integer.rs` owns this list because its form-exhaustiveness test is the
+    authority on which operations need a specialized memory/control-flow harness.
+    Reading it here keeps one source of truth instead of duplicating the names.
+    """
+    separate = re.search(r"let separate = \[(.*?)\n\s*\];", x86_integer_text, re.S)
+    if not separate:
+        return set()
+    return {
+        _rust_op_to_registry(match.group(1))
+        for match in re.finditer(r"Op::([A-Za-z0-9_]+)", separate.group(1))
+    }
+
+
 def assembly_fixture_texts(paths) -> list[str]:
     """Texts of `.txt` files containing checked-in `hex | assembly` rows.
 
@@ -239,10 +256,16 @@ def build_inventory(root: Path) -> CpuInventory:
     mnemonics = parse_fixture_mnemonics(
         assembly_fixture_texts(fixture_dir.iterdir()) if fixture_dir.is_dir() else []
     )
+    integer_test = root / INTEGER_TEST_REL
+    targeted_ops = (
+        parse_targeted_test_ops(integer_test.read_text(encoding="utf-8"))
+        if integer_test.is_file()
+        else set()
+    )
     missing = sorted(
         op for op in operations
         if not any(mnemonic_covers_op(m, op) for m in mnemonics)
-        and op not in {"ldmxcsr", "stmxcsr", "jcc", "jmp", "call", "ret", "hlt", "syscall"}
+        and op not in targeted_ops
     )
 
     notes = [
@@ -250,6 +273,7 @@ def build_inventory(root: Path) -> CpuInventory:
         "Native ops are read from dbt.rs is_native/neon_operation; conditional width/encoding gates still use shared semantics for other cases.",
         "Unsupported catalog is documentation of intentional rejections, not missing registry rows.",
         "Does not inflate coverage: fixture evidence is mnemonic-level, not form-index proof.",
+        "Specialized control-flow, string, reciprocal and paired-compare harnesses are read from x86_integer.rs rather than treated as missing evidence.",
     ]
     return CpuInventory(
         schema=1,
