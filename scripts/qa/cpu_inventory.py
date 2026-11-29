@@ -20,11 +20,7 @@ from typing import Any
 REGISTRY_REL = Path("crates/loader/x86/instructions.toml")
 GENERATOR_REL = Path("crates/loader/generate_x86.py")
 DBT_REL = Path("crates/loader/src/dbt.rs")
-FIXTURE_RELS = (
-    Path("crates/loader/tests/x86/integer.txt"),
-    Path("crates/loader/tests/x86/vector.txt"),
-    Path("crates/loader/tests/x86/float.txt"),
-)
+FIXTURE_DIR_REL = Path("crates/loader/tests/x86")
 
 # Documented intentional rejections (docs/cpu/instruction-registry.md).
 # Not registry forms; tracked separately so they are never counted as declared.
@@ -153,6 +149,24 @@ def _rust_op_to_registry(name: str) -> str:
     return "".join(out).replace("__", "_")
 
 
+def assembly_fixture_texts(paths) -> list[str]:
+    """Texts of `.txt` files containing checked-in `hex | assembly` rows.
+
+    The directory also holds dense semantic vectors without assembly text. Those
+    are evidence for semantic runs, not assembler/disassembler conformance rows,
+    so they are ignored here. New assembly fixture files are picked up by name
+    without editing this inventory.
+    """
+    texts = []
+    for path in sorted(paths):
+        if path.suffix != ".txt" or not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8")
+        if any(" | " in line for line in text.splitlines()):
+            texts.append(text)
+    return texts
+
+
 def parse_fixture_mnemonics(texts: list[str]) -> set[str]:
     """First token after `|` in `hex | asm` fixture lines."""
     found: set[str] = set()
@@ -183,6 +197,22 @@ def mnemonic_covers_op(mnemonic: str, op: str) -> bool:
         return True
     if op in {"cwde", "cdq"} and mnemonic in {"cwde", "cdqe", "cdq", "cqo", "cbw", "cwd"}:
         return True
+    # The registry uses one operation name for a legacy/VEX operation where the
+    # semantics are shared; Intel assembly spells the VEX form with a leading v.
+    if mnemonic.startswith("v") and mnemonic[1:] == op:
+        return True
+    # FMA registry names end in the element kind (p/s), while assembly appends
+    # the scalar or packed precision letter (s/d): fmadd132p -> vfmadd132ps/pd.
+    if re.fullmatch(r"(?:fmaddsub|fmsubadd|fmadd|fmsub|fnmadd|fnmsub)(?:132|213|231)[ps]", op):
+        return mnemonic in {"v" + op + precision for precision in ("s", "d")}
+    # Integer gathers add the packed-operation p after the VEX prefix, unlike
+    # the floating-point gathers: gatherdd -> vpgatherdd, gatherdps -> vgatherdps.
+    if op.startswith("gather") and mnemonic in {"v" + op, "vp" + op}:
+        return True
+    if op == "pmaskmov" and mnemonic in {"vpmaskmovd", "vpmaskmovq"}:
+        return True
+    if op in {"vpsllv", "vpsrlv"} and mnemonic in {op + "d", op + "q"}:
+        return True
     return False
 
 
@@ -205,12 +235,10 @@ def build_inventory(root: Path) -> CpuInventory:
     native_ops = sorted(parse_native_ops(dbt) & set(operations))
     shared = sorted(set(operations) - set(native_ops))
 
-    fixture_texts = []
-    for rel in FIXTURE_RELS:
-        path = root / rel
-        if path.is_file():
-            fixture_texts.append(path.read_text(encoding="utf-8"))
-    mnemonics = parse_fixture_mnemonics(fixture_texts)
+    fixture_dir = root / FIXTURE_DIR_REL
+    mnemonics = parse_fixture_mnemonics(
+        assembly_fixture_texts(fixture_dir.iterdir()) if fixture_dir.is_dir() else []
+    )
     missing = sorted(
         op for op in operations
         if not any(mnemonic_covers_op(m, op) for m in mnemonics)

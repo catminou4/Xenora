@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -7,6 +8,7 @@ from qa.cpu_inventory import (
     compact_inventory,
     expand_forms,
     mnemonic_covers_op,
+    assembly_fixture_texts,
     parse_fixture_mnemonics,
     parse_native_ops,
 )
@@ -58,6 +60,49 @@ class CpuInventory(unittest.TestCase):
         self.assertEqual(mnems, {"add"})
         self.assertTrue(mnemonic_covers_op("je", "jcc"))
         self.assertTrue(mnemonic_covers_op("imul", "imul2"))
+
+    def test_assembly_fixture_files_are_discovered_without_a_hardcoded_list(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            assembly = root / "new.txt"
+            assembly.write_text("c5 f8 77 | vzeroupper\n", encoding="utf-8")
+            (root / "dense_vectors.txt").write_text("vzeroupper 0 0 0\n", encoding="utf-8")
+            (root / "notes.md").write_text("c5 f8 77 | vzeroupper\n", encoding="utf-8")
+            self.assertEqual(assembly_fixture_texts(root.iterdir()), [assembly.read_text()])
+
+    def test_checked_in_avx_fma_and_f16c_rows_count_as_mnemonic_evidence(self):
+        missing = set(self.inv.ops_missing_fixture_evidence)
+        for op in (
+            "fmadd132p",
+            "fnmsub231s",
+            "gatherdd",
+            "gatherqpd",
+            "lddqu",
+            "maskmovps",
+            "movddup",
+            "movsldup",
+            "pmaskmov",
+            "testps",
+            "vcvtph2ps",
+            "vpsllv",
+            "vpsrlv",
+        ):
+            self.assertNotIn(op, missing)
+        self.assertIn("vzeroupper", self.inv.fixture_mnemonics)
+        self.assertIn("vfmadd132ps", self.inv.fixture_mnemonics)
+
+    def test_vex_spelling_aliases_are_exact(self):
+        self.assertTrue(mnemonic_covers_op("vfmadd132ps", "fmadd132p"))
+        self.assertTrue(mnemonic_covers_op("vfmadd132pd", "fmadd132p"))
+        self.assertTrue(mnemonic_covers_op("vfnmsub231ss", "fnmsub231s"))
+        self.assertTrue(mnemonic_covers_op("vpgatherdd", "gatherdd"))
+        self.assertTrue(mnemonic_covers_op("vgatherdps", "gatherdps"))
+        self.assertTrue(mnemonic_covers_op("vpsllvd", "vpsllv"))
+        self.assertTrue(mnemonic_covers_op("vpmaskmovq", "pmaskmov"))
+        self.assertTrue(mnemonic_covers_op("vtestpd", "testpd"))
+        self.assertFalse(mnemonic_covers_op("vfmadd132ps", "fmadd132s"))
+        self.assertFalse(mnemonic_covers_op("vpgatherdd", "gatherdq"))
+        self.assertFalse(mnemonic_covers_op("vpsllvd", "vpsrlv"))
 
     def test_compact_and_no_coverage_inflation(self):
         text = compact_inventory(self.inv)
