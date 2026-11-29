@@ -176,6 +176,46 @@ static void check_padding_modifier(void) {
     }
 }
 
+static void check_composite_padding(void) {
+    static const struct {
+        struct tm time;
+        const character *format;
+        const character *expected;
+    } cases[] = {
+        {{6, 5, 4, 3, 1, 121, 3, 33, 0}, CALENDAR_TEXT("%#D"), CALENDAR_TEXT("2/03/21")},
+        {{6, 5, 4, 3, 1, 121, 3, 33, 0}, CALENDAR_TEXT("%#F"), CALENDAR_TEXT("2021-02-03")},
+        {{6, 5, 4, 3, 1, 121, 3, 33, 0}, CALENDAR_TEXT("%#r"), CALENDAR_TEXT("4:05:06 AM")},
+        {{6, 5, 4, 3, 1, 121, 3, 33, 0}, CALENDAR_TEXT("%#R"), CALENDAR_TEXT("4:05")},
+        {{6, 5, 4, 3, 1, 121, 3, 33, 0}, CALENDAR_TEXT("%#T"), CALENDAR_TEXT("4:05:06")},
+        {{6, 5, 4, 3, 1, 121, 3, 33, 0}, CALENDAR_TEXT("%#X"), CALENDAR_TEXT("04:05:06")},
+        {{6, 5, 0, 3, 1, 121, 3, 33, 0}, CALENDAR_TEXT("%#T"), CALENDAR_TEXT("0:05:06")},
+        {{6, 5, 15, 3, 1, 121, 3, 33, 0}, CALENDAR_TEXT("%#T"), CALENDAR_TEXT("15:05:06")},
+        {{6, 5, 11, 3, 1, 121, 3, 33, 0}, CALENDAR_TEXT("%#r"), CALENDAR_TEXT("11:05:06 AM")},
+    };
+    const character guard = 0x5a;
+    for (size_t index = 0; index < UNITS(cases); ++index) {
+        character buffer[24];
+        size_t length = 0;
+        while (cases[index].expected[length] != 0)
+            ++length;
+        for (size_t unit = 0; unit < UNITS(buffer); ++unit)
+            buffer[unit] = guard;
+        if (FORMAT_TIME(buffer + 1, length + 1, cases[index].format, &cases[index].time) != length)
+            ExitProcess(55);
+        for (size_t unit = 0; unit <= length; ++unit)
+            if (buffer[unit + 1] != cases[index].expected[unit])
+                ExitProcess(56);
+        if (buffer[0] != guard || buffer[length + 2] != guard)
+            ExitProcess(57);
+
+        for (size_t unit = 0; unit < UNITS(buffer); ++unit)
+            buffer[unit] = guard;
+        if (FORMAT_TIME(buffer + 1, length, cases[index].format, &cases[index].time) != 0 ||
+            buffer[0] != guard || buffer[length + 1] != guard || buffer[length + 2] != guard)
+            ExitProcess(58);
+    }
+}
+
 void entry(void) {
     const struct tm leap_day = {0, 0, 0, 29, 1, 124, 4, 59, 0};
 #if WIDE_CALENDAR
@@ -232,6 +272,7 @@ void entry(void) {
     check_iso_weeks();
     check_twelve_hour_clock();
     check_padding_modifier();
+    check_composite_padding();
 #if WIDE_CALENDAR
     if (invalid_calls != 3)
         ExitProcess(39);

@@ -605,13 +605,16 @@ fn render_strftime(format: &[u8], tm: &Tm) -> Vec<u8> {
 
 /// Appends one of the supported synthetic C-locale calendar conversions.
 fn append_strftime_conversion(out: &mut String, conversion: u8, alternate: bool, tm: &Tm) -> bool {
-    // The supported Microsoft # forms either drop scalar padding or use
-    // the ordinary representation. Long dates and alternate composites
-    // need separate representations.
+    // The supported Microsoft # forms either drop scalar padding, remove the
+    // leading padding of a composite while keeping its separators and later
+    // field widths, or use the ordinary representation. Long dates need
+    // separate representations.
     if alternate
         && !matches!(
             conversion,
             b'd' | b'e'
+                | b'D'
+                | b'F'
                 | b'H'
                 | b'I'
                 | b'j'
@@ -632,7 +635,10 @@ fn append_strftime_conversion(out: &mut String, conversion: u8, alternate: bool,
                 | b'h'
                 | b'n'
                 | b'p'
+                | b'r'
+                | b'R'
                 | b't'
+                | b'T'
                 | b'u'
                 | b'w'
                 | b'X'
@@ -680,23 +686,52 @@ fn append_strftime_conversion(out: &mut String, conversion: u8, alternate: bool,
         b'm' => out.push_str(&format!("{:0width$}", tm.mon + 1)),
         b'M' => out.push_str(&format!("{:0width$}", tm.min)),
         b'p' => out.push_str(period),
-        b'r' => out.push_str(&format!(
-            "{hour_12:02}:{:02}:{:02} {period}",
-            tm.min, tm.sec
-        )),
-        b'R' => out.push_str(&format!("{:02}:{:02}", tm.hour, tm.min)),
+        b'r' => {
+            if alternate {
+                out.push_str(&format!("{hour_12}:{:02}:{:02} {period}", tm.min, tm.sec))
+            } else {
+                out.push_str(&format!(
+                    "{hour_12:02}:{:02}:{:02} {period}",
+                    tm.min, tm.sec
+                ))
+            }
+        }
+        b'R' => {
+            if alternate {
+                out.push_str(&format!("{}:{:02}", tm.hour, tm.min))
+            } else {
+                out.push_str(&format!("{:02}:{:02}", tm.hour, tm.min))
+            }
+        }
         b'S' => out.push_str(&format!("{:0width$}", tm.sec)),
         b'U' => out.push_str(&format!("{:0width$}", week_of_year(tm, 0))),
         b'u' => out.push_str(&format!("{}", iso_weekday(tm))),
         b'w' => out.push_str(&format!("{weekday}")),
         b'W' => out.push_str(&format!("{:0width$}", week_of_year(tm, 1))),
-        b'D' | b'x' => out.push_str(&format!(
-            "{:02}/{:02}/{:02}",
-            tm.mon + 1,
-            tm.mday,
-            year % 100
-        )),
-        b'T' | b'X' => out.push_str(&format!("{:02}:{:02}:{:02}", tm.hour, tm.min, tm.sec)),
+        b'D' | b'x' => {
+            // `%#x` is not a supported Microsoft form, so an alternate here is
+            // always `%#D`: the leading month loses its padding while the day
+            // and year keep their widths.
+            if alternate {
+                out.push_str(&format!("{}/{:02}/{:02}", tm.mon + 1, tm.mday, year % 100))
+            } else {
+                out.push_str(&format!(
+                    "{:02}/{:02}/{:02}",
+                    tm.mon + 1,
+                    tm.mday,
+                    year % 100
+                ))
+            }
+        }
+        b'T' | b'X' => {
+            // `%#X` uses the ordinary representation; only `%#T` removes the
+            // leading hour padding.
+            if alternate && conversion == b'T' {
+                out.push_str(&format!("{}:{:02}:{:02}", tm.hour, tm.min, tm.sec))
+            } else {
+                out.push_str(&format!("{:02}:{:02}:{:02}", tm.hour, tm.min, tm.sec))
+            }
+        }
         b'y' => out.push_str(&format!("{:0width$}", year % 100)),
         b'Y' => out.push_str(&format!("{year}")),
         b'z' => out.push_str("+0000"),
