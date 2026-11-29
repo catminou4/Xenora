@@ -68,6 +68,7 @@ static const Guid guid_value = {
 
 static const HResult not_implemented = (HResult)0x80004001UL;
 static const HResult no_interface = (HResult)0x80004002UL;
+static const HResult out_of_memory = (HResult)0x8007000eUL;
 static const HResult attribute_not_found = (HResult)0xc00d36e6UL;
 static const HResult invalid_type = (HResult)0xc00d36bdUL;
 
@@ -169,9 +170,59 @@ static U32 check_attributes(void) {
     return 0;
 }
 
+static U32 check_capacity(void) {
+    // Bounds for the guest model are independent of Windows' backing allocator.
+    enum { store_limit = 256, item_limit = 256 };
+    Attributes *stores[store_limit];
+    for (U32 index = 0; index < store_limit; ++index) {
+        if (MFCreateAttributes(&stores[index], 0) != 0 || !stores[index])
+            return 30;
+    }
+    Attributes *extra = stores[0];
+    if (MFCreateAttributes(&extra, 0) != out_of_memory || extra || !has_count(stores[0], 0))
+        return 31;
+    for (U32 index = 0; index < store_limit; ++index) {
+        if (stores[index]->vtable->release(stores[index]) != 0)
+            return 32;
+    }
+
+    Attributes *store = 0;
+    if (MFCreateAttributes(&store, 0) != 0 || !store)
+        return 33;
+    Guid item = number_key;
+    for (U32 index = 0; index < item_limit; ++index) {
+        item.data1 = index;
+        if (store->vtable->set_u32(store, &item, index) != 0)
+            return 34;
+    }
+    item.data1 = item_limit;
+    if (store->vtable->set_u32(store, &item, 800) != out_of_memory ||
+        !has_count(store, item_limit))
+        return 35;
+
+    item.data1 = 17;
+    U32 value = 0;
+    if (store->vtable->get_u32(store, &item, &value) != 0 || value != 17 ||
+        store->vtable->set_u32(store, &item, 700) != 0 ||
+        store->vtable->get_u32(store, &item, &value) != 0 || value != 700 ||
+        !has_count(store, item_limit))
+        return 36;
+    if (store->vtable->delete_item(store, &item) != 0)
+        return 37;
+    item.data1 = item_limit;
+    if (store->vtable->set_u32(store, &item, 800) != 0 ||
+        store->vtable->get_u32(store, &item, &value) != 0 || value != 800 ||
+        !has_count(store, item_limit))
+        return 38;
+    return store->vtable->release(store) == 0 ? 0 : 39;
+}
+
 void entry(void) {
     const U32 clock_result = check_clock();
     if (clock_result != 0)
         ExitProcess(clock_result);
-    ExitProcess(check_attributes());
+    const U32 attributes_result = check_attributes();
+    if (attributes_result != 0)
+        ExitProcess(attributes_result);
+    ExitProcess(check_capacity());
 }

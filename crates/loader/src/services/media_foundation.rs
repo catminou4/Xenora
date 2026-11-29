@@ -95,6 +95,7 @@ impl Stores {
             }
         };
         let Ok(address) = memory.map_heap_allocation(heap, OBJECT_BYTES) else {
+            self.destroy_empty_heap(memory);
             return Ok(E_OUTOFMEMORY);
         };
         let mut object = [0u8; OBJECT_BYTES];
@@ -108,6 +109,7 @@ impl Stores {
             .and_then(|()| memory.write_u64(output, address))
         {
             memory.release_heap_allocation(heap, address);
+            self.destroy_empty_heap(memory);
             return Err(ExitReason::MemoryFault(error));
         }
         self.objects.insert(
@@ -131,7 +133,16 @@ impl Stores {
             return Err(UNSUPPORTED_RECEIVER);
         }
         self.objects.remove(&address);
+        self.destroy_empty_heap(memory);
         Ok(0)
+    }
+
+    fn destroy_empty_heap(&mut self, memory: &mut GuestMemory) {
+        if self.objects.is_empty()
+            && let Some(heap) = self.heap.take()
+        {
+            memory.destroy_private_heap(heap);
+        }
     }
 }
 
@@ -336,4 +347,41 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
                 .create(memory, args.rcx, args.rdx as u32, &vtable)
         },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::memory::MemoryPermissions;
+
+    #[test]
+    fn final_release_frees_the_private_heap_slot() {
+        let mut memory = GuestMemory::new();
+        let output = 0x1000;
+        memory
+            .map_region(output, 0x1000, MemoryPermissions::READ_WRITE)
+            .unwrap();
+        let mut stores = Stores::default();
+        let methods = [0; SLOT_COUNT];
+        assert_eq!(stores.create(&mut memory, output, 0, &methods), Ok(0));
+        let first = memory.read_u64(output).unwrap();
+        let heap = stores.heap.unwrap();
+        assert_eq!(stores.create(&mut memory, output, 0, &methods), Ok(0));
+        let second = memory.read_u64(output).unwrap();
+        assert_ne!(first, second);
+
+        assert_eq!(stores.release(&mut memory, first), Ok(0));
+        assert!(memory.has_heap(heap));
+        assert_eq!(stores.release(&mut memory, second), Ok(0));
+        assert!(!memory.has_heap(heap));
+        assert!(stores.heap.is_none());
+        assert!(stores.objects.is_empty());
+        assert!(memory.read_u64(first).is_err());
+        assert!(memory.read_u64(second).is_err());
+
+        assert_eq!(stores.create(&mut memory, output, 0, &methods), Ok(0));
+        assert_ne!(stores.heap, Some(heap));
+        let recreated = memory.read_u64(output).unwrap();
+        assert_eq!(stores.release(&mut memory, recreated), Ok(0));
+    }
 }
