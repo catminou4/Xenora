@@ -6,6 +6,15 @@ exact revision and known limitations.
 
 ## [Unreleased]
 
+### Fixed
+
+- The RDNA shader compiler no longer overflows the narrow destination
+  register counter when compiling a valid image sample whose final component
+  lands in v255: the span is validated before the loop and the counter
+  arithmetic widened, so the valid encoding compiles and a malformed span is
+  a controlled error rather than a host panic or a wrapped register index.
+
+
 ### Added
 - V5 acceptance now verifies `frame/two-draws` on the reference and both Metal runtimes, since draws accumulate in the render target (#1612). The expected frame, fixture and tolerances are unchanged.
 - `ucrtbase.dll` and the CRT conversion API set expose narrow C-locale `strtod`. The AMD64 service returns in XMM0, recognizes decimal and hexadecimal subjects, `INF` and `NAN` spellings, malformed-exponent rollback and nonconversions, and writes the exact end pointer. Decimal conversion is correctly rounded; hexadecimal conversion rounds exact input bits to nearest, ties to even. A nonzero finite input that rounds to zero or infinity reports `ERANGE`. Original compiled guests verify API-set and canonical binding, exact values and end positions, no-conversion and range behavior, and controls on the one-ulp and malformed-exponent boundaries (#1493).

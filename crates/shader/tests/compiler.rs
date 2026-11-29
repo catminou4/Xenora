@@ -639,6 +639,33 @@ fn image_sample_program(loads: &[u32], extra: &[u32]) -> Vec<u8> {
 }
 
 #[test]
+fn compiles_image_sample_with_the_top_destination_register() {
+    // Fuzzer-derived regression: v255 with a single selected component is a
+    // valid encoding — the decoder's span check passes it — but the compile
+    // loop incremented the narrow destination counter once per component
+    // including the last, overflowing after the final write. The instruction
+    // must compile, never panic the host.
+    let mut program = image_sample_program(&IMAGE_SAMPLE_LOADS, &[]);
+    // Second MIMG word: bits 8..15 are VDATA. Patch v5 to v255.
+    let needle = [0x02, 0x05, 0x82, 0x00];
+    let index = program
+        .windows(4)
+        .position(|window| window == needle)
+        .expect("the fixture carries the sample word");
+    program[index + 1] = 0xff;
+    // The store consumes the sampled register: its second word carries VDATA
+    // in bits 8..15 as well, so it follows the sample to v255.
+    let store = [0x00, 0x05, 0x01, 0x80];
+    let index = program
+        .windows(4)
+        .position(|window| window == store)
+        .expect("the fixture carries the store word");
+    program[index + 1] = 0xff;
+    compile(Architecture::Gfx1030, &program)
+        .expect("v255 with one component is a valid destination span");
+}
+
+#[test]
 fn compiles_image_sample_with_the_three_descriptor_loads() {
     compile(
         Architecture::Gfx1030,

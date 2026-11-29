@@ -2235,7 +2235,20 @@ fn lift(decoded: &[DecodedInstruction], code_len: usize) -> Result<Vec<(usize, O
                 // Guide Table 41, printed page 69: DMASK bit 0 = red, bit 1 =
                 // green, bit 2 = blue, bit 3 = alpha; selected components are
                 // written to consecutive destination VGPRs in that order.
-                let mut next_dst = dst;
+                // The decoder bounds the same span; the check is repeated here
+                // because the index arithmetic below widens to u16, so a span
+                // past the register file would index out of bounds rather than
+                // wrap the way the narrower arithmetic did. The increment runs
+                // once per selected component including the last, and the wide
+                // counter keeps the valid `v255` final destination from
+                // overflowing the narrower type.
+                let writes = u16::from(dmask.count_ones() as u8);
+                if writes != 0 && u16::from(dst) + writes - 1 > 255 {
+                    return Err(error(
+                        "image sample destination span exceeds the register file",
+                    ));
+                }
+                let mut next_dst = u16::from(dst);
                 for component in 0..4u8 {
                     if dmask & (1 << component) == 0 {
                         continue;
