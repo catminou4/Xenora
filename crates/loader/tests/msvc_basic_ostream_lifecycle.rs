@@ -3,7 +3,7 @@
 //! Rebuild with `fixtures/pe/msvc-basic-ostream-lifecycle/build.sh
 //! artifacts/msvc-basic-ostream-lifecycle`. The guests are original C++
 //! compiled for Microsoft's x64 C++ ABI without vendor headers or binaries.
-//! Their stream classes declare members without bodies, so the compiler itself
+//! Their narrow and wide stream classes declare members without bodies, so the compiler itself
 //! emits the hidden most-derived constructor flag, the virtual-base destructor
 //! (imported at -O0, emitted locally at -O1), virtual deletion and the derived
 //! class's own construction of the virtual base. The guests check every
@@ -44,6 +44,10 @@ const CTOR: &str = "??0?$basic_ostream@DU?$char_traits@D@std@@@std@@QEAA@PEAV?$b
 const DTOR: &str = "??1?$basic_ostream@DU?$char_traits@D@std@@@std@@UEAA@XZ";
 const VBASE_DTOR: &str = "??_D?$basic_ostream@DU?$char_traits@D@std@@@std@@QEAAXXZ";
 const DELETING_DTOR: &str = "??_G?$basic_ostream@DU?$char_traits@D@std@@@std@@UEAAPEAXI@Z";
+const WIDE_CTOR: &str = "??0?$basic_ostream@_WU?$char_traits@_W@std@@@std@@QEAA@PEAV?$basic_streambuf@_WU?$char_traits@_W@std@@@1@_N@Z";
+const WIDE_DTOR: &str = "??1?$basic_ostream@_WU?$char_traits@_W@std@@@std@@UEAA@XZ";
+const WIDE_VBASE_DTOR: &str = "??_D?$basic_ostream@_WU?$char_traits@_W@std@@@std@@QEAAXXZ";
+const WIDE_DELETING_DTOR: &str = "??_G?$basic_ostream@_WU?$char_traits@_W@std@@@std@@UEAAPEAXI@Z";
 const CLASSIC: &str = "?classic@locale@std@@SAAEBV12@XZ";
 const LIMIT: ExitReason = ExitReason::IllegalInstruction(0xFE);
 const POISON: u64 = 0xA5A5_0000_0000;
@@ -53,6 +57,10 @@ const IMPORTS: &[(&str, &str)] = &[
     (MSVCP, DTOR),
     (MSVCP, VBASE_DTOR),
     (VTABLES, DELETING_DTOR),
+    (MSVCP, WIDE_CTOR),
+    (MSVCP, WIDE_DTOR),
+    (MSVCP, WIDE_VBASE_DTOR),
+    (VTABLES, WIDE_DELETING_DTOR),
     (MSVCP, CLASSIC),
     (KERNEL32, "GetProcessHeap"),
     (KERNEL32, "HeapSize"),
@@ -146,6 +154,8 @@ fn microsoft_x64_basic_ostream_lifecycle_is_bounded() {
     for name in [
         "basic-ostream-lifecycle-NORMAL-O1.exe",
         "basic-ostream-lifecycle-NORMAL-O0.exe",
+        "basic-wostream-lifecycle-NORMAL-O1.exe",
+        "basic-wostream-lifecycle-NORMAL-O0.exe",
     ] {
         assert_eq!(
             run_image(&directory, name),
@@ -168,6 +178,8 @@ fn microsoft_x64_basic_ostream_lifecycle_is_bounded() {
         "basic-ostream-lifecycle-UNSUPPORTED_STANDARD.exe",
         "basic-ostream-lifecycle-UNSUPPORTED_TIDY.exe",
         "basic-ostream-lifecycle-UNSUPPORTED_ARRAY_DELETE.exe",
+        "basic-wostream-lifecycle-UNSUPPORTED_STANDARD.exe",
+        "basic-wostream-lifecycle-UNSUPPORTED_ARRAY_DELETE.exe",
     ] {
         assert_eq!(run_image(&directory, name), LIMIT, "{name}");
     }
@@ -340,4 +352,64 @@ fn basic_ostream_services_keep_windows_x64_register_and_memory_invariants() {
     guest.memory.write_u64(object + 16 + 56, 1).unwrap();
     assert_eq!(guest.fails(VBASE_DTOR, &[object]), LIMIT);
     assert_ne!(guest.call("HeapSize", &[heap, 0, locale]), u64::MAX);
+}
+
+fn assert_initialized_wide(guest: &Guest, ios: u64, buffer: u64, state: u32) -> u64 {
+    assert_eq!(guest.u64_at(ios + 8), 0, "standard slot");
+    assert_eq!(guest.u32_at(ios + 16), state, "state");
+    assert_eq!(guest.u32_at(ios + 20), 0, "exceptions");
+    assert_eq!(guest.u32_at(ios + 24), 0x0201, "flags");
+    assert_eq!(guest.u32_at(ios + 28), 0, "reserved flags");
+    assert_eq!(guest.u64_at(ios + 32), 6, "precision");
+    assert_eq!(guest.u64_at(ios + 40), 0, "width");
+    assert_eq!(guest.u64_at(ios + 48), 0, "array");
+    assert_eq!(guest.u64_at(ios + 56), 0, "callbacks");
+    let locale = guest.u64_at(ios + 64);
+    assert_ne!(locale, 0, "locale");
+    assert_eq!(guest.u64_at(ios + 72), buffer, "stream buffer");
+    assert_eq!(guest.u64_at(ios + 80), 0, "tie");
+    assert_eq!(guest.u16_at(ios + 88), 0x20, "wide fill");
+    locale
+}
+
+#[test]
+fn wide_basic_ostream_reuses_the_same_width_invariant_lifecycle() {
+    let mut guest = Guest::new(IMPORTS, &[]);
+    let heap = guest.call("GetProcessHeap", &[]);
+    let object = SCRATCH;
+    let buffer = SCRATCH + 0x400;
+
+    poison(&mut guest, object, 15);
+    assert_eq!(guest.call(WIDE_CTOR, &[object, buffer, 0, 1]), object);
+    let vbtable = guest.u64_at(object);
+    assert_eq!(guest.u32_at(vbtable), 0);
+    assert_eq!(guest.u32_at(vbtable + 4), 16);
+    assert_eq!(guest.u32_at(object + 12), 0, "vtordisp");
+    let vftable = guest.u64_at(object + 16);
+    assert_ne!(guest.u64_at(vftable), 0);
+    let locale = assert_initialized_wide(&guest, object + 16, buffer, 0);
+    assert_eq!(
+        guest.u64_at(object + 104) >> 16,
+        (POISON + 13) >> 16,
+        "wide fill padding"
+    );
+
+    guest.memory.write_u64(object + 16, POISON).unwrap();
+    assert_eq!(guest.call(WIDE_DTOR, &[object + 16]), 0);
+    assert_eq!(guest.u64_at(object + 16), vftable);
+    assert_ne!(guest.call("HeapSize", &[heap, 0, locale]), u64::MAX);
+
+    assert_eq!(guest.call(WIDE_VBASE_DTOR, &[object]), 0);
+    assert_eq!(guest.call("HeapSize", &[heap, 0, locale]), u64::MAX);
+
+    poison(&mut guest, object, 15);
+    assert_eq!(guest.call(WIDE_CTOR, &[object, buffer, 0, 1]), object);
+    assert_eq!(guest.call(WIDE_DELETING_DTOR, &[object + 16, 0]), object);
+    for flags in [2, 3, 4] {
+        assert_eq!(
+            guest.fails(WIDE_DELETING_DTOR, &[object + 16, flags]),
+            LIMIT
+        );
+    }
+    assert_eq!(guest.fails(WIDE_CTOR, &[object, buffer, 1, 1]), LIMIT);
 }

@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Usage: fixtures/pe/msvc-basic-ostream-lifecycle/build.sh OUTPUT_DIRECTORY
-# Original guests for the bounded Microsoft x64 basic_ostream<char> lifecycle.
+# Original guests for the bounded Microsoft x64 narrow and wide basic_ostream lifecycle.
 # CLANG and LLD_LINK may select other native ARM64 tools.
 set -eu
 
@@ -48,6 +48,12 @@ EXPORTS
     ??1?$basic_ostream@DU?$char_traits@D@std@@@std@@UEAA@XZ
     ??_D?$basic_ostream@DU?$char_traits@D@std@@@std@@QEAAXXZ
     ??_8?$basic_ostream@DU?$char_traits@D@std@@@std@@7B@ DATA
+    ??0?$basic_ostream@_WU?$char_traits@_W@std@@@std@@QEAA@PEAV?$basic_streambuf@_WU?$char_traits@_W@std@@@1@_N@Z
+    ??1?$basic_ostream@_WU?$char_traits@_W@std@@@std@@UEAA@XZ
+    ??_D?$basic_ostream@_WU?$char_traits@_W@std@@@std@@QEAAXXZ
+    ??_8?$basic_ostream@_WU?$char_traits@_W@std@@@std@@7B@ DATA
+    ??0?$basic_ios@_WU?$char_traits@_W@std@@@std@@IEAA@XZ
+    ??1?$basic_ios@_WU?$char_traits@_W@std@@@std@@UEAA@XZ
     ?write@?$basic_ostream@DU?$char_traits@D@std@@@std@@QEAAAEAV12@PEBD_J@Z
     ?flush@?$basic_ostream@DU?$char_traits@D@std@@@std@@QEAAAEAV12@XZ
     ??0?$basic_ios@DU?$char_traits@D@std@@@std@@IEAA@XZ
@@ -90,6 +96,10 @@ for level in O1 O0; do
     link /entry:entry /subsystem:console /nodefaultlib /timestamp:0 /machine:x64 \
         "/out:$outdir/basic-ostream-lifecycle-NORMAL-$level.exe" "guest-$level.obj" \
         support.obj msvcp.lib kernel32.lib ucrtbase.lib
+    compile "-$level" -c "$here/wide_guest.cpp" -o "wide-guest-$level.obj"
+    link /entry:entry /subsystem:console /nodefaultlib /timestamp:0 /machine:x64 \
+        "/out:$outdir/basic-wostream-lifecycle-NORMAL-$level.exe" "wide-guest-$level.obj" \
+        support.obj msvcp.lib kernel32.lib ucrtbase.lib
 done
 
 # Raw-ABI controls for memory faults and explicit refusals.
@@ -98,6 +108,13 @@ for mode in FAULT_CONSTRUCT FAULT_DERIVED FAULT_DESTROY UNSUPPORTED_STANDARD \
     compile "-DXENORA_$mode" -c "$here/controls.cpp" -o "$mode.obj"
     link /entry:entry /subsystem:console /nodefaultlib /timestamp:0 /machine:x64 \
         "/out:$outdir/basic-ostream-lifecycle-$mode.exe" "$mode.obj" support.obj \
+        msvcp.lib kernel32.lib ucrtbase.lib
+done
+
+for mode in UNSUPPORTED_STANDARD UNSUPPORTED_ARRAY_DELETE; do
+    compile "-DXENORA_$mode" -c "$here/wide_controls.cpp" -o "wide-$mode.obj"
+    link /entry:entry /subsystem:console /nodefaultlib /timestamp:0 /machine:x64 \
+        "/out:$outdir/basic-wostream-lifecycle-$mode.exe" "wide-$mode.obj" support.obj \
         msvcp.lib kernel32.lib ucrtbase.lib
 done
 

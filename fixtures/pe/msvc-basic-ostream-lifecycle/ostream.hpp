@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Original declarations for the bounded Microsoft x64 basic_ostream<char>
-// lifecycle guests. The class shapes (a virtual basic_ios base, no
+// Original declarations for the bounded Microsoft x64 narrow and wide
+// basic_ostream lifecycle guests. The class shapes (a virtual basic_ios base, no
 // basic_ostream data members, the public member functions used here) and the
 // member order follow only the pinned public Microsoft STL sources at commit
 // 0cabaf3c7e0a73fe3040aabce40cd8833e80392b. No vendor header is included and
@@ -80,10 +80,14 @@ public:
 
 extern template class __declspec(dllimport) basic_ios<char, char_traits<char>>;
 extern template class __declspec(dllimport) basic_ostream<char, char_traits<char>>;
+extern template class __declspec(dllimport) basic_ios<wchar_t, char_traits<wchar_t>>;
+extern template class __declspec(dllimport) basic_ostream<wchar_t, char_traits<wchar_t>>;
 using ostream = basic_ostream<char, char_traits<char>>;
+using wostream = basic_ostream<wchar_t, char_traits<wchar_t>>;
 } // namespace std
 
 using Streambuf = std::basic_streambuf<char, std::char_traits<char>>;
+using WideStreambuf = std::basic_streambuf<wchar_t, std::char_traits<wchar_t>>;
 
 // Read-only mirror of a complete x64 basic_ostream<char>: the vbtable pointer
 // at 0, the hidden vtordisp construction displacement immediately before the

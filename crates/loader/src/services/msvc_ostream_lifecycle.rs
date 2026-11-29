@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Bounded Microsoft x64 standalone `basic_ostream<char>` lifecycle.
+//! Bounded Microsoft x64 standalone narrow and wide `basic_ostream` lifecycle.
 //!
 //! The pinned public Microsoft STL `stl/inc/__msvc_ostream.hpp` at commit
 //! `0cabaf3c7e0a73fe3040aabce40cd8833e80392b` declares
 //! `basic_ostream : virtual public basic_ios`, with no data members of its own,
 //! defines `basic_ostream(streambuf*, bool)` as one `basic_ios::init` call and
-//! the destructor as empty, and explicitly instantiates the `char`
-//! specialization as an import of the runtime DLL.
+//! the destructor as empty, and explicitly instantiates the `char` and
+//! `wchar_t` specializations as imports of the runtime DLL. The object layout
+//! and lifecycle are character-width invariant except for the fill member.
 //!
 //! The ABI facts below come from the Microsoft x64 C++ ABI as clang's
 //! `x86_64-pc-windows-msvc` target emits it for original callers; they are not
@@ -52,8 +53,13 @@ const DTOR: &str = "??1?$basic_ostream@DU?$char_traits@D@std@@@std@@UEAA@XZ";
 const VBASE_DTOR: &str = "??_D?$basic_ostream@DU?$char_traits@D@std@@@std@@QEAAXXZ";
 const VBTABLE: &str = "??_8?$basic_ostream@DU?$char_traits@D@std@@@std@@7B@";
 const DELETING_DTOR: &str = "??_G?$basic_ostream@DU?$char_traits@D@std@@@std@@UEAAPEAXI@Z";
+const WIDE_CTOR: &str = "??0?$basic_ostream@_WU?$char_traits@_W@std@@@std@@QEAA@PEAV?$basic_streambuf@_WU?$char_traits@_W@std@@@1@_N@Z";
+const WIDE_DTOR: &str = "??1?$basic_ostream@_WU?$char_traits@_W@std@@@std@@UEAA@XZ";
+const WIDE_VBASE_DTOR: &str = "??_D?$basic_ostream@_WU?$char_traits@_W@std@@@std@@QEAAXXZ";
+const WIDE_VBTABLE: &str = "??_8?$basic_ostream@_WU?$char_traits@_W@std@@@std@@7B@";
+const WIDE_DELETING_DTOR: &str = "??_G?$basic_ostream@_WU?$char_traits@_W@std@@@std@@UEAAPEAXI@Z";
 
-/// Offset of the virtual `basic_ios` base in a complete `basic_ostream<char>`.
+/// Offset of the virtual `basic_ios` base in a complete `basic_ostream`.
 const IOS: u64 = 16;
 /// Offset of the hidden vtordisp word immediately before the virtual base.
 const VTORDISP_BEFORE_IOS: u64 = 4;
@@ -92,16 +98,27 @@ fn tables(slot: &TableSlot, memory: &mut GuestMemory, entry: u64) -> Result<Tabl
     Ok(tables)
 }
 
+#[derive(Clone, Copy)]
+struct Construction {
+    standard: bool,
+    most_derived: bool,
+    wide_fill: bool,
+}
+
 /// `basic_ostream(buffer, isstd)` with the hidden most-derived flag.
 fn construct(
     memory: &mut GuestMemory,
     tables: Tables,
     object: u64,
     buffer: u64,
-    standard: bool,
-    most_derived: bool,
+    construction: Construction,
     locale_state: &LocaleShared,
 ) -> Result<u64, ExitReason> {
+    let Construction {
+        standard,
+        most_derived,
+        wide_fill,
+    } = construction;
     // `_Addstd` would claim a global standard-stream slot that Xenora's
     // synthesized standard streams do not own; refuse before any mutation.
     if standard {
@@ -132,7 +149,7 @@ fn construct(
     // validates the rest of the base span and allocates the locale before it
     // writes anything, so a fault or heap failure leaves the object as it was.
     memory.read_u32(vtordisp).map_err(ExitReason::MemoryFault)?;
-    initialize(memory, ios, buffer, false, false, locale_state)?;
+    initialize(memory, ios, buffer, false, wide_fill, locale_state)?;
     if most_derived {
         memory
             .write_u64(object, tables.vbtable)
@@ -192,28 +209,62 @@ fn delete(memory: &mut GuestMemory, ios: u64, flags: u32) -> Result<u64, ExitRea
     Ok(object)
 }
 
-pub(super) fn register(registry: &mut ImportRegistry, locale_state: LocaleShared) {
+struct Specialization {
+    ctor: &'static str,
+    dtor: &'static str,
+    vbase_dtor: &'static str,
+    vbtable: &'static str,
+    deleting_dtor: &'static str,
+    wide_fill: bool,
+}
+
+const NARROW: Specialization = Specialization {
+    ctor: CTOR,
+    dtor: DTOR,
+    vbase_dtor: VBASE_DTOR,
+    vbtable: VBTABLE,
+    deleting_dtor: DELETING_DTOR,
+    wide_fill: false,
+};
+
+const WIDE: Specialization = Specialization {
+    ctor: WIDE_CTOR,
+    dtor: WIDE_DTOR,
+    vbase_dtor: WIDE_VBASE_DTOR,
+    vbtable: WIDE_VBTABLE,
+    deleting_dtor: WIDE_DELETING_DTOR,
+    wide_fill: true,
+};
+
+fn register_specialization(
+    registry: &mut ImportRegistry,
+    locale_state: LocaleShared,
+    specialization: Specialization,
+) {
     registry.register_with_status(
         VTABLE_MODULE,
-        DELETING_DTOR,
+        specialization.deleting_dtor,
         ServiceStatus::Partial,
         move |args, _, memory| delete(memory, args.rcx, args.rdx as u32),
     );
     let index = registry
-        .service_index(VTABLE_MODULE, DELETING_DTOR)
+        .service_index(VTABLE_MODULE, specialization.deleting_dtor)
         .expect("the basic_ostream deleting destructor");
     let entry = registry.dynamic_trampolines().expose(index);
     let slot = Arc::new(TableSlot::default());
 
     let shared = Arc::clone(&slot);
-    registry.register_data(MODULE, VBTABLE, ServiceStatus::Partial, move |memory| {
-        tables(&shared, memory, entry).map(|tables| tables.vbtable)
-    });
+    registry.register_data(
+        MODULE,
+        specialization.vbtable,
+        ServiceStatus::Partial,
+        move |memory| tables(&shared, memory, entry).map(|tables| tables.vbtable),
+    );
     let shared = Arc::clone(&slot);
     let locales = Arc::clone(&locale_state);
     registry.register_with_status(
         MODULE,
-        CTOR,
+        specialization.ctor,
         ServiceStatus::Partial,
         move |args, _, memory| {
             let tables = tables(&shared, memory, entry).map_err(ExitReason::MemoryFault)?;
@@ -224,8 +275,11 @@ pub(super) fn register(registry: &mut ImportRegistry, locale_state: LocaleShared
                 tables,
                 args.rcx,
                 args.rdx,
-                args.r8 as u8 != 0,
-                args.r9 as u32 != 0,
+                Construction {
+                    standard: args.r8 as u8 != 0,
+                    most_derived: args.r9 as u32 != 0,
+                    wide_fill: specialization.wide_fill,
+                },
                 &locales,
             )
         },
@@ -233,7 +287,7 @@ pub(super) fn register(registry: &mut ImportRegistry, locale_state: LocaleShared
     let shared = Arc::clone(&slot);
     registry.register_with_status(
         MODULE,
-        DTOR,
+        specialization.dtor,
         ServiceStatus::Partial,
         move |args, _, memory| {
             let tables = tables(&shared, memory, entry).map_err(ExitReason::MemoryFault)?;
@@ -242,8 +296,14 @@ pub(super) fn register(registry: &mut ImportRegistry, locale_state: LocaleShared
     );
     registry.register_with_status(
         MODULE,
-        VBASE_DTOR,
+        specialization.vbase_dtor,
         ServiceStatus::Partial,
         move |args, _, memory| destroy_complete(memory, args.rcx).map(|_| 0),
     );
+}
+
+pub(super) fn register(registry: &mut ImportRegistry, locale_state: LocaleShared) {
+    for specialization in [NARROW, WIDE] {
+        register_specialization(registry, Arc::clone(&locale_state), specialization);
+    }
 }
