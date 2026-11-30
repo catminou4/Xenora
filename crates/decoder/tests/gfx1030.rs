@@ -5,8 +5,8 @@ use std::process::{Command, Stdio};
 use xenora_decoder::{
     Architecture, CompareRelation, DecodeError, DecodeErrorKind, DecodedInstruction, Instruction,
     ScalarAluOp, ScalarImmediateOp, ScalarSource, ScalarUnaryOp, VectorAluOp, VectorAluVop3Op,
-    VectorCompareOp, VectorCompareVop3Op, VectorFloatAluVop3Op, VectorSource, VectorTernaryVop3Op,
-    VectorUnaryOp, decode, decode_at,
+    VectorBinaryVop3Op, VectorCompareOp, VectorCompareVop3Op, VectorFloatAluVop3Op, VectorSource,
+    VectorTernaryVop3Op, VectorUnaryOp, decode, decode_at,
 };
 use xenora_isa::semantics::Signedness;
 use xenora_ref::{
@@ -754,6 +754,21 @@ fn reference_op(instruction: Instruction) -> Op {
             CompareSource::Vector(src0),
             src1,
         ),
+        Instruction::VectorBinaryVop3 {
+            op,
+            dst,
+            src0,
+            src1,
+        } => Op::VectorInteger(
+            match op {
+                VectorBinaryVop3Op::MulLoU32 => VectorInteger::Multiply,
+                VectorBinaryVop3Op::MulHiU32 => VectorInteger::MultiplyHigh { signed: false },
+                VectorBinaryVop3Op::MulHiI32 => VectorInteger::MultiplyHigh { signed: true },
+            },
+            dst,
+            CompareSource::Vector(src0),
+            src1,
+        ),
         Instruction::ScalarUnary { op, dst, src } => {
             let src = reference_scalar(src);
             let unary = match op {
@@ -1142,6 +1157,7 @@ fn compares_fixture_instructions_against_llvm() {
         include_bytes!("../../../fixtures/rdna2/vector-compare-f32.bin"),
         include_bytes!("../../../fixtures/rdna2/vop3-integer.bin"),
         include_bytes!("../../../fixtures/rdna2/vop3-compare.bin"),
+        include_bytes!("../../../fixtures/rdna2/vop3-mul32.bin"),
         include_bytes!("../../../fixtures/rdna2/scalar-memory.bin"),
         include_bytes!("../../../fixtures/rdna2/runtime-branch.bin"),
         include_bytes!("../../../fixtures/rdna2/image-sample-lz-dmask1.bin"),
@@ -1155,7 +1171,7 @@ fn compares_fixture_instructions_against_llvm() {
     ] {
         count += compare_against_llvm(fixture, &mut forms);
     }
-    assert_eq!(forms.len(), 216, "forms compared: {forms:?}");
+    assert_eq!(forms.len(), 219, "forms compared: {forms:?}");
     eprintln!(
         "{count} three-way instruction comparisons across {} forms",
         forms.len()

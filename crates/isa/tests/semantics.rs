@@ -7,8 +7,8 @@ use xenora_isa::semantics::{
 };
 use xenora_isa::{
     CompareRelation, ScalarAluOp, ScalarCompareOp, ScalarImmediateCompareOp, ScalarImmediateOp,
-    ScalarUnaryOp, VectorAluOp, VectorAluVop3Op, VectorCompareOp, VectorCompareVop3Op,
-    VectorFloatAluVop3Op, VectorTernaryVop3Op,
+    ScalarUnaryOp, VectorAluOp, VectorAluVop3Op, VectorBinaryVop3Op, VectorCompareOp,
+    VectorCompareVop3Op, VectorFloatAluVop3Op, VectorTernaryVop3Op,
 };
 
 #[test]
@@ -296,17 +296,29 @@ fn vop3_variant_dispatch_selects_exactly_the_registry_vop3_rows() {
         assert_eq!(row.operands, OperandRule::Vop3CmpVgpr2);
         assert_eq!(op.assembly_name(), format!("{}_e64", base_op.mnemonic()));
     }
+    for op in VectorBinaryVop3Op::ALL {
+        let row = op.semantics();
+        assert_eq!(row.family, EncodingFamily::Vop3);
+        assert_eq!(row.name.to_ascii_lowercase(), op.assembly_name());
+        assert_eq!(row.operands, OperandRule::Vop3Int2Vgpr);
+        assert_eq!(row.scc, SccEffect::Unchanged);
+        assert_eq!(row.vcc, MaskEffect::Unchanged);
+        assert_eq!(row.exec, MaskEffect::Unchanged);
+    }
     dispatch_selects_exactly(EncodingFamily::Vop3, |word| {
         let alu = VectorAluVop3Op::from_word(word);
+        let binary = VectorBinaryVop3Op::from_word(word);
         let compare = VectorCompareVop3Op::from_word(word);
         let float = VectorFloatAluVop3Op::from_word(word);
         let ternary = VectorTernaryVop3Op::from_word(word);
         let selected = usize::from(alu.is_some())
+            + usize::from(binary.is_some())
             + usize::from(compare.is_some())
             + usize::from(float.is_some())
             + usize::from(ternary.is_some());
         assert!(selected <= 1, "{word:#x}");
         alu.map(|op| op.semantics().name)
+            .or_else(|| binary.map(|op| op.semantics().name))
             .or_else(|| compare.map(|op| op.semantics().name))
             .or_else(|| float.map(|op| op.semantics().name))
             .or_else(|| ternary.map(|op| op.semantics().name))

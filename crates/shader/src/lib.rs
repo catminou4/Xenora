@@ -511,6 +511,9 @@ impl Binary {
                     VectorBinary::Mul24Unsigned => "mul24.u32",
                     VectorBinary::MulHi24Signed => "mulhi24.i32",
                     VectorBinary::MulHi24Unsigned => "mulhi24.u32",
+                    VectorBinary::MulUnsigned => "mul.u32",
+                    VectorBinary::MulHiUnsigned => "mulhi.u32",
+                    VectorBinary::MulHiSigned => "mulhi.i32",
                     VectorBinary::And => "and.b32",
                     VectorBinary::Or => "or.b32",
                     VectorBinary::Xor => "xor.b32",
@@ -559,6 +562,11 @@ fn vector_expression(operation: VectorBinary, left: &str, right: &str) -> String
             format!("as_type<uint>(mulhi({}, {}))", i24(left), i24(right))
         }
         VectorBinary::MulHi24Unsigned => format!("mulhi({}, {})", u24(left), u24(right)),
+        VectorBinary::MulUnsigned => format!("{left} * {right}"),
+        VectorBinary::MulHiUnsigned => format!("mulhi({left}, {right})"),
+        VectorBinary::MulHiSigned => {
+            format!("as_type<uint>(mulhi({}, {}))", int(left), int(right))
+        }
         VectorBinary::And => format!("{left} & {right}"),
         VectorBinary::Or => format!("{left} | {right}"),
         VectorBinary::Xor => format!("{left} ^ {right}"),
@@ -1438,6 +1446,7 @@ fn lift(decoded: &[DecodedInstruction], code_len: usize) -> Result<Vec<(usize, O
                 }
                 Instruction::MoveB32 { .. }
                 | Instruction::VectorAluVop3 { .. }
+                | Instruction::VectorBinaryVop3 { .. }
                 | Instruction::VectorFloatAluVop3 { .. }
                 | Instruction::VectorTernaryVop3 { .. }
                 | Instruction::VectorAlu { .. }
@@ -1678,6 +1687,20 @@ fn lift(decoded: &[DecodedInstruction], code_len: usize) -> Result<Vec<(usize, O
                     return Err(error("VOP3 with a lane condition is unsupported"));
                 };
                 (Some(dst), Op::Binary(Binary::Vector(binary), left, right))
+            }
+            Instruction::VectorBinaryVop3 {
+                op,
+                dst,
+                src0,
+                src1,
+            } => {
+                let VectorLowering::Binary(binary) = op.lowering() else {
+                    return Err(error("VOP3 with a lane condition is unsupported"));
+                };
+                (
+                    Some(dst),
+                    Op::Binary(Binary::Vector(binary), read(src0)?, read(src1)?),
+                )
             }
             Instruction::VectorFloatAluVop3 {
                 op,
@@ -2701,6 +2724,11 @@ fn eval_vector_binary(operation: VectorBinary, left: u32, right: u32) -> u32 {
         }
         VectorBinary::MulHi24Unsigned => {
             ((u64::from(u24(left)) * u64::from(u24(right))) >> 32) as u32
+        }
+        VectorBinary::MulUnsigned => left.wrapping_mul(right),
+        VectorBinary::MulHiUnsigned => ((u64::from(left) * u64::from(right)) >> 32) as u32,
+        VectorBinary::MulHiSigned => {
+            ((i64::from(left as i32) * i64::from(right as i32)) >> 32) as u32
         }
         VectorBinary::And => left & right,
         VectorBinary::Or => left | right,

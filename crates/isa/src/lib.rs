@@ -20,8 +20,9 @@ pub use rdna2::{
 };
 pub use semantics_gen::{
     ImageSampleOp, ScalarAluOp, ScalarCompareOp, ScalarImmediateCompareOp, ScalarImmediateOp,
-    ScalarUnaryOp, SoppControlOp, VectorAluOp, VectorAluVop3Op, VectorCompareOp,
-    VectorCompareVop3Op, VectorFloatAluVop3Op, VectorSwapOp, VectorTernaryVop3Op, VectorUnaryOp,
+    ScalarUnaryOp, SoppControlOp, VectorAluOp, VectorAluVop3Op, VectorBinaryVop3Op,
+    VectorCompareOp, VectorCompareVop3Op, VectorFloatAluVop3Op, VectorSwapOp, VectorTernaryVop3Op,
+    VectorUnaryOp,
 };
 
 impl VectorAluOp {
@@ -216,6 +217,14 @@ pub enum Instruction {
         src0: u8,
         src1: u8,
     },
+    /// VOP3 standalone two-VGPR integer binary operation (operand rule
+    /// `vop3_int2_vgpr`): two VGPR sources, unused SRC2 zero and no modifiers.
+    VectorBinaryVop3 {
+        op: VectorBinaryVop3Op,
+        dst: u8,
+        src0: u8,
+        src1: u8,
+    },
     /// VOP3 encoding of a binary32 ALU operation with per-source ABS/NEG
     /// modifiers. Sources use the narrowed float domain: VGPR, s0-s105,
     /// `vcc_lo` or one literal word.
@@ -387,6 +396,7 @@ impl Instruction {
             Self::VectorUnary { op, .. } => op.assembly_name(),
             Self::VectorSwap { op, .. } => op.assembly_name(),
             Self::VectorAluVop3 { op, .. } => op.assembly_name(),
+            Self::VectorBinaryVop3 { op, .. } => op.assembly_name(),
             Self::VectorFloatAluVop3 { op, .. } => op.assembly_name(),
             Self::VectorTernaryVop3 { op, .. } => op.assembly_name(),
             Self::ScalarUnary { op, .. } => op.mnemonic(),
@@ -466,6 +476,9 @@ impl fmt::Display for Instruction {
             }
             Self::VectorSwap { dst, src, .. } => write!(formatter, " v{dst}, v{src}"),
             Self::VectorAluVop3 {
+                dst, src0, src1, ..
+            }
+            | Self::VectorBinaryVop3 {
                 dst, src0, src1, ..
             } => {
                 write!(formatter, " v{dst}, v{src0}, v{src1}")

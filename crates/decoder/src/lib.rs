@@ -5,9 +5,9 @@ use std::fmt;
 pub use xenora_isa::{
     Architecture, CompareRelation, ExportTarget, ImageSampleOp, Instruction, InterpolationPhase,
     ScalarAluOp, ScalarCompareOp, ScalarImmediateCompareOp, ScalarImmediateOp, ScalarSource,
-    ScalarUnaryOp, SoppControlOp, VectorAluOp, VectorAluVop3Op, VectorCompareOp,
-    VectorCompareVop3Op, VectorFloatAluVop3Op, VectorSource, VectorSwapOp, VectorTernaryVop3Op,
-    VectorUnaryOp,
+    ScalarUnaryOp, SoppControlOp, VectorAluOp, VectorAluVop3Op, VectorBinaryVop3Op,
+    VectorCompareOp, VectorCompareVop3Op, VectorFloatAluVop3Op, VectorSource, VectorSwapOp,
+    VectorTernaryVop3Op, VectorUnaryOp,
 };
 use xenora_isa::{
     BUFFER_LOAD_DWORD, BUFFER_STORE_DWORD, EXP, S_WAITCNT_VSCNT, V_INTERP_P1_F32, V_INTERP_P2_F32,
@@ -398,6 +398,10 @@ fn decode_gfx1030(bytes: &[u8], offset: usize) -> Result<(Instruction, u8), Deco
     if let Some(op) = VectorAluVop3Op::from_word(first) {
         let second = word(bytes, 8)?;
         return Ok((vop3_vgpr2(op, first, second)?, 8));
+    }
+    if let Some(op) = VectorBinaryVop3Op::from_word(first) {
+        let second = word(bytes, 8)?;
+        return Ok((vop3_int2_vgpr(op, first, second)?, 8));
     }
     if let Some(op) = ScalarUnaryOp::from_word(first) {
         // SOP1: SSRC0 in bits 0-7, SDST in bits 16-22.
@@ -1009,6 +1013,20 @@ fn vop3_vgpr2(
 ) -> Result<Instruction, DecodeErrorKind> {
     let (src0, src1) = vop3_vgpr2_sources(op.assembly_name(), first, second)?;
     Ok(Instruction::VectorAluVop3 {
+        op,
+        dst: first as u8,
+        src0,
+        src1,
+    })
+}
+
+fn vop3_int2_vgpr(
+    op: VectorBinaryVop3Op,
+    first: u32,
+    second: u32,
+) -> Result<Instruction, DecodeErrorKind> {
+    let (src0, src1) = vop3_vgpr2_sources(op.assembly_name(), first, second)?;
+    Ok(Instruction::VectorBinaryVop3 {
         op,
         dst: first as u8,
         src0,
