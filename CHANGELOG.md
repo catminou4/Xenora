@@ -18,6 +18,9 @@ exact revision and known limitations.
 
 
 ### Added
+
+- `kernel32.dll` now generates the semaphore surface from the typed runtime-service catalog: both `CreateSemaphore` forms, both extended forms with their documented API-set forwarders including the ANSI set, both `OpenSemaphore` forms and `ReleaseSemaphore`. The process-scoped named-semaphore identity now rides on a weak self-reference the one registration path populates, so the cataloged creations keep the exact sharing semantics: a name colliding with a live semaphore shares its count and records `ERROR_ALREADY_EXISTS`, a spawned child does not find the parent's names. The documented validation and `ERROR_TOO_MANY_POSTS` contracts are unchanged. The compiled sharing, extended-counts and open-by-name guests pass unchanged. Local Apple Silicon verification only: no Windows, Xbox, game-execution or independent-acceptance claim is made.
+
 - The MSVCP codecvt locale::id data exports moved into the typed runtime-service catalog as partial-status entries: the four zero-initialized specialization cells, lazily allocated on first binding, with their lazy-slot state moving into the shared services state.
 
 - The MSVCP ios_base sparse-storage surface moved into the typed runtime-service catalog as five partial-status entries: the xalloc index allocation, the iword/pword slot references, the _Findarr node resolution with its bounded chain walk, and the _Index counter data export — the sparse storage state moving into the shared services state.

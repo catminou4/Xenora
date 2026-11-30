@@ -3589,3 +3589,68 @@ service ucrtbase.dll _get_stream_buffer_pointers(file: ptr, out_a: ptr, out_b: p
     ref crt stdio streams
     test crt_stream_buffer_pointers::stream_buffer_pointers_writes_the_documented_fields
     test crt_stream_buffer_pointers::stream_buffer_pointers_rejects_a_null_file_with_einval
+
+# The semaphore surface of kernel32. A named semaphore is findable only from
+# the process state that created it; creating with an existing name shares
+# the count and answers with ERROR_ALREADY_EXISTS recorded.
+
+service kernel32.dll CreateSemaphoreA(attributes: ptr, count: i32, maximum: i32, name: ptr) -> u64
+    handler create_semaphore_a
+    status partial
+    fails 0 with ERROR_NOT_SUPPORTED for security attributes or access bits beyond the semaphore set, and with ERROR_INVALID_PARAMETER for a negative count, a non-positive maximum or a count above the maximum, exactly as documented
+    alias api-ms-win-core-synch-l1-1-0.dll
+    ref synchapi.h CreateSemaphoreA
+    test kernel32_open_semaphore::the_narrow_creation_shares_with_both_open_forms
+
+service kernel32.dll CreateSemaphoreW(attributes: ptr, count: i32, maximum: i32, name: ptr) -> u64
+    handler create_semaphore_w
+    status partial
+    fails 0 with ERROR_NOT_SUPPORTED for security attributes or access bits beyond the semaphore set, and with ERROR_INVALID_PARAMETER for a negative count, a non-positive maximum or a count above the maximum, exactly as documented
+    alias api-ms-win-core-synch-l1-1-0.dll
+    alias api-ms-win-core-synch-l1-2-1.dll
+    ref synchapi.h CreateSemaphoreW
+    test runtime_named_semaphores::original_guest_shares_named_semaphore_counts_and_lifetime
+
+service kernel32.dll CreateSemaphoreExA(attributes: ptr, count: i32, maximum: i32, name: ptr, flags: u64, access: u64) -> u64
+    handler create_semaphore_ex_a
+    status partial
+    fails 0 with ERROR_INVALID_PARAMETER for nonzero flags and ERROR_NOT_SUPPORTED for security attributes or access bits beyond the semaphore set exactly as documented
+    alias api-ms-win-core-synch-ansi-l1-1-0.dll
+    ref synchapi.h CreateSemaphoreExA
+    test semaphore_ex::original_guest_checks_extended_semaphore_counts_and_rights
+    test semaphore_ex::documented_api_sets_share_the_canonical_partial_services
+
+service kernel32.dll CreateSemaphoreExW(attributes: ptr, count: i32, maximum: i32, name: ptr, flags: u64, access: u64) -> u64
+    handler create_semaphore_ex_w
+    status partial
+    fails 0 with ERROR_INVALID_PARAMETER for nonzero flags and ERROR_NOT_SUPPORTED for security attributes or access bits beyond the semaphore set exactly as documented
+    alias api-ms-win-core-synch-l1-1-0.dll
+    alias api-ms-win-core-synch-l1-2-0.dll
+    alias api-ms-win-core-synch-l1-2-1.dll
+    ref synchapi.h CreateSemaphoreExW
+    test semaphore_ex::original_guest_checks_extended_semaphore_counts_and_rights
+    test semaphore_ex::documented_api_sets_share_the_canonical_partial_services
+
+service kernel32.dll OpenSemaphoreA(access: u64, inherit: u64, name: ptr) -> u64
+    handler open_semaphore_a
+    status partial
+    fails 0 with ERROR_FILE_NOT_FOUND for an unknown name, ERROR_INVALID_NAME for a null name and ERROR_NOT_SUPPORTED for inheritance or access bits beyond the semaphore set, exactly as documented
+    ref synchapi.h OpenSemaphoreA
+    test kernel32_open_semaphore::the_narrow_creation_shares_with_both_open_forms
+    test kernel32_open_semaphore::the_open_failures_are_the_documented_ones
+
+service kernel32.dll OpenSemaphoreW(access: u64, inherit: u64, name: ptr) -> u64
+    handler open_semaphore_w
+    status partial
+    fails 0 with ERROR_FILE_NOT_FOUND for an unknown name, ERROR_INVALID_NAME for a null name and ERROR_NOT_SUPPORTED for inheritance or access bits beyond the semaphore set, exactly as documented
+    ref synchapi.h OpenSemaphoreW
+    test kernel32_open_semaphore::the_narrow_creation_shares_with_both_open_forms
+    test kernel32_open_semaphore::the_open_failures_are_the_documented_ones
+
+service kernel32.dll ReleaseSemaphore(handle: ptr, amount: i32, output: ptr) -> u64
+    handler release_semaphore
+    status partial
+    fails 0 with ERROR_INVALID_PARAMETER for a non-positive amount, ERROR_INVALID_HANDLE for a foreign or non-semaphore handle, ERROR_ACCESS_DENIED without the modify-state right, ERROR_TOO_MANY_POSTS beyond the maximum and ERROR_NOACCESS for an unwritable count output, exactly as documented
+    alias api-ms-win-core-synch-l1-1-0.dll
+    ref synchapi.h ReleaseSemaphore
+    test runtime_x15::test_guest_event_signaling_through_iat

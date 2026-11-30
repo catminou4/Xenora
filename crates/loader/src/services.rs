@@ -463,6 +463,11 @@ pub struct ServicesState {
     /// Per-process locale and sparse iostream state.
     pub(crate) msvc_locale_shared: msvc_locale::Shared,
     pub(crate) msvc_ios_storage: Arc<msvc_ios_storage::Storage>,
+    /// The weak self-reference handed to named synchronization objects: a
+    /// named semaphore is findable only from the process state that created
+    /// it. Populated once by `register_standard_services`, the one
+    /// registration path every process state takes before running guest code.
+    pub(crate) self_weak: Mutex<Weak<ServicesState>>,
     /// The MSVC classic ctype canonical table fallback, lazily allocated in
     /// guest memory exactly as the handwritten provider allocated it.
     pub(crate) msvc_ctype_canonical: Mutex<Option<u64>>,
@@ -642,6 +647,7 @@ impl ServicesState {
             msvc_lockit_slots: Mutex::new(None),
             msvc_locale_shared: msvc_locale::shared_state(),
             msvc_ios_storage: msvc_ios_storage::Storage::new(),
+            self_weak: Mutex::new(Weak::new()),
             msvc_ctype_canonical: Mutex::new(None),
             ios_init_count: Mutex::new(None),
             msvc_standard_ostreams: Arc::new(Mutex::new([None; 2])),
@@ -841,6 +847,7 @@ impl ServicesState {
         // files the parent wrote are visible to the child and vice versa.
         Arc::new(ServicesState {
             objects: Arc::clone(&self.objects),
+            self_weak: Mutex::new(Weak::new()),
             provisioned_modules: Mutex::new(
                 self.provisioned_modules
                     .lock()
@@ -1157,6 +1164,7 @@ fn cell_memory(result: Result<u64, ExitReason>) -> Result<u64, MemoryError> {
 /// Register the services generated from `runtime/services.txt` and the
 /// hand-written fixture services.
 pub fn register_standard_services(registry: &mut ImportRegistry, state: Arc<ServicesState>) {
+    *state.self_weak.lock().expect("self weak") = Arc::downgrade(&state);
     crate::runtime_table::register(registry, &state);
     xaudio2::register(registry, &state);
     registry.hooks = Some(Arc::clone(&state.hooks));
@@ -2443,6 +2451,156 @@ pub(crate) mod handlers {
         memory: &mut GuestMemory,
     ) -> Result<u64, MemoryError> {
         codecvt_id_data(state, memory, 3)
+    }
+
+    /// CreateSemaphoreA creates a semaphore with the narrow name form.
+    pub fn create_semaphore_a(
+        context: &mut ServiceContext<'_>,
+        attributes: u64,
+        count: i32,
+        maximum: i32,
+        name: u64,
+    ) -> Outcome<u64> {
+        let teb = context.teb;
+        super::events::create_semaphore_typed(
+            context.state,
+            context.memory,
+            teb,
+            attributes,
+            count,
+            maximum,
+            name,
+            false,
+        )
+    }
+
+    /// CreateSemaphoreW creates a semaphore with the wide name form.
+    pub fn create_semaphore_w(
+        context: &mut ServiceContext<'_>,
+        attributes: u64,
+        count: i32,
+        maximum: i32,
+        name: u64,
+    ) -> Outcome<u64> {
+        let teb = context.teb;
+        super::events::create_semaphore_typed(
+            context.state,
+            context.memory,
+            teb,
+            attributes,
+            count,
+            maximum,
+            name,
+            true,
+        )
+    }
+
+    /// CreateSemaphoreExA is the extended narrow form.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_semaphore_ex_a(
+        context: &mut ServiceContext<'_>,
+        attributes: u64,
+        count: i32,
+        maximum: i32,
+        name: u64,
+        flags: u64,
+        access: u64,
+    ) -> Outcome<u64> {
+        let teb = context.teb;
+        super::events::create_semaphore_ex_typed(
+            context.state,
+            context.memory,
+            teb,
+            attributes,
+            count,
+            maximum,
+            name,
+            flags,
+            access,
+            false,
+        )
+    }
+
+    /// CreateSemaphoreExW is the extended wide form.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_semaphore_ex_w(
+        context: &mut ServiceContext<'_>,
+        attributes: u64,
+        count: i32,
+        maximum: i32,
+        name: u64,
+        flags: u64,
+        access: u64,
+    ) -> Outcome<u64> {
+        let teb = context.teb;
+        super::events::create_semaphore_ex_typed(
+            context.state,
+            context.memory,
+            teb,
+            attributes,
+            count,
+            maximum,
+            name,
+            flags,
+            access,
+            true,
+        )
+    }
+
+    /// OpenSemaphoreA opens a named semaphore by its narrow name.
+    pub fn open_semaphore_a(
+        context: &mut ServiceContext<'_>,
+        access: u64,
+        inherit: u64,
+        name: u64,
+    ) -> Outcome<u64> {
+        let teb = context.teb;
+        super::events::open_semaphore_typed(
+            context.state,
+            context.memory,
+            teb,
+            access,
+            inherit,
+            name,
+            false,
+        )
+    }
+
+    /// OpenSemaphoreW opens a named semaphore by its wide name.
+    pub fn open_semaphore_w(
+        context: &mut ServiceContext<'_>,
+        access: u64,
+        inherit: u64,
+        name: u64,
+    ) -> Outcome<u64> {
+        let teb = context.teb;
+        super::events::open_semaphore_typed(
+            context.state,
+            context.memory,
+            teb,
+            access,
+            inherit,
+            name,
+            true,
+        )
+    }
+
+    /// ReleaseSemaphore posts to the count within the maximum.
+    pub fn release_semaphore(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        amount: i32,
+        output: u64,
+    ) -> Outcome<u64> {
+        let teb = context.teb;
+        super::events::release_semaphore_typed(
+            context.state,
+            context.memory,
+            teb,
+            handle,
+            amount,
+            output,
+        )
     }
 
     // The Itanium C++ ABI guard protocol lives in `services/cxx_abi.rs`.
