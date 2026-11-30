@@ -46,6 +46,35 @@ const LOWS: [u32; 12] = [
 const HIGHS: [u32; 2] = [0, 0x8000_0000];
 const BOUNDS: [u64; 4] = [0, 1, u64::MAX, 0x8000_0000_0000_0000];
 const EXEC_MASKS: [u32; 3] = [u32::MAX, 0xaaaa_aaab, 0];
+// Restored coverage for issues #1889 (signed) and #1893 (unsigned): 7-lane,
+// 32-lane, sparse high/low EXEC bits, and high-dword/bound combinations that
+// were lost during consolidation.
+const RESTORED_LOWS: [u32; 8] = [
+    0,
+    1,
+    0x7fff_ffff,
+    0x8000_0000,
+    u32::MAX,
+    0xffff_fffe,
+    0x0000_0005,
+    0x5a5a_a5a5,
+];
+const RESTORED_BOUNDS: [u64; 6] = [
+    0,
+    1,
+    0x7fff_ffff_ffff_ffff,
+    0x8000_0000_0000_0000,
+    u64::MAX,
+    0xffff_ffff_0000_0000,
+];
+const RESTORED_MASKS: [u32; 4] = [u32::MAX, 0x5555_5555, 0x8000_0001, 0];
+const RESTORED_SHAPES: [(usize, u32, u32); 5] = [
+    (7, 106, 0),
+    (32, 106, 0x8000_0000),
+    (45, 106, u32::MAX),
+    (45, 0, 1),
+    (45, 105, 0x7fff_ffff),
+];
 const VCC_LO: u32 = 106;
 const EXEC_LO: u32 = 126;
 const STALE_VCC: u32 = 0xa5a5_5a5a;
@@ -256,17 +285,66 @@ fn structural_cases() -> Vec<Case> {
     cases
 }
 
+fn restored_cases() -> Vec<Case> {
+    let mut cases = Vec::new();
+    for (op, name) in FORMS {
+        for bound in RESTORED_BOUNDS {
+            for reverse in [false, true] {
+                for exec in RESTORED_MASKS {
+                    for (lanes, dst, high) in RESTORED_SHAPES {
+                        let input = RESTORED_LOWS
+                            .into_iter()
+                            .cycle()
+                            .take(lanes)
+                            .collect::<Vec<u32>>();
+                        let expected = input
+                            .chunks(32)
+                            .flat_map(|wave| {
+                                let pair =
+                                    |lane: usize| u64::from(wave[lane]) | u64::from(high) << 32;
+                                let mask = mask_for(op, exec, wave, |lane| {
+                                    if reverse {
+                                        (bound, pair(lane))
+                                    } else {
+                                        (pair(lane), bound)
+                                    }
+                                });
+                                std::iter::repeat_n(mask, wave.len())
+                            })
+                            .collect();
+                        cases.push(Case {
+                            form: name,
+                            family: if dst == 106 { "vcc_lo" } else { "sgpr" },
+                            label: format!(
+                                "{name} s{dst}, bound={bound:#x}, high={high:#x}, reverse={reverse}, EXEC={exec:#x}, {lanes} lanes"
+                            ),
+                            code: normal_program(op, high, bound, reverse, exec, dst),
+                            input,
+                            expected,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    cases
+}
+
 fn cases() -> Vec<Case> {
     normal_cases()
         .into_iter()
         .chain(structural_cases())
+        .chain(restored_cases())
         .collect()
 }
 
 #[test]
 fn vop3_compare64_matches_the_guide() {
     let cases = cases();
-    assert_eq!(cases.len(), 12 * 2 * 4 * 2 * 3 * 3 + 12 * 5);
+    let normal = 12 * 2 * 4 * 2 * 3 * 3;
+    let structural = 12 * 5;
+    let restored = 12 * 6 * 2 * 4 * 5;
+    assert_eq!(cases.len(), normal + structural + restored);
     for case in &cases {
         compile(Architecture::Gfx1030, &case.code)
             .unwrap_or_else(|error| panic!("compiler rejected {}: {error:?}", case.label));
@@ -350,10 +428,7 @@ fn vop3_compare64_rejects_excluded_operands_and_modifiers() {
 fn vop3_compare64_matches_the_guide_on_native_metal() {
     assert_eq!(std::env::var("MTL_DEBUG_LAYER").as_deref(), Ok("1"));
     assert_eq!(std::env::var("MTL_SHADER_VALIDATION").as_deref(), Ok("1"));
-    let cases: Vec<_> = cases()
-        .into_iter()
-        .filter(|case| case.family == "vcc_lo")
-        .collect();
+    let cases = cases();
     let (failures, programs) = harness::check_metal(&cases);
     failures.assert_none("native Metal disagrees with the guide");
     eprintln!(
