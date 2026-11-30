@@ -66,8 +66,10 @@ pub(super) enum Waitable {
 
 pub(super) struct SemaphoreName {
     // Spawned guests share the backing object table. Their namespaces are
-    // distinct, and a weak reference does not keep an ended guest alive.
-    owner: Weak<ServicesState>,
+    // distinct, and a weak reference to the namespace marker does not keep
+    // an ended guest alive: the marker's control block keeps the identity
+    // unique even after the state itself dropped.
+    owner: Weak<u8>,
     text: String,
 }
 
@@ -200,7 +202,11 @@ fn find_semaphore(
             Waitable::Semaphore {
                 name: Some(existing),
                 ..
-            } if std::ptr::eq(existing.owner.as_ptr(), owner) && existing.text == name => {
+            } if std::ptr::eq(
+                existing.owner.as_ptr(),
+                Arc::as_ptr(&owner.object_namespace) as *const u8,
+            ) && existing.text == name =>
+            {
                 Some(Arc::clone(state))
             }
             _ => None,
@@ -220,6 +226,138 @@ fn insert_mutex(
         abandoned: false,
     };
     insert_waitable(state, teb, object, access)
+}
+
+/// `CreateSemaphoreA/W` and their Ex forms: insert or re-open a semaphore,
+/// named ones sharing the count across opens exactly as the object catalog
+/// documents. The ERROR_ALREADY_EXISTS answer is a success with the last
+/// error set, never a failure.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn create_semaphore(
+    state: &ServicesState,
+    memory: &mut GuestMemory,
+    teb: u64,
+    wide: bool,
+    attributes: u64,
+    count: i32,
+    maximum: i32,
+    name: u64,
+    flags: u32,
+    access: u32,
+    extended: bool,
+) -> Result<u64, ExitReason> {
+    let access = if extended {
+        if flags != 0 {
+            return state.fail(teb, ERROR_INVALID_PARAMETER, 0);
+        }
+        access
+    } else {
+        SEMAPHORE_ALL_ACCESS
+    };
+    if attributes != 0 || access & !SEMAPHORE_ALL_ACCESS != 0 {
+        return state.fail(teb, ERROR_NOT_SUPPORTED, 0);
+    }
+    let name = match name {
+        0 => None,
+        address => match read_semaphore_name(memory, address, wide) {
+            Ok(text) => Some(text),
+            Err(error) => return state.fail(teb, error, 0),
+        },
+    };
+    let mut objects = state.objects.lock().expect("guest object state");
+    if let Some(text) = &name
+        && let Some(object) = find_semaphore(&objects, state, text)
+    {
+        let handle = insert_waitable_handle(&mut objects, state, teb, object, access)?;
+        if handle != 0 {
+            state.set_last_error(teb, ERROR_ALREADY_EXISTS);
+        }
+        return Ok(handle);
+    }
+    if maximum <= 0 || count < 0 || count > maximum {
+        return state.fail(teb, ERROR_INVALID_PARAMETER, 0);
+    }
+    let named = name.is_some();
+    let object = Arc::new(Mutex::new(Waitable::Semaphore {
+        count,
+        maximum,
+        name: name.map(|text| SemaphoreName {
+            owner: Arc::downgrade(&state.object_namespace),
+            text,
+        }),
+    }));
+    let handle = insert_waitable_handle(&mut objects, state, teb, object, access)?;
+    if named && handle != 0 {
+        state.set_last_error(teb, 0);
+    }
+    Ok(handle)
+}
+
+/// `OpenSemaphoreA`/`OpenSemaphoreW`: open the named semaphore, the missing
+/// name the documented ERROR_FILE_NOT_FOUND answer.
+pub(super) fn open_semaphore(
+    state: &ServicesState,
+    memory: &mut GuestMemory,
+    teb: u64,
+    wide: bool,
+    access: u32,
+    inherit: u32,
+    name: u64,
+) -> Result<u64, ExitReason> {
+    if inherit != 0 || access & !SEMAPHORE_ALL_ACCESS != 0 {
+        return state.fail(teb, ERROR_NOT_SUPPORTED, 0);
+    }
+    if name == 0 {
+        return state.fail(teb, ERROR_INVALID_NAME, 0);
+    }
+    let text = match read_semaphore_name(memory, name, wide) {
+        Ok(name) => name,
+        Err(error) => return state.fail(teb, error, 0),
+    };
+    let mut objects = state.objects.lock().expect("guest object state");
+    let Some(object) = find_semaphore(&objects, state, &text) else {
+        return state.fail(teb, ERROR_FILE_NOT_FOUND, 0);
+    };
+    insert_waitable_handle(&mut objects, state, teb, object, access)
+}
+
+/// `ReleaseSemaphore`: release the caller's count back into the semaphore,
+/// answering the previous count through the out-pointer when it is nonnull.
+pub(super) fn release_semaphore(
+    state: &ServicesState,
+    memory: &mut GuestMemory,
+    teb: u64,
+    handle: u64,
+    amount: i32,
+    output: u64,
+) -> Result<u32, ExitReason> {
+    if amount <= 0 {
+        return state.fail(teb, ERROR_INVALID_PARAMETER, 0);
+    }
+    let objects = state.objects.lock().expect("guest object state");
+    let Some(GuestObject::Waitable {
+        state: waitable,
+        access,
+    }) = objects.handles.get(&handle)
+    else {
+        return state.fail(teb, ERROR_INVALID_HANDLE, 0);
+    };
+    let mut waitable = waitable.lock().expect("guest waitable state");
+    let Waitable::Semaphore { count, maximum, .. } = &mut *waitable else {
+        return state.fail(teb, ERROR_INVALID_HANDLE, 0);
+    };
+    if access & SEMAPHORE_MODIFY_STATE == 0 {
+        return state.fail(teb, ERROR_ACCESS_DENIED, 0);
+    }
+    if amount > *maximum - *count {
+        return state.fail(teb, ERROR_TOO_MANY_POSTS, 0);
+    }
+    if output != 0 && memory.write_u32(output, *count as u32).is_err() {
+        return state.fail(teb, ERROR_NOACCESS, 0);
+    }
+    *count += amount;
+    state.hooks.signal();
+    Ok(1)
 }
 
 pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
@@ -299,125 +437,6 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
             Ok(1)
         });
     }
-
-    for (symbol, wide, extended) in [
-        ("CreateSemaphoreA", false, false),
-        ("CreateSemaphoreW", true, false),
-        ("CreateSemaphoreExA", false, true),
-        ("CreateSemaphoreExW", true, true),
-    ] {
-        let state = Arc::clone(state);
-        registry.register(KERNEL32, symbol, move |args, cpu, mem| {
-            let attributes = args.get(0, mem).map_err(ExitReason::MemoryFault)?;
-            let count = args.get(1, mem).map_err(ExitReason::MemoryFault)? as i32;
-            let maximum = args.get(2, mem).map_err(ExitReason::MemoryFault)? as i32;
-            let name = args.get(3, mem).map_err(ExitReason::MemoryFault)?;
-            let access = if extended {
-                let flags = args.get(4, mem).map_err(ExitReason::MemoryFault)? as u32;
-                let access = args.get(5, mem).map_err(ExitReason::MemoryFault)? as u32;
-                if flags != 0 {
-                    return state.fail(cpu.gs_base, ERROR_INVALID_PARAMETER, 0);
-                }
-                access
-            } else {
-                SEMAPHORE_ALL_ACCESS
-            };
-            let teb = cpu.gs_base;
-            if attributes != 0 || access & !SEMAPHORE_ALL_ACCESS != 0 {
-                return state.fail(teb, ERROR_NOT_SUPPORTED, 0);
-            }
-            let name = match name {
-                0 => None,
-                address => match read_semaphore_name(mem, address, wide) {
-                    Ok(text) => Some(text),
-                    Err(error) => return state.fail(teb, error, 0),
-                },
-            };
-            let mut objects = state.objects.lock().expect("guest object state");
-            if let Some(text) = &name
-                && let Some(object) = find_semaphore(&objects, &state, text)
-            {
-                let handle = insert_waitable_handle(&mut objects, &state, teb, object, access)?;
-                if handle != 0 {
-                    state.set_last_error(teb, ERROR_ALREADY_EXISTS);
-                }
-                return Ok(handle);
-            }
-            if maximum <= 0 || count < 0 || count > maximum {
-                return state.fail(teb, ERROR_INVALID_PARAMETER, 0);
-            }
-            let named = name.is_some();
-            let object = Arc::new(Mutex::new(Waitable::Semaphore {
-                count,
-                maximum,
-                name: name.map(|text| SemaphoreName {
-                    owner: Arc::downgrade(&state),
-                    text,
-                }),
-            }));
-            let handle = insert_waitable_handle(&mut objects, &state, teb, object, access)?;
-            if named && handle != 0 {
-                state.set_last_error(teb, 0);
-            }
-            Ok(handle)
-        });
-    }
-
-    for (symbol, wide) in [("OpenSemaphoreA", false), ("OpenSemaphoreW", true)] {
-        let state = Arc::clone(state);
-        registry.register(KERNEL32, symbol, move |args, cpu, mem| {
-            let access = args.get(0, mem).map_err(ExitReason::MemoryFault)? as u32;
-            let inherit = args.get(1, mem).map_err(ExitReason::MemoryFault)? as u32 != 0;
-            let name = args.get(2, mem).map_err(ExitReason::MemoryFault)?;
-            let teb = cpu.gs_base;
-            if inherit || access & !SEMAPHORE_ALL_ACCESS != 0 {
-                return state.fail(teb, ERROR_NOT_SUPPORTED, 0);
-            }
-            if name == 0 {
-                return state.fail(teb, ERROR_INVALID_NAME, 0);
-            }
-            let text = match read_semaphore_name(mem, name, wide) {
-                Ok(name) => name,
-                Err(error) => return state.fail(teb, error, 0),
-            };
-            let mut objects = state.objects.lock().expect("guest object state");
-            let Some(object) = find_semaphore(&objects, &state, &text) else {
-                return state.fail(teb, ERROR_FILE_NOT_FOUND, 0);
-            };
-            insert_waitable_handle(&mut objects, &state, teb, object, access)
-        });
-        registry.set_status(KERNEL32, symbol, ServiceStatus::Partial);
-    }
-
-    let release = Arc::clone(state);
-    registry.register(KERNEL32, "ReleaseSemaphore", move |args, cpu, mem| {
-        let handle = args.get(0, mem).map_err(ExitReason::MemoryFault)?;
-        let amount = args.get(1, mem).map_err(ExitReason::MemoryFault)? as i32;
-        let output = args.get(2, mem).map_err(ExitReason::MemoryFault)?;
-        if amount <= 0 {
-            return release.fail(cpu.gs_base, ERROR_INVALID_PARAMETER, 0);
-        }
-        let objects = release.objects.lock().expect("guest object state");
-        let Some(GuestObject::Waitable { state, access }) = objects.handles.get(&handle) else {
-            return release.fail(cpu.gs_base, ERROR_INVALID_HANDLE, 0);
-        };
-        let mut state = state.lock().expect("guest waitable state");
-        let Waitable::Semaphore { count, maximum, .. } = &mut *state else {
-            return release.fail(cpu.gs_base, ERROR_INVALID_HANDLE, 0);
-        };
-        if access & SEMAPHORE_MODIFY_STATE == 0 {
-            return release.fail(cpu.gs_base, ERROR_ACCESS_DENIED, 0);
-        }
-        if amount > *maximum - *count {
-            return release.fail(cpu.gs_base, ERROR_TOO_MANY_POSTS, 0);
-        }
-        if output != 0 && mem.write_u32(output, *count as u32).is_err() {
-            return release.fail(cpu.gs_base, ERROR_NOACCESS, 0);
-        }
-        *count += amount;
-        release.hooks.signal();
-        Ok(1)
-    });
 
     for symbol in ["CreateMutexA", "CreateMutexW"] {
         let state = Arc::clone(state);
@@ -550,9 +569,6 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
         "CreateEventExW",
         "SetEvent",
         "ResetEvent",
-        "CreateSemaphoreA",
-        "CreateSemaphoreW",
-        "ReleaseSemaphore",
         "CreateMutexA",
         "CreateMutexW",
         "CreateMutexExA",
@@ -574,22 +590,6 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
             registry.alias(module, KERNEL32, symbol);
         }
     }
-    // Microsoft’s API-set catalog lists the ANSI entry separately and the
-    // wide entry in three revisions of the core synchronization API set.
-    for (module, symbol) in [
-        (
-            "api-ms-win-core-synch-ansi-l1-1-0.dll",
-            "CreateSemaphoreExA",
-        ),
-        (SYNCH_API, "CreateSemaphoreExW"),
-        ("api-ms-win-core-synch-l1-2-0.dll", "CreateSemaphoreExW"),
-        ("api-ms-win-core-synch-l1-2-1.dll", "CreateSemaphoreExW"),
-        ("api-ms-win-core-synch-l1-2-1.dll", "CreateSemaphoreW"),
-    ] {
-        registry.alias(module, KERNEL32, symbol);
-    }
-    registry.set_status(KERNEL32, "CreateSemaphoreExA", ServiceStatus::Partial);
-    registry.set_status(KERNEL32, "CreateSemaphoreExW", ServiceStatus::Partial);
     for symbol in ["WaitForMultipleObjects", "WaitForMultipleObjectsEx"] {
         registry.alias("api-ms-win-core-synch-l1-2-1.dll", KERNEL32, symbol);
     }
@@ -881,7 +881,7 @@ mod tests {
             count: 1,
             maximum: 1,
             name: Some(SemaphoreName {
-                owner: Arc::downgrade(&parent),
+                owner: Arc::downgrade(&parent.object_namespace),
                 text: name.into(),
             }),
         }));
