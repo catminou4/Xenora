@@ -2017,6 +2017,40 @@ pub(crate) mod handlers {
         super::msvc_mutex::mtx_getconcrtcs_typed(context.memory, mtx)
     }
 
+    /// InitializeSListHead: validate the header alignment and zero it.
+    pub fn initialize_slist_head(context: &mut ServiceContext<'_>, header: u64) -> Outcome<()> {
+        super::synch::initialize_slist_head(context.memory, header)
+    }
+
+    /// QueryDepthSList: the depth word of the x64 header layout.
+    pub fn query_depth_slist(context: &mut ServiceContext<'_>, header: u64) -> Outcome<u32> {
+        super::synch::query_depth_slist(context.memory, header)
+    }
+
+    /// InterlockedPushEntrySList: push one aligned entry, answering the
+    /// previous head.
+    pub fn interlocked_push_entry_slist(
+        context: &mut ServiceContext<'_>,
+        header: u64,
+        entry: u64,
+    ) -> Outcome<u64> {
+        super::synch::interlocked_push_entry_slist(context.state, context.memory, header, entry)
+    }
+
+    /// InterlockedPopEntrySList: pop the head entry, or zero for an empty
+    /// list.
+    pub fn interlocked_pop_entry_slist(
+        context: &mut ServiceContext<'_>,
+        header: u64,
+    ) -> Outcome<u64> {
+        super::synch::interlocked_pop_entry_slist(context.state, context.memory, header)
+    }
+
+    /// InterlockedFlushSList: detach the whole list, answering its head.
+    pub fn interlocked_flush_slist(context: &mut ServiceContext<'_>, header: u64) -> Outcome<u64> {
+        super::synch::interlocked_flush_slist(context.state, context.memory, header)
+    }
+
     /// istream extraction operator, Ptr output form.
     pub fn istream_extract_ptr_fp(
         context: &mut ServiceContext<'_>,

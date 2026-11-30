@@ -6,15 +6,15 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 
 | Measure | Count |
 | --- | ---: |
-| Services with a declared ABI | 424 |
+| Services with a declared ABI | 429 |
 | Data exports (variables, not functions) | 15 |
-| Generated adapters | 409 |
-| Unique handler implementations | 382 |
+| Generated adapters | 414 |
+| Unique handler implementations | 387 |
 | Implemented | 141 |
-| Partial | 283 |
+| Partial | 288 |
 | Stub | 0 |
-| Conformance-tested through guest dispatch | 424 |
-| API-set aliases (not services) | 396 |
+| Conformance-tested through guest dispatch | 429 |
+| API-set aliases (not services) | 401 |
 | Independently accepted | 0 |
 
 | Service | Signature | Status | Failure |
@@ -409,6 +409,11 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 | `msvcp140.dll!_Mtx_unlock` | `(mtx: ptr) -> u64` | implemented | with the object-validation answer malformed storage meets |
 | `msvcp140.dll!_Mtx_current_owns` | `(mtx: ptr) -> u64` | implemented | with the object-validation answer malformed storage meets |
 | `msvcp140.dll!_Mtx_getconcrtcs` | `(mtx: ptr) -> u64` | implemented | with the object-validation answer malformed storage meets |
+| `kernel32.dll!InitializeSListHead` | `(header: ptr) -> void` | partial | never for an aligned header |
+| `kernel32.dll!QueryDepthSList` | `(header: ptr) -> u32` | partial | never for an aligned header |
+| `kernel32.dll!InterlockedPushEntrySList` | `(header: ptr, entry: ptr) -> u64` | partial | never for an aligned entry below the depth bound; a null or misaligned entry is the documented unsupported case |
+| `kernel32.dll!InterlockedPopEntrySList` | `(header: ptr) -> u64` | partial | never: an empty list is the documented zero answer, not an error |
+| `kernel32.dll!InterlockedFlushSList` | `(header: ptr) -> u64` | partial | never: an empty list is the documented zero answer, not an error |
 | `kernel32.dll!LocaleNameToLCID` | `(name: ptr, flags: u32) -> u32` | partial | returns zero for an unmodeled locale; last error is not set |
 | `kernel32.dll!GetUserDefaultGeoName` | `(buffer: ptr, count: i32) -> i32` | partial | returns zero when count is less than three; last error is not set |
 | `msvcp140.dll!_Mtxinit` | `(object: ptr) -> u64` | partial | unsupported for storage the critical-section machinery rejects |

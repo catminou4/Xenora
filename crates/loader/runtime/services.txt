@@ -3315,6 +3315,50 @@ service msvcp140.dll _Mtx_getconcrtcs(mtx: ptr) -> u64
     ref mutex.cpp _Mtx_getconcrtcs
     test guest_msvc_mutex::mutex_lifetime_layout_and_contention_follow_the_microsoft_contract
 
+# Singly-linked lists documented in synchronization.h: the x64 16-byte header
+# layout, atomic because services run one at a time.
+
+service kernel32.dll InitializeSListHead(header: ptr) -> void
+    handler initialize_slist_head
+    status partial
+    alias api-ms-win-core-interlocked-l1-1-0.dll
+    fails never for an aligned header
+    ref synchronization.h InitializeSListHead
+    test runtime_synch::slists_push_and_pop_in_lifo_order_using_the_x64_header_layout
+
+service kernel32.dll QueryDepthSList(header: ptr) -> u32
+    handler query_depth_slist
+    status partial
+    alias api-ms-win-core-interlocked-l1-1-0.dll
+    fails never for an aligned header
+    ref synchronization.h QueryDepthSList
+    test runtime_synch::slists_push_and_pop_in_lifo_order_using_the_x64_header_layout
+
+service kernel32.dll InterlockedPushEntrySList(header: ptr, entry: ptr) -> u64
+    handler interlocked_push_entry_slist
+    status partial
+    alias api-ms-win-core-interlocked-l1-1-0.dll
+    fails never for an aligned entry below the depth bound; a null or misaligned entry is the documented unsupported case
+    ref synchronization.h InterlockedPushEntrySList
+    test runtime_synch::slists_push_and_pop_in_lifo_order_using_the_x64_header_layout
+
+service kernel32.dll InterlockedPopEntrySList(header: ptr) -> u64
+    handler interlocked_pop_entry_slist
+    status partial
+    alias api-ms-win-core-interlocked-l1-1-0.dll
+    fails never: an empty list is the documented zero answer, not an error
+    ref synchronization.h InterlockedPopEntrySList
+    test runtime_synch::slists_push_and_pop_in_lifo_order_using_the_x64_header_layout
+
+service kernel32.dll InterlockedFlushSList(header: ptr) -> u64
+    handler interlocked_flush_slist
+    status partial
+    alias api-ms-win-core-interlocked-l1-1-0.dll
+    fails never: an empty list is the documented zero answer, not an error
+    ref synchronization.h InterlockedFlushSList
+    test runtime_synch::slists_push_and_pop_in_lifo_order_using_the_x64_header_layout
+
+
 # Locale and geo probes documented in winnls.h: only the en-US locale and the
 # US region are modeled, as the module documentation bounds the contract.
 

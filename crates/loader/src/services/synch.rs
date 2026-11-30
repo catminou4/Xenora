@@ -570,7 +570,6 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
     register_srw_and_conditions(registry, state);
     register_address_waits(registry, state);
     register_init_once(registry, state);
-    register_slist(registry, state);
     register_tls(registry, state);
 }
 
@@ -1129,75 +1128,75 @@ fn register_init_once(registry: &mut ImportRegistry, state: &Arc<ServicesState>)
     }
 }
 
-fn register_slist(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
-    registry.register(KERNEL32, "InitializeSListHead", |args, _, mem| {
-        read_slist(mem, args.rcx)?;
-        write_slist(mem, args.rcx, 0, 0, 0)?;
-        Ok(0)
-    });
+/// `InitializeSListHead`: validate the header alignment and zero it.
+pub(super) fn initialize_slist_head(
+    memory: &mut GuestMemory,
+    header: u64,
+) -> Result<(), ExitReason> {
+    read_slist(memory, header)?;
+    write_slist(memory, header, 0, 0, 0)?;
+    Ok(())
+}
 
-    registry.register(KERNEL32, "QueryDepthSList", |args, _, mem| {
-        Ok(read_slist(mem, args.rcx)?.0)
-    });
+/// `QueryDepthSList`: the depth word of the x64 header layout.
+pub(super) fn query_depth_slist(memory: &mut GuestMemory, header: u64) -> Result<u32, ExitReason> {
+    Ok(read_slist(memory, header)?.0 as u32)
+}
 
-    // Services run one at a time, which makes each list update atomic with
-    // respect to other services.
-    let s = Arc::clone(state);
-    registry.register(
-        KERNEL32,
-        "InterlockedPushEntrySList",
-        move |args, _, mem| {
-            let _serial = s.synch.lock().expect("guest synchronization state");
-            let (header, entry) = (args.rcx, args.rdx);
-            let (depth, sequence, first) = read_slist(mem, header)?;
-            if entry == 0 || !entry.is_multiple_of(SLIST_ALIGNMENT) || depth == SLIST_MAX_DEPTH {
-                return unsupported();
-            }
-            mem.write_u64(entry, first).map_err(fault)?;
-            write_slist(
-                mem,
-                header,
-                depth + 1,
-                (sequence + 1) & 0xffff_ffff_ffff,
-                entry,
-            )?;
-            Ok(first)
-        },
-    );
-
-    let s = Arc::clone(state);
-    registry.register(KERNEL32, "InterlockedPopEntrySList", move |args, _, mem| {
-        let _serial = s.synch.lock().expect("guest synchronization state");
-        let (depth, sequence, first) = read_slist(mem, args.rcx)?;
-        if first == 0 {
-            return Ok(0);
-        }
-        let next = mem.read_u64(first).map_err(fault)?;
-        if !next.is_multiple_of(SLIST_ALIGNMENT) || depth == 0 {
-            return unsupported();
-        }
-        write_slist(mem, args.rcx, depth - 1, sequence, next)?;
-        Ok(first)
-    });
-
-    let s = Arc::clone(state);
-    registry.register(KERNEL32, "InterlockedFlushSList", move |args, _, mem| {
-        let _serial = s.synch.lock().expect("guest synchronization state");
-        let (_, sequence, first) = read_slist(mem, args.rcx)?;
-        write_slist(mem, args.rcx, 0, sequence, 0)?;
-        Ok(first)
-    });
-
-    for symbol in [
-        "InitializeSListHead",
-        "QueryDepthSList",
-        "InterlockedPushEntrySList",
-        "InterlockedPopEntrySList",
-        "InterlockedFlushSList",
-    ] {
-        registry.alias(SLIST_API, KERNEL32, symbol);
-        registry.set_status(KERNEL32, symbol, ServiceStatus::Partial);
+/// `InterlockedPushEntrySList`: push one aligned entry, answering the
+/// previous head. Services run one at a time, which makes each list update
+/// atomic with respect to other services.
+pub(super) fn interlocked_push_entry_slist(
+    state: &ServicesState,
+    memory: &mut GuestMemory,
+    header: u64,
+    entry: u64,
+) -> Result<u64, ExitReason> {
+    let _serial = state.synch.lock().expect("guest synchronization state");
+    let (depth, sequence, first) = read_slist(memory, header)?;
+    if entry == 0 || !entry.is_multiple_of(SLIST_ALIGNMENT) || depth == SLIST_MAX_DEPTH {
+        return unsupported();
     }
+    memory.write_u64(entry, first).map_err(fault)?;
+    write_slist(
+        memory,
+        header,
+        depth + 1,
+        (sequence + 1) & 0xffff_ffff_ffff,
+        entry,
+    )?;
+    Ok(first)
+}
+
+/// `InterlockedPopEntrySList`: pop the head entry, or zero for an empty list.
+pub(super) fn interlocked_pop_entry_slist(
+    state: &ServicesState,
+    memory: &mut GuestMemory,
+    header: u64,
+) -> Result<u64, ExitReason> {
+    let _serial = state.synch.lock().expect("guest synchronization state");
+    let (depth, sequence, first) = read_slist(memory, header)?;
+    if first == 0 {
+        return Ok(0);
+    }
+    let next = memory.read_u64(first).map_err(fault)?;
+    if !next.is_multiple_of(SLIST_ALIGNMENT) || depth == 0 {
+        return unsupported();
+    }
+    write_slist(memory, header, depth - 1, sequence, next)?;
+    Ok(first)
+}
+
+/// `InterlockedFlushSList`: detach the whole list, answering its head.
+pub(super) fn interlocked_flush_slist(
+    state: &ServicesState,
+    memory: &mut GuestMemory,
+    header: u64,
+) -> Result<u64, ExitReason> {
+    let _serial = state.synch.lock().expect("guest synchronization state");
+    let (_, sequence, first) = read_slist(memory, header)?;
+    write_slist(memory, header, 0, sequence, 0)?;
+    Ok(first)
 }
 
 /// `TlsAlloc`: allocate a slot index, clearing any leftover values of a

@@ -8,7 +8,7 @@ use crate::runtime::{Call, Parameter, Return, ServiceContext, ServiceMetadata};
 use crate::services::{ServicesState, handlers};
 use std::sync::Arc;
 
-pub static SERVICES: [ServiceMetadata; 424] = [
+pub static SERVICES: [ServiceMetadata; 429] = [
     ServiceMetadata {
         library: "kernel32.dll",
         symbol: "SetProcessPriorityBoost",
@@ -4305,6 +4305,61 @@ pub static SERVICES: [ServiceMetadata; 424] = [
     },
     ServiceMetadata {
         library: "kernel32.dll",
+        symbol: "InitializeSListHead",
+        parameters: &[Parameter { name: "header", kind: "ptr" }],
+        result: "void",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-core-interlocked-l1-1-0.dll"],
+        failure: "never for an aligned header",
+        reference: "synchronization.h InitializeSListHead",
+        tests: &["runtime_synch::slists_push_and_pop_in_lifo_order_using_the_x64_header_layout"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "QueryDepthSList",
+        parameters: &[Parameter { name: "header", kind: "ptr" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-core-interlocked-l1-1-0.dll"],
+        failure: "never for an aligned header",
+        reference: "synchronization.h QueryDepthSList",
+        tests: &["runtime_synch::slists_push_and_pop_in_lifo_order_using_the_x64_header_layout"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "InterlockedPushEntrySList",
+        parameters: &[Parameter { name: "header", kind: "ptr" }, Parameter { name: "entry", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-core-interlocked-l1-1-0.dll"],
+        failure: "never for an aligned entry below the depth bound; a null or misaligned entry is the documented unsupported case",
+        reference: "synchronization.h InterlockedPushEntrySList",
+        tests: &["runtime_synch::slists_push_and_pop_in_lifo_order_using_the_x64_header_layout"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "InterlockedPopEntrySList",
+        parameters: &[Parameter { name: "header", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-core-interlocked-l1-1-0.dll"],
+        failure: "never: an empty list is the documented zero answer, not an error",
+        reference: "synchronization.h InterlockedPopEntrySList",
+        tests: &["runtime_synch::slists_push_and_pop_in_lifo_order_using_the_x64_header_layout"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "InterlockedFlushSList",
+        parameters: &[Parameter { name: "header", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-core-interlocked-l1-1-0.dll"],
+        failure: "never: an empty list is the documented zero answer, not an error",
+        reference: "synchronization.h InterlockedFlushSList",
+        tests: &["runtime_synch::slists_push_and_pop_in_lifo_order_using_the_x64_header_layout"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
         symbol: "LocaleNameToLCID",
         parameters: &[Parameter { name: "name", kind: "ptr" }, Parameter { name: "flags", kind: "u32" }],
         result: "u32",
@@ -8014,6 +8069,47 @@ pub fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
         let a0 = call.u64(0)?;
         let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
         let result: u64 = handlers::mtx_getconcrtcs(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "InitializeSListHead", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let () = handlers::initialize_slist_head(&mut context, a0)?;
+        Ok(0)
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "QueryDepthSList", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::query_depth_slist(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "InterlockedPushEntrySList", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::interlocked_push_entry_slist(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "InterlockedPopEntrySList", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::interlocked_pop_entry_slist(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "InterlockedFlushSList", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::interlocked_flush_slist(&mut context, a0)?;
         Ok(result.place(cpu))
     });
     let s = state.clone();
