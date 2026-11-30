@@ -456,6 +456,13 @@ pub struct ServicesState {
     startup: Mutex<startup_info::StartupState>,
     synch: Mutex<synch::Synch>,
     crt_streams: Mutex<crt_streams::StandardStreams>,
+    /// The MSVC locale facet state and ios sparse storage shared across the
+    /// ios lifecycle, ostream lifecycle, locale and streambuf modules. They
+    /// live here so typed catalog handlers and the still-handwritten
+    /// registrations share the one object Arc-wise, exactly as the
+    /// handwritten wiring shared the locally-created instances.
+    pub(crate) msvc_locale_shared: msvc_locale::Shared,
+    pub(crate) msvc_ios_storage: Arc<msvc_ios_storage::Storage>,
     /// The MSVC ios_base::Init machinery: the initialization count cell and
     /// the two standard ostream object slots, lazily allocated in guest
     /// memory exactly as the handwritten providers allocated them. The
@@ -628,6 +635,8 @@ impl ServicesState {
             startup: Mutex::default(),
             synch: Mutex::default(),
             crt_streams: Mutex::default(),
+            msvc_locale_shared: msvc_locale::shared_state(),
+            msvc_ios_storage: msvc_ios_storage::Storage::new(),
             ios_init_count: Mutex::new(None),
             msvc_standard_ostreams: Arc::new(Mutex::new([None; 2])),
             crt_clock: Mutex::default(),
@@ -1156,8 +1165,8 @@ pub fn register_standard_services(registry: &mut ImportRegistry, state: Arc<Serv
     msvc_thread_create::register(registry, &state);
     msvc_xnotify::register(registry, &state);
     msvc_ctype::register(registry);
-    let locale_state = msvc_locale::shared_state();
-    let ios_storage = msvc_ios_storage::Storage::new();
+    let locale_state = Arc::clone(&state.msvc_locale_shared);
+    let ios_storage = Arc::clone(&state.msvc_ios_storage);
     msvc_ios_lifecycle::register(registry, Arc::clone(&locale_state), &ios_storage);
     msvc_istream_float_ptr::register(registry);
     msvc_istream_extract::register(registry);
@@ -1166,7 +1175,6 @@ pub fn register_standard_services(registry: &mut ImportRegistry, state: Arc<Serv
     msvc_ostream_lifecycle::register(registry, Arc::clone(&locale_state), &ios_storage);
     msvc_ostream_insert::register(registry);
     crt_probe_strings::register(registry);
-    msvc_ios_storage::register(registry, &ios_storage);
     msvc_streambuf::register(registry, locale_state);
     msvc_xtime::register(registry, &state);
     msvc_stl::register_stream_buffer_pointers(registry, &state);
@@ -1951,6 +1959,34 @@ pub(crate) mod handlers {
     /// Init destructor, both forms: decrement, flushing the standards at zero.
     pub fn init_dtor(context: &mut ServiceContext<'_>, _object: u64) -> Outcome<u64> {
         super::msvc_stl::init_dtor_typed(context.state, context.memory)
+    }
+
+    /// ios_base::xalloc sparse-index allocation.
+    pub fn ios_xalloc(context: &mut ServiceContext<'_>) -> Outcome<u64> {
+        super::msvc_ios_storage::xalloc_typed(context.state, context.memory)
+    }
+
+    /// ios_base::_Findarr sparse-array node resolution.
+    pub fn ios_findarr(context: &mut ServiceContext<'_>, ios: u64, index: u64) -> Outcome<u64> {
+        super::msvc_ios_storage::findarr_typed(context.state, context.memory, ios, index)
+    }
+
+    /// ios_base::iword integer-slot reference.
+    pub fn ios_iword(context: &mut ServiceContext<'_>, ios: u64, index: u64) -> Outcome<u64> {
+        super::msvc_ios_storage::iword_typed(context.state, context.memory, ios, index)
+    }
+
+    /// ios_base::pword pointer-slot reference.
+    pub fn ios_pword(context: &mut ServiceContext<'_>, ios: u64, index: u64) -> Outcome<u64> {
+        super::msvc_ios_storage::pword_typed(context.state, context.memory, ios, index)
+    }
+
+    /// The ios_base::_Index data provider.
+    pub fn ios_index_data(
+        state: &Arc<ServicesState>,
+        memory: &mut GuestMemory,
+    ) -> Result<u64, MemoryError> {
+        super::msvc_ios_storage::index_data(state, memory)
     }
 
     // The Itanium C++ ABI guard protocol lives in `services/cxx_abi.rs`.

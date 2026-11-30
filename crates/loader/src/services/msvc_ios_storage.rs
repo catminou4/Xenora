@@ -34,11 +34,11 @@
 //! memory; none mutates CPU state, so volatile registers keep the values the
 //! guest placed there.
 
+use super::ServicesState;
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
 use crate::cpu::ExitReason;
-use crate::imports::{ImportRegistry, ServiceStatus};
 use crate::memory::{GuestMemory, MemoryError, PROCESS_HEAP};
 
 const MODULE: &str = "msvcp140.dll";
@@ -77,7 +77,7 @@ struct Inner {
 
 /// Per-process sparse storage state shared by the access entries, the data
 /// cell export and the stream lifecycle destruction paths.
-pub(super) struct Storage {
+pub(crate) struct Storage {
     inner: Mutex<Inner>,
 }
 
@@ -237,43 +237,63 @@ impl Storage {
     }
 }
 
-pub(super) fn register(registry: &mut ImportRegistry, storage: &Arc<Storage>) {
-    let shared = Arc::clone(storage);
-    registry.register_data(MODULE, INDEX_DATA, ServiceStatus::Partial, move |memory| {
-        super::cell_memory(shared.index_cell(memory))
-    });
-    let shared = Arc::clone(storage);
-    registry.register_with_status(
-        MODULE,
-        XALLOC,
-        ServiceStatus::Partial,
-        move |_, _, memory| shared.xalloc(memory),
-    );
-    let shared = Arc::clone(storage);
-    registry.register_with_status(
-        MODULE,
-        FINDARR,
-        ServiceStatus::Partial,
-        move |args, _, memory| shared.find_arr(memory, args.rcx, args.rdx as u32 as i32),
-    );
-    let shared = Arc::clone(storage);
-    registry.register_with_status(
-        MODULE,
-        IWORD,
-        ServiceStatus::Partial,
-        move |args, _, memory| {
-            let node = shared.find_arr(memory, args.rcx, args.rdx as u32 as i32)?;
-            field(node, NODE_LO)
-        },
-    );
-    let shared = Arc::clone(storage);
-    registry.register_with_status(
-        MODULE,
-        PWORD,
-        ServiceStatus::Partial,
-        move |args, _, memory| {
-            let node = shared.find_arr(memory, args.rcx, args.rdx as u32 as i32)?;
-            field(node, NODE_VP)
-        },
-    );
+// ---- typed implementations, one per catalog handler ----
+
+/// xalloc: allocate the next sparse index exactly as the handwritten body
+/// did, answering the previous counter value.
+pub(super) fn xalloc_typed(
+    state: &ServicesState,
+    memory: &mut GuestMemory,
+) -> Result<u64, ExitReason> {
+    state.msvc_ios_storage.xalloc(memory)
+}
+
+/// _Findarr: the sparse-array node for the index, reusing dead nodes and
+/// bounding the walk exactly as documented.
+pub(super) fn findarr_typed(
+    state: &ServicesState,
+    memory: &mut GuestMemory,
+    ios: u64,
+    index: u64,
+) -> Result<u64, ExitReason> {
+    state
+        .msvc_ios_storage
+        .find_arr(memory, ios, index as u32 as i32)
+}
+
+/// iword: the address of the node's integer slot.
+pub(super) fn iword_typed(
+    state: &ServicesState,
+    memory: &mut GuestMemory,
+    ios: u64,
+    index: u64,
+) -> Result<u64, ExitReason> {
+    let node = state
+        .msvc_ios_storage
+        .find_arr(memory, ios, index as u32 as i32)?;
+    field(node, NODE_LO)
+}
+
+/// pword: the address of the node's pointer slot.
+pub(super) fn pword_typed(
+    state: &ServicesState,
+    memory: &mut GuestMemory,
+    ios: u64,
+    index: u64,
+) -> Result<u64, ExitReason> {
+    let node = state
+        .msvc_ios_storage
+        .find_arr(memory, ios, index as u32 as i32)?;
+    field(node, NODE_VP)
+}
+
+/// The _Index data provider: the lazily-allocated counter cell.
+pub(super) fn index_data(
+    state: &Arc<ServicesState>,
+    memory: &mut GuestMemory,
+) -> Result<u64, MemoryError> {
+    state
+        .msvc_ios_storage
+        .index_cell(memory)
+        .map_err(|_| MemoryError::UnmappedAddress(0))
 }
