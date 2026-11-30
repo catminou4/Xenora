@@ -82,7 +82,6 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
     register_istream_input(registry);
     // x64 ios_base stores its iostate after the vptr and _Stdstr. These
     // accessors inspect only that field; construction remains unsupported.
-
 }
 
 /// Resolve a synthesized guest ostream to its CRT standard file index.
