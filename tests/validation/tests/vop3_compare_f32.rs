@@ -323,10 +323,89 @@ fn vcc_preservation_cases() -> Vec<Case> {
     cases
 }
 
+fn sequential_mask_case() -> Case {
+    let input = vec![
+        // Wave 0 (32 lanes): signed zeros, normals, qNaN, sNaN mixed.
+        POS_ZERO,
+        NEG_ZERO,
+        ONE,
+        NEG_TWO,
+        QNAN,
+        SNAN,
+        NEG_QNAN,
+        0x3f00_0000,
+        TWO,
+        NEG_ONE,
+        0x4049_0fdb,
+        0xc049_0fdb,
+        0x3f80_0001,
+        0xbf80_0001,
+        POS_INF,
+        NEG_INF,
+        0x0000_0001,
+        0x8000_0001,
+        0x007f_ffff,
+        0x807f_ffff,
+        0x0080_0000,
+        0x8080_0000,
+        0x7f7f_ffff,
+        0xff7f_ffff,
+        0x42c8_0000,
+        0xc2c8_0000,
+        0x4b00_0000,
+        0xcb00_0000,
+        0x3e80_0000,
+        0xbe80_0000,
+        NEG_SNAN,
+        TWO,
+        // Wave 1 (partial, 13 lanes): signed zeros, normals, qNaN, sNaN.
+        NEG_ZERO,
+        POS_ZERO,
+        TWO,
+        QNAN,
+        NEG_ONE,
+        SNAN,
+        ONE,
+        NEG_QNAN,
+        0x3f00_0000,
+        NEG_ZERO,
+        QNAN,
+        0xbf00_0000,
+        SNAN,
+    ];
+    let mut code = setup(ONE, u32::MAX);
+    code.extend(smov(VCC_LO, STALE_VCC));
+    code.extend(vop3(8, 20, false, 0, 0)); // v_cmp_u_f32_e64 s20, v1, v255 (EXEC=all)
+    code.extend(smov(EXEC_LO, 0x5555_5555));
+    code.extend(vop3(7, VCC_LO, false, 0, 0)); // v_cmp_o_f32_e64 vcc_lo, v1, v255 (EXEC=even)
+    code.push(0xbefe_03c1); // restore full EXEC
+    code.push(0x7e04_0214); // v_mov_b32 v2, s20 (u_f32 mask)
+    code.extend(smov(EXEC_LO, 0xaaaa_aaaa));
+    code.push(0x7e04_026a); // v_mov_b32 v2, vcc_lo (o_f32 mask) on odd lanes
+    code.push(0xbefe_03c1); // restore full EXEC for store
+    // Each wave returns its unordered mask on even lanes and its ordered mask
+    // on odd lanes. The last wave has thirteen participating lanes.
+    let expected = [0x4000_0070, 0x1555_5505]
+        .into_iter()
+        .cycle()
+        .take(32)
+        .chain([0x0000_14a8, 0x0000_0155].into_iter().cycle().take(13))
+        .collect();
+    Case {
+        form: "v_cmp_u_f32 and v_cmp_o_f32",
+        family: "sequential mask",
+        label: "ordered and unordered compares with separate masks across two waves".into(),
+        code: store(code),
+        input,
+        expected,
+    }
+}
+
 fn all_cases() -> Vec<Case> {
     let mut cases = modifier_cases();
     cases.extend(destination_cases());
     cases.extend(vcc_preservation_cases());
+    cases.push(sequential_mask_case());
     cases
 }
 
@@ -371,7 +450,7 @@ fn failures(
 #[test]
 fn vop3_binary32_compares_match_the_guide_on_the_reference() {
     let cases = all_cases();
-    assert_eq!(cases.len(), 14 * 2 * 8 * 2 + 14 * 3 * 5 * 3 + 14 * 3);
+    assert_eq!(cases.len(), 14 * 2 * 8 * 2 + 14 * 3 * 5 * 3 + 14 * 3 + 1);
     let failed = failures(&cases, |code, input| {
         xenora_ref::execute(code, input).map_err(|error| format!("{error:?}"))
     });
