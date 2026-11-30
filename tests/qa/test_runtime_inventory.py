@@ -48,6 +48,22 @@ class RuntimeInventory(unittest.TestCase):
         self.assertEqual(services[1].library, "ucrtbase.dll")
         self.assertEqual(services[2].before, "run_pending_writer_for_fd(fd)")
 
+    def test_parse_data_export_record(self):
+        services = parse_services_text(
+            """
+data msvcrt.dll __argc
+    provider argc_data
+    status partial
+    ref stdlib.h __argc
+    test legacy_data_imports_bind_the_crt_variable_cells
+"""
+        )
+        self.assertEqual(len(services), 1)
+        self.assertEqual(services[0].signature, "variable")
+        self.assertEqual(services[0].handler, "")
+        self.assertEqual(services[0].provider, "argc_data")
+        self.assertEqual(services[0].status, "partial")
+
     def test_parse_still_rejects_unknown_fields(self):
         with self.assertRaisesRegex(ValueError, "unknown field 'after'"):
             parse_services_text(SAMPLE + "    after unknown_hook(fd)\n")
