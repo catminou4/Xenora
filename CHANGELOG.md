@@ -19,6 +19,22 @@ exact revision and known limitations.
 
 ### Added
 
+- The VOP3P packed forms now transport the `OP_SEL`/`OP_SEL_HI` half-selection
+  fields for the fourteen integer and five binary16 forms: each result half
+  reads the low or high 16-bit operand bits of each source as the encoding
+  selects, on both the integer and binary16 lowerings and both CPU references.
+  The unused SRC2 selection bits of two-source forms are ignored and
+  canonicalized. `CLAMP` is now accepted where the guide gives it a meaning:
+  the integer add, subtract and multiply-add forms saturate each selected half
+  to its signed or unsigned 16-bit range, and the binary16 forms clamp to
+  [0.0, 1.0] through the guide MIN/MAX rules; the other packed integer forms
+  still refuse it. The test matrices grow to 96 integer and 56 binary16 CPU
+  cases per interpreter with selection/clamp rejection cases, and a fourth
+  fixture exercises the fields in the LLVM three-way comparison, now 1,836
+  comparisons across 241 forms. Native Metal readback matched all cases on an
+  Apple M1 Max with API and shader validation enabled; independent acceptance
+  remains pending (#2185 follow-up).
+
 - The VOP3P family now includes the five packed FP16 forms `V_PK_FMA_F16`,
   `V_PK_ADD_F16`, `V_PK_MUL_F16`, `V_PK_MIN_F16` and `V_PK_MAX_F16` (guide
   12.10, printed pages 164-165), including the per-half NEG and NEG_HI source

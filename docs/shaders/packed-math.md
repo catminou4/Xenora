@@ -102,16 +102,21 @@ three 9-bit source selectors, the two high-half selectors in bits 28:27 and the
 three negate bits in bits 31:29. The batch accepts the default element-wise
 pairing only:
 
-- `OP_SEL` (bits 13:11) is zero, so each low result half reads the low half of
-  every source;
-- `OP_SEL_HI` (bits 60:59) is one for both sources and `OP_SEL_HI2` (bit 14) is
-  one for SRC2, so each high result half reads the high half of every source;
-- `CLAMP` (bit 15), `NEG` (bits 63:61) and `NEG_HI` (bits 10:8) are clear. The
-  integer forms do not use NEG, and CLAMP would select saturation instead of
-  the wrapping result the batch implements.
+- `OP_SEL` (bits 13:11) selects the low or high 16-bit operand bits of SRC0,
+  SRC1 and SRC2 for the low result half;
+- `OP_SEL_HI` (bits 59:60) and `OP_SEL_HI2` (bit 14) select the high result
+  half's operand bits for SRC0, SRC1 and SRC2 respectively;
+- `CLAMP` (bit 15) saturates the integer add, subtract and multiply-add results
+  to their signed or unsigned 16-bit range, and clamps the binary16 results to
+  [0.0, 1.0] (guide 6.5, printed page 48);
+- `NEG` (bits 63:61) and `NEG_HI` (bits 10:8) negate the selected low and high
+  source lanes of the binary16 forms.
 
-A half-swapped or clamped encoding is refused at decode instead of being
-silently executed as the default form.
+The unused SRC2 selection bits of a two-source form are ignored and
+canonicalized, so any producer encoding is accepted without changing the
+result. The integer forms still refuse the negate bits; CLAMP is refused on the
+integer forms whose result has no documented saturating meaning (multiply-low,
+minimum, maximum and the shifts).
 
 ## Operand limits
 
@@ -143,14 +148,18 @@ mode.
 
 ## Lowering
 
-The MSL emitter builds both halves with explicit `ushort` arithmetic and packs
-them back with `uint(lo) | (uint(hi) << 16)`. Every intermediate is either a
-`ushort` (wrapping at 16 bits by the language's unsigned conversion) or an
-explicit `uint` operation, so Metal's math modes cannot change the result. The
-signed minimum and maximum compare `as_type<short>` values and select the
-original 16-bit operand bits; the arithmetic shift reinterprets the lane as
-`short`, shifts, and truncates back to 16 bits. The IR records one `packed.*`
-operation per instruction with its operands in decoded order.
+The MSL emitter selects each operand half with the OP_SEL bits and builds both
+result halves with explicit `ushort` arithmetic, packing them back with
+`uint(lo) | (uint(hi) << 16)`. Every intermediate is either a `ushort`
+(wrapping at 16 bits by the language's unsigned conversion) or an explicit
+`uint` operation, so Metal's math modes cannot change the result. With CLAMP,
+the integer add, subtract and multiply-add compute the exact result in a wider
+integer and saturate it through `xenora_sat_i16`/`xenora_sat_u16`. The signed
+minimum and maximum compare `as_type<short>` values and select the original
+16-bit operand bits; the arithmetic shift reinterprets the lane as `short`,
+shifts, and truncates back to 16 bits. The IR records one `packed.*` operation
+per instruction with its decoded operand order and any non-default selection or
+clamp fields.
 
 The production reference (`crates/ref`) and the independent interpreter
 (`tests/validation/independent_ref.rs`) evaluate each half from the printed
@@ -162,25 +171,29 @@ shift.
 ## Evidence and limits
 
 The integer batch is covered by `tests/validation/tests/vop3p_integer.rs`:
-44 CPU cases per interpreter across the fourteen forms (lane input in each
-source position, packed constants, both shift-count halves and the
-multiply-add addend), 54 controlled rejections checked at the same byte offset
-by the compiler, the reference and the independent interpreter, and a native
-Metal known-answer run. Local readback matched all 44 cases in 34 programs on
-an Apple M1 Max with Metal API and shader validation enabled. The dot batch is
+96 CPU cases per interpreter across the fourteen forms (lane input in each
+source position, packed constants, both shift-count halves, the multiply-add
+addend, OP_SEL/OP_SEL_HI selection combinations and CLAMP saturation
+boundaries), 48 controlled rejections checked at the same byte offset by the
+compiler, the reference and the independent interpreter, and a native Metal
+known-answer run. Local readback matched all 96 cases in 78 programs on an
+Apple M1 Max with Metal API and shader validation enabled. The dot batch is
 covered by `tests/validation/tests/vop3p_dot.rs`: 30 CPU cases per interpreter
 (lane data in each of the three sources, packed constants and self-products),
 39 controlled rejections, and 30 native Metal readbacks in 30 programs on the
-same host. The FP16 batch is covered by
-`tests/validation/tests/vop3p_f16.rs`: 31 CPU cases per interpreter (lane data
-in each source position, per-half NEG/NEG_HI combinations, directed infinities,
-signed zeros, subnormals and finite extremes, and value sweeps), 38 controlled
-rejections, six run-time domain refusals and 31 native Metal readbacks in 31
-programs on the same host. The LLVM 23.1.6 three-way encoding comparison covers
-all three fixtures, now 1,814 instruction comparisons across 241 forms.
+same host. The FP16 batch is covered by `tests/validation/tests/vop3p_f16.rs`:
+56 CPU cases per interpreter (lane data in each source position, per-half
+NEG/NEG_HI combinations, selection combinations, CLAMP to [0.0, 1.0] with
+negative, -0, 2.0 and infinity values, directed infinities, signed zeros,
+subnormals and finite extremes, and value sweeps), 30 controlled rejections,
+six run-time domain refusals and 56 native Metal readbacks in 56 programs on
+the same host. A fourth fixture exercises the selection and clamp fields for
+the LLVM three-way comparison, now 1,836 instruction comparisons across 241
+forms.
 
 Still outside these batches: the half-float dot product `V_DOT2_F32_F16`,
-`V_FMA_MIX*`, OP_SEL half swaps, CLAMP saturation, scalar, inline or literal
-sources, Wave64 and SDWA/DPP forms. No Xbox hardware, commercial game
+`V_FMA_MIX*`, scalar, inline or literal sources, Wave64 and SDWA/DPP forms,
+and CLAMP on the packed integer forms without a documented saturating
+meaning. No Xbox hardware, commercial game
 or independent-acceptance claim is made; the local Apple M1 Max readback is
 author-run evidence and acceptance remains pending.
