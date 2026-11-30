@@ -163,6 +163,42 @@ fn wave_expectations(
     (values, masks)
 }
 
+fn carry_chain_case(input: &[u32]) -> Case {
+    let exec = 0xaaaa_aaab;
+    let mut code = vec![0xe030_2000, 0x8000_0100, 0xbf8c_3f70];
+    code.extend(vmov_literal(255, u32::MAX));
+    code.extend(vmov_literal(4, INITIAL_DST));
+    code.extend(vmov_literal(5, INITIAL_DST));
+    code.extend(smov(VCC_LO, 0));
+    code.extend(smov(EXEC_LO, exec));
+    // AMD guide §12.7: the low add writes carry-out to VCC.
+    code.extend(vop3(296, 4));
+    code.extend(vmov_literal(255, 0));
+    code.extend(vmov_literal(1, 0));
+    code.extend(vop3(296, 5)); // high word = 0 + 0 + carry-in
+    code.push(0xbefe_03c1); // full EXEC for the store
+
+    let expected = input
+        .iter()
+        .enumerate()
+        .map(|(lane, &low)| {
+            if exec & (1 << (lane % 32)) == 0 {
+                INITIAL_DST
+            } else {
+                u32::from(low != 0) // u32::MAX + low overflows exactly when low is nonzero
+            }
+        })
+        .collect();
+    Case {
+        form: "v_add_co_ci_u32",
+        family: "vop3sdst carry chain",
+        label: "carry from low to high word under partial EXEC".into(),
+        code: store(code, 5),
+        input: input.to_vec(),
+        expected,
+    }
+}
+
 fn cases() -> Vec<Case> {
     let input = input();
     let mut cases = Vec::new();
@@ -197,13 +233,14 @@ fn cases() -> Vec<Case> {
             }
         }
     }
+    cases.push(carry_chain_case(&input));
     cases
 }
 
 #[test]
 fn vop3_carry_matches_the_guide_on_both_interpreters() {
     let cases = cases();
-    assert_eq!(cases.len(), 4 * 3 * 4 * 2 * 3 * 2);
+    assert_eq!(cases.len(), 4 * 3 * 4 * 2 * 3 * 2 + 1);
     for case in &cases {
         compile(Architecture::Gfx1030, &case.code)
             .unwrap_or_else(|error| panic!("compiler rejected {}: {error:?}", case.label));
