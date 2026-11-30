@@ -203,6 +203,10 @@ pub(crate) struct RuntimeLoadPreparation {
     /// Canonical file names of every newly mapped module, for the already
     /// loaded-overlap check the caller performs before preparation.
     pub initializers: Vec<InitializerCall>,
+    /// Static TLS replication templates of every newly mapped module, owned
+    /// by image base so an unload can withdraw them from the process-wide
+    /// replication list. Publish them with the catalog registration.
+    pub tls_templates: Vec<crate::module_tls::StaticTlsTemplate>,
 }
 
 /// Canonical names of the transitive in-store dependency closure of one root,
@@ -503,6 +507,7 @@ pub(crate) fn prepare_runtime_module_load(
         root_handle: bases[root_position],
         registrations,
         initializers,
+        tls_templates: crate::module_tls::static_tls_templates_with_owners(&tls, &bases),
     })
 }
 
@@ -524,6 +529,10 @@ pub(crate) struct RuntimeLoadTask {
     /// `DllMain` refuses the attach: the batch's images stay mapped but
     /// invisible, since memory is never reclaimed.
     pub bases: Vec<u64>,
+    /// Shared static TLS replication list, so a failed attach withdraws the
+    /// batch's templates: workers created afterwards must not replicate
+    /// storage for a module whose initialization was refused.
+    pub tls_templates: std::sync::Arc<std::sync::Mutex<Vec<crate::module_tls::StaticTlsTemplate>>>,
 }
 
 impl crate::imports::CallbackTask for RuntimeLoadTask {
@@ -543,6 +552,10 @@ impl crate::imports::CallbackTask for RuntimeLoadTask {
                         modules.retract_dynamic_reference(base);
                     }
                 }
+                self.tls_templates
+                    .lock()
+                    .expect("static TLS templates")
+                    .retain(|template| !self.bases.contains(&template.owner_base));
                 return Ok(CallbackStep::Return(0));
             }
         }
@@ -570,6 +583,10 @@ pub(crate) struct RuntimeUnloadTask {
     pub base: u64,
     /// Module catalog the teardown removes the entry from.
     pub catalog: crate::services::modules::ModuleCatalog,
+    /// Shared static TLS replication list: the teardown withdraws the
+    /// module's templates so workers created afterwards never write into
+    /// the released image memory.
+    pub tls_templates: std::sync::Arc<std::sync::Mutex<Vec<crate::module_tls::StaticTlsTemplate>>>,
 }
 
 impl crate::imports::CallbackTask for RuntimeUnloadTask {
@@ -591,6 +608,10 @@ impl crate::imports::CallbackTask for RuntimeUnloadTask {
                 if let Some(modules) = self.catalog.get() {
                     let _name = modules.remove_dynamic(self.base);
                 }
+                self.tls_templates
+                    .lock()
+                    .expect("static TLS templates")
+                    .retain(|template| template.owner_base != self.base);
                 memory.release_module_image(self.base);
                 Ok(CallbackStep::Return(1))
             }
