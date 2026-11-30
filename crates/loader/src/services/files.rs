@@ -820,6 +820,118 @@ fn read_filetime(memory: &GuestMemory, ptr: u64) -> Option<u64> {
     memory.read_u64(ptr).ok()
 }
 
+// ---- typed file-metadata services, one per catalog handler ----
+
+/// GetFileSize answers the low word of the length and writes the high word
+/// exactly as documented: the failure value is 0xFFFFFFFF like a 4 GiB low
+/// word, and the last error tells the two apart.
+pub(super) fn get_file_size_typed(
+    state: &ServicesState,
+    memory: &mut GuestMemory,
+    teb: u64,
+    handle: u64,
+    high_out: u64,
+) -> Result<u64, ExitReason> {
+    let objects = state.objects.lock().expect("guest object state");
+    let Some(GuestObject::File(file)) = objects.handles.get(&handle) else {
+        return state.fail(teb, ERROR_INVALID_HANDLE, 0xFFFF_FFFF);
+    };
+    let length = objects
+        .files
+        .get(&file.path)
+        .map(Vec::len)
+        .unwrap_or_default() as u64;
+    if high_out != 0 {
+        if memory.check_write(high_out, 4).is_err() {
+            return state.fail(teb, ERROR_NOACCESS, 0xFFFF_FFFF);
+        }
+        memory
+            .write_u32(high_out, (length >> 32) as u32)
+            .map_err(ExitReason::MemoryFault)?;
+    }
+    Ok(length & 0xFFFF_FFFF)
+}
+
+/// GetFileSizeEx writes the full 64-bit length exactly as documented.
+pub(super) fn get_file_size_ex_typed(
+    state: &ServicesState,
+    memory: &mut GuestMemory,
+    teb: u64,
+    handle: u64,
+    output: u64,
+) -> Result<u64, ExitReason> {
+    let objects = state.objects.lock().expect("guest object state");
+    let Some(GuestObject::File(file)) = objects.handles.get(&handle) else {
+        return state.fail(teb, ERROR_INVALID_HANDLE, 0);
+    };
+    let bytes = objects
+        .files
+        .get(&file.path)
+        .expect("open file exists")
+        .len();
+    if output == 0 || memory.write_u64(output, bytes as u64).is_err() {
+        return state.fail(teb, ERROR_NOACCESS, 0);
+    }
+    Ok(1)
+}
+
+/// GetFileTime answers the times the drive tracks, hardlink-resolved,
+/// defaulting to the Unix epoch - a fixed valid time rather than an
+/// invented one - exactly as documented.
+pub(super) fn get_file_time_typed(
+    state: &ServicesState,
+    memory: &mut GuestMemory,
+    teb: u64,
+    handle: u64,
+    creation_out: u64,
+    access_out: u64,
+    write_out: u64,
+) -> Result<u64, ExitReason> {
+    let objects = state.objects.lock().expect("guest object state");
+    let Some(GuestObject::File(file)) = objects.handles.get(&handle) else {
+        return state.fail(teb, ERROR_INVALID_HANDLE, 0);
+    };
+    let path = file.path.clone();
+    let times_key = objects
+        .hardlinks
+        .get(&path)
+        .map_or(path.as_str(), String::as_str)
+        .to_owned();
+    let times = objects
+        .file_times
+        .get(&times_key)
+        .copied()
+        .unwrap_or(EPOCH_FILETIME3);
+    drop(objects);
+    for (index, pointer) in [creation_out, access_out, write_out]
+        .into_iter()
+        .enumerate()
+    {
+        if pointer != 0 && memory.write_u64(pointer, times[index]).is_err() {
+            return state.fail(teb, ERROR_NOACCESS, 0);
+        }
+    }
+    Ok(1)
+}
+
+/// FlushFileBuffers validates the writable file and answers success: the
+/// drive is memory, so a write has nowhere further to be flushed to.
+pub(super) fn flush_file_buffers_typed(
+    state: &ServicesState,
+    teb: u64,
+    handle: u64,
+) -> Result<u64, ExitReason> {
+    let objects = state.objects.lock().expect("guest object state");
+    let file = match objects.handles.get(&handle) {
+        Some(GuestObject::File(file)) => file,
+        _ => return state.fail(teb, ERROR_INVALID_HANDLE, 0),
+    };
+    if file.access & WRITE == 0 {
+        return state.fail(teb, ERROR_ACCESS_DENIED, 0);
+    }
+    Ok(1)
+}
+
 pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
     let open = Arc::clone(state);
     registry.register(KERNEL32, "CreateFileW", move |args, cpu, memory| {
@@ -1824,23 +1936,6 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
         Ok(1)
     });
 
-    let size = Arc::clone(state);
-    registry.register(KERNEL32, "GetFileSizeEx", move |args, cpu, memory| {
-        let objects = size.objects.lock().expect("guest object state");
-        let Some(GuestObject::File(file)) = objects.handles.get(&args.rcx) else {
-            return size.fail(cpu.gs_base, ERROR_INVALID_HANDLE, 0);
-        };
-        let bytes = objects
-            .files
-            .get(&file.path)
-            .expect("open file exists")
-            .len();
-        if args.rdx == 0 || memory.write_u64(args.rdx, bytes as u64).is_err() {
-            return size.fail(cpu.gs_base, ERROR_NOACCESS, 0);
-        }
-        Ok(1)
-    });
-
     // Record the selected file API mode. Narrow paths use UTF-8 in both modes.
     let ansi_query = Arc::clone(state);
     registry.register(KERNEL32, "AreFileApisANSI", move |_, _, _| {
@@ -2736,30 +2831,6 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
         }
     });
 
-    let size = Arc::clone(state);
-    registry.register(KERNEL32, "GetFileSize", move |args, cpu, memory| {
-        let objects = size.objects.lock().expect("guest object state");
-        let Some(GuestObject::File(file)) = objects.handles.get(&args.rcx) else {
-            // The documented failure value is 0xFFFFFFFF, like a 4 GiB low
-            // word: the last error tells the two apart.
-            return size.fail(cpu.gs_base, ERROR_INVALID_HANDLE, 0xFFFF_FFFF);
-        };
-        let length = objects
-            .files
-            .get(&file.path)
-            .map(Vec::len)
-            .unwrap_or_default() as u64;
-        if args.rdx != 0 {
-            if memory.check_write(args.rdx, 4).is_err() {
-                return size.fail(cpu.gs_base, ERROR_NOACCESS, 0xFFFF_FFFF);
-            }
-            memory
-                .write_u32(args.rdx, (length >> 32) as u32)
-                .map_err(ExitReason::MemoryFault)?;
-        }
-        Ok(length & 0xFFFF_FFFF)
-    });
-
     let compressed = Arc::clone(state);
     registry.register(
         KERNEL32,
@@ -2792,20 +2863,6 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
             Ok(length & 0xFFFF_FFFF)
         },
     );
-
-    let flush = Arc::clone(state);
-    registry.register(KERNEL32, "FlushFileBuffers", move |args, cpu, _| {
-        let objects = flush.objects.lock().expect("guest object state");
-        let file = match objects.handles.get(&args.rcx) {
-            Some(GuestObject::File(file)) => file,
-            _ => return flush.fail(cpu.gs_base, ERROR_INVALID_HANDLE, 0),
-        };
-        if file.access & WRITE == 0 {
-            return flush.fail(cpu.gs_base, ERROR_ACCESS_DENIED, 0);
-        }
-        // The drive is memory: a write has nowhere further to be flushed to.
-        Ok(1)
-    });
 
     let types = Arc::clone(state);
     registry.register(KERNEL32, "GetFileType", move |args, cpu, _| {
@@ -2964,32 +3021,6 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
         }
         objects.file_times.insert(times_key, times);
         drop(objects);
-        Ok(1)
-    });
-
-    let get_file_time = Arc::clone(state);
-    registry.register(KERNEL32, "GetFileTime", move |args, cpu, memory| {
-        let objects = get_file_time.objects.lock().expect("guest object state");
-        let Some(GuestObject::File(file)) = objects.handles.get(&args.rcx) else {
-            return get_file_time.fail(cpu.gs_base, ERROR_INVALID_HANDLE, 0);
-        };
-        let path = file.path.clone();
-        let times_key = objects
-            .hardlinks
-            .get(&path)
-            .map_or(path.as_str(), String::as_str)
-            .to_owned();
-        let times = objects
-            .file_times
-            .get(&times_key)
-            .copied()
-            .unwrap_or(EPOCH_FILETIME3);
-        drop(objects);
-        for (index, pointer) in [args.rdx, args.r8, args.r9].into_iter().enumerate() {
-            if pointer != 0 && memory.write_u64(pointer, times[index]).is_err() {
-                return get_file_time.fail(cpu.gs_base, ERROR_NOACCESS, 0);
-            }
-        }
         Ok(1)
     });
 

@@ -3589,3 +3589,35 @@ service ucrtbase.dll _get_stream_buffer_pointers(file: ptr, out_a: ptr, out_b: p
     ref crt stdio streams
     test crt_stream_buffer_pointers::stream_buffer_pointers_writes_the_documented_fields
     test crt_stream_buffer_pointers::stream_buffer_pointers_rejects_a_null_file_with_einval
+
+# The file-metadata queries of kernel32. The drive is memory, so the size
+# and time of a file are what the bytes and the tracked times truly are,
+# and a flush has nowhere further to go.
+
+service kernel32.dll GetFileSize(handle: ptr, high_out: ptr) -> u64
+    handler get_file_size
+    status partial
+    fails with ERROR_INVALID_HANDLE for a handle that is not a file and ERROR_NOACCESS for an unwritable high word, answering the documented 0xFFFFFFFF failure value exactly as documented
+    ref fileapi.h GetFileSize
+    test runtime_file_types::handle_information_and_the_size_form
+
+service kernel32.dll GetFileSizeEx(handle: ptr, output: ptr) -> u64
+    handler get_file_size_ex
+    status partial
+    fails 0 with ERROR_INVALID_HANDLE for a handle that is not a file and ERROR_NOACCESS for a null or unwritable output, exactly as documented
+    ref fileapi.h GetFileSizeEx
+    test runtime_file_types::handle_information_and_the_size_form
+
+service kernel32.dll GetFileTime(handle: ptr, creation_out: ptr, access_out: ptr, write_out: ptr) -> u64
+    handler get_file_time
+    status partial
+    fails 0 with ERROR_INVALID_HANDLE for a handle that is not a file and ERROR_NOACCESS for an unwritable output, exactly as documented; the times are the tracked ones, defaulting to the Unix epoch rather than an invented time
+    ref fileapi.h GetFileTime
+    test runtime_file_types::the_find_data_carries_real_times_at_the_documented_offsets
+
+service kernel32.dll FlushFileBuffers(handle: ptr) -> u64
+    handler flush_file_buffers
+    status partial
+    fails 0 with ERROR_INVALID_HANDLE for a handle that is not a file and ERROR_ACCESS_DENIED for a file without write access, exactly as documented
+    ref fileapi.h FlushFileBuffers
+    test runtime_file_types::flush_file_buffers_accepts_a_written_file_and_refuses_the_rest
