@@ -3589,3 +3589,192 @@ service ucrtbase.dll _get_stream_buffer_pointers(file: ptr, out_a: ptr, out_b: p
     ref crt stdio streams
     test crt_stream_buffer_pointers::stream_buffer_pointers_writes_the_documented_fields
     test crt_stream_buffer_pointers::stream_buffer_pointers_rejects_a_null_file_with_einval
+
+# The console screen-buffer and input surface of kernel32. The input buffer
+# is empty and stays empty: the machine has no keyboard. Control handlers are
+# accepted and never fire, since the machine generates no control events.
+
+service kernel32.dll CreateConsoleScreenBuffer(access: u64, share: u64, security: ptr, flags: u32, reserved: ptr) -> u64
+    handler create_console_screen_buffer
+    status partial
+    fails u64::MAX with ERROR_INVALID_PARAMETER for non-null security attributes, a type other than CONSOLE_TEXTMODE_BUFFER or a non-null reserved parameter exactly as documented
+    alias api-ms-win-core-console-l2-1-0.dll
+    ref consoleapi.h CreateConsoleScreenBuffer
+    test runtime_console_buffer::a_screen_buffer_reports_its_grid_cursor_and_attribute
+
+service kernel32.dll GetConsoleScreenBufferInfo(handle: ptr, output: ptr) -> u64
+    handler get_console_screen_buffer_info
+    status partial
+    fails 0 with ERROR_INVALID_HANDLE for a foreign handle exactly as documented
+    alias api-ms-win-core-console-l2-1-0.dll
+    ref consoleapi.h GetConsoleScreenBufferInfo
+    test runtime_console_buffer::a_screen_buffer_reports_its_grid_cursor_and_attribute
+    test runtime_console_buffer::the_standard_output_reports_the_default_grid
+
+service kernel32.dll SetConsoleCursorPosition(handle: ptr, coords: u64) -> u64
+    handler set_console_cursor_position
+    status partial
+    fails 0 with ERROR_INVALID_HANDLE for a foreign handle and ERROR_INVALID_PARAMETER outside the grid exactly as documented
+    alias api-ms-win-core-console-l2-1-0.dll
+    ref consoleapi.h SetConsoleCursorPosition
+    test runtime_console_buffer::a_screen_buffer_reports_its_grid_cursor_and_attribute
+
+service kernel32.dll SetConsoleTextAttribute(handle: ptr, attribute: u64) -> u64
+    handler set_console_text_attribute
+    status partial
+    fails 0 with ERROR_INVALID_HANDLE for a foreign handle exactly as documented
+    alias api-ms-win-core-console-l2-1-0.dll
+    ref consoleapi.h SetConsoleTextAttribute
+    test runtime_console_buffer::a_screen_buffer_reports_its_grid_cursor_and_attribute
+
+service kernel32.dll SetConsoleScreenBufferSize(handle: ptr, coords: u64) -> u64
+    handler set_console_screen_buffer_size
+    status partial
+    fails 0 with ERROR_INVALID_HANDLE for a foreign handle and ERROR_INVALID_PARAMETER for a zero dimension exactly as documented
+    alias api-ms-win-core-console-l2-1-0.dll
+    ref consoleapi.h SetConsoleScreenBufferSize
+    test runtime_console_buffer::a_screen_buffer_reports_its_grid_cursor_and_attribute
+
+service kernel32.dll SetConsoleActiveScreenBuffer(handle: ptr) -> u64
+    handler set_console_active_screen_buffer
+    status partial
+    fails 0 with ERROR_INVALID_HANDLE for a foreign handle exactly as documented
+    alias api-ms-win-core-console-l2-1-0.dll
+    ref consoleapi.h SetConsoleActiveScreenBuffer
+    test runtime_console_buffer::a_screen_buffer_reports_its_grid_cursor_and_attribute
+
+service kernel32.dll FillConsoleOutputCharacterA(handle: ptr, value: u64, count: u64, coords: u64, output: ptr) -> u64
+    handler fill_console_output_character
+    status partial
+    fails 0 with ERROR_INVALID_HANDLE for a foreign handle and ERROR_INVALID_PARAMETER outside the grid exactly as documented
+    alias api-ms-win-core-console-l2-1-0.dll
+    ref consoleapi.h FillConsoleOutputCharacterA
+    test runtime_console_buffer::fills_write_their_count_and_stay_in_the_grid
+
+service kernel32.dll FillConsoleOutputCharacterW(handle: ptr, value: u64, count: u64, coords: u64, output: ptr) -> u64
+    handler fill_console_output_character
+    status partial
+    fails 0 with ERROR_INVALID_HANDLE for a foreign handle and ERROR_INVALID_PARAMETER outside the grid exactly as documented
+    alias api-ms-win-core-console-l2-1-0.dll
+    ref consoleapi.h FillConsoleOutputCharacterW
+    test runtime_console_buffer::fills_write_their_count_and_stay_in_the_grid
+
+service kernel32.dll FillConsoleOutputAttribute(handle: ptr, value: u64, count: u64, coords: u64, output: ptr) -> u64
+    handler fill_console_output_attribute
+    status partial
+    fails 0 with ERROR_INVALID_HANDLE for a foreign handle and ERROR_INVALID_PARAMETER outside the grid exactly as documented
+    alias api-ms-win-core-console-l2-1-0.dll
+    ref consoleapi.h FillConsoleOutputAttribute
+    test runtime_console_buffer::fills_write_their_count_and_stay_in_the_grid
+
+service kernel32.dll WriteConsoleOutputW(handle: ptr, buffer: ptr, size: u64, origin: u64, region: ptr) -> u64
+    handler write_console_output_w
+    status partial
+    fails 0 with ERROR_INVALID_HANDLE for a foreign handle, ERROR_NOACCESS for null pointers and ERROR_INVALID_PARAMETER for a non-positive caller buffer exactly as documented
+    alias api-ms-win-core-console-l2-1-0.dll
+    ref consoleapi.h WriteConsoleOutputW
+    test runtime_console_buffer::console_output_round_trips_through_the_grid
+    test runtime_console_buffer::write_output_reports_only_cells_inside_the_grid_and_the_caller_buffer
+    test runtime_console_buffer::wholly_clipped_output_reports_an_empty_rectangle_and_leaves_cells_unchanged
+
+service kernel32.dll WriteConsoleOutputA(handle: ptr, buffer: ptr, size: u64, origin: u64, region: ptr) -> u64
+    handler write_console_output_a
+    status partial
+    fails 0 with ERROR_INVALID_HANDLE for a foreign handle, ERROR_NOACCESS for null pointers and ERROR_INVALID_PARAMETER for a non-positive caller buffer exactly as documented
+    alias api-ms-win-core-console-l2-1-0.dll
+    ref consoleapi.h WriteConsoleOutputA
+    test runtime_console_buffer::console_output_round_trips_through_the_grid
+    test runtime_console_buffer::write_output_reports_only_cells_inside_the_grid_and_the_caller_buffer
+
+service kernel32.dll ReadConsoleOutputW(handle: ptr, buffer: ptr, size: u64, origin: u64, region: ptr) -> u64
+    handler read_console_output
+    status partial
+    fails 0 with ERROR_INVALID_HANDLE for a foreign handle, ERROR_NOACCESS for null pointers and ERROR_INVALID_PARAMETER for a non-positive caller buffer exactly as documented
+    alias api-ms-win-core-console-l2-1-0.dll
+    ref consoleapi.h ReadConsoleOutputW
+    test runtime_console_buffer::console_output_round_trips_through_the_grid
+    test runtime_console_buffer::read_output_reports_only_cells_inside_the_grid_and_the_caller_buffer
+    test runtime_console_buffer::wholly_clipped_output_reports_an_empty_rectangle_and_leaves_cells_unchanged
+
+service kernel32.dll ReadConsoleOutputA(handle: ptr, buffer: ptr, size: u64, origin: u64, region: ptr) -> u64
+    handler read_console_output
+    status partial
+    fails 0 with ERROR_INVALID_HANDLE for a foreign handle, ERROR_NOACCESS for null pointers and ERROR_INVALID_PARAMETER for a non-positive caller buffer exactly as documented
+    alias api-ms-win-core-console-l2-1-0.dll
+    ref consoleapi.h ReadConsoleOutputA
+    test runtime_console_buffer::console_output_round_trips_through_the_grid
+    test runtime_console_buffer::read_output_reports_only_cells_inside_the_grid_and_the_caller_buffer
+
+service kernel32.dll GetNumberOfConsoleInputEvents(handle: ptr, output: ptr) -> u64
+    handler get_number_of_console_input_events
+    status partial
+    fails 0 with ERROR_INVALID_HANDLE for a foreign handle and ERROR_NOACCESS for a null count exactly as documented
+    alias api-ms-win-core-console-l2-1-0.dll
+    ref consoleapi.h GetNumberOfConsoleInputEvents
+    test runtime_console_input::the_input_buffer_is_empty_and_countable
+
+service kernel32.dll PeekConsoleInputA(handle: ptr, buffer: ptr, length: u64, count: ptr) -> u64
+    handler peek_console_input
+    status partial
+    fails 0 with ERROR_INVALID_HANDLE for a foreign handle and ERROR_NOACCESS for a null or unwritable count exactly as documented
+    alias api-ms-win-core-console-l2-1-0.dll
+    ref consoleapi.h PeekConsoleInputA
+    test runtime_console_input::peek_zeroes_only_the_fourth_argument_count_for_an_empty_queue
+    test runtime_console_input::peek_rejects_a_null_count_or_invalid_input_handle
+
+service kernel32.dll PeekConsoleInputW(handle: ptr, buffer: ptr, length: u64, count: ptr) -> u64
+    handler peek_console_input
+    status partial
+    fails 0 with ERROR_INVALID_HANDLE for a foreign handle and ERROR_NOACCESS for a null or unwritable count exactly as documented
+    alias api-ms-win-core-console-l2-1-0.dll
+    ref consoleapi.h PeekConsoleInputW
+    test runtime_console_input::peek_zeroes_only_the_fourth_argument_count_for_an_empty_queue
+    test runtime_console_input::peek_rejects_a_null_count_or_invalid_input_handle
+
+service kernel32.dll ReadConsoleInputA(handle: ptr, buffer: ptr, length: u64, count: ptr) -> u64
+    handler read_console_input
+    status partial
+    fails 0 with ERROR_NOT_SUPPORTED always: reading would block forever on a machine with no keyboard, and blocking the only executor deadlocks it
+    alias api-ms-win-core-console-l2-1-0.dll
+    ref consoleapi.h ReadConsoleInputA
+    test runtime_console_input::the_input_buffer_is_empty_and_countable
+
+service kernel32.dll ReadConsoleInputW(handle: ptr, buffer: ptr, length: u64, count: ptr) -> u64
+    handler read_console_input
+    status partial
+    fails 0 with ERROR_NOT_SUPPORTED always: reading would block forever on a machine with no keyboard, and blocking the only executor deadlocks it
+    alias api-ms-win-core-console-l2-1-0.dll
+    ref consoleapi.h ReadConsoleInputW
+    test kernel32_console_read_wide::the_wide_console_input_read_is_honestly_unsupported
+
+service kernel32.dll SetConsoleCP(codepage: u64) -> u64
+    handler set_console_cp
+    status partial
+    fails 0 with ERROR_NOT_SUPPORTED for anything but UTF-8, which is a correct no-op, exactly as documented
+    alias api-ms-win-core-console-l2-1-0.dll
+    ref consoleapi.h SetConsoleCP
+    test runtime_console_input::code_pages_are_utf8_and_control_handlers_are_inert
+
+service kernel32.dll SetConsoleOutputCP(codepage: u64) -> u64
+    handler set_console_cp
+    status partial
+    fails 0 with ERROR_NOT_SUPPORTED for anything but UTF-8, which is a correct no-op, exactly as documented
+    alias api-ms-win-core-console-l2-1-0.dll
+    ref consoleapi.h SetConsoleOutputCP
+    test runtime_console_input::code_pages_are_utf8_and_control_handlers_are_inert
+
+service kernel32.dll SetConsoleCtrlHandler(handler: ptr, add: u64) -> u64
+    handler set_console_ctrl_handler
+    status partial
+    fails 0 with ERROR_INVALID_PARAMETER for a null handler being added exactly as documented
+    alias api-ms-win-core-console-l2-1-0.dll
+    ref consoleapi.h SetConsoleCtrlHandler
+    test runtime_console_input::code_pages_are_utf8_and_control_handlers_are_inert
+
+service kernel32.dll GenerateConsoleCtrlEvent(event: u64, process_group: u64) -> u64
+    handler generate_console_ctrl_event
+    status partial
+    fails 0 with ERROR_NOT_SUPPORTED always: generating a control event would need asynchronous delivery machinery the machine does not have
+    alias api-ms-win-core-console-l2-1-0.dll
+    ref consoleapi.h GenerateConsoleCtrlEvent
+    test runtime_console_input::code_pages_are_utf8_and_control_handlers_are_inert

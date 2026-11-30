@@ -6,15 +6,15 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 
 | Measure | Count |
 | --- | ---: |
-| Services with a declared ABI | 424 |
+| Services with a declared ABI | 446 |
 | Data exports (variables, not functions) | 15 |
-| Generated adapters | 409 |
-| Unique handler implementations | 382 |
+| Generated adapters | 431 |
+| Unique handler implementations | 399 |
 | Implemented | 141 |
-| Partial | 283 |
+| Partial | 305 |
 | Stub | 0 |
-| Conformance-tested through guest dispatch | 424 |
-| API-set aliases (not services) | 396 |
+| Conformance-tested through guest dispatch | 446 |
+| API-set aliases (not services) | 418 |
 | Independently accepted | 0 |
 
 | Service | Signature | Status | Failure |
@@ -443,3 +443,25 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 | `msvcp140.dll!_Tolower` | `(c: u64, locale: u64) -> u64` | partial | with the limit answer a named locale vector meets, exactly as the documented quirk requires |
 | `msvcp140.dll!_Toupper` | `(c: u64, locale: u64) -> u64` | partial | with the limit answer a named locale vector meets, exactly as the documented quirk requires |
 | `ucrtbase.dll!_get_stream_buffer_pointers` | `(file: ptr, out_a: ptr, out_b: ptr, out_c: ptr) -> u64` | partial | never of its own: the EINVAL answer on a null file is the documented contract |
+| `kernel32.dll!CreateConsoleScreenBuffer` | `(access: u64, share: u64, security: ptr, flags: u32, reserved: ptr) -> u64` | partial | u64::MAX with ERROR_INVALID_PARAMETER for non-null security attributes, a type other than CONSOLE_TEXTMODE_BUFFER or a non-null reserved parameter exactly as documented |
+| `kernel32.dll!GetConsoleScreenBufferInfo` | `(handle: ptr, output: ptr) -> u64` | partial | 0 with ERROR_INVALID_HANDLE for a foreign handle exactly as documented |
+| `kernel32.dll!SetConsoleCursorPosition` | `(handle: ptr, coords: u64) -> u64` | partial | 0 with ERROR_INVALID_HANDLE for a foreign handle and ERROR_INVALID_PARAMETER outside the grid exactly as documented |
+| `kernel32.dll!SetConsoleTextAttribute` | `(handle: ptr, attribute: u64) -> u64` | partial | 0 with ERROR_INVALID_HANDLE for a foreign handle exactly as documented |
+| `kernel32.dll!SetConsoleScreenBufferSize` | `(handle: ptr, coords: u64) -> u64` | partial | 0 with ERROR_INVALID_HANDLE for a foreign handle and ERROR_INVALID_PARAMETER for a zero dimension exactly as documented |
+| `kernel32.dll!SetConsoleActiveScreenBuffer` | `(handle: ptr) -> u64` | partial | 0 with ERROR_INVALID_HANDLE for a foreign handle exactly as documented |
+| `kernel32.dll!FillConsoleOutputCharacterA` | `(handle: ptr, value: u64, count: u64, coords: u64, output: ptr) -> u64` | partial | 0 with ERROR_INVALID_HANDLE for a foreign handle and ERROR_INVALID_PARAMETER outside the grid exactly as documented |
+| `kernel32.dll!FillConsoleOutputCharacterW` | `(handle: ptr, value: u64, count: u64, coords: u64, output: ptr) -> u64` | partial | 0 with ERROR_INVALID_HANDLE for a foreign handle and ERROR_INVALID_PARAMETER outside the grid exactly as documented |
+| `kernel32.dll!FillConsoleOutputAttribute` | `(handle: ptr, value: u64, count: u64, coords: u64, output: ptr) -> u64` | partial | 0 with ERROR_INVALID_HANDLE for a foreign handle and ERROR_INVALID_PARAMETER outside the grid exactly as documented |
+| `kernel32.dll!WriteConsoleOutputW` | `(handle: ptr, buffer: ptr, size: u64, origin: u64, region: ptr) -> u64` | partial | 0 with ERROR_INVALID_HANDLE for a foreign handle, ERROR_NOACCESS for null pointers and ERROR_INVALID_PARAMETER for a non-positive caller buffer exactly as documented |
+| `kernel32.dll!WriteConsoleOutputA` | `(handle: ptr, buffer: ptr, size: u64, origin: u64, region: ptr) -> u64` | partial | 0 with ERROR_INVALID_HANDLE for a foreign handle, ERROR_NOACCESS for null pointers and ERROR_INVALID_PARAMETER for a non-positive caller buffer exactly as documented |
+| `kernel32.dll!ReadConsoleOutputW` | `(handle: ptr, buffer: ptr, size: u64, origin: u64, region: ptr) -> u64` | partial | 0 with ERROR_INVALID_HANDLE for a foreign handle, ERROR_NOACCESS for null pointers and ERROR_INVALID_PARAMETER for a non-positive caller buffer exactly as documented |
+| `kernel32.dll!ReadConsoleOutputA` | `(handle: ptr, buffer: ptr, size: u64, origin: u64, region: ptr) -> u64` | partial | 0 with ERROR_INVALID_HANDLE for a foreign handle, ERROR_NOACCESS for null pointers and ERROR_INVALID_PARAMETER for a non-positive caller buffer exactly as documented |
+| `kernel32.dll!GetNumberOfConsoleInputEvents` | `(handle: ptr, output: ptr) -> u64` | partial | 0 with ERROR_INVALID_HANDLE for a foreign handle and ERROR_NOACCESS for a null count exactly as documented |
+| `kernel32.dll!PeekConsoleInputA` | `(handle: ptr, buffer: ptr, length: u64, count: ptr) -> u64` | partial | 0 with ERROR_INVALID_HANDLE for a foreign handle and ERROR_NOACCESS for a null or unwritable count exactly as documented |
+| `kernel32.dll!PeekConsoleInputW` | `(handle: ptr, buffer: ptr, length: u64, count: ptr) -> u64` | partial | 0 with ERROR_INVALID_HANDLE for a foreign handle and ERROR_NOACCESS for a null or unwritable count exactly as documented |
+| `kernel32.dll!ReadConsoleInputA` | `(handle: ptr, buffer: ptr, length: u64, count: ptr) -> u64` | partial | 0 with ERROR_NOT_SUPPORTED always: reading would block forever on a machine with no keyboard, and blocking the only executor deadlocks it |
+| `kernel32.dll!ReadConsoleInputW` | `(handle: ptr, buffer: ptr, length: u64, count: ptr) -> u64` | partial | 0 with ERROR_NOT_SUPPORTED always: reading would block forever on a machine with no keyboard, and blocking the only executor deadlocks it |
+| `kernel32.dll!SetConsoleCP` | `(codepage: u64) -> u64` | partial | 0 with ERROR_NOT_SUPPORTED for anything but UTF-8, which is a correct no-op, exactly as documented |
+| `kernel32.dll!SetConsoleOutputCP` | `(codepage: u64) -> u64` | partial | 0 with ERROR_NOT_SUPPORTED for anything but UTF-8, which is a correct no-op, exactly as documented |
+| `kernel32.dll!SetConsoleCtrlHandler` | `(handler: ptr, add: u64) -> u64` | partial | 0 with ERROR_INVALID_PARAMETER for a null handler being added exactly as documented |
+| `kernel32.dll!GenerateConsoleCtrlEvent` | `(event: u64, process_group: u64) -> u64` | partial | 0 with ERROR_NOT_SUPPORTED always: generating a control event would need asynchronous delivery machinery the machine does not have |

@@ -1308,7 +1308,6 @@ pub fn register_standard_services(registry: &mut ImportRegistry, state: Arc<Serv
     sysinfo::register(registry, &state);
     pointer::register(registry, &state);
     files::register(registry, &state);
-    console::register(registry, &state);
     graphics::register(registry, &state);
     crt::register(registry);
     msvc_stl::register_vcruntime_memory(registry);
@@ -2443,6 +2442,276 @@ pub(crate) mod handlers {
         memory: &mut GuestMemory,
     ) -> Result<u64, MemoryError> {
         codecvt_id_data(state, memory, 3)
+    }
+
+    /// CreateConsoleScreenBuffer creates a buffer of the default grid.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_console_screen_buffer(
+        context: &mut ServiceContext<'_>,
+        _access: u64,
+        _share: u64,
+        security: u64,
+        flags: u32,
+        reserved: u64,
+    ) -> Outcome<u64> {
+        let teb = context.teb;
+        super::console::create_console_screen_buffer_typed(
+            context.state,
+            teb,
+            security,
+            u64::from(flags),
+            reserved,
+        )
+    }
+
+    /// GetConsoleScreenBufferInfo answers the grid, cursor, attribute and window.
+    pub fn get_console_screen_buffer_info(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        output: u64,
+    ) -> Outcome<u64> {
+        let teb = context.teb;
+        super::console::get_console_screen_buffer_info_typed(
+            context.state,
+            context.memory,
+            teb,
+            handle,
+            output,
+        )
+    }
+
+    /// SetConsoleCursorPosition moves the cursor inside the grid.
+    pub fn set_console_cursor_position(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        coords: u64,
+    ) -> Outcome<u64> {
+        let teb = context.teb;
+        super::console::set_console_cursor_position_typed(context.state, teb, handle, coords)
+    }
+
+    /// SetConsoleTextAttribute sets the attribute of the buffer.
+    pub fn set_console_text_attribute(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        attribute: u64,
+    ) -> Outcome<u64> {
+        let teb = context.teb;
+        super::console::set_console_text_attribute_typed(context.state, teb, handle, attribute)
+    }
+
+    /// SetConsoleScreenBufferSize resizes the grid.
+    pub fn set_console_screen_buffer_size(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        coords: u64,
+    ) -> Outcome<u64> {
+        let teb = context.teb;
+        super::console::set_console_screen_buffer_size_typed(context.state, teb, handle, coords)
+    }
+
+    /// SetConsoleActiveScreenBuffer makes a created buffer the active one.
+    pub fn set_console_active_screen_buffer(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+    ) -> Outcome<u64> {
+        let teb = context.teb;
+        super::console::set_console_active_screen_buffer_typed(context.state, teb, handle)
+    }
+
+    /// FillConsoleOutputCharacterA and its wide form fill cells with one character.
+    #[allow(clippy::too_many_arguments)]
+    pub fn fill_console_output_character(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        value: u64,
+        count: u64,
+        coords: u64,
+        output: u64,
+    ) -> Outcome<u64> {
+        let teb = context.teb;
+        super::console::fill_console_output_character_typed(
+            context.state,
+            context.memory,
+            teb,
+            handle,
+            value,
+            count,
+            coords,
+            output,
+        )
+    }
+
+    /// FillConsoleOutputAttribute fills cells with one attribute.
+    #[allow(clippy::too_many_arguments)]
+    pub fn fill_console_output_attribute(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        value: u64,
+        count: u64,
+        coords: u64,
+        output: u64,
+    ) -> Outcome<u64> {
+        let teb = context.teb;
+        super::console::fill_console_output_attribute_typed(
+            context.state,
+            context.memory,
+            teb,
+            handle,
+            value,
+            count,
+            coords,
+            output,
+        )
+    }
+
+    /// GetNumberOfConsoleInputEvents counts the empty input buffer exactly.
+    pub fn get_number_of_console_input_events(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        output: u64,
+    ) -> Outcome<u64> {
+        let teb = context.teb;
+        super::console::get_number_of_console_input_events_typed(
+            context.state,
+            context.memory,
+            teb,
+            handle,
+            output,
+        )
+    }
+
+    /// PeekConsoleInputA and its wide form answer zero events for the empty input buffer.
+    #[allow(clippy::too_many_arguments)]
+    pub fn peek_console_input(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        _buffer: u64,
+        _length: u64,
+        count_out: u64,
+    ) -> Outcome<u64> {
+        let teb = context.teb;
+        super::console::peek_console_input_typed(
+            context.state,
+            context.memory,
+            teb,
+            handle,
+            count_out,
+        )
+    }
+
+    /// ReadConsoleInputA and its wide form are honestly unsupported.
+    #[allow(clippy::too_many_arguments)]
+    pub fn read_console_input(
+        context: &mut ServiceContext<'_>,
+        _handle: u64,
+        _buffer: u64,
+        _length: u64,
+        _count: u64,
+    ) -> Outcome<u64> {
+        let teb = context.teb;
+        super::console::read_console_input_typed(context.state, teb)
+    }
+
+    /// SetConsoleCP and SetConsoleOutputCP accept UTF-8 as a correct no-op.
+    pub fn set_console_cp(context: &mut ServiceContext<'_>, codepage: u64) -> Outcome<u64> {
+        let teb = context.teb;
+        super::console::set_console_cp_typed(context.state, teb, codepage)
+    }
+
+    /// SetConsoleCtrlHandler validates and never fires.
+    pub fn set_console_ctrl_handler(
+        context: &mut ServiceContext<'_>,
+        handler: u64,
+        add: u64,
+    ) -> Outcome<u64> {
+        let teb = context.teb;
+        super::console::set_console_ctrl_handler_typed(context.state, teb, handler, add)
+    }
+
+    /// GenerateConsoleCtrlEvent is honestly unsupported.
+    pub fn generate_console_ctrl_event(
+        context: &mut ServiceContext<'_>,
+        _event: u64,
+        _process_group: u64,
+    ) -> Outcome<u64> {
+        let teb = context.teb;
+        super::console::generate_console_ctrl_event_typed(context.state, teb)
+    }
+
+    /// WriteConsoleOutputW transfers caller cells into the grid rectangle intersection.
+    #[allow(clippy::too_many_arguments)]
+    pub fn write_console_output_w(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        caller_buffer: u64,
+        size: u64,
+        origin: u64,
+        region: u64,
+    ) -> Outcome<u64> {
+        let teb = context.teb;
+        super::console::console_output_transfer_typed(
+            context.state,
+            context.memory,
+            teb,
+            handle,
+            caller_buffer,
+            size,
+            origin,
+            region,
+            true,
+            false,
+        )
+    }
+
+    /// WriteConsoleOutputA is the ANSI form: one character byte per cell.
+    #[allow(clippy::too_many_arguments)]
+    pub fn write_console_output_a(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        caller_buffer: u64,
+        size: u64,
+        origin: u64,
+        region: u64,
+    ) -> Outcome<u64> {
+        let teb = context.teb;
+        super::console::console_output_transfer_typed(
+            context.state,
+            context.memory,
+            teb,
+            handle,
+            caller_buffer,
+            size,
+            origin,
+            region,
+            true,
+            true,
+        )
+    }
+
+    /// ReadConsoleOutputW and its narrow form read grid cells into the caller buffer.
+    #[allow(clippy::too_many_arguments)]
+    pub fn read_console_output(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        caller_buffer: u64,
+        size: u64,
+        origin: u64,
+        region: u64,
+    ) -> Outcome<u64> {
+        let teb = context.teb;
+        super::console::console_output_transfer_typed(
+            context.state,
+            context.memory,
+            teb,
+            handle,
+            caller_buffer,
+            size,
+            origin,
+            region,
+            false,
+            false,
+        )
     }
 
     // The Itanium C++ ABI guard protocol lives in `services/cxx_abi.rs`.

@@ -18,6 +18,9 @@ exact revision and known limitations.
 
 
 ### Added
+
+- `kernel32.dll` now generates the console screen-buffer and input surface from the typed runtime-service catalog: buffer creation, the information, cursor, attribute, resize and activation operations, the character and attribute fills, the four `WriteConsoleOutput`/`ReadConsoleOutput` forms with their rectangle-intersection transfer, the empty-input counting and peeking pair, the honestly unsupported input reads, the UTF-8 code-page pair, the inert control-handler registration and the honestly unsupported control-event generation. The documented invalid-handle, invalid-parameter and no-access failures, the inert-handler and empty-input contracts and the console API-set forwarder are unchanged, and `api-ms-win-core-console-l2-1-0.dll` joins the validated kernel32 API sets. The eleven compiled console guests and the wide input-read witness pass unchanged. Local Apple Silicon verification only: no Windows, Xbox, game-execution or independent-acceptance claim is made.
+
 - The MSVCP codecvt locale::id data exports moved into the typed runtime-service catalog as partial-status entries: the four zero-initialized specialization cells, lazily allocated on first binding, with their lazy-slot state moving into the shared services state.
 
 - The MSVCP ios_base sparse-storage surface moved into the typed runtime-service catalog as five partial-status entries: the xalloc index allocation, the iword/pword slot references, the _Findarr node resolution with its bounded chain walk, and the _Index counter data export — the sparse storage state moving into the shared services state.
