@@ -518,11 +518,12 @@ pub(crate) struct RuntimeLoadTask {
     /// Host service state, for the `ERROR_DLL_INIT_FAILED` last-error of a
     /// zero `DllMain` result.
     pub state: std::sync::Arc<crate::services::ServicesState>,
-    /// Module catalog the batch registered in, for reference retraction.
+    /// Module catalog the batch registered in, so a refused attach unwinds
+    /// every registration.
     pub catalog: crate::services::modules::ModuleCatalog,
-    /// Bases of every module in the batch, retracted together when one
-    /// `DllMain` refuses the attach: the batch's images stay mapped but
-    /// invisible, since memory is never reclaimed.
+    /// Bases of every module in the batch, unwound together when one
+    /// `DllMain` refuses the attach: each leaves the catalog and its image
+    /// memory releases, exactly as the `FreeLibrary` unload path.
     pub bases: Vec<u64>,
 }
 
@@ -531,16 +532,23 @@ impl crate::imports::CallbackTask for RuntimeLoadTask {
         &mut self,
         result: u64,
         _teb: u64,
-        _memory: &mut GuestMemory,
+        memory: &mut GuestMemory,
     ) -> Result<CallbackStep, ExitReason> {
         if self.pending_dll_main {
             self.pending_dll_main = false;
             if result == 0 {
                 self.calls.clear();
                 self.state.set_last_error(_teb, ERROR_DLL_INIT_FAILED);
+                // The failed attach unwinds completely: each batch module
+                // leaves the catalog and its image memory releases, exactly
+                // as the FreeLibrary unload path does. A later load of the
+                // same name maps and initializes a fresh copy, matching the
+                // failed-attach unwind on Windows. Static TLS indexes are
+                // never reused.
                 if let Some(modules) = self.catalog.get() {
                     for &base in &self.bases {
-                        modules.retract_dynamic_reference(base);
+                        let _name = modules.remove_dynamic(base);
+                        memory.release_module_image(base);
                     }
                 }
                 return Ok(CallbackStep::Return(0));
