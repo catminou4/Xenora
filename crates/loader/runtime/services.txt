@@ -3315,6 +3315,67 @@ service msvcp140.dll _Mtx_getconcrtcs(mtx: ptr) -> u64
     ref mutex.cpp _Mtx_getconcrtcs
     test guest_msvc_mutex::mutex_lifetime_layout_and_contention_follow_the_microsoft_contract
 
+# Slim reader/writer locks documented in synchronization.h: in-place cells,
+# one writer or many readers, with the guest wait machinery carrying blocking
+# acquisition exactly as the handwritten services did.
+
+service kernel32.dll InitializeSRWLock(lock: ptr) -> void
+    handler initialize_srw_lock
+    status partial
+    alias api-ms-win-core-synch-l1-1-0.dll
+    fails never for a free or absent lock; reinitializing live state is the documented unsupported case
+    ref synchronization.h InitializeSRWLock
+    test runtime_synch::srw_locks_allow_shared_readers_or_one_writer_and_condition_sleeps_time_out
+
+service kernel32.dll AcquireSRWLockExclusive(lock: ptr) -> void
+    handler acquire_srw_lock_exclusive
+    status partial
+    alias api-ms-win-core-synch-l1-1-0.dll
+    fails never: contention blocks inside the guest wait machinery rather than failing
+    ref synchronization.h AcquireSRWLockExclusive
+    test runtime_synch::srw_locks_allow_shared_readers_or_one_writer_and_condition_sleeps_time_out
+
+service kernel32.dll AcquireSRWLockShared(lock: ptr) -> void
+    handler acquire_srw_lock_shared
+    status partial
+    alias api-ms-win-core-synch-l1-1-0.dll
+    fails never: contention blocks inside the guest wait machinery rather than failing
+    ref synchronization.h AcquireSRWLockShared
+    test runtime_synch::srw_locks_allow_shared_readers_or_one_writer_and_condition_sleeps_time_out
+
+service kernel32.dll TryAcquireSRWLockExclusive(lock: ptr) -> u32
+    handler try_acquire_srw_lock_exclusive
+    status partial
+    alias api-ms-win-core-synch-l1-1-0.dll
+    fails never: contention is the documented zero answer, not an error
+    ref synchronization.h TryAcquireSRWLockExclusive
+    test runtime_synch::srw_locks_allow_shared_readers_or_one_writer_and_condition_sleeps_time_out
+
+service kernel32.dll TryAcquireSRWLockShared(lock: ptr) -> u32
+    handler try_acquire_srw_lock_shared
+    status partial
+    alias api-ms-win-core-synch-l1-1-0.dll
+    fails never: contention is the documented zero answer, not an error
+    ref synchronization.h TryAcquireSRWLockShared
+    test runtime_synch::srw_locks_allow_shared_readers_or_one_writer_and_condition_sleeps_time_out
+
+service kernel32.dll ReleaseSRWLockExclusive(lock: ptr) -> void
+    handler release_srw_lock_exclusive
+    status partial
+    alias api-ms-win-core-synch-l1-1-0.dll
+    fails never for a lock the caller holds; releasing unheld state is the documented unsupported case
+    ref synchronization.h ReleaseSRWLockExclusive
+    test runtime_synch::srw_locks_allow_shared_readers_or_one_writer_and_condition_sleeps_time_out
+
+service kernel32.dll ReleaseSRWLockShared(lock: ptr) -> void
+    handler release_srw_lock_shared
+    status partial
+    alias api-ms-win-core-synch-l1-1-0.dll
+    fails never for a lock the caller holds; releasing unheld state is the documented unsupported case
+    ref synchronization.h ReleaseSRWLockShared
+    test runtime_synch::srw_locks_allow_shared_readers_or_one_writer_and_condition_sleeps_time_out
+
+
 # Locale and geo probes documented in winnls.h: only the en-US locale and the
 # US region are modeled, as the module documentation bounds the contract.
 

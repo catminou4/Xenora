@@ -6,15 +6,15 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 
 | Measure | Count |
 | --- | ---: |
-| Services with a declared ABI | 424 |
+| Services with a declared ABI | 431 |
 | Data exports (variables, not functions) | 15 |
-| Generated adapters | 409 |
-| Unique handler implementations | 382 |
+| Generated adapters | 416 |
+| Unique handler implementations | 389 |
 | Implemented | 141 |
-| Partial | 283 |
+| Partial | 290 |
 | Stub | 0 |
-| Conformance-tested through guest dispatch | 424 |
-| API-set aliases (not services) | 396 |
+| Conformance-tested through guest dispatch | 431 |
+| API-set aliases (not services) | 403 |
 | Independently accepted | 0 |
 
 | Service | Signature | Status | Failure |
@@ -409,6 +409,13 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 | `msvcp140.dll!_Mtx_unlock` | `(mtx: ptr) -> u64` | implemented | with the object-validation answer malformed storage meets |
 | `msvcp140.dll!_Mtx_current_owns` | `(mtx: ptr) -> u64` | implemented | with the object-validation answer malformed storage meets |
 | `msvcp140.dll!_Mtx_getconcrtcs` | `(mtx: ptr) -> u64` | implemented | with the object-validation answer malformed storage meets |
+| `kernel32.dll!InitializeSRWLock` | `(lock: ptr) -> void` | partial | never for a free or absent lock; reinitializing live state is the documented unsupported case |
+| `kernel32.dll!AcquireSRWLockExclusive` | `(lock: ptr) -> void` | partial | never: contention blocks inside the guest wait machinery rather than failing |
+| `kernel32.dll!AcquireSRWLockShared` | `(lock: ptr) -> void` | partial | never: contention blocks inside the guest wait machinery rather than failing |
+| `kernel32.dll!TryAcquireSRWLockExclusive` | `(lock: ptr) -> u32` | partial | never: contention is the documented zero answer, not an error |
+| `kernel32.dll!TryAcquireSRWLockShared` | `(lock: ptr) -> u32` | partial | never: contention is the documented zero answer, not an error |
+| `kernel32.dll!ReleaseSRWLockExclusive` | `(lock: ptr) -> void` | partial | never for a lock the caller holds; releasing unheld state is the documented unsupported case |
+| `kernel32.dll!ReleaseSRWLockShared` | `(lock: ptr) -> void` | partial | never for a lock the caller holds; releasing unheld state is the documented unsupported case |
 | `kernel32.dll!LocaleNameToLCID` | `(name: ptr, flags: u32) -> u32` | partial | returns zero for an unmodeled locale; last error is not set |
 | `kernel32.dll!GetUserDefaultGeoName` | `(buffer: ptr, count: i32) -> i32` | partial | returns zero when count is less than three; last error is not set |
 | `msvcp140.dll!_Mtxinit` | `(object: ptr) -> u64` | partial | unsupported for storage the critical-section machinery rejects |

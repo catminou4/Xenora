@@ -2017,6 +2017,87 @@ pub(crate) mod handlers {
         super::msvc_mutex::mtx_getconcrtcs_typed(context.memory, mtx)
     }
 
+    /// InitializeSRWLock: zero the caller's cell unless live state makes the
+    /// reinitialization the documented unsupported case.
+    pub fn initialize_srw_lock(context: &mut ServiceContext<'_>, lock: u64) -> Outcome<()> {
+        super::synch::initialize_srw(context.state, context.memory, lock)
+    }
+
+    /// AcquireSRWLockExclusive: one writer, blocking inside the guest wait
+    /// machinery exactly as the handwritten service did.
+    pub fn acquire_srw_lock_exclusive(context: &mut ServiceContext<'_>, lock: u64) -> Outcome<()> {
+        super::synch::acquire_srw(
+            context.state,
+            context.memory,
+            lock,
+            context.teb,
+            super::synch::SrwMode::Exclusive,
+        )
+        .map(|_| ())
+    }
+
+    /// AcquireSRWLockShared: many readers, the same blocking contract.
+    pub fn acquire_srw_lock_shared(context: &mut ServiceContext<'_>, lock: u64) -> Outcome<()> {
+        super::synch::acquire_srw(
+            context.state,
+            context.memory,
+            lock,
+            context.teb,
+            super::synch::SrwMode::Shared,
+        )
+        .map(|_| ())
+    }
+
+    /// TryAcquireSRWLockExclusive: the non-blocking Boolean twin.
+    pub fn try_acquire_srw_lock_exclusive(
+        context: &mut ServiceContext<'_>,
+        lock: u64,
+    ) -> Outcome<u32> {
+        Ok(u32::from(super::synch::try_acquire_srw(
+            context.state,
+            context.memory,
+            lock,
+            context.teb,
+            super::synch::SrwMode::Exclusive,
+        )?))
+    }
+
+    /// TryAcquireSRWLockShared: the non-blocking Boolean twin.
+    pub fn try_acquire_srw_lock_shared(
+        context: &mut ServiceContext<'_>,
+        lock: u64,
+    ) -> Outcome<u32> {
+        Ok(u32::from(super::synch::try_acquire_srw(
+            context.state,
+            context.memory,
+            lock,
+            context.teb,
+            super::synch::SrwMode::Shared,
+        )?))
+    }
+
+    /// ReleaseSRWLockExclusive: drop one writer entry.
+    pub fn release_srw_lock_exclusive(context: &mut ServiceContext<'_>, lock: u64) -> Outcome<()> {
+        super::synch::release_srw(
+            context.state,
+            context.memory,
+            lock,
+            context.teb,
+            super::synch::SrwMode::Exclusive,
+        )
+    }
+
+    /// ReleaseSRWLockShared: drop one reader entry.
+    pub fn release_srw_lock_shared(context: &mut ServiceContext<'_>, lock: u64) -> Outcome<()> {
+        super::synch::release_srw(
+            context.state,
+            context.memory,
+            lock,
+            context.teb,
+            super::synch::SrwMode::Shared,
+        )
+    }
+
     /// istream extraction operator, Ptr output form.
     pub fn istream_extract_ptr_fp(
         context: &mut ServiceContext<'_>,
