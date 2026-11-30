@@ -456,6 +456,10 @@ pub struct ServicesState {
     startup: Mutex<startup_info::StartupState>,
     synch: Mutex<synch::Synch>,
     crt_streams: Mutex<crt_streams::StandardStreams>,
+    /// The lazy guest cells backing the four codecvt locale::id data exports:
+    /// each is a distinct zero-initialized pointer-sized object, allocated on
+    /// first binding exactly as the handwritten providers allocated it.
+    codecvt_ids: Mutex<[Option<u64>; 4]>,
     crt_clock: Mutex<crt_clock::ClockServices>,
     pub(crate) threads: Mutex<threads::ThreadTable>,
     pub(crate) hooks: Arc<threads::SchedulerHooks>,
@@ -621,6 +625,7 @@ impl ServicesState {
             startup: Mutex::default(),
             synch: Mutex::default(),
             crt_streams: Mutex::default(),
+            codecvt_ids: Mutex::new([None; 4]),
             crt_clock: Mutex::default(),
             exit_notifications: Mutex::new(Vec::new()),
             console: Mutex::default(),
@@ -1800,6 +1805,56 @@ pub(crate) mod handlers {
             context.memory,
             context.teb,
         )
+    }
+
+    /// codecvt id provider: the lazy zero-initialized cell for one specialization.
+    fn codecvt_id_data(
+        state: &Arc<ServicesState>,
+        memory: &mut GuestMemory,
+        index: usize,
+    ) -> Result<u64, MemoryError> {
+        {
+            let slots = state.codecvt_ids.lock().expect("codecvt id slots");
+            if let Some(existing) = slots[index] {
+                return Ok(existing);
+            }
+        }
+        let value = memory.map_heap_allocation(crate::memory::PROCESS_HEAP, 8)?;
+        memory.write_u64(value, 0)?;
+        state.codecvt_ids.lock().expect("codecvt id slots")[index] = Some(value);
+        Ok(value)
+    }
+
+    /// The signed-char codecvt locale::id cell.
+    pub fn codecvt_id_schar_data(
+        state: &Arc<ServicesState>,
+        memory: &mut GuestMemory,
+    ) -> Result<u64, MemoryError> {
+        codecvt_id_data(state, memory, 0)
+    }
+
+    /// The signed-char char16 codecvt locale::id cell.
+    pub fn codecvt_id_schar16_data(
+        state: &Arc<ServicesState>,
+        memory: &mut GuestMemory,
+    ) -> Result<u64, MemoryError> {
+        codecvt_id_data(state, memory, 1)
+    }
+
+    /// The unsigned-char codecvt locale::id cell.
+    pub fn codecvt_id_uchar_data(
+        state: &Arc<ServicesState>,
+        memory: &mut GuestMemory,
+    ) -> Result<u64, MemoryError> {
+        codecvt_id_data(state, memory, 2)
+    }
+
+    /// The unsigned-char char16 codecvt locale::id cell.
+    pub fn codecvt_id_uchar16_data(
+        state: &Arc<ServicesState>,
+        memory: &mut GuestMemory,
+    ) -> Result<u64, MemoryError> {
+        codecvt_id_data(state, memory, 3)
     }
 
     // The Itanium C++ ABI guard protocol lives in `services/cxx_abi.rs`.
