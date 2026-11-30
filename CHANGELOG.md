@@ -16,6 +16,11 @@ exact revision and known limitations.
   runtime module twice and proves exact counting guest-side — same handle,
   survival past the first free, full unload at zero
   (`refcount_runtime_fixture` CLI test).
+- Nested-reentrancy fixture evidence: `fixtures/pe/nestedunload` locks the
+  nested `FreeLibrary`-inside-detach ordering guest-side through armed
+  probes, and `fixtures/pe/failattach` locks the honest null return and
+  non-registration of a nested attach refusal
+  (`nested_reentrancy_fixture` CLI tests).
 
 
 ### Added
