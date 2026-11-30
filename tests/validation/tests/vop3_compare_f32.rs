@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Wave32 VOP3A binary32 compares with input modifiers (#976). The six
-//! relations are guide 12.9 Table 61 offsets 1-6, re-encoded by 12.9.1 in the
+//! Wave32 VOP3A binary32 compares with input modifiers (#976/#1862). The fourteen
+//! orderedness and relational forms are guide 12.9 Table 61 offsets 1-6, re-encoded by 12.9.1 in the
 //! VOP3A layout of 13.3.4. The expectations are transcribed here from the
 //! guide: NaN makes every one of these six ordered relations false, +0 equals
 //! -0, ABS clears the sign bit and NEG flips it before the comparison.
@@ -18,13 +18,21 @@ mod independent_ref;
 use harness::{Case, words};
 use xenora_shader::{Architecture, compile};
 
-const FORMS: [(u32, &str); 6] = [
+const FORMS: [(u32, &str); 14] = [
     (1, "v_cmp_lt_f32"),
     (2, "v_cmp_eq_f32"),
     (3, "v_cmp_le_f32"),
     (4, "v_cmp_gt_f32"),
     (5, "v_cmp_lg_f32"),
     (6, "v_cmp_ge_f32"),
+    (7, "v_cmp_o_f32"),
+    (8, "v_cmp_u_f32"),
+    (9, "v_cmp_nge_f32"),
+    (10, "v_cmp_nlg_f32"),
+    (11, "v_cmp_ngt_f32"),
+    (12, "v_cmp_nle_f32"),
+    (13, "v_cmp_neq_f32"),
+    (14, "v_cmp_nlt_f32"),
 ];
 
 const POS_ZERO: u32 = 0x0000_0000;
@@ -82,12 +90,14 @@ const STALE_VCC: u32 = 0xa5a5_c33c;
 const VCC_LO: u32 = 106;
 const EXEC_LO: u32 = 126;
 
-/// Table 61 offsets 1-6. These are ordered comparisons: quiet and signalling
-/// NaNs make every one false. The host binary64 comparison is exact for every
-/// binary32 input, and +0/-0 already compare equal there.
+/// Table 61 offsets 1-14. Offsets 1-6 are ordered comparisons; O/U test
+/// orderedness directly, and each N* relation is the negation of its ordered
+/// relation, so it is true for unordered inputs. Host binary64 comparison is
+/// exact for every binary32 input, and +0/-0 compare equal.
 #[allow(clippy::double_comparisons)]
 fn passes(op: u32, a: u32, b: u32) -> bool {
     let (a, b) = (f64::from(f32::from_bits(a)), f64::from(f32::from_bits(b)));
+    let unordered = a.is_nan() || b.is_nan();
     match op {
         1 => a < b,
         2 => a == b,
@@ -95,7 +105,15 @@ fn passes(op: u32, a: u32, b: u32) -> bool {
         4 => a > b,
         5 => a < b || a > b,
         6 => a >= b,
-        _ => unreachable!("not one of the six ordered binary32 compares"),
+        7 => !unordered,
+        8 => unordered,
+        9 => unordered || a < b,
+        10 => unordered || a == b,
+        11 => unordered || a <= b,
+        12 => unordered || a > b,
+        13 => a != b,
+        14 => unordered || a >= b,
+        _ => unreachable!("not a binary32 compare relation"),
     }
 }
 
@@ -353,7 +371,7 @@ fn failures(
 #[test]
 fn vop3_binary32_compares_match_the_guide_on_the_reference() {
     let cases = all_cases();
-    assert_eq!(cases.len(), 6 * 2 * 8 * 2 + 6 * 3 * 5 * 3 + 6 * 3);
+    assert_eq!(cases.len(), 14 * 2 * 8 * 2 + 14 * 3 * 5 * 3 + 14 * 3);
     let failed = failures(&cases, |code, input| {
         xenora_ref::execute(code, input).map_err(|error| format!("{error:?}"))
     });
@@ -409,7 +427,8 @@ fn unsupported_binary32_compare_encodings_are_refused() {
                 store(code)
             };
             let input = [1, 2];
-            let error = xenora_ref::execute(&code, &input).expect_err(name);
+            let error =
+                xenora_ref::execute(&code, &input).expect_err(&format!("{name}: {words_in:08x?}"));
             assert_eq!(error.offset, offset, "{name}: {words_in:08x?} {error:?}");
             let error = independent_ref::execute(&code, &input).expect_err(name);
             assert!(
@@ -441,7 +460,7 @@ fn unsupported_binary32_compare_encodings_are_refused() {
         }
         check(&[head]);
     }
-    assert_eq!(count, 6 * (6 + 3 + 4 + 10 + 5 + 1));
+    assert_eq!(count, 14 * (6 + 3 + 4 + 10 + 5 + 1));
     eprintln!("vop3_compare_f32: {count} rejections per CPU interpreter");
 }
 
