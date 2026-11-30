@@ -2445,6 +2445,30 @@ pub(crate) mod handlers {
         codecvt_id_data(state, memory, 3)
     }
 
+    /// GetLogicalDrives answers the one fixed disk's bitmask.
+    pub fn get_logical_drives(context: &mut ServiceContext<'_>) -> Outcome<u64> {
+        let _ = context;
+        super::files::get_logical_drives_typed()
+    }
+
+    /// GetDriveType answers DRIVE_FIXED for the one disk.
+    pub fn get_drive_type(context: &mut ServiceContext<'_>, _root: u64) -> Outcome<u64> {
+        let _ = context;
+        super::files::get_drive_type_typed()
+    }
+
+    /// GetDiskFreeSpaceEx writes the memory drive's one-gigabyte counts.
+    pub fn get_disk_free_space_ex(context: &mut ServiceContext<'_>, _root: u64, free_to_user: u64, total: u64, total_free: u64) -> Outcome<u64> {
+        let teb = context.teb;
+        super::files::get_disk_free_space_ex_typed(context.state, context.memory, teb, free_to_user, total, total_free)
+    }
+
+    /// SetHandleInformation accepts the flags and validates the handle.
+    pub fn set_handle_information(context: &mut ServiceContext<'_>, handle: u64, _mask: u64, _flags: u64) -> Outcome<u64> {
+        let teb = context.teb;
+        super::files::set_handle_information_typed(context.state, teb, handle)
+    }
+
     // The Itanium C++ ABI guard protocol lives in `services/cxx_abi.rs`.
     pub(crate) use super::cxx_abi::{cxx_guard_abort, cxx_guard_acquire, cxx_guard_release};
 

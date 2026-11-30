@@ -820,6 +820,63 @@ fn read_filetime(memory: &GuestMemory, ptr: u64) -> Option<u64> {
     memory.read_u64(ptr).ok()
 }
 
+// ---- typed drive and handle-information services, one per catalog handler ----
+
+/// GetLogicalDrives answers the one fixed disk's bitmask exactly as
+/// documented: drive C is bit 2.
+pub(super) fn get_logical_drives_typed() -> Result<u64, ExitReason> {
+    Ok(1 << 2)
+}
+
+/// GetDriveType answers DRIVE_FIXED for whatever path the caller asks
+/// about: the machine's drives are the one fixed disk.
+pub(super) fn get_drive_type_typed() -> Result<u64, ExitReason> {
+    Ok(3)
+}
+
+/// GetDiskFreeSpaceEx writes the one-gigabyte memory drive's counts into
+/// the outputs the caller supplied exactly as documented: free to the
+/// user, total, and total free, with no quota difference on a memory drive.
+pub(super) fn get_disk_free_space_ex_typed(
+    state: &ServicesState,
+    memory: &mut GuestMemory,
+    teb: u64,
+    free_to_user: u64,
+    total: u64,
+    total_free: u64,
+) -> Result<u64, ExitReason> {
+    let gig = 1u64 << 30;
+    for pointer in [free_to_user, total, total_free] {
+        if pointer == 0 {
+            continue;
+        }
+        if memory.check_write(pointer, 8).is_err() {
+            return state.fail(teb, ERROR_NOACCESS, 0);
+        }
+        memory.write_u64(pointer, gig).map_err(ExitReason::MemoryFault)?;
+    }
+    if free_to_user == 0 && total == 0 && total_free == 0 {
+        return state.fail(teb, ERROR_INVALID_PARAMETER, 0);
+    }
+    Ok(1)
+}
+
+/// SetHandleInformation accepts the inheritance and protect-from-close
+/// flags without storing them - there is no child process to inherit into -
+/// and refuses an unknown handle exactly as documented.
+pub(super) fn set_handle_information_typed(
+    state: &ServicesState,
+    teb: u64,
+    handle: u64,
+) -> Result<u64, ExitReason> {
+    let objects = state.objects.lock().expect("guest object state");
+    if objects.handles.contains_key(&handle) {
+        Ok(1)
+    } else {
+        state.fail(teb, ERROR_INVALID_HANDLE, 0)
+    }
+}
+
 pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
     let open = Arc::clone(state);
     registry.register(KERNEL32, "CreateFileW", move |args, cpu, memory| {
@@ -2687,54 +2744,6 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
 
     // The drive the hosted machine has: one fixed disk, letter C, large and
     // empty enough that the exact numbers do not matter to a correct program.
-    registry.register(KERNEL32, "GetLogicalDrives", |_, _, _| Ok(1 << 2));
-    for symbol in ["GetDriveTypeA", "GetDriveTypeW"] {
-        registry.register(KERNEL32, symbol, |_, _, _| {
-            // Whatever the path, the machine's drives are the one fixed disk:
-            // DRIVE_FIXED is 3.
-            Ok(3)
-        });
-    }
-    for symbol in ["GetDiskFreeSpaceExA", "GetDiskFreeSpaceExW"] {
-        let space = Arc::clone(state);
-        registry.register(KERNEL32, symbol, move |args, cpu, memory| {
-            // The three output counts are 64-bit integers the caller reads as
-            // ULARGE_INTEGER: free to the user, total, free in total. A memory
-            // drive of one gigabyte with no quota difference.
-            let gig = 1u64 << 30;
-            // The three outputs are the register parameters rdx, r8 and r9:
-            // free to the caller, total bytes, total free bytes.
-            for pointer in [args.rdx, args.r8, args.r9] {
-                if pointer == 0 {
-                    continue;
-                }
-                if memory.check_write(pointer, 8).is_err() {
-                    return space.fail(cpu.gs_base, ERROR_NOACCESS, 0);
-                }
-                memory
-                    .write_u64(pointer, gig)
-                    .map_err(ExitReason::MemoryFault)?;
-            }
-            if args.rdx == 0 && args.r8 == 0 && args.r9 == 0 {
-                return space.fail(cpu.gs_base, ERROR_INVALID_PARAMETER, 0);
-            }
-            Ok(1)
-        });
-    }
-
-    let info = Arc::clone(state);
-    registry.register(KERNEL32, "SetHandleInformation", move |args, cpu, _| {
-        // The inheritance and protect-from-close flags are accepted and not
-        // stored: there is no child process to inherit into, and closing is
-        // the guest's own choice. What the call can still do is refuse an
-        // unknown handle, as documented.
-        let objects = info.objects.lock().expect("guest object state");
-        if objects.handles.contains_key(&args.rcx) {
-            Ok(1)
-        } else {
-            info.fail(cpu.gs_base, ERROR_INVALID_HANDLE, 0)
-        }
-    });
 
     let size = Arc::clone(state);
     registry.register(KERNEL32, "GetFileSize", move |args, cpu, memory| {

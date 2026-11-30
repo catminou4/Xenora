@@ -6,14 +6,14 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 
 | Measure | Count |
 | --- | ---: |
-| Services with a declared ABI | 424 |
+| Services with a declared ABI | 430 |
 | Data exports (variables, not functions) | 15 |
-| Generated adapters | 409 |
-| Unique handler implementations | 382 |
+| Generated adapters | 415 |
+| Unique handler implementations | 386 |
 | Implemented | 141 |
-| Partial | 283 |
+| Partial | 289 |
 | Stub | 0 |
-| Conformance-tested through guest dispatch | 424 |
+| Conformance-tested through guest dispatch | 430 |
 | API-set aliases (not services) | 396 |
 | Independently accepted | 0 |
 
@@ -443,3 +443,9 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 | `msvcp140.dll!_Tolower` | `(c: u64, locale: u64) -> u64` | partial | with the limit answer a named locale vector meets, exactly as the documented quirk requires |
 | `msvcp140.dll!_Toupper` | `(c: u64, locale: u64) -> u64` | partial | with the limit answer a named locale vector meets, exactly as the documented quirk requires |
 | `ucrtbase.dll!_get_stream_buffer_pointers` | `(file: ptr, out_a: ptr, out_b: ptr, out_c: ptr) -> u64` | partial | never of its own: the EINVAL answer on a null file is the documented contract |
+| `kernel32.dll!GetLogicalDrives` | `() -> u64` | partial | never of its own: the bitmask of the one fixed disk is a constant |
+| `kernel32.dll!GetDriveTypeA` | `(root: ptr) -> u64` | partial | never of its own: whatever the path, the machine's drives are the one fixed disk |
+| `kernel32.dll!GetDriveTypeW` | `(root: ptr) -> u64` | partial | never of its own: whatever the path, the machine's drives are the one fixed disk |
+| `kernel32.dll!GetDiskFreeSpaceExA` | `(root: ptr, free_to_user: ptr, total: ptr, total_free: ptr) -> u64` | partial | 0 with ERROR_NOACCESS for an unwritable output and ERROR_INVALID_PARAMETER when every output is null, exactly as documented |
+| `kernel32.dll!GetDiskFreeSpaceExW` | `(root: ptr, free_to_user: ptr, total: ptr, total_free: ptr) -> u64` | partial | 0 with ERROR_NOACCESS for an unwritable output and ERROR_INVALID_PARAMETER when every output is null, exactly as documented |
+| `kernel32.dll!SetHandleInformation` | `(handle: ptr, mask: u64, flags: u64) -> u64` | partial | 0 with ERROR_INVALID_HANDLE for a handle the machine does not know, exactly as documented; the flags are accepted and not stored because there is no child process to inherit into |

@@ -18,6 +18,9 @@ exact revision and known limitations.
 
 
 ### Added
+
+- `kernel32.dll` now generates the drive shape and handle-information services from the typed runtime-service catalog: `GetLogicalDrives`, `GetDriveTypeA`, `GetDriveTypeW`, `GetDiskFreeSpaceExA`, `GetDiskFreeSpaceExW` and `SetHandleInformation`. The contracts are unchanged: the one fixed disk answers its bitmask and type as constants, the memory drive's one-gigabyte counts write into whichever outputs the caller supplied with the documented noaccess and invalid-parameter ordering, and the handle-information call accepts flags it has no child process to honor for while refusing unknown handles. Local Apple Silicon verification only: no Windows, Xbox, game-execution or independent-acceptance claim is made.
+
 - The MSVCP codecvt locale::id data exports moved into the typed runtime-service catalog as partial-status entries: the four zero-initialized specialization cells, lazily allocated on first binding, with their lazy-slot state moving into the shared services state.
 
 - The MSVCP ios_base sparse-storage surface moved into the typed runtime-service catalog as five partial-status entries: the xalloc index allocation, the iword/pword slot references, the _Findarr node resolution with its bounded chain walk, and the _Index counter data export — the sparse storage state moving into the shared services state.
