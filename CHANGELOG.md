@@ -19,6 +19,20 @@ exact revision and known limitations.
 
 ### Added
 
+- The VOP3P integer family now includes the six dot-product forms
+  `V_DOT2_I32_I16`, `V_DOT2_U32_U16`, `V_DOT4_I32_I8`, `V_DOT4_U32_U8`,
+  `V_DOT8_I32_I4` and `V_DOT8_U32_U4` (guide 12.10, printed pages 164-165).
+  Each form decodes with three VGPR sources and the default element-wise
+  encoding, lowers through a typed IR operation to integer-only MSL helper
+  kernels (masked lane extraction, unsigned sign extension, wrapping 32-bit
+  accumulation), and is evaluated by the production and independent CPU
+  references with different accumulation structures. A fixture, tracked
+  IR/MSL goldens, 30 known-answer cases per CPU interpreter and 39 controlled
+  rejections are included; native Metal readback matched all 30 cases in 30
+  programs on an Apple M1 Max with API and shader validation enabled. The
+  six forms are recorded as decoded, lowered and LLVM three-way checked, with
+  independent acceptance still pending (#2173).
+
 - The first VOP3P batch implements fourteen packed 16-bit integer forms end to
   end: `V_PK_ADD_I16`/`U16`, `V_PK_SUB_I16`/`U16`, `V_PK_MIN_I16`/`U16`,
   `V_PK_MAX_I16`/`U16`, `V_PK_MUL_LO_U16`, `V_PK_MAD_I16`/`U16`,

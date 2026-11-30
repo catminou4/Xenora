@@ -3122,6 +3122,78 @@ recognized = true
 decoded = true
 llvm = "three-way passed"
 
+[[instruction]]
+form = "v_dot2_i32_i16"
+encoding = "VOP3P, Wave32, opcode 20; VGPR destination; SRC0 and SRC1 hold the packed lanes and SRC2 is a plain 32-bit accumulator, all VGPRs; default element-wise OP_SEL and OP_SEL_HI pairing (OP_SEL_HI2 default 1); CLAMP, NEG and NEG_HI clear"
+representation = "8 B"
+lowering = "per-thread signed integer dot product: two signed 16-bit lane products summed with the 32-bit accumulator, wrapping at 32 bits"
+reference = "implemented"
+cpu = "local known-answer test passed"
+gpu = "acceptance pending"
+recognized = true
+decoded = true
+llvm = "three-way passed"
+
+[[instruction]]
+form = "v_dot2_u32_u16"
+encoding = "VOP3P, Wave32, opcode 21; VGPR destination; SRC0 and SRC1 hold the packed lanes and SRC2 is a plain 32-bit accumulator, all VGPRs; default element-wise OP_SEL and OP_SEL_HI pairing (OP_SEL_HI2 default 1); CLAMP, NEG and NEG_HI clear"
+representation = "8 B"
+lowering = "per-thread unsigned integer dot product: two unsigned 16-bit lane products summed with the 32-bit accumulator, wrapping at 32 bits"
+reference = "implemented"
+cpu = "local known-answer test passed"
+gpu = "acceptance pending"
+recognized = true
+decoded = true
+llvm = "three-way passed"
+
+[[instruction]]
+form = "v_dot4_i32_i8"
+encoding = "VOP3P, Wave32, opcode 22; VGPR destination; SRC0 and SRC1 hold the packed lanes and SRC2 is a plain 32-bit accumulator, all VGPRs; default element-wise OP_SEL and OP_SEL_HI pairing (OP_SEL_HI2 default 1); CLAMP, NEG and NEG_HI clear"
+representation = "8 B"
+lowering = "per-thread signed integer dot product: four signed 8-bit byte products summed with the 32-bit accumulator, wrapping at 32 bits"
+reference = "implemented"
+cpu = "local known-answer test passed"
+gpu = "acceptance pending"
+recognized = true
+decoded = true
+llvm = "three-way passed"
+
+[[instruction]]
+form = "v_dot4_u32_u8"
+encoding = "VOP3P, Wave32, opcode 23; VGPR destination; SRC0 and SRC1 hold the packed lanes and SRC2 is a plain 32-bit accumulator, all VGPRs; default element-wise OP_SEL and OP_SEL_HI pairing (OP_SEL_HI2 default 1); CLAMP, NEG and NEG_HI clear"
+representation = "8 B"
+lowering = "per-thread unsigned integer dot product: four unsigned 8-bit byte products summed with the 32-bit accumulator, wrapping at 32 bits"
+reference = "implemented"
+cpu = "local known-answer test passed"
+gpu = "acceptance pending"
+recognized = true
+decoded = true
+llvm = "three-way passed"
+
+[[instruction]]
+form = "v_dot8_i32_i4"
+encoding = "VOP3P, Wave32, opcode 24; VGPR destination; SRC0 and SRC1 hold the packed lanes and SRC2 is a plain 32-bit accumulator, all VGPRs; default element-wise OP_SEL and OP_SEL_HI pairing (OP_SEL_HI2 default 1); CLAMP, NEG and NEG_HI clear"
+representation = "8 B"
+lowering = "per-thread signed integer dot product: eight signed 4-bit nibble products summed with the 32-bit accumulator, wrapping at 32 bits"
+reference = "implemented"
+cpu = "local known-answer test passed"
+gpu = "acceptance pending"
+recognized = true
+decoded = true
+llvm = "three-way passed"
+
+[[instruction]]
+form = "v_dot8_u32_u4"
+encoding = "VOP3P, Wave32, opcode 25; VGPR destination; SRC0 and SRC1 hold the packed lanes and SRC2 is a plain 32-bit accumulator, all VGPRs; default element-wise OP_SEL and OP_SEL_HI pairing (OP_SEL_HI2 default 1); CLAMP, NEG and NEG_HI clear"
+representation = "8 B"
+lowering = "per-thread unsigned integer dot product: eight unsigned 4-bit nibble products summed with the 32-bit accumulator, wrapping at 32 bits"
+reference = "implemented"
+cpu = "local known-answer test passed"
+gpu = "acceptance pending"
+recognized = true
+decoded = true
+llvm = "three-way passed"
+
 [guest_milestones]
 X1 = "accepted"
 X2 = "accepted"

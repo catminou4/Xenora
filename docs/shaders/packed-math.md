@@ -27,6 +27,36 @@ guide's pseudocode prints (`D = S1 op S0`). The count is the low four bits of
 the matching S0 half, so a count written as 16 or more by the programmer is
 read as its low four bits.
 
+## Integer dot products
+
+The second batch adds the six integer dot-product forms of the same family.
+They read packed lanes from S0 and S1, multiply the matching lanes pairwise, sum
+every product and add the plain 32-bit accumulator in S2:
+
+| Form | Result in each active lane | Guide |
+| --- | --- | --- |
+| `v_dot2_i32_i16` | `S0.i16[0]*S1.i16[0] + S0.i16[1]*S1.i16[1] + S2.i32` | p164 |
+| `v_dot2_u32_u16` | The unsigned 16-bit-lane form | p164 |
+| `v_dot4_i32_i8` | Four signed-byte products plus `S2.i32` | p165 |
+| `v_dot4_u32_u8` | Four unsigned-byte products plus `S2.u32` | p165 |
+| `v_dot8_i32_i4` | Eight signed-nibble products plus `S2.i32` | p165 |
+| `v_dot8_u32_u4` | Eight unsigned-nibble products plus `S2.u32` | p165 |
+
+Every accepted input gives an exact 32-bit result reduced modulo 2^32, so the
+CPU references and Metal cannot disagree on rounding: the forms are integer.
+`S2` is a plain 32-bit value, not a packed pair; the default `OP_SEL_HI2` field
+is still required because it is part of the default encoding, but it does not
+change the result. The same modifier and source restrictions as the first batch
+apply, with three VGPR sources instead of two or three lane sources.
+
+The MSL uses integer helper kernels: each lane is masked out of the dword and
+sign-extended by an unsigned multiply with an all-ones mask, the products and
+the accumulator are added with wrapping `uint` arithmetic, and no
+floating-point operation or conversion is emitted, so Metal math modes cannot
+affect the result. The production reference accumulates with wrapping `u32`
+operations; the independent interpreter accumulates the exact sum in `i64` and
+reduces modulo 2^32, a structurally different evaluation.
+
 ## Encoding
 
 VOP3P is a 64-bit format. The first word carries the destination in bits 7:0,
@@ -95,18 +125,23 @@ shift.
 
 ## Evidence and limits
 
-The batch is covered by `tests/validation/tests/vop3p_integer.rs`: 44
-CPU cases per interpreter across the fourteen forms (lane input in each source
-position, packed constants, both shift-count halves and the multiply-add
-addend), 54 controlled rejections checked at the same byte offset by the
-compiler, the reference and the independent interpreter, and a native Metal
-known-answer run. Local readback matched all 44 cases in 34 programs on an
-Apple M1 Max with Metal API and shader validation enabled. The LLVM 23.1.6
-three-way encoding comparison covers the fourteen forms in the fixture.
+The integer batch is covered by `tests/validation/tests/vop3p_integer.rs`:
+44 CPU cases per interpreter across the fourteen forms (lane input in each
+source position, packed constants, both shift-count halves and the
+multiply-add addend), 54 controlled rejections checked at the same byte offset
+by the compiler, the reference and the independent interpreter, and a native
+Metal known-answer run. Local readback matched all 44 cases in 34 programs on
+an Apple M1 Max with Metal API and shader validation enabled. The dot batch is
+covered by `tests/validation/tests/vop3p_dot.rs`: 30 CPU cases per interpreter
+(lane data in each of the three sources, packed constants and self-products),
+39 controlled rejections, and 30 native Metal readbacks in 30 programs on the
+same host. The LLVM 23.1.6 three-way encoding comparison covers both fixtures,
+now 1,798 instruction comparisons across 236 forms.
 
-Still outside this batch: FP16 packed arithmetic (`V_PK_FMA_F16`,
-`V_PK_ADD_F16`, `V_PK_MUL_F16`, `V_PK_MIN_F16`, `V_PK_MAX_F16`), the packed dot
-products, `V_FMA_MIX*`, OP_SEL half swaps, CLAMP saturation, scalar, inline or
-literal sources, Wave64 and SDWA/DPP forms. No Xbox hardware, commercial game
+Still outside these batches: FP16 packed arithmetic (`V_PK_FMA_F16`,
+`V_PK_ADD_F16`, `V_PK_MUL_F16`, `V_PK_MIN_F16`, `V_PK_MAX_F16`), the
+half-float dot product `V_DOT2_F32_F16`, `V_FMA_MIX*`, OP_SEL half swaps,
+CLAMP saturation, scalar, inline or literal sources, Wave64 and SDWA/DPP
+forms. No Xbox hardware, commercial game
 or independent-acceptance claim is made; the local Apple M1 Max readback is
 author-run evidence and acceptance remains pending.
