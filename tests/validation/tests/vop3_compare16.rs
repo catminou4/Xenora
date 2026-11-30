@@ -215,7 +215,8 @@ fn vop3_compare16_matches_the_guide() {
     let branches = branch_cases();
     assert_eq!(masks.len(), 12 * 12 * 2 * 4 * 5);
     assert_eq!(branches.len(), 12 * 3 * 4 * 2 * 2);
-    for case in masks.iter().chain(&branches) {
+    let chain = unsigned_compare_chain_case();
+    for case in masks.iter().chain(&branches).chain(std::iter::once(&chain)) {
         assert_eq!(
             xenora_ref::execute(&case.code, &case.input).unwrap(),
             case.expected,
@@ -230,10 +231,39 @@ fn vop3_compare16_matches_the_guide() {
         );
     }
     eprintln!(
-        "vop3_compare16: {} mask and {} branch/flag cases per CPU interpreter",
+        "vop3_compare16: {} mask and {} branch/flag cases, plus 1 unsigned compare-chain case, per CPU interpreter",
         masks.len(),
         branches.len()
     );
+}
+
+fn unsigned_compare_chain_case() -> Case {
+    // All participating lanes compare the low halfwords, including noisy
+    // upper halves and values on either side of the unsigned 0x7fff bound.
+    let mut code = setup(0x5a5a_7fff, 0x5555_5555);
+    code.extend(vop3(169, 20, false)); // v_cmp_lt_u16_e64 s20, v1, v255
+    code.extend(vop3(174, 21, false)); // v_cmp_ge_u16_e64 s21, v1, v255
+    code.push(0xbefe_03c1); // full EXEC
+    code.push(0x7e04_0214); // v2 = s20 on every lane
+    code.extend(smov(126, 0xaaaa_aaaa));
+    code.push(0x7e04_0215); // v2 = s21 on odd lanes
+    code.push(0xbefe_03c1); // full EXEC for the store
+
+    // Observe both masks separately, including the 13-lane final wave.
+    let expected = [0x0140_1401, 0x5415_4154]
+        .into_iter()
+        .cycle()
+        .take(32)
+        .chain([0x0000_0014, 0x0000_1541].into_iter().cycle().take(13))
+        .collect();
+    Case {
+        form: "v_cmp_lt_u16 and v_cmp_ge_u16",
+        family: "sgpr",
+        label: "unsigned halfword comparisons with separate scalar masks".into(),
+        code: store(code),
+        input: VALUES.into_iter().cycle().take(45).collect(),
+        expected,
+    }
 }
 
 #[test]
@@ -300,7 +330,12 @@ fn compiler_matches_the_vop3_compare16_operand_domain() {
     let vccz = branches
         .iter()
         .filter(|case| case.label.contains("NZ=false"));
-    for case in mask_cases().iter().chain(vccz) {
+    let chain = unsigned_compare_chain_case();
+    for case in mask_cases()
+        .iter()
+        .chain(vccz)
+        .chain(std::iter::once(&chain))
+    {
         compile(Architecture::Gfx1030, &case.code)
             .unwrap_or_else(|error| panic!("compiler rejected {}: {error:?}", case.label));
     }
@@ -314,6 +349,7 @@ fn vop3_vcc_compare16_matches_the_guide_on_native_metal() {
     let cases: Vec<_> = mask_cases()
         .into_iter()
         .filter(|case| case.family == "vcc_lo")
+        .chain([unsigned_compare_chain_case()])
         .collect();
     let (failures, programs) = harness::check_metal(&cases);
     failures.assert_none("native Metal disagrees with the guide");

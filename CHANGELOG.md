@@ -18,6 +18,8 @@ exact revision and known limitations.
 
 
 ### Added
+- Added a Wave32 VOP3 regression shader that reads the results of two unsigned halfword comparisons from separate scalar registers (#1872). Both CPU interpreters and local Metal readback passed, including a partial final wave on Apple M1 Max with validation enabled.
+
 - Added Wave32 VOP3 regression shaders for dependent integer instructions under changing EXEC masks and consecutive binary32 comparisons with separate scalar masks. Both additions passed the CPU interpreters and local Apple M1 Max Metal readback with API and shader validation enabled (#1892, #1862).
 
 - Added a Wave32 VOP3SDST regression shader that propagates carry between two additions under partial EXEC (#1866). The new case passed both CPU interpreters and a local Apple M1 Max Metal readback with API and shader validation enabled.
