@@ -8,7 +8,7 @@ use crate::runtime::{Call, Parameter, Return, ServiceContext, ServiceMetadata};
 use crate::services::{ServicesState, handlers};
 use std::sync::Arc;
 
-pub static SERVICES: [ServiceMetadata; 424] = [
+pub static SERVICES: [ServiceMetadata; 425] = [
     ServiceMetadata {
         library: "kernel32.dll",
         symbol: "SetProcessPriorityBoost",
@@ -4305,6 +4305,17 @@ pub static SERVICES: [ServiceMetadata; 424] = [
     },
     ServiceMetadata {
         library: "kernel32.dll",
+        symbol: "WerRegisterFile",
+        parameters: &[Parameter { name: "file", kind: "ptr" }, Parameter { name: "kind", kind: "u32" }, Parameter { name: "flags", kind: "u32" }],
+        result: "i32",
+        status: ServiceStatus::Stub,
+        aliases: &["api-ms-win-core-windowserrorreporting-l1-1-0.dll"],
+        failure: "never: registration is accepted and forgotten, since no host WER integration exists",
+        reference: "werapi.h WerRegisterFile",
+        tests: &[],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
         symbol: "LocaleNameToLCID",
         parameters: &[Parameter { name: "name", kind: "ptr" }, Parameter { name: "flags", kind: "u32" }],
         result: "u32",
@@ -8014,6 +8025,16 @@ pub fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
         let a0 = call.u64(0)?;
         let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
         let result: u64 = handlers::mtx_getconcrtcs(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "WerRegisterFile", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u32(1)?;
+        let a2 = call.u32(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: i32 = handlers::wer_register_file(&mut context, a0, a1, a2)?;
         Ok(result.place(cpu))
     });
     let s = state.clone();

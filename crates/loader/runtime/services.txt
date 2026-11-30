@@ -3315,6 +3315,17 @@ service msvcp140.dll _Mtx_getconcrtcs(mtx: ptr) -> u64
     ref mutex.cpp _Mtx_getconcrtcs
     test guest_msvc_mutex::mutex_lifetime_layout_and_contention_follow_the_microsoft_contract
 
+# Windows error reporting documented in werapi.h: bounded fail-safe success
+# with no host WER integration, exactly as the handwritten service contracted.
+
+service kernel32.dll WerRegisterFile(file: ptr, kind: u32, flags: u32) -> i32
+    handler wer_register_file
+    status stub
+    alias api-ms-win-core-windowserrorreporting-l1-1-0.dll
+    fails never: registration is accepted and forgotten, since no host WER integration exists
+    ref werapi.h WerRegisterFile
+
+
 # Locale and geo probes documented in winnls.h: only the en-US locale and the
 # US region are modeled, as the module documentation bounds the contract.
 

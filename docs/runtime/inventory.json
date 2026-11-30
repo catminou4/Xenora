@@ -5013,6 +5013,16 @@
     {
       "api_set": true,
       "canonical_kind": "name",
+      "canonical_library": "kernel32.dll",
+      "canonical_symbol": "WerRegisterFile",
+      "kind": "name",
+      "library": "api-ms-win-core-windowserrorreporting-l1-1-0.dll",
+      "status": "stub",
+      "symbol": "WerRegisterFile"
+    },
+    {
+      "api_set": true,
+      "canonical_kind": "name",
       "canonical_library": "ucrtbase.dll",
       "canonical_symbol": "_i64toa",
       "kind": "name",
@@ -11135,13 +11145,6 @@
       },
       {
         "kind": "name",
-        "library": "api-ms-win-core-windowserrorreporting-l1-1-0.dll",
-        "source": "manual",
-        "status": "partial",
-        "symbol": "WerRegisterFile"
-      },
-      {
-        "kind": "name",
         "library": "api-ms-win-crt-math-l1-1-0.dll",
         "source": "manual",
         "status": "partial",
@@ -12037,16 +12040,6 @@
       "status": "partial",
       "status_explicit": true,
       "symbol": "WakeByAddressSingle"
-    },
-    {
-      "data_import": false,
-      "family": "windows-system",
-      "kind": "name",
-      "library": "api-ms-win-core-windowserrorreporting-l1-1-0.dll",
-      "source": "manual",
-      "status": "partial",
-      "status_explicit": true,
-      "symbol": "WerRegisterFile"
     },
     {
       "data_import": false,
@@ -15783,8 +15776,8 @@
       "family": "windows-system",
       "kind": "name",
       "library": "kernel32.dll",
-      "source": "manual",
-      "status": "partial",
+      "source": "typed",
+      "status": "stub",
       "status_explicit": true,
       "symbol": "WerRegisterFile"
     },
@@ -25650,21 +25643,21 @@
     }
   ],
   "summary": {
-    "aliases": 1108,
-    "api_set_aliases": 893,
-    "canonical_services": 1392,
+    "aliases": 1109,
+    "api_set_aliases": 894,
+    "canonical_services": 1391,
     "data_import_services": 20,
     "duplicate_registrations": 0,
     "implemented": 322,
     "implicit_status_services": 78,
-    "libraries": 35,
-    "manual_services": 968,
+    "libraries": 34,
+    "manual_services": 966,
     "ordinal_aliases": 35,
-    "partial": 1070,
-    "structural_consistency_findings": 12,
-    "stub": 0,
-    "typed_registry_entries": 424,
-    "typed_services": 424,
+    "partial": 1068,
+    "structural_consistency_findings": 11,
+    "stub": 1,
+    "typed_registry_entries": 425,
+    "typed_services": 425,
     "wanted_imports": null,
     "wanted_missing": null
   },
