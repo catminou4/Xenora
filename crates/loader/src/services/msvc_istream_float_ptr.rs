@@ -9,7 +9,6 @@ use crate::cpu::ExitReason;
 use crate::memory::GuestMemory;
 use crate::services::msvc_ios_lifecycle::{BASIC_IOS_LAST_FIELD, field};
 
-const MSVCP140: &str = "msvcp140.dll";
 const ISTREAM_IOS: u64 = 24;
 
 const IOS_STATE_OFFSET: u64 = 16;
@@ -30,25 +29,6 @@ enum ExtractKind {
     F64,
     Ptr,
 }
-
-const EXPORTS: &[(&str, ExtractKind)] = &[
-    (
-        "??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@AEAM@Z",
-        ExtractKind::F32,
-    ),
-    (
-        "??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@AEAN@Z",
-        ExtractKind::F64,
-    ),
-    (
-        "??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@AEAO@Z",
-        ExtractKind::F64,
-    ),
-    (
-        "??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@AEAPEAX@Z",
-        ExtractKind::Ptr,
-    ),
-];
 
 fn sgetc(memory: &GuestMemory, rdbuf: u64) -> Result<Option<u8>, ExitReason> {
     let gcount_ptr = memory
@@ -336,6 +316,43 @@ fn extract_float(
     Ok(istream)
 }
 
+/// Extraction into the Ptr output cell.
+pub(super) fn extract_ptr_typed(
+    state: &ServicesState,
+    memory: &mut GuestMemory,
+    istream: u64,
+    out: u64,
+) -> Result<u64, ExitReason> {
+    let _ = state;
+    extract_value(memory, istream, out, ExtractKind::Ptr)
+}
+
+// ---- typed implementations, one per catalog handler ----
+
+// Each wrapper fixes the extraction kind.
+
+/// Extraction into the F32 output cell.
+pub(super) fn extract_f32_typed(
+    state: &ServicesState,
+    memory: &mut GuestMemory,
+    istream: u64,
+    out: u64,
+) -> Result<u64, ExitReason> {
+    let _ = state;
+    extract_value(memory, istream, out, ExtractKind::F32)
+}
+
+/// Extraction into the F64 output cell.
+pub(super) fn extract_f64_typed(
+    state: &ServicesState,
+    memory: &mut GuestMemory,
+    istream: u64,
+    out: u64,
+) -> Result<u64, ExitReason> {
+    let _ = state;
+    extract_value(memory, istream, out, ExtractKind::F64)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -404,43 +421,4 @@ mod tests {
             EOFBIT
         );
     }
-}
-
-/// Extraction into the Ptr output cell.
-pub(super) fn extract_ptr_typed(
-    state: &ServicesState,
-    memory: &mut GuestMemory,
-    istream: u64,
-    out: u64,
-) -> Result<u64, ExitReason> {
-    let _ = state;
-    extract_value(memory, istream, out, ExtractKind::Ptr)
-}
-
-// ---- typed implementations, one per catalog handler ----
-
-/// The extraction operators share one body parameterized by the extraction
-/// kind; each typed wrapper fixes the kind exactly as the handwritten
-/// loop's per-export closures did.
-
-/// Extraction into the F32 output cell.
-pub(super) fn extract_f32_typed(
-    state: &ServicesState,
-    memory: &mut GuestMemory,
-    istream: u64,
-    out: u64,
-) -> Result<u64, ExitReason> {
-    let _ = state;
-    extract_value(memory, istream, out, ExtractKind::F32)
-}
-
-/// Extraction into the F64 output cell.
-pub(super) fn extract_f64_typed(
-    state: &ServicesState,
-    memory: &mut GuestMemory,
-    istream: u64,
-    out: u64,
-) -> Result<u64, ExitReason> {
-    let _ = state;
-    extract_value(memory, istream, out, ExtractKind::F64)
 }

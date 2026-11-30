@@ -456,6 +456,9 @@ pub struct ServicesState {
     startup: Mutex<startup_info::StartupState>,
     synch: Mutex<synch::Synch>,
     crt_streams: Mutex<crt_streams::StandardStreams>,
+    /// The MSVC classic ctype canonical table fallback, lazily allocated in
+    /// guest memory exactly as the handwritten provider allocated it.
+    pub(crate) msvc_ctype_canonical: Mutex<Option<u64>>,
     /// The MSVC ios_base::Init machinery: the initialization count cell and
     /// the two standard ostream object slots, lazily allocated in guest
     /// memory exactly as the handwritten providers allocated them. The
@@ -628,6 +631,7 @@ impl ServicesState {
             startup: Mutex::default(),
             synch: Mutex::default(),
             crt_streams: Mutex::default(),
+            msvc_ctype_canonical: Mutex::new(None),
             ios_init_count: Mutex::new(None),
             msvc_standard_ostreams: Arc::new(Mutex::new([None; 2])),
             crt_clock: Mutex::default(),
@@ -1155,7 +1159,6 @@ pub fn register_standard_services(registry: &mut ImportRegistry, state: Arc<Serv
     msvc_condition::register(registry, &state);
     msvc_thread_create::register(registry, &state);
     msvc_xnotify::register(registry, &state);
-    msvc_ctype::register(registry);
     let locale_state = msvc_locale::shared_state();
     let ios_storage = msvc_ios_storage::Storage::new();
     msvc_ios_lifecycle::register(registry, Arc::clone(&locale_state), &ios_storage);
@@ -1169,7 +1172,6 @@ pub fn register_standard_services(registry: &mut ImportRegistry, state: Arc<Serv
     msvc_ios_storage::register(registry, &ios_storage);
     msvc_streambuf::register(registry, locale_state);
     msvc_xtime::register(registry, &state);
-    msvc_stl::register_stream_buffer_pointers(registry, &state);
     msvc_stl::register_atomic_deadlines(registry, &state);
     crate::exceptions::register(registry);
     crt_jump::register(registry);
@@ -2048,6 +2050,40 @@ pub(crate) mod handlers {
             context.memory,
             istream,
             out,
+        )
+    }
+
+    /// _Getctype: the documented ctype structure with a classic table.
+    pub fn ctype_getctype(context: &mut ServiceContext<'_>, result: u64) -> Outcome<u64> {
+        super::msvc_ctype::getctype_typed(context.state, context.memory, result)
+    }
+
+    /// _Tolower ASCII case conversion.
+    pub fn ctype_tolower(context: &mut ServiceContext<'_>, c: u64, locale: u64) -> Outcome<u64> {
+        super::msvc_ctype::tolower_typed(context.state, context.memory, c, locale)
+    }
+
+    /// _Toupper ASCII case conversion.
+    pub fn ctype_toupper(context: &mut ServiceContext<'_>, c: u64, locale: u64) -> Outcome<u64> {
+        super::msvc_ctype::toupper_typed(context.state, context.memory, c, locale)
+    }
+
+    /// _get_stream_buffer_pointers: the standard-stream field triple.
+    pub fn get_stream_buffer_pointers(
+        context: &mut ServiceContext<'_>,
+        file: u64,
+        out_a: u64,
+        out_b: u64,
+        out_c: u64,
+    ) -> Outcome<u64> {
+        super::msvc_stl::get_stream_buffer_pointers_typed(
+            context.state,
+            context.memory,
+            context.teb,
+            file,
+            out_a,
+            out_b,
+            out_c,
         )
     }
 
@@ -4820,6 +4856,24 @@ pub(crate) mod handlers {
             .state
             .crt_startup()
             .file_mode_address(context.memory, 0)
+    }
+
+    /// `_set_fmode` answers zero after writing the shared process `_fmode`
+    /// cell. An unsupported mode keeps that cell untouched, sets `errno` to
+    /// `EINVAL` and returns `EINVAL`; the invalid-parameter callback path is
+    /// deliberately not modelled.
+    pub fn set_file_mode(context: &mut ServiceContext<'_>, mode: i32) -> Outcome<i32> {
+        match context
+            .state
+            .crt_startup()
+            .set_file_mode(context.memory, mode)?
+        {
+            Some(()) => Ok(0),
+            None => {
+                crt::set_errno(context.memory, context.teb, crt::EINVAL)?;
+                Ok(crt::EINVAL as i32)
+            }
+        }
     }
 
     pub fn commit_mode_pointer(context: &mut ServiceContext<'_>) -> Outcome<u64> {

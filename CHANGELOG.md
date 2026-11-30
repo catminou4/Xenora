@@ -8,6 +8,8 @@ exact revision and known limitations.
 
 ### Changed
 
+- Documented repository-local noreply email setup and checks for public commit identities and DCO sign-offs. Existing history requires separate cleanup; configuration and `.mailmap` do not remove stored addresses (#2061).
+
 - `docs/interfaces.md` now documents the verified loader-reentrancy
   behavior: nested `LoadLibrary`/`FreeLibrary` from inside TLS callbacks
   and `DllMain` complete in correct Windows nesting order — the earlier
@@ -17,6 +19,39 @@ exact revision and known limitations.
 
 ### Added
 - The MSVCP istream float and pointer extraction operators moved into the typed runtime-service catalog as four implemented-status entries — the float, double and long-double forms plus the void-pointer hexadecimal form — with new integration conformance covering decimal parsing, hexadecimal address reading and the failbit-on-empty contract.
+
+- The MSVCP classic ctype surface moved into the typed runtime-service catalog as three partial-status entries: the _Getctype structure answer with its freshly allocated table and canonical fallback, plus the _Tolower/_Toupper ASCII conversions with the locale-vector rejection quirk — with new integration conformance covering the table classification, conversion semantics and vector rejection.
+
+- The ucrtbase `_get_stream_buffer_pointers` service moved into the typed runtime-service catalog as a partial-status entry with its stdio API-set alias — the documented out-pointer triple for standard streams with the null-file EINVAL answer — with new integration conformance covering the field triple, null out-pointer skipping and the errno rejection.
+
+- Command lists can copy bytes between two buffers with `cmd_copy_buffer_region`.
+  The copy runs in command order when the list executes, so the draws recorded
+  around it observe the copied bytes. A copy between non-buffer resources, a
+  copy within one buffer, a copy into a guest-backed buffer and a copy whose
+  range leaves a buffer are refused, and a buffer a recording list copies to or
+  from cannot be destroyed until the list is closed. The command is not exposed
+  to guests yet. On an Apple M4, draws from copied buffers give the same pixels
+  on native Metal as on the reference (#2056).
+
+- A command list can now set one scissor rectangle with
+  `cmd_set_scissor_rect`, which limits every later draw in that list to the
+  pixels it covers. `left` and `top` are inclusive and `right` and `bottom`
+  are exclusive, as in D3D12, and the target bounds a rectangle that reaches
+  past it. A rectangle with `right < left` or `bottom < top` is refused with
+  `GraphicsError::InvalidScissorRect` and nothing is recorded. The rectangle
+  is replaced by a later one and stays in force for the draws that follow it,
+  including across a render-target bind. A list that sets no rectangle is not
+  clipped, which is a documented deviation from D3D12, where a rectangle is
+  required. On an Apple M4, native Metal writes the same pixel sets as the
+  reference for every case (#2050).
+
+- `_set_fmode` now binds from `ucrtbase.dll` and
+  `api-ms-win-crt-stdio-l1-1-0.dll` and writes the guest `_fmode` cell exposed
+  by `__p__fmode` for the documented `_O_TEXT`, `_O_BINARY` and `_O_WTEXT`
+  modes. Other values leave the cell unchanged, set `errno` to `EINVAL` and
+  return `EINVAL`; the invalid-parameter callback path remains unmodelled.
+  Local translated-service evidence only; no Windows, Xbox hardware, game
+  execution or independent-acceptance claim is made (#2041).
 
 - Exact static imports for the five existing bounded Universal CRT string
   handlers now resolve through `api-ms-win-crt-string-l1-1-0.dll`, and
@@ -53,6 +88,9 @@ exact revision and known limitations.
 - The four SSE prefetch hints (`PREFETCHNTA`, `PREFETCHT0`, `PREFETCHT1` and `PREFETCHT2`) now execute in the interpreter and ARM64 dynamic binary translator as explicit no-fault no-ops. Their ModRM address is decoded but never read. Register operands and LOCK are #UD as documented; Xenora's decoder also continues to refuse operand-size and repeat prefixes on forms that do not declare them. LLVM-assembled fixtures cover every digit, and deterministic dual-engine controls check an unmapped address, complete state preservation and the refused encodings. The SSE CPUID witness is now an unsupported MMX-state conversion rather than a prefetch hint, and the feature bit remains clear. Local Apple Silicon verification only; no hardware, Windows, Xbox, game-execution or independent-acceptance claim is made.
 
 ### Fixed
+
+- Strict Clippy passes the stream-buffer pointer service documentation after its catalog migration.
+- The shared hosted Metal adapter used by the CLI and XTRE now installs the translated textured renderer alongside the flat renderer, sampling RGBA8 and BC1 guest textures with their bound point-sampler address modes. Acceptance's `frame/textured` and `frame/textured-indexed32` cases on the hosted adapter are no longer expected to fail with `NativeMetalRequired` (#1613).
 - The static loadlib fixture test now expects the `XenoraLibArm` export that the committed provider and negative-control DLLs already carry. The earlier expectation predated the detach-sequence fixture change and made `cargo test --locked --workspace` fail on current `main`; no runtime behavior, tolerance or gate changed.
 - Strict workspace Clippy is unblocked on current `main`: now-unused module-name constants in the synchronization, condition-variable and thread-exit notification services and the MSVCP insertion/`ios_base::Init` symbol-name tables were removed, fiber-slot allocation no longer borrows an already-borrowed index, and the two typed date/time catalog entry points document and narrowly allow their eight-argument Win64 signature. The runtime inventory was regenerated after the merged condition-variable catalog change. No test, tolerance, gate or runtime behavior changes.
 - Runtime module service binding now mirrors the startup path: resident dependencies are excluded by canonical name rather than closure position, forwarded and unnormalized service imports resolve through the terminal forwarder target and the graph-normalized spelling, and structurally unbindable import slots refuse the load before mutation instead of being written last-write-wins (#1957).

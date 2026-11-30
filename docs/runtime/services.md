@@ -6,15 +6,15 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 
 | Measure | Count |
 | --- | ---: |
-| Services with a declared ABI | 368 |
+| Services with a declared ABI | 373 |
 | Data exports (variables, not functions) | 10 |
-| Generated adapters | 358 |
-| Unique handler implementations | 335 |
+| Generated adapters | 363 |
+| Unique handler implementations | 340 |
 | Implemented | 126 |
-| Partial | 242 |
+| Partial | 247 |
 | Stub | 0 |
-| Conformance-tested through guest dispatch | 368 |
-| API-set aliases (not services) | 390 |
+| Conformance-tested through guest dispatch | 373 |
+| API-set aliases (not services) | 392 |
 | Independently accepted | 0 |
 
 | Service | Signature | Status | Failure |
@@ -289,6 +289,7 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 | `ucrtbase.dll!_configthreadlocale` | `(request: i32) -> i32` | partial | -1 with errno EINVAL for a request other than 0, 1 or 2 |
 | `ucrtbase.dll!__setusermatherr` | `(handler: ptr) -> void` | partial | never |
 | `ucrtbase.dll!_set_invalid_parameter_handler` | `(handler: ptr) -> ptr` | partial | never |
+| `ucrtbase.dll!_set_fmode` | `(mode: i32) -> i32` | partial | sets errno to EINVAL for an unsupported mode; the invalid-parameter callback contract is not modelled |
 | `ucrtbase.dll!__p__fmode` | `() -> ptr` | partial | stops the guest when the variable cannot be allocated |
 | `ucrtbase.dll!__p__commode` | `() -> ptr` | partial | stops the guest when the variable cannot be allocated |
 | `ucrtbase.dll!signal` | `(signal: i32, handler: ptr) -> ptr` | partial | SIG_ERR with errno EINVAL for a signal the documentation does not list |
@@ -387,3 +388,7 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 | `msvcp140.dll!??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@AEAN@Z` | `(istream: ptr, out: ptr) -> u64` | implemented | never of its own: extraction arithmetic and the failbit contract is the whole documented behavior |
 | `msvcp140.dll!??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@AEAO@Z` | `(istream: ptr, out: ptr) -> u64` | implemented | never of its own: extraction arithmetic and the failbit contract is the whole documented behavior |
 | `msvcp140.dll!??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@AEAPEAX@Z` | `(istream: ptr, out: ptr) -> u64` | implemented | never of its own: extraction arithmetic and the failbit contract is the whole documented behavior |
+| `msvcp140.dll!_Getctype` | `(result: ptr) -> u64` | partial | with the limit answer a null result pointer meets, exactly as the handwritten body did |
+| `msvcp140.dll!_Tolower` | `(c: u64, locale: u64) -> u64` | partial | with the limit answer a named locale vector meets, exactly as the documented quirk requires |
+| `msvcp140.dll!_Toupper` | `(c: u64, locale: u64) -> u64` | partial | with the limit answer a named locale vector meets, exactly as the documented quirk requires |
+| `ucrtbase.dll!_get_stream_buffer_pointers` | `(file: ptr, out_a: ptr, out_b: ptr, out_c: ptr) -> u64` | partial | never of its own: the EINVAL answer on a null file is the documented contract |

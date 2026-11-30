@@ -8,7 +8,7 @@ use crate::runtime::{Call, Parameter, Return, ServiceContext, ServiceMetadata};
 use crate::services::{ServicesState, handlers};
 use std::sync::Arc;
 
-pub static SERVICES: [ServiceMetadata; 368] = [
+pub static SERVICES: [ServiceMetadata; 373] = [
     ServiceMetadata {
         library: "kernel32.dll",
         symbol: "SetProcessPriorityBoost",
@@ -2984,6 +2984,18 @@ pub static SERVICES: [ServiceMetadata; 368] = [
     },
     ServiceMetadata {
         library: "ucrtbase.dll",
+        symbol: "_set_fmode",
+        parameters: &[Parameter { name: "mode", kind: "i32" }],
+        result: "i32",
+        status: ServiceStatus::Partial,
+        // writes the shared _fmode cell for _O_TEXT, _O_BINARY or _O_WTEXT and answers zero; another value answers EINVAL without changing the cell
+        aliases: &["api-ms-win-crt-stdio-l1-1-0.dll"],
+        failure: "sets errno to EINVAL for an unsupported mode; the invalid-parameter callback contract is not modelled",
+        reference: "Microsoft Learn, C runtime library reference, _set_fmode",
+        tests: &["set_fmode_updates_the_guest_file_mode_cell"],
+    },
+    ServiceMetadata {
+        library: "ucrtbase.dll",
         symbol: "__p__fmode",
         parameters: &[],
         result: "ptr",
@@ -4059,6 +4071,50 @@ pub static SERVICES: [ServiceMetadata; 368] = [
         failure: "never of its own: extraction arithmetic and the failbit contract is the whole documented behavior",
         reference: "iostream istream extraction",
         tests: &["msvc_istream_float::pointer_extraction_reads_hexadecimal_addresses"],
+    },
+    ServiceMetadata {
+        library: "msvcp140.dll",
+        symbol: "_Getctype",
+        parameters: &[Parameter { name: "result", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "with the limit answer a null result pointer meets, exactly as the handwritten body did",
+        reference: "iostream ctype",
+        tests: &["msvc_ctype::getctype_answers_the_documented_structure_with_a_classic_table"],
+    },
+    ServiceMetadata {
+        library: "msvcp140.dll",
+        symbol: "_Tolower",
+        parameters: &[Parameter { name: "c", kind: "u64" }, Parameter { name: "locale", kind: "u64" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "with the limit answer a named locale vector meets, exactly as the documented quirk requires",
+        reference: "iostream ctype",
+        tests: &["msvc_ctype::case_conversion_converts_ascii_and_passes_other_values_through"],
+    },
+    ServiceMetadata {
+        library: "msvcp140.dll",
+        symbol: "_Toupper",
+        parameters: &[Parameter { name: "c", kind: "u64" }, Parameter { name: "locale", kind: "u64" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "with the limit answer a named locale vector meets, exactly as the documented quirk requires",
+        reference: "iostream ctype",
+        tests: &["msvc_ctype::case_conversion_rejects_a_named_locale_vector"],
+    },
+    ServiceMetadata {
+        library: "ucrtbase.dll",
+        symbol: "_get_stream_buffer_pointers",
+        parameters: &[Parameter { name: "file", kind: "ptr" }, Parameter { name: "out_a", kind: "ptr" }, Parameter { name: "out_b", kind: "ptr" }, Parameter { name: "out_c", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-crt-stdio-l1-1-0.dll"],
+        failure: "never of its own: the EINVAL answer on a null file is the documented contract",
+        reference: "crt stdio streams",
+        tests: &["crt_stream_buffer_pointers::stream_buffer_pointers_writes_the_documented_fields", "crt_stream_buffer_pointers::stream_buffer_pointers_rejects_a_null_file_with_einval"],
     },
 ];
 
@@ -6450,6 +6506,14 @@ pub fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
         Ok(result.place(cpu))
     });
     let s = state.clone();
+    registry.register_with_status("ucrtbase.dll", "_set_fmode", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.i32(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: i32 = handlers::set_file_mode(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
     registry.register_with_status("ucrtbase.dll", "__p__fmode", ServiceStatus::Partial, move |args, cpu, memory| {
         let _ = args;
         let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
@@ -7234,6 +7298,43 @@ pub fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
         let a1 = call.u64(1)?;
         let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
         let result: u64 = handlers::istream_extract_ptr_fp(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msvcp140.dll", "_Getctype", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::ctype_getctype(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msvcp140.dll", "_Tolower", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::ctype_tolower(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msvcp140.dll", "_Toupper", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::ctype_toupper(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("ucrtbase.dll", "_get_stream_buffer_pointers", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::get_stream_buffer_pointers(&mut context, a0, a1, a2, a3)?;
         Ok(result.place(cpu))
     });
     for service in &SERVICES {
