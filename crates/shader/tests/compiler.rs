@@ -150,6 +150,40 @@ const BRANCH: &[u8] = include_bytes!("../../../fixtures/rdna2/bitwise-branch.bin
 const FLOAT: &[u8] = include_bytes!("../../../fixtures/rdna2/float-exact.bin");
 const VOP3P: &[u8] = include_bytes!("../../../fixtures/rdna2/vop3p-integer.bin");
 const VOP3P_DOT: &[u8] = include_bytes!("../../../fixtures/rdna2/vop3p-dot.bin");
+const VOP3P_F16: &[u8] = include_bytes!("../../../fixtures/rdna2/vop3p-f16.bin");
+
+#[test]
+fn compiles_the_packed_f16_forms_with_integer_binary16_kernels() {
+    let result = compile(Architecture::Gfx1030, VOP3P_F16).unwrap();
+    assert_eq!(
+        result.ir,
+        include_str!("../../../fixtures/golden/vop3p-f16.ir")
+    );
+    assert_eq!(
+        result.msl,
+        include_str!("../../../fixtures/golden/vop3p-f16.metal")
+    );
+    for snippet in [
+        "packed.add.f16",
+        "packed.mul.f16",
+        "packed.min.f16",
+        "packed.max.f16",
+        "packed.fma.f16",
+    ] {
+        assert!(result.ir.contains(snippet), "missing IR op {snippet}");
+    }
+    // The lowering is integer-only: no Metal float or half type, no `as_type`
+    // to a floating type, just 32- and 64-bit integer operations.
+    assert!(result.msl.contains("xenora_f16_add"), "missing add kernel");
+    assert!(result.msl.contains("xenora_f16_fma"), "missing fma kernel");
+    assert!(result.msl.contains("xenora_pk_f16_max"));
+    assert!(!result.msl.contains("half"), "no Metal half type");
+    assert!(
+        !result.msl.contains("as_type<float>"),
+        "no float reinterpretation"
+    );
+    assert!(!result.msl.contains("float "), "no float arithmetic");
+}
 
 #[test]
 fn compiles_the_packed_dot_products_with_integer_msl_kernels() {

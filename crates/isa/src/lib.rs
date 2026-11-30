@@ -268,6 +268,29 @@ pub enum Instruction {
         src1: u8,
         src2: u8,
     },
+    /// VOP3P packed binary16 form with two VGPR sources (`V_PK_ADD_F16`,
+    /// `V_PK_MUL_F16`, `V_PK_MIN_F16`, `V_PK_MAX_F16`). `low_neg` and
+    /// `high_neg` carry the per-source NEG and NEG_HI bits for the low and high
+    /// result halves (guide 12.10 and 13.3.6).
+    VectorPackedFloatVop3 {
+        op: VectorPackedOp,
+        dst: u8,
+        src0: u8,
+        src1: u8,
+        low_neg: u8,
+        high_neg: u8,
+    },
+    /// VOP3P packed binary16 fused multiply-add (`V_PK_FMA_F16`) with three
+    /// VGPR sources and the same per-half NEG transport.
+    VectorPackedFloatTernaryVop3 {
+        op: VectorPackedOp,
+        dst: u8,
+        src0: u8,
+        src1: u8,
+        src2: u8,
+        low_neg: u8,
+        high_neg: u8,
+    },
     /// SOP1 32-bit unary integer operation. The move also allows an explicit
     /// VCC or EXEC half destination. Some unary operations write SCC.
     ScalarUnary {
@@ -403,6 +426,30 @@ impl fmt::Display for ScalarDestination {
     }
 }
 
+/// Appends the LLVM-style per-half negate modifiers of a packed binary16 form
+/// when any bit is set: `neg_lo:[s0,s1(,s2)]` then `neg_hi:[...]`.
+fn write_packed_neg(
+    formatter: &mut fmt::Formatter<'_>,
+    low_neg: u8,
+    high_neg: u8,
+    sources: usize,
+) -> fmt::Result {
+    for (name, mask) in [("neg_lo", low_neg), ("neg_hi", high_neg)] {
+        if mask == 0 {
+            continue;
+        }
+        write!(formatter, " {name}:[")?;
+        for source in 0..sources {
+            if source > 0 {
+                formatter.write_str(",")?;
+            }
+            write!(formatter, "{}", (mask >> source) & 1)?;
+        }
+        formatter.write_str("]")?;
+    }
+    Ok(())
+}
+
 impl Instruction {
     /// Returns the mnemonic for the exact encoding family represented.
     pub fn mnemonic(self) -> &'static str {
@@ -422,7 +469,9 @@ impl Instruction {
             Self::VectorTernaryVop3 { op, .. } => op.assembly_name(),
             Self::VectorPackedVop3 { op, .. }
             | Self::VectorPackedMadVop3 { op, .. }
-            | Self::VectorPackedDotVop3 { op, .. } => op.assembly_name(),
+            | Self::VectorPackedDotVop3 { op, .. }
+            | Self::VectorPackedFloatVop3 { op, .. }
+            | Self::VectorPackedFloatTernaryVop3 { op, .. } => op.assembly_name(),
             Self::ScalarUnary { op, .. } => op.mnemonic(),
             Self::ScalarAlu { op, .. } => op.mnemonic(),
             Self::ScalarCompare { op, .. } => op.mnemonic(),
@@ -630,6 +679,29 @@ impl fmt::Display for Instruction {
                 src2,
                 ..
             } => write!(formatter, " v{dst}, v{src0}, v{src1}, v{src2}"),
+            Self::VectorPackedFloatVop3 {
+                dst,
+                src0,
+                src1,
+                low_neg,
+                high_neg,
+                ..
+            } => {
+                write!(formatter, " v{dst}, v{src0}, v{src1}")?;
+                write_packed_neg(formatter, low_neg, high_neg, 2)
+            }
+            Self::VectorPackedFloatTernaryVop3 {
+                dst,
+                src0,
+                src1,
+                src2,
+                low_neg,
+                high_neg,
+                ..
+            } => {
+                write!(formatter, " v{dst}, v{src0}, v{src1}, v{src2}")?;
+                write_packed_neg(formatter, low_neg, high_neg, 3)
+            }
             Self::VectorAlu {
                 op,
                 dst,

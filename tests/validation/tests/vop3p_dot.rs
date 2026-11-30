@@ -303,7 +303,7 @@ fn unsupported_packed_dot_encodings_are_refused() {
     }
     // Opcodes outside the integer dot batch: FP16 packed forms, dot2 f32 and
     // the MIX forms are not part of this batch.
-    for opcode in [14u32, 19, 26, 32] {
+    for opcode in [19u32, 26, 33, 34] {
         reject(
             format!("opcode {opcode}"),
             [base[0] & !(0x7f << 16) | opcode << 16, base[1]],

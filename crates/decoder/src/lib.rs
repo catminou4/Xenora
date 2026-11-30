@@ -954,17 +954,36 @@ fn vop3p_packed(
     second: u32,
 ) -> Result<(Instruction, u8), DecodeErrorKind> {
     let mnemonic = op.assembly_name();
-    if first & 0xff00 != 0x4000 {
-        return Err(unsupported(
-            mnemonic,
-            "expected OP_SEL 0, OP_SEL_HI2 1, and CLAMP and NEG_HI clear",
-        ));
-    }
-    if second >> 27 != 3 {
-        return Err(unsupported(
-            mnemonic,
-            "expected OP_SEL_HI 1 on both sources and NEG clear",
-        ));
+    let f16 = op.lowering().is_f16();
+    // The packed binary16 forms transport per-half negate modifiers, so only
+    // OP_SEL, CLAMP and the reserved bit 23 must stay clear. Every other VOP3P
+    // form keeps the same default fields and refuses the negate bits.
+    if f16 {
+        if first & 0xf800 != 0x4000 {
+            return Err(unsupported(
+                mnemonic,
+                "expected OP_SEL 0, OP_SEL_HI2 1, and CLAMP clear",
+            ));
+        }
+        if (second >> 27) & 3 != 3 {
+            return Err(unsupported(
+                mnemonic,
+                "expected OP_SEL_HI 1 on both sources",
+            ));
+        }
+    } else {
+        if first & 0xff00 != 0x4000 {
+            return Err(unsupported(
+                mnemonic,
+                "expected OP_SEL 0, OP_SEL_HI2 1, and CLAMP and NEG_HI clear",
+            ));
+        }
+        if second >> 27 != 3 {
+            return Err(unsupported(
+                mnemonic,
+                "expected OP_SEL_HI 1 on both sources and NEG clear",
+            ));
+        }
     }
     let src0 = second & 0x1ff;
     let src1 = (second >> 9) & 0x1ff;
@@ -973,6 +992,8 @@ fn vop3p_packed(
         return Err(unsupported(mnemonic, "expected two VGPR sources"));
     }
     let dst = first as u8;
+    let low_neg = ((second >> 29) & 7) as u8;
+    let high_neg = ((first >> 8) & 7) as u8;
     if op.source_operands() == 3 {
         if src2 < 256 {
             return Err(unsupported(mnemonic, "expected a third VGPR source"));
@@ -984,6 +1005,16 @@ fn vop3p_packed(
                 src0: src0 as u8,
                 src1: src1 as u8,
                 src2: src2 as u8,
+            }
+        } else if f16 {
+            Instruction::VectorPackedFloatTernaryVop3 {
+                op,
+                dst,
+                src0: src0 as u8,
+                src1: src1 as u8,
+                src2: src2 as u8,
+                low_neg,
+                high_neg,
             }
         } else {
             Instruction::VectorPackedMadVop3 {
@@ -999,15 +1030,24 @@ fn vop3p_packed(
     if src2 != 128 {
         return Err(unsupported(mnemonic, "expected SRC2 inline zero"));
     }
-    Ok((
+    let instruction = if f16 {
+        Instruction::VectorPackedFloatVop3 {
+            op,
+            dst,
+            src0: src0 as u8,
+            src1: src1 as u8,
+            low_neg,
+            high_neg,
+        }
+    } else {
         Instruction::VectorPackedVop3 {
             op,
             dst,
             src0: src0 as u8,
             src1: src1 as u8,
-        },
-        8,
-    ))
+        }
+    };
+    Ok((instruction, 8))
 }
 
 /// VOP3 encoding of the DX9 legacy binary32 multiply. OP_SEL, CLAMP, OMOD

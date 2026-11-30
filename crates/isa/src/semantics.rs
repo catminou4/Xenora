@@ -317,12 +317,37 @@ pub enum VectorPacked {
     Dot8I4,
     /// Unsigned eight-lane dot product of 4-bit lanes plus the 32-bit accumulator.
     Dot8U4,
+    /// Packed binary16 addition of each half.
+    AddF16,
+    /// Packed binary16 multiplication of each half.
+    MulF16,
+    /// Packed binary16 minimum of each half (the guide's MIN rule).
+    MinF16,
+    /// Packed binary16 maximum of each half (the guide's MAX rule).
+    MaxF16,
+    /// Packed binary16 fused multiply-add of each half.
+    FmaF16,
 }
 
 impl VectorPacked {
     /// Whether the operation reads a third source (`V_PK_MAD_*`).
     pub const fn is_multiply_add(self) -> bool {
         matches!(self, Self::MultiplyAddI16 | Self::MultiplyAddU16)
+    }
+
+    /// Whether the operation is one of the packed binary16 forms
+    /// (`V_PK_*_F16`), whose sources and results are half-precision lanes.
+    pub const fn is_f16(self) -> bool {
+        matches!(
+            self,
+            Self::AddF16 | Self::MulF16 | Self::MinF16 | Self::MaxF16 | Self::FmaF16
+        )
+    }
+
+    /// Whether the operation is the packed binary16 fused multiply-add, which
+    /// reads three sources.
+    pub const fn is_f16_fma(self) -> bool {
+        matches!(self, Self::FmaF16)
     }
 
     /// Whether the operation is an integer dot product (`V_DOT*`), which also

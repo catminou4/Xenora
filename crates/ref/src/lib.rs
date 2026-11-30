@@ -115,6 +115,11 @@ pub enum Op {
     /// VOP3P integer dot product: pairwise lane products of two dwords summed
     /// with the 32-bit accumulator in the third (guide 12.10, pages 164-165).
     PackedDot(PackedDot, u8, u8, u8, u8),
+    /// VOP3P packed binary16 form on two VGPR sources, with the low-half and
+    /// high-half negate masks.
+    PackedF16(PackedF16, u8, u8, u8, u8, u8),
+    /// VOP3P packed binary16 fused multiply-add on three VGPR sources.
+    PackedF16Fma(u8, u8, u8, u8, u8, u8),
     /// VOP1 32-bit integer or bit form: VDST and SRC0 (VGPR, SGPR, `vcc_lo`,
     /// inline integer or literal). Writes neither VCC nor SCC.
     VectorUnary(VectorUnary, u8, CompareSource),
@@ -361,6 +366,318 @@ impl PackedDot {
             sum = sum.wrapping_add(a.wrapping_mul(b));
         }
         sum
+    }
+}
+
+/// Packed binary16 operation of the VOP3P family (guide 12.10, printed page
+/// 164). The pinned mode is round-to-nearest-even with input and output
+/// denormals allowed (guide 6.4, printed page 47).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PackedF16 {
+    Add,
+    Mul,
+    Min,
+    Max,
+    Fma,
+}
+
+/// One binary16 operand: sign, exact magnitude and the exponent of the
+/// magnitude's least significant bit.
+#[derive(Clone, Copy, Debug)]
+struct Half {
+    sign: bool,
+    mag: u64,
+    exp: i32,
+    class: HalfClass,
+    bits: u16,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum HalfClass {
+    Zero,
+    Finite,
+    Inf,
+    Nan,
+}
+
+impl Half {
+    fn parse(bits: u16) -> Self {
+        let sign = bits & 0x8000 != 0;
+        let raw_exp = i32::from((bits >> 10) & 0x1f);
+        let fraction = u64::from(bits & 0x3ff);
+        let (mag, exp, class) = match (raw_exp, fraction) {
+            (31, 0) => (0, 0, HalfClass::Inf),
+            (31, _) => (0, 0, HalfClass::Nan),
+            (0, 0) => (0, 0, HalfClass::Zero),
+            (0, _) => (fraction, -24, HalfClass::Finite),
+            _ => (1024 + fraction, raw_exp - 25, HalfClass::Finite),
+        };
+        Self {
+            sign,
+            mag,
+            exp,
+            class,
+            bits,
+        }
+    }
+}
+
+fn f16_msb(mag: u64) -> i32 {
+    63 - mag.leading_zeros() as i32
+}
+
+/// Rounds `sign * mag * 2^exp` to binary16 with round-to-nearest-even.
+fn f16_round(sign: bool, mag: u64, exp: i32) -> u16 {
+    let s = if sign { 0x8000u16 } else { 0 };
+    if mag == 0 {
+        return s;
+    }
+    let h = f16_msb(mag);
+    let mut e = exp + h;
+    if e > 15 {
+        return s | 0x7c00;
+    }
+    if e >= -14 {
+        let drop = h - 10;
+        let mut mant;
+        if drop > 0 {
+            let d = drop as u32;
+            mant = mag >> d;
+            let rem = mag & ((1u64 << d) - 1);
+            let half = 1u64 << (d - 1);
+            if rem > half || (rem == half && mant & 1 == 1) {
+                mant += 1;
+            }
+        } else {
+            mant = mag << ((-drop) as u32);
+        }
+        if mant == 0x800 {
+            mant = 0x400;
+            e += 1;
+        }
+        if e > 15 {
+            return s | 0x7c00;
+        }
+        return s | (((e + 15) as u16) << 10) | ((mant & 0x3ff) as u16);
+    }
+    let shift = exp + 24;
+    let value;
+    if shift >= 0 {
+        value = mag << (shift as u32);
+    } else {
+        let d = (-shift) as u32;
+        if d >= 64 {
+            value = 0;
+        } else {
+            let mut v = mag >> d;
+            let rem = mag & ((1u64 << d) - 1);
+            let half = 1u64 << (d - 1);
+            if rem > half || (rem == half && v & 1 == 1) {
+                v += 1;
+            }
+            value = v;
+        }
+    }
+    if value > 1023 {
+        return s | 0x0400;
+    }
+    s | (value as u16)
+}
+
+fn f16_add_parts(a: Half, b: Half) -> Option<u16> {
+    if a.class == HalfClass::Nan
+        || b.class == HalfClass::Nan
+        || a.class == HalfClass::Inf && b.class == HalfClass::Inf && a.sign != b.sign
+    {
+        return None;
+    }
+    if a.class == HalfClass::Inf {
+        return Some(if a.sign { 0xfc00 } else { 0x7c00 });
+    }
+    if b.class == HalfClass::Inf {
+        return Some(if b.sign { 0xfc00 } else { 0x7c00 });
+    }
+    if a.class == HalfClass::Zero && b.class == HalfClass::Zero {
+        return Some(if a.sign && b.sign { 0x8000 } else { 0 });
+    }
+    if a.class == HalfClass::Zero {
+        return Some(b.bits);
+    }
+    if b.class == HalfClass::Zero {
+        return Some(a.bits);
+    }
+    let e = a.exp.min(b.exp);
+    let ma = a.mag << (a.exp - e) as u32;
+    let mb = b.mag << (b.exp - e) as u32;
+    if a.sign == b.sign {
+        Some(f16_round(a.sign, ma + mb, e))
+    } else if ma == mb {
+        Some(0)
+    } else if ma > mb {
+        Some(f16_round(a.sign, ma - mb, e))
+    } else {
+        Some(f16_round(b.sign, mb - ma, e))
+    }
+}
+
+fn f16_mul_parts(a: Half, b: Half) -> Option<u16> {
+    if a.class == HalfClass::Nan || b.class == HalfClass::Nan {
+        return None;
+    }
+    let sign = a.sign != b.sign;
+    if a.class == HalfClass::Inf || b.class == HalfClass::Inf {
+        if a.class == HalfClass::Zero || b.class == HalfClass::Zero {
+            return None;
+        }
+        return Some(if sign { 0xfc00 } else { 0x7c00 });
+    }
+    if a.class == HalfClass::Zero || b.class == HalfClass::Zero {
+        return Some(if sign { 0x8000 } else { 0 });
+    }
+    Some(f16_round(sign, a.mag * b.mag, a.exp + b.exp))
+}
+
+fn f16_fma_parts(a: Half, b: Half, c: Half) -> Option<u16> {
+    if a.class == HalfClass::Nan || b.class == HalfClass::Nan || c.class == HalfClass::Nan {
+        return None;
+    }
+    let product_sign = a.sign != b.sign;
+    if a.class == HalfClass::Inf || b.class == HalfClass::Inf {
+        if a.class == HalfClass::Zero || b.class == HalfClass::Zero {
+            return None;
+        }
+        if c.class == HalfClass::Inf && c.sign != product_sign {
+            return None;
+        }
+        return Some(if product_sign { 0xfc00 } else { 0x7c00 });
+    }
+    if c.class == HalfClass::Inf {
+        return Some(if c.sign { 0xfc00 } else { 0x7c00 });
+    }
+    if a.class == HalfClass::Zero || b.class == HalfClass::Zero {
+        let product_zero = Half {
+            sign: product_sign,
+            mag: 0,
+            exp: 0,
+            class: HalfClass::Zero,
+            bits: if product_sign { 0x8000 } else { 0 },
+        };
+        return f16_add_parts(product_zero, c);
+    }
+    let product_mag = a.mag * b.mag;
+    let product_exp = a.exp + b.exp;
+    if c.class == HalfClass::Zero {
+        return Some(f16_round(product_sign, product_mag, product_exp));
+    }
+    let e = product_exp.min(c.exp);
+    let pm = product_mag << (product_exp - e) as u32;
+    let cm = c.mag << (c.exp - e) as u32;
+    if product_sign == c.sign {
+        Some(f16_round(product_sign, pm + cm, e))
+    } else if pm == cm {
+        Some(0)
+    } else if pm > cm {
+        Some(f16_round(product_sign, pm - cm, e))
+    } else {
+        Some(f16_round(c.sign, cm - pm, e))
+    }
+}
+
+/// Magnitude ordering of two non-NaN binary16 values.
+fn f16_mag_less(a: &Half, b: &Half) -> bool {
+    if a.class == HalfClass::Inf {
+        return false;
+    }
+    if b.class == HalfClass::Inf {
+        return true;
+    }
+    if a.class == HalfClass::Zero || b.class == HalfClass::Zero {
+        return a.mag < b.mag;
+    }
+    if a.exp == b.exp {
+        return a.mag < b.mag;
+    }
+    if a.exp > b.exp {
+        (a.mag << (a.exp - b.exp) as u32) < b.mag
+    } else {
+        a.mag < (b.mag << (b.exp - a.exp) as u32)
+    }
+}
+
+fn f16_less(a: &Half, b: &Half) -> bool {
+    if a.class == HalfClass::Zero && b.class == HalfClass::Zero {
+        return false;
+    }
+    if a.sign != b.sign {
+        return a.sign;
+    }
+    if a.sign {
+        f16_mag_less(b, a)
+    } else {
+        f16_mag_less(a, b)
+    }
+}
+
+fn f16_min_parts(a: Half, b: Half) -> Option<u16> {
+    if a.class == HalfClass::Nan || b.class == HalfClass::Nan {
+        return None;
+    }
+    if a.class == HalfClass::Zero && b.class == HalfClass::Zero {
+        return Some(a.bits | b.bits);
+    }
+    Some(if f16_less(&a, &b) { a.bits } else { b.bits })
+}
+
+fn f16_max_parts(a: Half, b: Half) -> Option<u16> {
+    if a.class == HalfClass::Nan || b.class == HalfClass::Nan {
+        return None;
+    }
+    if a.class == HalfClass::Zero && b.class == HalfClass::Zero {
+        return Some(a.bits & b.bits);
+    }
+    Some(if f16_less(&a, &b) { b.bits } else { a.bits })
+}
+
+fn f16_negate(bits: u16, negate: bool) -> u16 {
+    if negate { bits ^ 0x8000 } else { bits }
+}
+
+impl PackedF16 {
+    /// The exact binary16 result of both lanes, or `None` when a NaN operand
+    /// or a NaN result is outside the verified domain.
+    fn apply(self, first: u32, second: u32, low_neg: u8, high_neg: u8) -> Option<u32> {
+        let mut result = 0u32;
+        for half in 0..2u32 {
+            let shift = 16 * half;
+            let neg = if half == 0 { low_neg } else { high_neg };
+            let a = f16_negate(((first >> shift) & 0xffff) as u16, neg & 1 != 0);
+            let b = f16_negate(((second >> shift) & 0xffff) as u16, neg & 2 != 0);
+            let (a, b) = (Half::parse(a), Half::parse(b));
+            let value = match self {
+                Self::Add => f16_add_parts(a, b),
+                Self::Mul => f16_mul_parts(a, b),
+                Self::Min => f16_min_parts(a, b),
+                Self::Max => f16_max_parts(a, b),
+                Self::Fma => unreachable!("the fused multiply-add has three sources"),
+            }?;
+            result |= u32::from(value) << shift;
+        }
+        Some(result)
+    }
+
+    /// The exact fused multiply-add result of both lanes.
+    fn apply_fma(first: u32, second: u32, third: u32, low_neg: u8, high_neg: u8) -> Option<u32> {
+        let mut result = 0u32;
+        for half in 0..2u32 {
+            let shift = 16 * half;
+            let neg = if half == 0 { low_neg } else { high_neg };
+            let a = f16_negate(((first >> shift) & 0xffff) as u16, neg & 1 != 0);
+            let b = f16_negate(((second >> shift) & 0xffff) as u16, neg & 2 != 0);
+            let c = f16_negate(((third >> shift) & 0xffff) as u16, neg & 4 != 0);
+            let value = f16_fma_parts(Half::parse(a), Half::parse(b), Half::parse(c))?;
+            result |= u32::from(value) << shift;
+        }
+        Some(result)
     }
 }
 
@@ -1840,63 +2157,99 @@ pub fn decode(code: &[u8]) -> Result<Vec<DecodedInstruction>, ReferenceError> {
             // in byte 3, VDST in byte 0, the modifier byte 1 (OP_SEL_HI2
             // default 1, NEG_HI/OP_SEL/CLAMP clear), OP[6:0] in byte 2 and the
             // three 9-bit selectors, OP_SEL_HI and NEG in the second dword.
-            [dst, 0x40, op, 0xcc..=0xcf, lo, middle, high, flags, ..]
-                if flags & 0x18 == 0x18 && flags & 0xe0 == 0 =>
+            [dst, mods, op, 0xcc..=0xcf, lo, middle, high, flags, ..]
+                if mods & 0xf8 == 0x40 && flags & 0x18 == 0x18 =>
             {
+                let f16 = matches!(op, 14..=18);
+                let low_neg = (flags >> 5) & 7;
+                let high_neg = mods & 7;
+                if !f16 && (*mods != 0x40 || flags & 0xe0 != 0) {
+                    return Err(error(offset, "unsupported VOP3P modifiers"));
+                }
                 let src0 = u16::from(*lo) | (u16::from(*middle & 1) << 8);
                 let src1 = u16::from(*middle >> 1) | (u16::from(*high & 3) << 7);
                 let src2 = u16::from(*high >> 2) | (u16::from(*flags & 7) << 6);
-                // The first batch reads VGPRs only; the two-source forms keep
-                // the unused SRC2 field at inline integer zero (128).
+                // The batches read VGPRs only; the two-source forms keep the
+                // unused SRC2 field at inline integer zero (128).
                 if src0 < 256 || src1 < 256 {
                     return Err(error(offset, "unsupported VOP3P source"));
                 }
-                let dot = match op {
-                    20 => Some(PackedDot::Dot2I16),
-                    21 => Some(PackedDot::Dot2U16),
-                    22 => Some(PackedDot::Dot4I8),
-                    23 => Some(PackedDot::Dot4U8),
-                    24 => Some(PackedDot::Dot8I4),
-                    25 => Some(PackedDot::Dot8U4),
-                    _ => None,
-                };
-                if let Some(dot) = dot {
-                    if src2 < 256 {
-                        return Err(error(offset, "unsupported VOP3P source"));
-                    }
-                    (
-                        Op::PackedDot(dot, *dst, src0 as u8, src1 as u8, src2 as u8),
-                        8,
-                    )
-                } else {
-                    let mad = matches!(op, 0 | 9);
+                if f16 {
                     let kind = match op {
-                        0 => PackedAlu::MultiplyAddI16,
-                        1 => PackedAlu::MultiplyLowU16,
-                        2 => PackedAlu::AddI16,
-                        3 => PackedAlu::SubI16,
-                        4 => PackedAlu::ShiftLeftB16,
-                        5 => PackedAlu::ShiftRightB16,
-                        6 => PackedAlu::ArithmeticShiftRightI16,
-                        7 => PackedAlu::MaxI16,
-                        8 => PackedAlu::MinI16,
-                        9 => PackedAlu::MultiplyAddU16,
-                        10 => PackedAlu::AddU16,
-                        11 => PackedAlu::SubU16,
-                        12 => PackedAlu::MaxU16,
-                        13 => PackedAlu::MinU16,
-                        _ => return Err(error(offset, "unsupported VOP3P opcode")),
+                        14 => None,
+                        15 => Some(PackedF16::Add),
+                        16 => Some(PackedF16::Mul),
+                        17 => Some(PackedF16::Min),
+                        18 => Some(PackedF16::Max),
+                        _ => unreachable!("the VOP3P FP16 opcodes are 14-18"),
                     };
-                    if mad {
-                        if src2 < 256 {
-                            return Err(error(offset, "unsupported VOP3P source"));
-                        }
-                        (Op::PackedMad(*dst, src0 as u8, src1 as u8, src2 as u8), 8)
-                    } else {
+                    if let Some(kind) = kind {
                         if src2 != 128 {
                             return Err(error(offset, "unsupported VOP3P SRC2 source"));
                         }
-                        (Op::Packed(kind, *dst, src0 as u8, src1 as u8), 8)
+                        (
+                            Op::PackedF16(kind, *dst, src0 as u8, src1 as u8, low_neg, high_neg),
+                            8,
+                        )
+                    } else {
+                        if src2 < 256 {
+                            return Err(error(offset, "unsupported VOP3P source"));
+                        }
+                        (
+                            Op::PackedF16Fma(
+                                *dst, src0 as u8, src1 as u8, src2 as u8, low_neg, high_neg,
+                            ),
+                            8,
+                        )
+                    }
+                } else {
+                    let dot = match op {
+                        20 => Some(PackedDot::Dot2I16),
+                        21 => Some(PackedDot::Dot2U16),
+                        22 => Some(PackedDot::Dot4I8),
+                        23 => Some(PackedDot::Dot4U8),
+                        24 => Some(PackedDot::Dot8I4),
+                        25 => Some(PackedDot::Dot8U4),
+                        _ => None,
+                    };
+                    if let Some(dot) = dot {
+                        if src2 < 256 {
+                            return Err(error(offset, "unsupported VOP3P source"));
+                        }
+                        (
+                            Op::PackedDot(dot, *dst, src0 as u8, src1 as u8, src2 as u8),
+                            8,
+                        )
+                    } else {
+                        let mad = matches!(op, 0 | 9);
+                        let kind = match op {
+                            0 => PackedAlu::MultiplyAddI16,
+                            1 => PackedAlu::MultiplyLowU16,
+                            2 => PackedAlu::AddI16,
+                            3 => PackedAlu::SubI16,
+                            4 => PackedAlu::ShiftLeftB16,
+                            5 => PackedAlu::ShiftRightB16,
+                            6 => PackedAlu::ArithmeticShiftRightI16,
+                            7 => PackedAlu::MaxI16,
+                            8 => PackedAlu::MinI16,
+                            9 => PackedAlu::MultiplyAddU16,
+                            10 => PackedAlu::AddU16,
+                            11 => PackedAlu::SubU16,
+                            12 => PackedAlu::MaxU16,
+                            13 => PackedAlu::MinU16,
+                            _ => return Err(error(offset, "unsupported VOP3P opcode")),
+                        };
+                        if mad {
+                            if src2 < 256 {
+                                return Err(error(offset, "unsupported VOP3P source"));
+                            }
+                            (Op::PackedMad(*dst, src0 as u8, src1 as u8, src2 as u8), 8)
+                        } else {
+                            if src2 != 128 {
+                                return Err(error(offset, "unsupported VOP3P SRC2 source"));
+                            }
+                            (Op::Packed(kind, *dst, src0 as u8, src1 as u8), 8)
+                        }
                     }
                 }
             }
@@ -2110,6 +2463,8 @@ fn execute_wave(
                 | Op::Packed(_, dst, ..)
                 | Op::PackedMad(dst, ..)
                 | Op::PackedDot(_, dst, ..)
+                | Op::PackedF16(_, dst, ..)
+                | Op::PackedF16Fma(dst, ..)
                 | Op::Swap(dst, _) => {
                     if exec != 0
                         && registers
@@ -2419,6 +2774,44 @@ fn execute_wave(
                 }
                 for lane in (0..lanes).filter(|&lane| executes(lane)) {
                     let value = kind.apply(read(lane, src0)?, read(lane, src1)?, read(lane, src2)?);
+                    results[lane] = Some((dst, value));
+                }
+            }
+            Op::PackedF16(kind, dst, src0, src1, low_neg, high_neg) => {
+                if exec != 0 {
+                    (0..lanes).try_for_each(|lane| {
+                        read(lane, src0)?;
+                        read(lane, src1)?;
+                        Ok::<(), ReferenceError>(())
+                    })?;
+                }
+                for lane in (0..lanes).filter(|&lane| executes(lane)) {
+                    let value = kind
+                        .apply(read(lane, src0)?, read(lane, src1)?, low_neg, high_neg)
+                        .ok_or_else(|| {
+                            error(offset, "binary16 operand or result outside domain")
+                        })?;
+                    results[lane] = Some((dst, value));
+                }
+            }
+            Op::PackedF16Fma(dst, src0, src1, src2, low_neg, high_neg) => {
+                if exec != 0 {
+                    (0..lanes).try_for_each(|lane| {
+                        read(lane, src0)?;
+                        read(lane, src1)?;
+                        read(lane, src2)?;
+                        Ok::<(), ReferenceError>(())
+                    })?;
+                }
+                for lane in (0..lanes).filter(|&lane| executes(lane)) {
+                    let value = PackedF16::apply_fma(
+                        read(lane, src0)?,
+                        read(lane, src1)?,
+                        read(lane, src2)?,
+                        low_neg,
+                        high_neg,
+                    )
+                    .ok_or_else(|| error(offset, "binary16 operand or result outside domain"))?;
                     results[lane] = Some((dst, value));
                 }
             }

@@ -146,6 +146,24 @@ enum Op {
     /// VOP3P integer dot product on two lane source dwords and a 32-bit
     /// accumulator, producing one dword.
     PackedDot(VectorPacked, Value, Value, Value),
+    /// VOP3P packed binary16 form on two dword operands, with the low-half and
+    /// high-half negate masks transported from the encoding.
+    PackedF16 {
+        op: VectorPacked,
+        first: Value,
+        second: Value,
+        low_neg: u8,
+        high_neg: u8,
+    },
+    /// VOP3P packed binary16 fused multiply-add on three dword operands.
+    PackedF16Fma {
+        op: VectorPacked,
+        first: Value,
+        second: Value,
+        third: Value,
+        low_neg: u8,
+        high_neg: u8,
+    },
     Unary(VectorUnary, Value),
     MergeLanes {
         mask: u32,
@@ -239,6 +257,13 @@ impl Op {
             Self::Packed(_, left, right) => vec![left, right],
             Self::PackedMad(_, first, second, third) => vec![first, second, third],
             Self::PackedDot(_, first, second, third) => vec![first, second, third],
+            Self::PackedF16 { first, second, .. } => vec![first, second],
+            Self::PackedF16Fma {
+                first,
+                second,
+                third,
+                ..
+            } => vec![first, second, third],
             Self::Unary(_, source) => vec![source],
             Self::MergeLanes {
                 active, inactive, ..
@@ -330,6 +355,35 @@ impl Op {
                 name(first),
                 name(second),
                 name(third)
+            ),
+            Self::PackedF16 {
+                op,
+                first,
+                second,
+                low_neg,
+                high_neg,
+            } => format!(
+                "xenora_pk_f16_{}({}, {}, {}u, {}u)",
+                f16_helper_name(op),
+                name(first),
+                name(second),
+                low_neg,
+                high_neg
+            ),
+            Self::PackedF16Fma {
+                first,
+                second,
+                third,
+                low_neg,
+                high_neg,
+                ..
+            } => format!(
+                "xenora_pk_f16_fma({}, {}, {}, {}u, {}u)",
+                name(first),
+                name(second),
+                name(third),
+                low_neg,
+                high_neg
             ),
             Self::MergeLanes {
                 mask,
@@ -637,6 +691,36 @@ fn packed_ir_name(operation: VectorPacked) -> &'static str {
         VectorPacked::Dot4U8 => "dot4.u8",
         VectorPacked::Dot8I4 => "dot8.i4",
         VectorPacked::Dot8U4 => "dot8.u4",
+        VectorPacked::AddF16 => "add.f16",
+        VectorPacked::MulF16 => "mul.f16",
+        VectorPacked::MinF16 => "min.f16",
+        VectorPacked::MaxF16 => "max.f16",
+        VectorPacked::FmaF16 => "fma.f16",
+    }
+}
+
+/// The extra IR text of a packed binary16 negate modifier pair, or nothing
+/// when both masks are clear.
+fn packed_neg_suffix(low_neg: u8, high_neg: u8) -> String {
+    let mut suffix = String::new();
+    if low_neg != 0 {
+        suffix.push_str(&format!(" neg_lo={low_neg}"));
+    }
+    if high_neg != 0 {
+        suffix.push_str(&format!(" neg_hi={high_neg}"));
+    }
+    suffix
+}
+
+/// MSL helper suffix of a packed binary16 form (guide 12.10, page 164).
+fn f16_helper_name(operation: VectorPacked) -> &'static str {
+    match operation {
+        VectorPacked::AddF16 => "add",
+        VectorPacked::MulF16 => "mul",
+        VectorPacked::MinF16 => "min",
+        VectorPacked::MaxF16 => "max",
+        VectorPacked::FmaF16 => "fma",
+        _ => unreachable!("only the packed binary16 forms use the binary16 template"),
     }
 }
 
@@ -692,8 +776,15 @@ fn packed_expression(operation: VectorPacked, left: &str, right: &str) -> String
             | VectorPacked::Dot4I8
             | VectorPacked::Dot4U8
             | VectorPacked::Dot8I4
-            | VectorPacked::Dot8U4 => {
+            | VectorPacked::Dot8U4
+            | VectorPacked::FmaF16 => {
                 unreachable!("the packed multiply-add and dot forms have a third source")
+            }
+            VectorPacked::AddF16
+            | VectorPacked::MulF16
+            | VectorPacked::MinF16
+            | VectorPacked::MaxF16 => {
+                unreachable!("the binary16 forms have a dedicated template")
             }
         }
     };
@@ -862,6 +953,9 @@ pub fn compile_with(
     let dots = operations
         .iter()
         .any(|(_, operation)| matches!(operation, Op::PackedDot(..)));
+    let f16 = operations
+        .iter()
+        .any(|(_, operation)| matches!(operation, Op::PackedF16 { .. } | Op::PackedF16Fma { .. }));
     let mut helpers = String::new();
     if ternaries {
         helpers.push_str(MED3_F32_HELPERS);
@@ -871,6 +965,9 @@ pub fn compile_with(
     }
     if dots {
         helpers.push_str(DOT_HELPERS);
+    }
+    if f16 {
+        helpers.push_str(F16_HELPERS);
     }
     let mut msl = format!(
         "#include <metal_stdlib>\nusing namespace metal;\n{helpers}kernel void {ENTRY_POINT}(\n    device const uint* input [[buffer(0)]],\n    device uint* output [[buffer(1)]],\n{sampled}    uint index [[thread_position_in_grid]]{grid}) {{\n"
@@ -967,6 +1064,39 @@ pub fn compile_with(
                 ),
                 format!("uint {dest} = {};", operation.expression(&thread, "", "")),
             ),
+            Op::PackedF16 {
+                op,
+                first,
+                second,
+                low_neg,
+                high_neg,
+            } => {
+                let suffix = packed_neg_suffix(low_neg, high_neg);
+                (
+                    format!(
+                        "{dest} = packed.{} {first}, {second}{suffix}",
+                        packed_ir_name(op)
+                    ),
+                    format!("uint {dest} = {};", operation.expression(&thread, "", "")),
+                )
+            }
+            Op::PackedF16Fma {
+                op,
+                first,
+                second,
+                third,
+                low_neg,
+                high_neg,
+            } => {
+                let suffix = packed_neg_suffix(low_neg, high_neg);
+                (
+                    format!(
+                        "{dest} = packed.{} {first}, {second}, {third}{suffix}",
+                        packed_ir_name(op)
+                    ),
+                    format!("uint {dest} = {};", operation.expression(&thread, "", "")),
+                )
+            }
             Op::ScalarBranch { target, taken } => {
                 let _ = writeln!(
                     ir,
@@ -1373,6 +1503,212 @@ static inline uint xenora_dot8_u4(uint a, uint b, uint c) {
         + ((a >> 20u) & 0xfu) * ((b >> 20u) & 0xfu)
         + ((a >> 24u) & 0xfu) * ((b >> 24u) & 0xfu)
         + ((a >> 28u) & 0xfu) * ((b >> 28u) & 0xfu) + c;
+}
+";
+
+/// MSL helpers for the packed binary16 forms (guide 12.10, printed page 164).
+///
+/// Every operation is implemented with integer code on the binary16 bits: the
+/// significand and exponent are unpacked, the exact result is formed in 64-bit
+/// integers, and one round-to-nearest-even step produces the binary16 bits. The
+/// pinned modes are the guide's half-precision round-to-nearest-even and
+/// allow-denormals settings (guide 6.4, printed page 47), so no Metal
+/// floating-point operation or math mode can change the result. NaN operands
+/// and NaN results are outside the verified domain (the CPU references refuse
+/// them); the kernels still return a canonical quiet NaN for them.
+const F16_HELPERS: &str = "static inline bool xenora_f16_nan(uint h) {
+    return ((h >> 10u) & 0x1fu) == 0x1fu && (h & 0x3ffu) != 0u;
+}
+static inline bool xenora_f16_inf(uint h) {
+    return ((h >> 10u) & 0x1fu) == 0x1fu && (h & 0x3ffu) == 0u;
+}
+static inline bool xenora_f16_zero(uint h) {
+    return (h & 0x7fffu) == 0u;
+}
+static inline uint xenora_f16_sign(uint h) {
+    return h & 0x8000u;
+}
+static inline ulong xenora_f16_mag(uint h) {
+    uint e = (h >> 10u) & 0x1fu;
+    uint f = h & 0x3ffu;
+    return e == 0u ? ulong(f) : ulong(1024u + f);
+}
+static inline int xenora_f16_expval(uint h) {
+    uint e = (h >> 10u) & 0x1fu;
+    return e == 0u ? -24 : int(e) - 25;
+}
+static inline uint xenora_f16_msb(ulong v) {
+    ulong hi = v >> 32;
+    if (hi != ulong(0)) { return 32u + 31u - clz(uint(hi)); }
+    return 31u - clz(uint(v));
+}
+static inline uint xenora_f16_round(uint sign, ulong mag, int exp) {
+    uint s = sign != 0u ? 0x8000u : 0u;
+    if (mag == ulong(0)) { return s; }
+    uint h = xenora_f16_msb(mag);
+    int e = exp + int(h);
+    if (e > 15) { return s | 0x7c00u; }
+    if (e >= -14) {
+        int drop = int(h) - 10;
+        ulong mant;
+        if (drop > 0) {
+            uint d = uint(drop);
+            mant = mag >> d;
+            ulong rem = mag & ((ulong(1) << d) - ulong(1));
+            ulong mid = ulong(1) << (d - 1u);
+            if (rem > mid || (rem == mid && (mant & ulong(1)) == ulong(1))) { mant += ulong(1); }
+        } else {
+            mant = mag << uint(-drop);
+        }
+        if (mant == ulong(0x800)) { mant = ulong(0x400); e += 1; }
+        if (e > 15) { return s | 0x7c00u; }
+        return s | (uint(e + 15) << 10u) | uint(mant & ulong(0x3ff));
+    }
+    int shift = exp + 24;
+    ulong value = ulong(0);
+    if (shift >= 0) {
+        value = mag << uint(shift);
+    } else {
+        uint d = uint(-shift);
+        if (d < 64u) {
+            ulong v = mag >> d;
+            ulong rem = mag & ((ulong(1) << d) - ulong(1));
+            ulong mid = ulong(1) << (d - 1u);
+            if (rem > mid || (rem == mid && (v & ulong(1)) == ulong(1))) { v += ulong(1); }
+            value = v;
+        }
+    }
+    if (value > ulong(1023)) { return s | 0x0400u; }
+    return s | uint(value);
+}
+static inline uint xenora_f16_add(uint a, uint b) {
+    if (xenora_f16_nan(a) || xenora_f16_nan(b)) { return 0x7e00u; }
+    if (xenora_f16_inf(a) || xenora_f16_inf(b)) {
+        if (xenora_f16_inf(a) && xenora_f16_inf(b) && xenora_f16_sign(a) != xenora_f16_sign(b)) { return 0x7e00u; }
+        return xenora_f16_inf(a) ? a : b;
+    }
+    if (xenora_f16_zero(a) && xenora_f16_zero(b)) {
+        return (xenora_f16_sign(a) != 0u && xenora_f16_sign(b) != 0u) ? 0x8000u : 0u;
+    }
+    if (xenora_f16_zero(a)) { return b; }
+    if (xenora_f16_zero(b)) { return a; }
+    int ea = xenora_f16_expval(a);
+    int eb = xenora_f16_expval(b);
+    int e = ea < eb ? ea : eb;
+    ulong ma = xenora_f16_mag(a) << uint(ea - e);
+    ulong mb = xenora_f16_mag(b) << uint(eb - e);
+    bool sa = xenora_f16_sign(a) != 0u;
+    bool sb = xenora_f16_sign(b) != 0u;
+    if (sa == sb) { return xenora_f16_round(sa ? 1u : 0u, ma + mb, e); }
+    if (ma == mb) { return 0u; }
+    if (ma > mb) { return xenora_f16_round(sa ? 1u : 0u, ma - mb, e); }
+    return xenora_f16_round(sb ? 1u : 0u, mb - ma, e);
+}
+static inline uint xenora_f16_mul(uint a, uint b) {
+    if (xenora_f16_nan(a) || xenora_f16_nan(b)) { return 0x7e00u; }
+    bool sign = (xenora_f16_sign(a) != 0u) != (xenora_f16_sign(b) != 0u);
+    if (xenora_f16_inf(a) || xenora_f16_inf(b)) {
+        if (xenora_f16_zero(a) || xenora_f16_zero(b)) { return 0x7e00u; }
+        return sign ? 0xfc00u : 0x7c00u;
+    }
+    if (xenora_f16_zero(a) || xenora_f16_zero(b)) { return sign ? 0x8000u : 0u; }
+    return xenora_f16_round(sign ? 1u : 0u, xenora_f16_mag(a) * xenora_f16_mag(b),
+                            xenora_f16_expval(a) + xenora_f16_expval(b));
+}
+static inline uint xenora_f16_fma(uint a, uint b, uint c) {
+    if (xenora_f16_nan(a) || xenora_f16_nan(b) || xenora_f16_nan(c)) { return 0x7e00u; }
+    bool psign = (xenora_f16_sign(a) != 0u) != (xenora_f16_sign(b) != 0u);
+    if (xenora_f16_inf(a) || xenora_f16_inf(b)) {
+        if (xenora_f16_zero(a) || xenora_f16_zero(b)) { return 0x7e00u; }
+        if (xenora_f16_inf(c) && (xenora_f16_sign(c) != 0u) != psign) { return 0x7e00u; }
+        return psign ? 0xfc00u : 0x7c00u;
+    }
+    if (xenora_f16_inf(c)) { return c; }
+    if (xenora_f16_zero(a) || xenora_f16_zero(b)) {
+        return xenora_f16_add(psign ? 0x8000u : 0u, c);
+    }
+    ulong pm = xenora_f16_mag(a) * xenora_f16_mag(b);
+    int pe = xenora_f16_expval(a) + xenora_f16_expval(b);
+    if (xenora_f16_zero(c)) { return xenora_f16_round(psign ? 1u : 0u, pm, pe); }
+    int ce = xenora_f16_expval(c);
+    int e = pe < ce ? pe : ce;
+    ulong pv = pm << uint(pe - e);
+    ulong cv = xenora_f16_mag(c) << uint(ce - e);
+    bool csign = xenora_f16_sign(c) != 0u;
+    if (psign == csign) { return xenora_f16_round(psign ? 1u : 0u, pv + cv, e); }
+    if (pv == cv) { return 0u; }
+    if (pv > cv) { return xenora_f16_round(psign ? 1u : 0u, pv - cv, e); }
+    return xenora_f16_round(csign ? 1u : 0u, cv - pv, e);
+}
+static inline bool xenora_f16_mag_less(uint a, uint b) {
+    if (xenora_f16_inf(a)) { return false; }
+    if (xenora_f16_inf(b)) { return true; }
+    ulong ma = xenora_f16_mag(a);
+    ulong mb = xenora_f16_mag(b);
+    if (ma == ulong(0) || mb == ulong(0)) { return ma < mb; }
+    int ea = xenora_f16_expval(a);
+    int eb = xenora_f16_expval(b);
+    if (ea == eb) { return ma < mb; }
+    if (ea > eb) { return (ma << uint(ea - eb)) < mb; }
+    return ma < (mb << uint(eb - ea));
+}
+static inline bool xenora_f16_less(uint a, uint b) {
+    if (xenora_f16_zero(a) && xenora_f16_zero(b)) { return false; }
+    bool sa = xenora_f16_sign(a) != 0u;
+    bool sb = xenora_f16_sign(b) != 0u;
+    if (sa != sb) { return sa; }
+    if (sa) { return xenora_f16_mag_less(b, a); }
+    return xenora_f16_mag_less(a, b);
+}
+static inline uint xenora_f16_min(uint a, uint b) {
+    if (xenora_f16_nan(a) || xenora_f16_nan(b)) { return 0x7e00u; }
+    if (xenora_f16_zero(a) && xenora_f16_zero(b)) { return a | b; }
+    return xenora_f16_less(a, b) ? a : b;
+}
+static inline uint xenora_f16_max(uint a, uint b) {
+    if (xenora_f16_nan(a) || xenora_f16_nan(b)) { return 0x7e00u; }
+    if (xenora_f16_zero(a) && xenora_f16_zero(b)) { return a & b; }
+    return xenora_f16_less(a, b) ? b : a;
+}
+static inline uint xenora_f16_neg(uint v, uint neg) {
+    return neg != 0u ? (v ^ 0x8000u) : v;
+}
+static inline uint xenora_pk_f16_add(uint a, uint b, uint lo, uint hi) {
+    uint al = xenora_f16_neg(a & 0xffffu, lo & 1u);
+    uint bl = xenora_f16_neg(b & 0xffffu, (lo >> 1u) & 1u);
+    uint ah = xenora_f16_neg(a >> 16u, hi & 1u);
+    uint bh = xenora_f16_neg(b >> 16u, (hi >> 1u) & 1u);
+    return xenora_f16_add(al, bl) | (xenora_f16_add(ah, bh) << 16u);
+}
+static inline uint xenora_pk_f16_mul(uint a, uint b, uint lo, uint hi) {
+    uint al = xenora_f16_neg(a & 0xffffu, lo & 1u);
+    uint bl = xenora_f16_neg(b & 0xffffu, (lo >> 1u) & 1u);
+    uint ah = xenora_f16_neg(a >> 16u, hi & 1u);
+    uint bh = xenora_f16_neg(b >> 16u, (hi >> 1u) & 1u);
+    return xenora_f16_mul(al, bl) | (xenora_f16_mul(ah, bh) << 16u);
+}
+static inline uint xenora_pk_f16_min(uint a, uint b, uint lo, uint hi) {
+    uint al = xenora_f16_neg(a & 0xffffu, lo & 1u);
+    uint bl = xenora_f16_neg(b & 0xffffu, (lo >> 1u) & 1u);
+    uint ah = xenora_f16_neg(a >> 16u, hi & 1u);
+    uint bh = xenora_f16_neg(b >> 16u, (hi >> 1u) & 1u);
+    return xenora_f16_min(al, bl) | (xenora_f16_min(ah, bh) << 16u);
+}
+static inline uint xenora_pk_f16_max(uint a, uint b, uint lo, uint hi) {
+    uint al = xenora_f16_neg(a & 0xffffu, lo & 1u);
+    uint bl = xenora_f16_neg(b & 0xffffu, (lo >> 1u) & 1u);
+    uint ah = xenora_f16_neg(a >> 16u, hi & 1u);
+    uint bh = xenora_f16_neg(b >> 16u, (hi >> 1u) & 1u);
+    return xenora_f16_max(al, bl) | (xenora_f16_max(ah, bh) << 16u);
+}
+static inline uint xenora_pk_f16_fma(uint a, uint b, uint c, uint lo, uint hi) {
+    uint al = xenora_f16_neg(a & 0xffffu, lo & 1u);
+    uint bl = xenora_f16_neg(b & 0xffffu, (lo >> 1u) & 1u);
+    uint cl = xenora_f16_neg(c & 0xffffu, (lo >> 2u) & 1u);
+    uint ah = xenora_f16_neg(a >> 16u, hi & 1u);
+    uint bh = xenora_f16_neg(b >> 16u, (hi >> 1u) & 1u);
+    uint ch = xenora_f16_neg(c >> 16u, (hi >> 2u) & 1u);
+    return xenora_f16_fma(al, bl, cl) | (xenora_f16_fma(ah, bh, ch) << 16u);
 }
 ";
 
@@ -2013,6 +2349,51 @@ fn lift(decoded: &[DecodedInstruction], code_len: usize) -> Result<Vec<(usize, O
                 (
                     Some(dst),
                     Op::PackedDot(op.lowering(), first, second, third),
+                )
+            }
+            Instruction::VectorPackedFloatVop3 {
+                op,
+                dst,
+                src0,
+                src1,
+                low_neg,
+                high_neg,
+            } => {
+                let first = read(src0)?;
+                let second = read(src1)?;
+                (
+                    Some(dst),
+                    Op::PackedF16 {
+                        op: op.lowering(),
+                        first,
+                        second,
+                        low_neg,
+                        high_neg,
+                    },
+                )
+            }
+            Instruction::VectorPackedFloatTernaryVop3 {
+                op,
+                dst,
+                src0,
+                src1,
+                src2,
+                low_neg,
+                high_neg,
+            } => {
+                let first = read(src0)?;
+                let second = read(src1)?;
+                let third = read(src2)?;
+                (
+                    Some(dst),
+                    Op::PackedF16Fma {
+                        op: op.lowering(),
+                        first,
+                        second,
+                        third,
+                        low_neg,
+                        high_neg,
+                    },
                 )
             }
             Instruction::ScalarUnary {
@@ -2667,6 +3048,34 @@ fn map_uses(operation: Op, map: impl Fn(Value) -> Value) -> Op {
         Op::PackedDot(operator, first, second, third) => {
             Op::PackedDot(operator, map(first), map(second), map(third))
         }
+        Op::PackedF16 {
+            op,
+            first,
+            second,
+            low_neg,
+            high_neg,
+        } => Op::PackedF16 {
+            op,
+            first: map(first),
+            second: map(second),
+            low_neg,
+            high_neg,
+        },
+        Op::PackedF16Fma {
+            op,
+            first,
+            second,
+            third,
+            low_neg,
+            high_neg,
+        } => Op::PackedF16Fma {
+            op,
+            first: map(first),
+            second: map(second),
+            third: map(third),
+            low_neg,
+            high_neg,
+        },
         Op::MergeLanes {
             mask,
             active,

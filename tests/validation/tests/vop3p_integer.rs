@@ -416,15 +416,15 @@ fn unsupported_packed_integer_encodings_are_refused() {
             [mad[0], (mad[1] & !(0x1ff << 18)) | src2 << 18],
         );
     }
-    // Opcodes outside the integer batch: FP16 packed forms, dot products and
-    // the MIX forms are not part of this first batch.
-    for opcode in [14u32, 15, 18, 19, 25, 32] {
+    // Opcodes outside the integer batch: dot products and the MIX forms are
+    // not part of it (the FP16 packed forms have their own batch).
+    for opcode in [19u32, 20, 25, 33, 34] {
         reject(
             format!("opcode {opcode}"),
             [base[0] & !(0x7f << 16) | opcode << 16, base[1]],
         );
     }
-    assert_eq!(count, 8 + 6 + 22 + 7 + 5 + 6);
+    assert_eq!(count, 8 + 6 + 22 + 7 + 5 + 5);
     eprintln!("vop3p_integer: {count} controlled rejections");
 }
 

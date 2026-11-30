@@ -395,6 +395,13 @@ VECTOR_PACKED_PRIMITIVES = {
     ("dot4", "unsigned"): "Dot4U8",
     ("dot8", "signed"): "Dot8I4",
     ("dot8", "unsigned"): "Dot8U4",
+    # Packed binary16 forms (#2185): exact IEEE results on the pinned RNE and
+    # allow-denormals modes.
+    ("add", "float"): "AddF16",
+    ("mul", "float"): "MulF16",
+    ("min", "float"): "MinF16",
+    ("max", "float"): "MaxF16",
+    ("mad", "float"): "FmaF16",
 }
 
 # Packed-lane XML formats by operation and signedness (#2160, #2173). The
@@ -1381,7 +1388,8 @@ def validate(registry, snapshot):
                 # (#786) require it. The operand rule decides, not the operation
                 # name: an integer add shares the name `add` with the binary32 one.
                 or (
-                    (form["operands"] in FLOAT_RULE_OPERATIONS)
+                    _rule_kind(form) != "vector_packed"
+                    and (form["operands"] in FLOAT_RULE_OPERATIONS)
                     != (form["signedness"] == "float")
                 )
                 # A binary32 rule names only the operations that rule takes.

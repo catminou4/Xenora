@@ -463,3 +463,120 @@ spec = [
   { document = "guide", section = "13.3.6", page = 263 },
 ]
 verify = ["reference", "independent", "metal", "llvm_encoding"]
+
+# ---- Packed FP16 arithmetic (guide 12.10, printed pages 164-165) ----
+#
+# Guide 6.4 (printed page 47) controls the half-precision round and denormal
+# modes in MODE[3:2] and MODE[7:6]. The synthetic ABI pins round-to-nearest-even
+# with input and output denormals allowed, so these forms use the IEEE binary16
+# result for every finite operand. NEG[63:61] negates the low-half sources and
+# NEG_HI[10:8] the high-half sources; both are transported per source.
+#
+# NaN operands and NaN results (inf-inf, 0*inf, fma inf*0) are outside the
+# verified domain and are refused by the CPU references; infinities, signed
+# zeros and subnormals are part of the domain. CLAMP is refused.
+
+[[form]]
+name = "V_PK_FMA_F16"
+family = "VOP3P"
+opcode = 14
+variant = "FmaF16"
+operation = "mad"
+signedness = "float"
+carry_in = "none"
+width = 32
+scc = "unchanged"
+vcc = "unchanged"
+exec = "unchanged"
+wave = "wave32"
+operands = "vop3p_vgpr3"
+spec = [
+  { document = "guide", section = "12.10", page = 164 },
+  { document = "guide", section = "13.3.6", page = 263 },
+  { document = "guide", section = "6.4", page = 47 },
+]
+verify = ["reference", "independent", "metal", "llvm_encoding"]
+
+[[form]]
+name = "V_PK_ADD_F16"
+family = "VOP3P"
+opcode = 15
+variant = "AddF16"
+operation = "add"
+signedness = "float"
+carry_in = "none"
+width = 32
+scc = "unchanged"
+vcc = "unchanged"
+exec = "unchanged"
+wave = "wave32"
+operands = "vop3p_vgpr2"
+spec = [
+  { document = "guide", section = "12.10", page = 164 },
+  { document = "guide", section = "13.3.6", page = 263 },
+  { document = "guide", section = "6.4", page = 47 },
+]
+verify = ["reference", "independent", "metal", "llvm_encoding"]
+
+[[form]]
+name = "V_PK_MUL_F16"
+family = "VOP3P"
+opcode = 16
+variant = "MulF16"
+operation = "mul"
+signedness = "float"
+carry_in = "none"
+width = 32
+scc = "unchanged"
+vcc = "unchanged"
+exec = "unchanged"
+wave = "wave32"
+operands = "vop3p_vgpr2"
+spec = [
+  { document = "guide", section = "12.10", page = 164 },
+  { document = "guide", section = "13.3.6", page = 263 },
+  { document = "guide", section = "6.4", page = 47 },
+]
+verify = ["reference", "independent", "metal", "llvm_encoding"]
+
+[[form]]
+name = "V_PK_MIN_F16"
+family = "VOP3P"
+opcode = 17
+variant = "MinF16"
+operation = "min"
+signedness = "float"
+carry_in = "none"
+width = 32
+scc = "unchanged"
+vcc = "unchanged"
+exec = "unchanged"
+wave = "wave32"
+operands = "vop3p_vgpr2"
+spec = [
+  { document = "guide", section = "12.10", page = 164 },
+  { document = "guide", section = "13.3.6", page = 263 },
+  { document = "guide", section = "7.2", page = 132 },
+]
+verify = ["reference", "independent", "metal", "llvm_encoding"]
+
+[[form]]
+name = "V_PK_MAX_F16"
+family = "VOP3P"
+opcode = 18
+variant = "MaxF16"
+operation = "max"
+signedness = "float"
+carry_in = "none"
+width = 32
+scc = "unchanged"
+vcc = "unchanged"
+exec = "unchanged"
+wave = "wave32"
+operands = "vop3p_vgpr2"
+spec = [
+  { document = "guide", section = "12.10", page = 164 },
+  { document = "guide", section = "13.3.6", page = 263 },
+  { document = "guide", section = "7.2", page = 133 },
+]
+verify = ["reference", "independent", "metal", "llvm_encoding"]

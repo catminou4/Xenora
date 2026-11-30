@@ -36,7 +36,9 @@
 //! VOP3P packed 16-bit integer arithmetic (#2160: both 16-bit halves of a
 //! dword, the per-half shift counts from S0 and the multiply-add wrap), the
 //! VOP3P integer dot products (#2173: 16-, 8- and 4-bit lane products summed
-//! with a 32-bit accumulator), MUBUF
+//! with a 32-bit accumulator), the VOP3P packed binary16 forms (#2185: exact
+//! IEEE binary16 add, multiply, minimum, maximum and fused multiply-add with
+//! round-to-nearest-even and denormals allowed), MUBUF
 //! load/store, SMEM `s_buffer_load_dword`/`_x2`/`_x4` with
 //! `s_waitcnt lgkmcnt(0)`, MIMG 2D `image_sample_lz`/`image_sample_l`, and the
 //! two vector waits plus `s_endpgm`. Anything else is a controlled error. The
@@ -145,6 +147,12 @@ enum Insn {
     /// VOP3P integer dot product opcode 20-25: VDST, two lane sources and the
     /// 32-bit accumulator.
     VPackedDot(u32, u8, u8, u8, u8),
+    /// VOP3P packed binary16 opcode 15-18: VDST, two VGPR sources and the
+    /// low/high negate masks.
+    VPackedF16(u32, u8, u8, u8, u8, u8),
+    /// VOP3P packed binary16 fused multiply-add opcode 14: VDST, three VGPR
+    /// sources and the low/high negate masks.
+    VPackedF16Fma(u8, u8, u8, u8, u8, u8),
     VIntVcc(u32, u8, CmpSrc, u8),
     /// VOP1 integer opcode 55-59, binary32 rounding opcode 33-36 or integer
     /// to binary32 conversion opcode 5, 6 or 17-20: VDST, SRC0.
@@ -1259,6 +1267,8 @@ fn lane_step(
             | Insn::VPacked(_, dst, ..)
             | Insn::VPackedMad(dst, ..)
             | Insn::VPackedDot(_, dst, ..)
+            | Insn::VPackedF16(_, dst, ..)
+            | Insn::VPackedF16Fma(dst, ..)
             | Insn::VSwap(dst, _) => {
                 if execution_mask != 0 && lane.vgpr[usize::from(dst)].is_none() {
                     return Err(format!("{offset:#x}: partial EXEC on uninitialized VGPR"));
@@ -1476,6 +1486,25 @@ fn lane_step(
                 dst,
                 packed_dot(opcode, read_v(src0)?, read_v(src1)?, read_v(src2)?),
             )
+        }
+        Insn::VPackedF16(opcode, dst, src0, src1, low_neg, high_neg) => {
+            check_destination(dst, pending_read, offset)?;
+            let value = packed_f16(opcode, read_v(src0)?, read_v(src1)?, 0, low_neg, high_neg)
+                .map_err(|()| format!("{offset:#x}: binary16 operand or result outside domain"))?;
+            (dst, value)
+        }
+        Insn::VPackedF16Fma(dst, src0, src1, src2, low_neg, high_neg) => {
+            check_destination(dst, pending_read, offset)?;
+            let value = packed_f16(
+                14,
+                read_v(src0)?,
+                read_v(src1)?,
+                read_v(src2)?,
+                low_neg,
+                high_neg,
+            )
+            .map_err(|()| format!("{offset:#x}: binary16 operand or result outside domain"))?;
+            (dst, value)
         }
         Insn::VUnary(opcode, dst, src0) => {
             check_destination(dst, pending_read, offset)?;
@@ -1790,6 +1819,262 @@ fn vector_float(opcode: u32, a_bits: u32, b_bits: u32, offset: usize) -> Result<
     Ok(d.to_bits())
 }
 
+/// Exact binary16 value of a finite or zero half, in units of 2^-48. `None`
+/// for infinities and NaNs.
+fn f16_units(bits: u16) -> Option<(bool, u128)> {
+    let sign = bits & 0x8000 != 0;
+    let raw_exp = i32::from((bits >> 10) & 0x1f);
+    let fraction = u128::from(bits & 0x3ff);
+    if raw_exp == 31 {
+        return None;
+    }
+    let (mag, exp) = if raw_exp == 0 {
+        (fraction, -24)
+    } else {
+        (1024 + fraction, raw_exp - 25)
+    };
+    let shift = exp + 48;
+    Some((
+        sign,
+        if shift >= 0 {
+            mag << shift as u32
+        } else {
+            mag >> (-shift) as u32
+        },
+    ))
+}
+
+/// Rounds `sign * mag * 2^exp` to binary16 with round-to-nearest-even. The
+/// caller passes an exact power-of-two-scaled integer, never a host float.
+fn f16_round_exact(sign: bool, mag: u128, exp: i32) -> u16 {
+    let s = if sign { 0x8000u16 } else { 0 };
+    if mag == 0 {
+        return s;
+    }
+    let h = 127 - mag.leading_zeros() as i32;
+    let mut e = exp + h;
+    if e > 15 {
+        return s | 0x7c00;
+    }
+    if e >= -14 {
+        let drop = h - 10;
+        let mut mant;
+        if drop > 0 {
+            let d = drop as u32;
+            mant = mag >> d;
+            let rem = mag - (mant << d);
+            let half = 1u128 << (d - 1);
+            if rem > half || (rem == half && mant & 1 == 1) {
+                mant += 1;
+            }
+        } else {
+            mant = mag << (-drop) as u32;
+        }
+        if mant == 0x800 {
+            mant = 0x400;
+            e += 1;
+        }
+        if e > 15 {
+            return s | 0x7c00;
+        }
+        return s | (((e + 15) as u16) << 10) | ((mant & 0x3ff) as u16);
+    }
+    let shift = exp + 24;
+    let value;
+    if shift >= 0 {
+        value = mag << shift as u32;
+    } else {
+        let d = (-shift) as u32;
+        if d >= 128 {
+            value = 0;
+        } else {
+            let mut v = mag >> d;
+            let rem = mag - (v << d);
+            let half = 1u128 << (d - 1);
+            if d > 0 && (rem > half || (rem == half && v & 1 == 1)) {
+                v += 1;
+            }
+            value = v;
+        }
+    }
+    if value > 1023 {
+        return s | 0x0400;
+    }
+    s | (value as u16)
+}
+
+fn f16_is_nan(bits: u16) -> bool {
+    (bits >> 10) & 0x1f == 31 && bits & 0x3ff != 0
+}
+
+fn f16_is_inf(bits: u16) -> bool {
+    (bits >> 10) & 0x1f == 31 && bits & 0x3ff == 0
+}
+
+fn f16_is_zero(bits: u16) -> bool {
+    bits & 0x7fff == 0
+}
+
+/// Exact binary16 operation (`opcode` 15 add, 16 multiply, 17 minimum,
+/// 18 maximum) of one lane, or `None` when a NaN operand or result is outside
+/// the verified domain. The implementation works from exact integers in units
+/// of 2^-48 (2^-96 for products), independently of the production reference's
+/// significand/exponent form.
+fn f16_lane(opcode: u32, a: u16, b: u16) -> Option<u16> {
+    if f16_is_nan(a) || f16_is_nan(b) {
+        return None;
+    }
+    match opcode {
+        15 => {
+            let a_inf = f16_is_inf(a);
+            let b_inf = f16_is_inf(b);
+            if a_inf || b_inf {
+                if a_inf && b_inf && (a ^ b) & 0x8000 != 0 {
+                    return None;
+                }
+                return Some(if a_inf { a } else { b });
+            }
+            if f16_is_zero(a) && f16_is_zero(b) {
+                return Some(if (a & b) & 0x8000 != 0 { 0x8000 } else { 0 });
+            }
+            if f16_is_zero(a) {
+                return Some(b);
+            }
+            if f16_is_zero(b) {
+                return Some(a);
+            }
+            let (sa, ua) = f16_units(a)?;
+            let (sb, ub) = f16_units(b)?;
+            if sa == sb {
+                Some(f16_round_exact(sa, ua + ub, -48))
+            } else if ua == ub {
+                Some(0)
+            } else if ua > ub {
+                Some(f16_round_exact(sa, ua - ub, -48))
+            } else {
+                Some(f16_round_exact(sb, ub - ua, -48))
+            }
+        }
+        16 => {
+            let sign = (a ^ b) & 0x8000 != 0;
+            let a_inf = f16_is_inf(a);
+            let b_inf = f16_is_inf(b);
+            if a_inf || b_inf {
+                if f16_is_zero(a) || f16_is_zero(b) {
+                    return None;
+                }
+                return Some(if sign { 0xfc00 } else { 0x7c00 });
+            }
+            if f16_is_zero(a) || f16_is_zero(b) {
+                return Some(if sign { 0x8000 } else { 0 });
+            }
+            let (_, ua) = f16_units(a)?;
+            let (_, ub) = f16_units(b)?;
+            Some(f16_round_exact(sign, ua * ub, -96))
+        }
+        17 | 18 => {
+            if f16_is_zero(a) && f16_is_zero(b) {
+                return Some(if opcode == 17 { a | b } else { a & b });
+            }
+            let negative = |bits: u16| bits & 0x8000 != 0;
+            let a_neg = negative(a);
+            let b_neg = negative(b);
+            let less = if a_neg != b_neg {
+                a_neg
+            } else {
+                let (_, ua) = f16_units(a)?;
+                let (_, ub) = f16_units(b)?;
+                if a_neg { ub < ua } else { ua < ub }
+            };
+            Some(if opcode == 17 {
+                if less { a } else { b }
+            } else if less {
+                b
+            } else {
+                a
+            })
+        }
+        _ => unreachable!("not a packed binary16 two-source opcode"),
+    }
+}
+
+/// Exact binary16 fused multiply-add of one lane, or `None` outside the domain.
+fn f16_fma_lane(a: u16, b: u16, c: u16) -> Option<u16> {
+    if f16_is_nan(a) || f16_is_nan(b) || f16_is_nan(c) {
+        return None;
+    }
+    let product_sign = (a ^ b) & 0x8000 != 0;
+    let a_inf = f16_is_inf(a);
+    let b_inf = f16_is_inf(b);
+    if a_inf || b_inf {
+        if f16_is_zero(a) || f16_is_zero(b) {
+            return None;
+        }
+        if f16_is_inf(c) && ((c & 0x8000 != 0) != product_sign) {
+            return None;
+        }
+        return Some(if product_sign { 0xfc00 } else { 0x7c00 });
+    }
+    if f16_is_inf(c) {
+        return Some(c);
+    }
+    if f16_is_zero(a) || f16_is_zero(b) {
+        let zero = if product_sign { 0x8000 } else { 0 };
+        return f16_lane(15, zero, c);
+    }
+    let (_, ua) = f16_units(a)?;
+    let (_, ub) = f16_units(b)?;
+    let p = ua * ub; // units of 2^-96
+    if f16_is_zero(c) {
+        return Some(f16_round_exact(product_sign, p, -96));
+    }
+    let (sc, uc) = f16_units(c)?;
+    let cv = uc << 48; // 2^-48 units -> 2^-96 units
+    if product_sign == sc {
+        Some(f16_round_exact(product_sign, p + cv, -96))
+    } else if p == cv {
+        Some(0)
+    } else if p > cv {
+        Some(f16_round_exact(product_sign, p - cv, -96))
+    } else {
+        Some(f16_round_exact(sc, cv - p, -96))
+    }
+}
+
+/// The two binary16 lanes of a packed form, applying the low/high negate masks.
+fn packed_f16(
+    opcode: u32,
+    first: u32,
+    second: u32,
+    third: u32,
+    low_neg: u8,
+    high_neg: u8,
+) -> Result<u32, ()> {
+    let mut result = 0u32;
+    for half in 0..2u32 {
+        let shift = 16 * half;
+        let neg = if half == 0 { low_neg } else { high_neg };
+        let apply = |value: u32, bit: u8| -> u16 {
+            let bits = ((value >> shift) & 0xffff) as u16;
+            if neg & (1 << bit) != 0 {
+                bits ^ 0x8000
+            } else {
+                bits
+            }
+        };
+        let a = apply(first, 0);
+        let b = apply(second, 1);
+        let value = if opcode == 14 {
+            let c = apply(third, 2);
+            f16_fma_lane(a, b, c).ok_or(())?
+        } else {
+            f16_lane(opcode, a, b).ok_or(())?
+        };
+        result |= u32::from(value) << shift;
+    }
+    Ok(result)
+}
+
 /// Guide 12.10 integer dot products (printed pages 164-165), evaluated with a
 /// 64-bit exact accumulator and reduced modulo 2^32, which differs from the
 /// production reference's wrapping 32-bit accumulation by construction.
@@ -2065,19 +2350,44 @@ fn decode_one(code: &[u8], offset: usize) -> Result<(Insn, usize), String> {
     // three 9-bit selectors, OP_SEL_HI (both set) and NEG (clear).
     if first >> 26 == 0b110011 {
         let dst = first as u8;
-        if (first >> 8) & 0xff != 0x40 {
+        let mods = (first >> 8) & 0xff;
+        if mods & 0xf8 != 0x40 {
             return Err(fail("unsupported VOP3P modifiers"));
         }
         let opcode = (first >> 16) & 0x7f;
         let second = word(code, offset + 4).map_err(|_| fail("truncated VOP3P"))?;
-        if second >> 27 != 3 {
-            return Err(fail("unsupported VOP3P OP_SEL_HI or NEG"));
+        if (second >> 27) & 3 != 3 {
+            return Err(fail("unsupported VOP3P OP_SEL_HI"));
         }
+        let f16 = matches!(opcode, 14..=18);
+        if !f16 && (mods != 0x40 || second >> 27 != 3) {
+            return Err(fail("unsupported VOP3P modifiers"));
+        }
+        let low_neg = ((second >> 29) & 7) as u8;
+        let high_neg = (mods & 7) as u8;
         let src0 = second & 0x1ff;
         let src1 = (second >> 9) & 0x1ff;
         let src2 = (second >> 18) & 0x1ff;
         if src0 < 256 || src1 < 256 {
             return Err(fail("unsupported VOP3P source"));
+        }
+        if f16 {
+            if opcode == 14 {
+                if src2 < 256 {
+                    return Err(fail("unsupported VOP3P source"));
+                }
+                return Ok((
+                    Insn::VPackedF16Fma(dst, src0 as u8, src1 as u8, src2 as u8, low_neg, high_neg),
+                    8,
+                ));
+            }
+            if src2 != 128 {
+                return Err(fail("unsupported VOP3P SRC2 source"));
+            }
+            return Ok((
+                Insn::VPackedF16(opcode, dst, src0 as u8, src1 as u8, low_neg, high_neg),
+                8,
+            ));
         }
         if matches!(opcode, 20..=25) {
             if src2 < 256 {
