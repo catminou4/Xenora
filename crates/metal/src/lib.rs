@@ -13,6 +13,9 @@ pub mod sampler;
 pub mod texture_pipeline;
 
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+pub mod uma;
+
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 pub use compute::{
     BlendDraw, BlendFactor, BlendOperation, BlendPass, BlendState, ColorWriteMask, DepthCompare,
     DepthDraw, DepthFill, DepthOutput, DepthPass, DepthState, GuestBuffer, GuestBufferView,
@@ -28,3 +31,6 @@ pub use texture_pipeline::{
     BindingSlot, BoundSampledTexture, MetalRgba8Texture, Rgba8MipLevel,
     Rgba8TextureDesc as MetalRgba8TextureDesc,
 };
+
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+pub use uma::{APPLE_VM_PAGE_SIZE, MAX_UMA_BUFFER_BYTES, UmaRunTiming, UmaSharedBuffer};

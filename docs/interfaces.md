@@ -2903,3 +2903,20 @@ the runtime owner's lane. The XTRE fixture uses valid guest pointers and does
 not mask that defect. No Xbox startup, hardware execution, authenticated SDK
 material, commercial title, independent acceptance or game compatibility is
 claimed.
+
+## Apple Silicon UMA zero-copy buffers (`xenora_metal::uma`)
+
+`UmaSharedBuffer` wraps 16 KiB VM-page-aligned host memory directly as a
+`StorageModeShared` `MTLBuffer` via
+`newBufferWithBytesNoCopy:length:options:deallocator:` (`deallocator = nil`):
+
+- Requires `MTLDevice::hasUnifiedMemory()`, non-zero size within
+  `MAX_UMA_BUFFER_BYTES` (`64 MiB`), and exact multiples of
+  `APPLE_VM_PAGE_SIZE` (`16 KiB`) for `allocate_exact_pages`.
+- Owns both the `Retained<MTLBuffer>` (dropped first) and the host
+  `PageAlignedBacking` allocation (freed second) so Metal never outlives the
+  mapped host pages.
+- `NativeCompute::dispatch_uma_words` enforces bounds and executes synchronously
+  with `waitUntilCompleted` so host and GPU accesses are cleanly ordered without
+  staging copies or readback blits. Asynchronous guest-timeline pipelining and
+  arbitrary caller-owned raw pointer borrowing remain outside this interface.

@@ -686,8 +686,86 @@ impl NativeCompute {
 
     /// Access the underlying native Metal command queue protocol object.
     #[inline]
+    /// Returns the Metal command queue used by this context.
     pub fn queue(&self) -> &ProtocolObject<dyn MTLCommandQueue> {
         &self.queue
+    }
+
+    /// Allocates a bounded 16 KiB page-aligned zero-copy `StorageModeShared` buffer.
+    pub fn allocate_uma_buffer(
+        &self,
+        min_bytes: usize,
+    ) -> Result<crate::uma::UmaSharedBuffer, MetalError> {
+        crate::uma::UmaSharedBuffer::allocate_aligned(&self.device, min_bytes)
+    }
+
+    /// Allocates an exact page-multiple zero-copy `StorageModeShared` buffer.
+    pub fn allocate_uma_exact_pages(
+        &self,
+        byte_len: usize,
+    ) -> Result<crate::uma::UmaSharedBuffer, MetalError> {
+        crate::uma::UmaSharedBuffer::allocate_exact_pages(&self.device, byte_len)
+    }
+
+    /// Executes a synchronous compute dispatch reading `input` (`buffer(0)`) and
+    /// writing `output` (`buffer(1)`) directly in zero-copy UMA memory.
+    pub fn dispatch_uma_words(
+        &self,
+        source: &str,
+        entry: &str,
+        input: &crate::uma::UmaSharedBuffer,
+        output: &mut crate::uma::UmaSharedBuffer,
+        word_count: usize,
+    ) -> Result<crate::uma::UmaRunTiming, MetalError> {
+        let required_bytes = word_count
+            .checked_mul(std::mem::size_of::<u32>())
+            .ok_or_else(|| MetalError::new("dispatch_uma_words", "word count overflows bytes"))?;
+        if word_count == 0
+            || required_bytes > input.logical_bytes()
+            || required_bytes > output.logical_bytes()
+        {
+            return Err(MetalError::new(
+                "dispatch_uma_words",
+                "dispatch word count exceeds UMA buffer bounds",
+            ));
+        }
+
+        autoreleasepool(|_| {
+            let start = Instant::now();
+            let (pipeline, library_seconds, pipeline_seconds) =
+                self.prepare_compute_pipeline(source, entry)?;
+            let limit = self.pipeline_group_width_limit(&pipeline);
+            let width = MAX_THREADS_PER_GROUP.min(word_count).min(limit);
+            if width == 0 || word_count.div_ceil(width) > MAX_GROUPS {
+                return Err(MetalError::new(
+                    "dispatch_uma_words",
+                    "device or pipeline would require too many threadgroups",
+                ));
+            }
+            let command = self.queue.commandBuffer().ok_or_else(|| {
+                MetalError::new("commandBuffer", "command buffer creation failed")
+            })?;
+            let encoder = command.computeCommandEncoder().ok_or_else(|| {
+                MetalError::new("computeCommandEncoder", "compute encoder creation failed")
+            })?;
+            encoder.setComputePipelineState(&pipeline);
+            // SAFETY: Both `input` and `&mut output` are exclusively borrowed for
+            // this synchronous call and backed by live page-aligned `MTLBuffer`s;
+            // `complete_command` waits until GPU completion before returning.
+            unsafe {
+                encoder.setBuffer_offset_atIndex(Some(input.metal_buffer()), 0, 0);
+                encoder.setBuffer_offset_atIndex(Some(output.metal_buffer()), 0, 1);
+            }
+            encoder.dispatchThreads_threadsPerThreadgroup(size(word_count), size(width));
+            encoder.endEncoding();
+            complete_command(&command)?;
+            Ok(crate::uma::UmaRunTiming {
+                library_seconds,
+                pipeline_seconds,
+                gpu_seconds: command.GPUEndTime() - command.GPUStartTime(),
+                host_seconds: start.elapsed().as_secs_f64(),
+            })
+        })
     }
 
     /// Read an original synthetic BC1 subresource with a native Metal texture.
