@@ -44,6 +44,18 @@ fn is_identifier(text: &str) -> bool {
         && text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
+/// PE export names are not Rust identifiers: the MSVC C++ mangling uses
+/// `?`, `@` and `$` freely, and ordinals aside any printable non-whitespace
+/// spelling the linker can emit is a legitimate export. The catalog line
+/// format only needs the name to be non-empty and free of whitespace and
+/// parentheses, since the parameter list opens at the first `(`.
+fn is_export_name(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .chars()
+            .all(|c| c.is_ascii_graphic() && c != '(' && c != ')')
+}
+
 /// A pre-handler hook is `name(parameter)`. Only the catalogued hooks are
 /// accepted; their generated statements keep the typed adapter reproducible.
 fn before_hook(spec: &str, parameters: &[Parameter]) -> Option<(String, usize)> {
@@ -239,8 +251,8 @@ fn validate(
         {
             return fail("library must be a lower-case canonical module".into());
         }
-        if !is_identifier(&service.symbol) {
-            return fail("symbol is not an identifier".into());
+        if !is_export_name(&service.symbol) {
+            return fail("symbol is not a valid export name".into());
         }
         if let Some((ordinal, source)) = &service.ordinal {
             if source.is_empty() {
@@ -739,6 +751,23 @@ mod tests {
         );
         assert!(generated.contains("handlers::value_data(&s, memory)"));
         assert!(!generated.contains("register_with_status(\"msvcrt.dll\", \"_value\""));
+    }
+
+    #[test]
+    fn mangled_export_names_are_valid_symbols() {
+        let good = entry(
+            "msvcp140.dll ??0_Lockit@std@@QEAA@XZ(object: ptr) -> u64",
+            "",
+        );
+        assert!(
+            parse(&good, TESTS).is_ok(),
+            "mangled C++ names are valid export names"
+        );
+        rejects(
+            &entry("msvcp140.dll ??0_Lockit(object: ptr) -> u64", "")
+                .replace("??0_Lockit", "not a name"),
+            "export name",
+        );
     }
 
     #[test]
