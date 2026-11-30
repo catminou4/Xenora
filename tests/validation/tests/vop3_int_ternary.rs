@@ -155,6 +155,40 @@ fn finish(mut code: Vec<u32>, dst: u32) -> Vec<u8> {
     words(&code)
 }
 
+fn bfe_full_grid_cases() -> Vec<Case> {
+    let mut cases = Vec::with_capacity(8);
+    for (op, name) in [(328u32, "v_bfe_u32"), (329u32, "v_bfe_i32")] {
+        for source in [0u32, 0xffff_ffff, 0xaaaa_aaaa, 0x8000_0000] {
+            let input: Vec<u32> = (0u32..1024)
+                .map(|i| {
+                    let width = i / 32;
+                    let offset = i % 32;
+                    (width << 5) | offset | 0xa5a5_fc00
+                })
+                .collect();
+            let expected_output: Vec<u32> = input
+                .iter()
+                .map(|&packed| expected(op, source, packed, packed >> 5))
+                .collect();
+            let mut code = vec![0xe030_2000, 0x8000_0100, 0xbf8c_3f70];
+            code.push(0x7e06_0285); // v_mov_b32 v3, 5
+            code.push(0x2c08_0303); // v_lshrrev_b32 v4, v3, v1
+            code.extend(vmov(5, source));
+            code.extend(vop3(op, 2, 5, 1, 4));
+            code.extend([0xe070_2000, 0x8001_0200, 0xbbfd_0000, 0xbf81_0000]);
+            cases.push(Case {
+                form: name,
+                family: "vop3 integer ternary",
+                label: format!("{name} full-grid width/offset, source={source:#x}"),
+                code: words(&code),
+                input,
+                expected: expected_output,
+            });
+        }
+    }
+    cases
+}
+
 fn cases() -> Vec<Case> {
     let mut cases = Vec::new();
     for (op, name) in FORMS {
@@ -212,6 +246,8 @@ fn cases() -> Vec<Case> {
             }
         }
     }
+
+    cases.extend(bfe_full_grid_cases());
 
     // The overlap reads the add result. Lanes 8–11 read the original v2.
     let mut code = setup(33, 0x8000_0001, 0x00ff, false);
@@ -295,7 +331,7 @@ fn failures(
 
 fn checked_cases() -> Vec<Case> {
     let cases = cases();
-    assert_eq!(cases.len(), 17 * 6 * 6 * 4 * 3 + 1);
+    assert_eq!(cases.len(), 17 * 6 * 6 * 4 * 3 + 1 + 8);
     cases
 }
 

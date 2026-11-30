@@ -18,6 +18,8 @@ exact revision and known limitations.
 
 
 ### Added
+- Added regression coverage for all 32 bit offsets and 32 encoded widths of signed and unsigned 32-bit Wave32 bitfield extraction. Both CPU interpreters and local Metal readback passed all 8,192 new lane results (#1897).
+
 - Added 16 Wave32 memory regression cases for 7-word and 35-word dispatches, covering byte and halfword extension and preservation of untouched output bytes. Both CPU interpreters and local Metal readback passed with API and shader validation enabled (#1898).
 
 - Added a Wave32 VOP3 regression shader that reads the results of two unsigned halfword comparisons from separate scalar registers (#1872). Both CPU interpreters and local Metal readback passed, including a partial final wave on Apple M1 Max with validation enabled.
