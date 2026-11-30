@@ -2899,3 +2899,84 @@ service msvcp140.dll _Cnd_do_broadcast_at_thread_exit() -> u64
     fails never of its own: the drain delivers each registered notification, exactly as the documented thread-exit behavior requires
     ref xnotify.cpp _Cnd_do_broadcast_at_thread_exit
     test guest_msvc_condition_exit::condition_exit_notifications_follow_the_microsoft_contract
+
+# The MSVCP thread surface, following the public STL contract: thread
+# lifetime, identification and scheduling cooperation share the runtime's
+# guest thread table and cooperative scheduler.
+
+service msvcp140.dll _Thrd_start(out: ptr, function: ptr, argument: ptr) -> u64
+    handler thrd_start
+    status implemented
+    fails with the documented error answer when the launch cannot complete
+    ref thread.cpp _Thrd_start
+    test guest_msvc_thread_create::thrd_create_handoff_and_completion_follow_the_microsoft_contract
+
+service msvcp140.dll _Thrd_join(descriptor: ptr, out: ptr) -> u64
+    handler thrd_join
+    status implemented
+    fails with the documented error answer for a descriptor the table does not carry
+    ref thread.cpp _Thrd_join
+    test guest_msvc_thread::thread_services_follow_the_microsoft_contract
+
+service msvcp140.dll _Thrd_detach(descriptor: ptr) -> u64
+    handler thrd_detach
+    status implemented
+    fails never of its own: THRD_ERROR for an invalid handle is the documented answer, not a failure
+    ref thread.cpp _Thrd_detach
+    test guest_msvc_thread::thread_services_follow_the_microsoft_contract
+
+service msvcp140.dll _Thrd_exit(code: u32) -> u64
+    handler thrd_exit
+    status implemented
+    fails never of its own: the service never returns, unwinding the guest thread exactly as the contract requires
+    ref thread.cpp _Thrd_exit
+    test guest_msvc_thread::thread_services_follow_the_microsoft_contract
+
+service msvcp140.dll _Thrd_equal(left: ptr, right: ptr) -> u64
+    handler thrd_equal
+    status implemented
+    fails with the memory fault unmapped descriptor storage answers
+    ref thread.cpp _Thrd_equal
+    test guest_msvc_thread::thread_services_follow_the_microsoft_contract
+
+service msvcp140.dll _Thrd_current(out: ptr) -> u64
+    handler thrd_current
+    status implemented
+    fails with the memory fault unwritable descriptor storage answers
+    ref thread.cpp _Thrd_current
+    test guest_msvc_thread::thread_services_follow_the_microsoft_contract
+
+service msvcp140.dll _Thrd_id() -> u64
+    handler thrd_id
+    status implemented
+    fails never: the calling thread always has an identifier
+    ref thread.cpp _Thrd_id
+    test guest_msvc_thread::thread_services_follow_the_microsoft_contract
+
+service msvcp140.dll _Thrd_yield() -> u64
+    handler thrd_yield
+    status implemented
+    fails never: the cooperation hint always succeeds
+    ref thread.cpp _Thrd_yield
+    test guest_msvc_thread::thread_services_follow_the_microsoft_contract
+
+service msvcp140.dll _Thrd_sleep(duration: ptr) -> u64
+    handler thrd_sleep
+    status implemented
+    fails with the memory fault unmapped timespec storage answers
+    ref thread.cpp _Thrd_sleep
+    test guest_msvc_thread::thread_services_follow_the_microsoft_contract
+
+service msvcp140.dll _Thrd_abort() -> u64
+    handler thrd_abort
+    status partial
+    fails never of its own: the service never returns, ending the process exactly as the contract requires
+    ref thread.cpp _Thrd_abort
+    test guest_msvc_thread_compat::thread_compat_topology_and_abort_follow_the_microsoft_contract
+
+service msvcp140.dll _Thrd_hardware_concurrency() -> u64
+    handler thrd_hardware_concurrency
+    status partial
+    fails never: the clamped processor count is always available
+    ref thread.cpp _Thrd_hardware_concurrency
+    test guest_msvc_thread_compat::thread_compat_topology_and_abort_follow_the_microsoft_contract

@@ -6,14 +6,14 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 
 | Measure | Count |
 | --- | ---: |
-| Services with a declared ABI | 333 |
+| Services with a declared ABI | 344 |
 | Data exports (variables, not functions) | 7 |
-| Generated adapters | 326 |
-| Unique handler implementations | 308 |
-| Implemented | 112 |
-| Partial | 221 |
+| Generated adapters | 337 |
+| Unique handler implementations | 319 |
+| Implemented | 121 |
+| Partial | 223 |
 | Stub | 0 |
-| Conformance-tested through guest dispatch | 333 |
+| Conformance-tested through guest dispatch | 344 |
 | API-set aliases (not services) | 390 |
 | Independently accepted | 0 |
 
@@ -352,3 +352,14 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 | `msvcp140.dll!_Cnd_register_at_thread_exit` | `(cnd: ptr, mtx: ptr, res: ptr) -> u64` | implemented | never: recording the notification always succeeds |
 | `msvcp140.dll!_Cnd_unregister_at_thread_exit` | `(mtx: ptr) -> u64` | implemented | never: dropping the registrations always succeeds |
 | `msvcp140.dll!_Cnd_do_broadcast_at_thread_exit` | `() -> u64` | implemented | never of its own: the drain delivers each registered notification, exactly as the documented thread-exit behavior requires |
+| `msvcp140.dll!_Thrd_start` | `(out: ptr, function: ptr, argument: ptr) -> u64` | implemented | with the documented error answer when the launch cannot complete |
+| `msvcp140.dll!_Thrd_join` | `(descriptor: ptr, out: ptr) -> u64` | implemented | with the documented error answer for a descriptor the table does not carry |
+| `msvcp140.dll!_Thrd_detach` | `(descriptor: ptr) -> u64` | implemented | never of its own: THRD_ERROR for an invalid handle is the documented answer, not a failure |
+| `msvcp140.dll!_Thrd_exit` | `(code: u32) -> u64` | implemented | never of its own: the service never returns, unwinding the guest thread exactly as the contract requires |
+| `msvcp140.dll!_Thrd_equal` | `(left: ptr, right: ptr) -> u64` | implemented | with the memory fault unmapped descriptor storage answers |
+| `msvcp140.dll!_Thrd_current` | `(out: ptr) -> u64` | implemented | with the memory fault unwritable descriptor storage answers |
+| `msvcp140.dll!_Thrd_id` | `() -> u64` | implemented | never: the calling thread always has an identifier |
+| `msvcp140.dll!_Thrd_yield` | `() -> u64` | implemented | never: the cooperation hint always succeeds |
+| `msvcp140.dll!_Thrd_sleep` | `(duration: ptr) -> u64` | implemented | with the memory fault unmapped timespec storage answers |
+| `msvcp140.dll!_Thrd_abort` | `() -> u64` | partial | never of its own: the service never returns, ending the process exactly as the contract requires |
+| `msvcp140.dll!_Thrd_hardware_concurrency` | `() -> u64` | partial | never: the clamped processor count is always available |

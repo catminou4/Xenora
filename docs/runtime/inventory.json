@@ -18416,7 +18416,7 @@
       "family": "other",
       "kind": "name",
       "library": "msvcp140.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "partial",
       "status_explicit": true,
       "symbol": "_Thrd_abort"
@@ -18436,7 +18436,7 @@
       "family": "other",
       "kind": "name",
       "library": "msvcp140.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "implemented",
       "status_explicit": true,
       "symbol": "_Thrd_current"
@@ -18446,7 +18446,7 @@
       "family": "other",
       "kind": "name",
       "library": "msvcp140.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "implemented",
       "status_explicit": true,
       "symbol": "_Thrd_detach"
@@ -18456,7 +18456,7 @@
       "family": "other",
       "kind": "name",
       "library": "msvcp140.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "implemented",
       "status_explicit": true,
       "symbol": "_Thrd_equal"
@@ -18466,7 +18466,7 @@
       "family": "other",
       "kind": "name",
       "library": "msvcp140.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "implemented",
       "status_explicit": true,
       "symbol": "_Thrd_exit"
@@ -18476,7 +18476,7 @@
       "family": "other",
       "kind": "name",
       "library": "msvcp140.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "partial",
       "status_explicit": true,
       "symbol": "_Thrd_hardware_concurrency"
@@ -18486,7 +18486,7 @@
       "family": "other",
       "kind": "name",
       "library": "msvcp140.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "implemented",
       "status_explicit": true,
       "symbol": "_Thrd_id"
@@ -18496,7 +18496,7 @@
       "family": "other",
       "kind": "name",
       "library": "msvcp140.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "implemented",
       "status_explicit": true,
       "symbol": "_Thrd_join"
@@ -18506,7 +18506,7 @@
       "family": "other",
       "kind": "name",
       "library": "msvcp140.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "implemented",
       "status_explicit": true,
       "symbol": "_Thrd_sleep"
@@ -18516,7 +18516,7 @@
       "family": "other",
       "kind": "name",
       "library": "msvcp140.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "implemented",
       "status_explicit": true,
       "symbol": "_Thrd_start"
@@ -18526,7 +18526,7 @@
       "family": "other",
       "kind": "name",
       "library": "msvcp140.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "implemented",
       "status_explicit": true,
       "symbol": "_Thrd_yield"
@@ -25341,13 +25341,13 @@
     "implemented": 327,
     "implicit_status_services": 83,
     "libraries": 38,
-    "manual_services": 1031,
+    "manual_services": 1020,
     "ordinal_aliases": 35,
     "partial": 1037,
     "structural_consistency_findings": 16,
     "stub": 0,
-    "typed_registry_entries": 333,
-    "typed_services": 333,
+    "typed_registry_entries": 344,
+    "typed_services": 344,
     "wanted_imports": null,
     "wanted_missing": null
   },
