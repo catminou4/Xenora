@@ -1,0 +1,112 @@
+# VOP3P packed 16-bit integer arithmetic
+
+The first VOP3P batch translates fourteen gfx1030 forms that operate on the two
+16-bit halves of a dword as independent lanes: the packed signed and unsigned
+add, subtract, minimum, maximum and multiply-add forms, the low-half unsigned
+multiply, and the three reversed packed shifts. The AMD RDNA 2 ISA Reference
+Guide defines the instructions in section 12.10 (printed pages 162–166), the
+encoding in section 13.3.6 (printed pages 263–265), the integer clamp meaning
+in section 6.5 (printed page 48) and packed arithmetic in section 6.7 (printed
+page 48).
+
+| Form | Result in each active lane | Guide |
+| --- | --- | --- |
+| `v_pk_mad_i16` | `D.i[31:16] = S0.i[31:16] * S1.i[31:16] + S2.i[31:16]` and the same for `[15:0]`, wrapping at 16 bits | p162 |
+| `v_pk_mad_u16` | The unsigned form of the same per-half multiply-add | p163 |
+| `v_pk_mul_lo_u16` | Per half, the low 16 bits of `S0.u * S1.u` | p163 |
+| `v_pk_add_i16` / `v_pk_add_u16` | Per half, `S0 + S1` wrapping at 16 bits | p163 |
+| `v_pk_sub_i16` / `v_pk_sub_u16` | Per half, `S0 - S1` wrapping at 16 bits | p163, p164 |
+| `v_pk_min_i16` / `v_pk_min_u16` | Per half, `(S0 < S1) ? S0 : S1` on signed or unsigned lanes | p163, p164 |
+| `v_pk_max_i16` / `v_pk_max_u16` | Per half, `(S0 >= S1) ? S0 : S1` on signed or unsigned lanes | p163, p164 |
+| `v_pk_lshlrev_b16` | Low half `S1.u[15:0] << S0.u[3:0]`, high half `S1.u[31:16] << S0.u[19:16]`, truncated to each lane | p163 |
+| `v_pk_lshrrev_b16` | The same per-half counts with a logical right shift | p163 |
+| `v_pk_ashrrev_i16` | The same per-half counts with an arithmetic right shift of the signed lane | p163 |
+
+The shifts read their counts from S0 and their values from S1, exactly as the
+guide's pseudocode prints (`D = S1 op S0`). The count is the low four bits of
+the matching S0 half, so a count written as 16 or more by the programmer is
+read as its low four bits.
+
+## Encoding
+
+VOP3P is a 64-bit format. The first word carries the destination in bits 7:0,
+the default modifier fields in bits 15:8, the seven-bit opcode in bits 22:16
+and the `ENC_VOP3P` identity `110011` in bits 31:26. The second word carries the
+three 9-bit source selectors, the two high-half selectors in bits 28:27 and the
+three negate bits in bits 31:29. The batch accepts the default element-wise
+pairing only:
+
+- `OP_SEL` (bits 13:11) is zero, so each low result half reads the low half of
+  every source;
+- `OP_SEL_HI` (bits 60:59) is one for both sources and `OP_SEL_HI2` (bit 14) is
+  one for SRC2, so each high result half reads the high half of every source;
+- `CLAMP` (bit 15), `NEG` (bits 63:61) and `NEG_HI` (bits 10:8) are clear. The
+  integer forms do not use NEG, and CLAMP would select saturation instead of
+  the wrapping result the batch implements.
+
+A half-swapped or clamped encoding is refused at decode instead of being
+silently executed as the default form.
+
+## Operand limits
+
+Every source and the destination are VGPRs. Two-source forms require the unused
+SRC2 field to select inline integer zero, which is what LLVM emits for these
+forms; a nonzero SRC2 is refused. The multiply-add forms read a third VGPR.
+Scalar registers, inline integers and float constants, literals, `NULL`, trap
+and special registers, and the VCC and EXEC halves are all refused. There is no
+literal word: the form never takes one, and a selector for a literal is
+refused. Inactive lanes keep their old destination values and the forms write
+no SCC, VCC or EXEC.
+
+## Modelled results
+
+The result is exact and bit-defined for every accepted operand:
+
+- 16-bit integer addition, subtraction and multiply-add wrap modulo 2^16, and
+  the signed and unsigned forms produce identical bits for these operations
+  (two's-complement wraparound is the same operation);
+- `v_pk_mul_lo_u16` keeps the low 16 bits of each unsigned product;
+- the signed minima and maxima use the guide's strict and non-strict orders on
+  two's-complement 16-bit lanes; the unsigned forms use unsigned order;
+- the shifts use only the low four bits of the matching count half, and the
+  arithmetic shift keeps the sign bit.
+
+No floating-point, subnormal, NaN or rounding question arises: these are
+integer forms, so the CPU reference and Metal cannot disagree on a rounding
+mode.
+
+## Lowering
+
+The MSL emitter builds both halves with explicit `ushort` arithmetic and packs
+them back with `uint(lo) | (uint(hi) << 16)`. Every intermediate is either a
+`ushort` (wrapping at 16 bits by the language's unsigned conversion) or an
+explicit `uint` operation, so Metal's math modes cannot change the result. The
+signed minimum and maximum compare `as_type<short>` values and select the
+original 16-bit operand bits; the arithmetic shift reinterprets the lane as
+`short`, shifts, and truncates back to 16 bits. The IR records one `packed.*`
+operation per instruction with its operands in decoded order.
+
+The production reference (`crates/ref`) and the independent interpreter
+(`tests/validation/independent_ref.rs`) evaluate each half from the printed
+pseudocode with their own structure: the reference uses wrapping `u16`
+operations, and the independent interpreter uses explicit per-half word
+arithmetic, sign-bit comparisons and a floor division for the arithmetic
+shift.
+
+## Evidence and limits
+
+The batch is covered by `tests/validation/tests/vop3p_integer.rs`: 44
+CPU cases per interpreter across the fourteen forms (lane input in each source
+position, packed constants, both shift-count halves and the multiply-add
+addend), 54 controlled rejections checked at the same byte offset by the
+compiler, the reference and the independent interpreter, and a native Metal
+known-answer run. Local readback matched all 44 cases in 34 programs on an
+Apple M1 Max with Metal API and shader validation enabled. The LLVM 23.1.6
+three-way encoding comparison covers the fourteen forms in the fixture.
+
+Still outside this batch: FP16 packed arithmetic (`V_PK_FMA_F16`,
+`V_PK_ADD_F16`, `V_PK_MUL_F16`, `V_PK_MIN_F16`, `V_PK_MAX_F16`), the packed dot
+products, `V_FMA_MIX*`, OP_SEL half swaps, CLAMP saturation, scalar, inline or
+literal sources, Wave64 and SDWA/DPP forms. No Xbox hardware, commercial game
+or independent-acceptance claim is made; the local Apple M1 Max readback is
+author-run evidence and acceptance remains pending.
