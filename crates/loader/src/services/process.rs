@@ -352,6 +352,64 @@ fn create_process(
     Ok(1)
 }
 
+// ---- typed process services, one per catalog handler ----
+
+/// CreateRemoteThread, ReadDirectoryChangesW and CreateNamedPipeA are
+/// honestly unsupported: cross-process machinery does not exist on a machine
+/// with one process. All three share the one failure answer, the
+/// invalid-handle sentinel with the not-supported error.
+pub(super) fn unsupported_cross_process_typed(
+    state: &ServicesState,
+    teb: u64,
+) -> Result<u64, ExitReason> {
+    state.fail(teb, ERROR_NOT_SUPPORTED, INVALID_HANDLE)
+}
+
+/// IsWow64Process answers false: the machine is x64 throughout and nothing
+/// runs under WOW64.
+pub(super) fn is_wow64_process_typed(
+    state: &ServicesState,
+    memory: &mut crate::memory::GuestMemory,
+    teb: u64,
+    out: u64,
+) -> Result<u64, ExitReason> {
+    if out == 0 || memory.check_write(out, 4).is_err() {
+        return state.fail(teb, ERROR_NOACCESS, 0);
+    }
+    memory.write_u32(out, 0).map_err(ExitReason::MemoryFault)?;
+    Ok(1)
+}
+
+/// GetProcessTimes answers the four file times of the one process: creation,
+/// exit, kernel and user. A live process has no exit time; the mock clock
+/// answers the rest, kernel and user time being the whole run as far as the
+/// guest can measure.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn get_process_times_typed(
+    state: &ServicesState,
+    memory: &mut crate::memory::GuestMemory,
+    teb: u64,
+    process: u64,
+    creation: u64,
+    exit: u64,
+    kernel: u64,
+    user: u64,
+) -> Result<u64, ExitReason> {
+    if process != super::CURRENT_PROCESS {
+        return state.fail(teb, ERROR_INVALID_HANDLE, 0);
+    }
+    let now = state.clock.now_filetime();
+    for (pointer, value) in [(creation, now), (exit, 0), (kernel, now), (user, now)] {
+        if pointer == 0 {
+            return state.fail(teb, ERROR_NOACCESS, 0);
+        }
+        memory
+            .write_u64(pointer, value)
+            .map_err(ExitReason::MemoryFault)?;
+    }
+    Ok(1)
+}
+
 pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
     // ExitProcess does not return (processthreadsapi.h). It stops the guest
     // with its status and never ends the host. It is partial: there are no
@@ -416,29 +474,7 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
         Ok(1)
     });
 
-    // Cross-process machinery does not exist on a machine with one process:
-    // a remote thread in another process has no target, directory watching
-    // has no watcher machinery, and a named pipe's cross-process meaning is
-    // empty. Each is honestly unsupported rather than a silent no-op.
-    for symbol in [
-        "CreateRemoteThread",
-        "ReadDirectoryChangesW",
-        "CreateNamedPipeA",
-    ] {
-        let unsupported = Arc::clone(state);
-        registry.register(KERNEL32, symbol, move |args, cpu, memory| {
-            let _ = (args, memory);
-            unsupported.fail(cpu.gs_base, ERROR_NOT_SUPPORTED, INVALID_HANDLE)
-        });
-    }
-
-    for symbol in [
-        "OpenProcess",
-        "ReadProcessMemory",
-        "CreateRemoteThread",
-        "ReadDirectoryChangesW",
-        "CreateNamedPipeA",
-    ] {
+    for symbol in ["OpenProcess", "ReadProcessMemory"] {
         registry.alias(PROCESS_THREADS_API, KERNEL32, symbol);
         registry.set_status(KERNEL32, symbol, ServiceStatus::Partial);
     }
@@ -596,40 +632,6 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
             Ok(1)
         });
     }
-
-    let wow64 = Arc::clone(state);
-    registry.register(KERNEL32, "IsWow64Process", move |args, cpu, memory| {
-        // The machine is x64 throughout: nothing runs under WOW64.
-        if args.rdx == 0 || memory.check_write(args.rdx, 4).is_err() {
-            return wow64.fail(cpu.gs_base, ERROR_NOACCESS, 0);
-        }
-        memory
-            .write_u32(args.rdx, 0)
-            .map_err(ExitReason::MemoryFault)?;
-        Ok(1)
-    });
-
-    let times = Arc::clone(state);
-    registry.register(KERNEL32, "GetProcessTimes", move |args, cpu, memory| {
-        // The four FILETIME outputs are creation, exit, kernel and user in
-        // rdx, r8, r9 and the first stack argument. A live process has no
-        // exit time; the mock clock answers the rest, kernel and user time
-        // being the whole run as far as the guest can measure.
-        if args.rcx != super::CURRENT_PROCESS {
-            return times.fail(cpu.gs_base, ERROR_INVALID_HANDLE, 0);
-        }
-        let now = times.clock.now_filetime();
-        let user = args.get(4, memory).map_err(ExitReason::MemoryFault)?;
-        for (pointer, value) in [(args.rdx, now), (args.r8, 0), (args.r9, now), (user, now)] {
-            if pointer == 0 {
-                return times.fail(cpu.gs_base, ERROR_NOACCESS, 0);
-            }
-            memory
-                .write_u64(pointer, value)
-                .map_err(ExitReason::MemoryFault)?;
-        }
-        Ok(1)
-    });
 
     for symbol in ["TerminateProcess", "GetExitCodeProcess"] {
         registry.alias(PROCESS_THREADS_API, KERNEL32, symbol);

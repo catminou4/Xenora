@@ -3589,3 +3589,44 @@ service ucrtbase.dll _get_stream_buffer_pointers(file: ptr, out_a: ptr, out_b: p
     ref crt stdio streams
     test crt_stream_buffer_pointers::stream_buffer_pointers_writes_the_documented_fields
     test crt_stream_buffer_pointers::stream_buffer_pointers_rejects_a_null_file_with_einval
+
+# The honestly unsupported cross-process stubs and the simple machine
+# queries of the one process.
+
+service kernel32.dll CreateRemoteThread(process: ptr, attributes: ptr, stack: u64, start: ptr, parameter: ptr, flags: u64, tid: ptr) -> u64
+    handler create_remote_thread
+    status partial
+    fails the invalid-handle sentinel with ERROR_NOT_SUPPORTED always: cross-process machinery does not exist on a machine with one process, honestly unsupported rather than a silent no-op
+    alias api-ms-win-core-processthreads-l1-1-0.dll
+    ref processthreadsapi.h CreateRemoteThread
+    test runtime_snapshot::open_process_and_read_process_memory_see_the_one_process
+
+service kernel32.dll ReadDirectoryChangesW(directory: ptr, buffer: ptr, length: u64, subtree: u64, filter: u64, returned: ptr, overlapped: ptr, completion: ptr) -> u64
+    handler read_directory_changes_w
+    status partial
+    fails the invalid-handle sentinel with ERROR_NOT_SUPPORTED always: cross-process machinery does not exist on a machine with one process, honestly unsupported rather than a silent no-op
+    alias api-ms-win-core-processthreads-l1-1-0.dll
+    ref winbase.h ReadDirectoryChangesW
+    test kernel32_unsupported_stubs::the_named_pipe_and_directory_watch_stubs_fail_as_unsupported
+
+service kernel32.dll CreateNamedPipeA(name: ptr, open_mode: u64, pipe_mode: u64, instances: u64, out_buffer: u64, in_buffer: u64, timeout: u64, security: ptr) -> u64
+    handler create_named_pipe_a
+    status partial
+    fails the invalid-handle sentinel with ERROR_NOT_SUPPORTED always: cross-process machinery does not exist on a machine with one process, honestly unsupported rather than a silent no-op
+    alias api-ms-win-core-processthreads-l1-1-0.dll
+    ref winbase.h CreateNamedPipeA
+    test kernel32_unsupported_stubs::the_named_pipe_and_directory_watch_stubs_fail_as_unsupported
+
+service kernel32.dll IsWow64Process(process: ptr, out: ptr) -> u64
+    handler is_wow64_process
+    status partial
+    fails 0 with ERROR_NOACCESS for a null or unwritable output exactly as documented
+    ref processthreadsapi.h IsWow64Process
+    test runtime_snapshot::nothing_runs_under_wow64
+
+service kernel32.dll GetProcessTimes(process: ptr, creation: ptr, exit: ptr, kernel: ptr, user: ptr) -> u64
+    handler get_process_times
+    status partial
+    fails 0 with ERROR_INVALID_HANDLE for any process but the current one and ERROR_NOACCESS for a null output exactly as documented
+    ref processthreadsapi.h GetProcessTimes
+    test runtime_snapshot::the_process_times_of_the_one_process

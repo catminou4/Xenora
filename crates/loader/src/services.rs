@@ -2445,6 +2445,89 @@ pub(crate) mod handlers {
         codecvt_id_data(state, memory, 3)
     }
 
+    /// CreateRemoteThread is honestly unsupported on the one-process machine.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_remote_thread(
+        context: &mut ServiceContext<'_>,
+        _process: u64,
+        _attributes: u64,
+        _stack: u64,
+        _start: u64,
+        _parameter: u64,
+        _flags: u64,
+        _tid: u64,
+    ) -> Outcome<u64> {
+        let teb = context.teb;
+        super::process::unsupported_cross_process_typed(context.state, teb)
+    }
+
+    /// ReadDirectoryChangesW is honestly unsupported on the one-process machine.
+    #[allow(clippy::too_many_arguments)]
+    pub fn read_directory_changes_w(
+        context: &mut ServiceContext<'_>,
+        _directory: u64,
+        _buffer: u64,
+        _length: u64,
+        _subtree: u64,
+        _filter: u64,
+        _returned: u64,
+        _overlapped: u64,
+        _completion: u64,
+    ) -> Outcome<u64> {
+        let teb = context.teb;
+        super::process::unsupported_cross_process_typed(context.state, teb)
+    }
+
+    /// CreateNamedPipeA is honestly unsupported on the one-process machine.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_named_pipe_a(
+        context: &mut ServiceContext<'_>,
+        _name: u64,
+        _open_mode: u64,
+        _pipe_mode: u64,
+        _instances: u64,
+        _out_buffer: u64,
+        _in_buffer: u64,
+        _timeout: u64,
+        _security: u64,
+    ) -> Outcome<u64> {
+        let teb = context.teb;
+        super::process::unsupported_cross_process_typed(context.state, teb)
+    }
+
+    /// IsWow64Process answers false: the machine is x64 throughout.
+    pub fn is_wow64_process(
+        context: &mut ServiceContext<'_>,
+        _process: u64,
+        out: u64,
+    ) -> Outcome<u64> {
+        let teb = context.teb;
+        super::process::is_wow64_process_typed(context.state, context.memory, teb, out)
+    }
+
+    /// GetProcessTimes answers the four file times of the one process.
+    #[allow(clippy::too_many_arguments)]
+    pub fn get_process_times(
+        context: &mut ServiceContext<'_>,
+        process: u64,
+        creation: u64,
+        exit: u64,
+        kernel: u64,
+        user: u64,
+    ) -> Outcome<u64> {
+        let teb = context.teb;
+        super::process::get_process_times_typed(
+            context.state,
+            context.memory,
+            teb,
+            process,
+            creation,
+            exit,
+            kernel,
+            user,
+        )
+    }
+
     // The Itanium C++ ABI guard protocol lives in `services/cxx_abi.rs`.
     pub(crate) use super::cxx_abi::{cxx_guard_abort, cxx_guard_acquire, cxx_guard_release};
 
