@@ -57,6 +57,42 @@ affect the result. The production reference accumulates with wrapping `u32`
 operations; the independent interpreter accumulates the exact sum in `i64` and
 reduces modulo 2^32, a structurally different evaluation.
 
+## Packed FP16 arithmetic
+
+The third batch adds the five packed binary16 forms. Each half is an IEEE
+binary16 value and the operation is the guide's packed result:
+
+| Form | Result in each active lane half | Guide |
+| --- | --- | --- |
+| `v_pk_fma_f16` | `S0.f16 * S1.f16 + S2.f16` with a single rounding | p164 |
+| `v_pk_add_f16` | `S0.f16 + S1.f16` | p164 |
+| `v_pk_mul_f16` | `S0.f16 * S1.f16` | p164 |
+| `v_pk_min_f16` | The guide MIN rule on the two halves | p164 |
+| `v_pk_max_f16` | The guide MAX rule on the two halves | p164 |
+
+The guide's half-precision mode fields are pinned to round-to-nearest-even
+(`MODE[3:2] = 0`) and to allow input and output denormals (`MODE[7:6] = 3`),
+per guide 6.4 (printed page 47). `NEG[63:61]` negates the low-half sources and
+`NEG_HI[10:8]` the high-half sources; the decoder transports both masks per
+source and the lowering applies them before the operation. Infinities, signed
+zeros and subnormals are part of the domain. NaN operands and NaN results
+(`inf - inf`, `0 * inf`, `inf * 0`) are outside the verified domain: both CPU
+references refuse them at the instruction and the Metal kernel is not part of
+the verified evidence for those inputs. CLAMP, OP_SEL half swaps, scalar,
+inline or literal sources and the FP16 dot and MIX forms remain outside this
+batch.
+
+The MSL lowering is integer-only: each half is unpacked into a sign,
+significand and exponent, the exact result is formed in 64-bit integers, and a
+single round-to-nearest-even step produces the binary16 bits (including
+subnormal results and overflow to infinity). No Metal floating-point
+operation, conversion or math mode participates, so the result cannot depend on
+the Metal fast-math or flush-to-zero settings. The production reference
+implements the same operation with its own significand/exponent structure; the
+independent interpreter folds exact integer units (2^-48 for values, 2^-96 for
+products) in 128-bit arithmetic with a separate rounding routine, and the test
+computes expectations from a third exact model.
+
 ## Encoding
 
 VOP3P is a 64-bit format. The first word carries the destination in bits 7:0,
@@ -135,13 +171,16 @@ an Apple M1 Max with Metal API and shader validation enabled. The dot batch is
 covered by `tests/validation/tests/vop3p_dot.rs`: 30 CPU cases per interpreter
 (lane data in each of the three sources, packed constants and self-products),
 39 controlled rejections, and 30 native Metal readbacks in 30 programs on the
-same host. The LLVM 23.1.6 three-way encoding comparison covers both fixtures,
-now 1,798 instruction comparisons across 236 forms.
+same host. The FP16 batch is covered by
+`tests/validation/tests/vop3p_f16.rs`: 31 CPU cases per interpreter (lane data
+in each source position, per-half NEG/NEG_HI combinations, directed infinities,
+signed zeros, subnormals and finite extremes, and value sweeps), 38 controlled
+rejections, six run-time domain refusals and 31 native Metal readbacks in 31
+programs on the same host. The LLVM 23.1.6 three-way encoding comparison covers
+all three fixtures, now 1,814 instruction comparisons across 241 forms.
 
-Still outside these batches: FP16 packed arithmetic (`V_PK_FMA_F16`,
-`V_PK_ADD_F16`, `V_PK_MUL_F16`, `V_PK_MIN_F16`, `V_PK_MAX_F16`), the
-half-float dot product `V_DOT2_F32_F16`, `V_FMA_MIX*`, OP_SEL half swaps,
-CLAMP saturation, scalar, inline or literal sources, Wave64 and SDWA/DPP
-forms. No Xbox hardware, commercial game
+Still outside these batches: the half-float dot product `V_DOT2_F32_F16`,
+`V_FMA_MIX*`, OP_SEL half swaps, CLAMP saturation, scalar, inline or literal
+sources, Wave64 and SDWA/DPP forms. No Xbox hardware, commercial game
 or independent-acceptance claim is made; the local Apple M1 Max readback is
 author-run evidence and acceptance remains pending.
