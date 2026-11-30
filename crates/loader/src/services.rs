@@ -430,6 +430,11 @@ pub(crate) struct PendingChild {
 }
 
 pub struct ServicesState {
+    /// The namespace identity for the machine-wide kernel object table: a
+    /// dedicated allocation per state, shared with nothing else, so a weak
+    /// reference identifies the owning namespace without keeping it alive.
+    /// Spawned children receive a fresh one through the constructor spread.
+    pub(crate) object_namespace: Arc<u8>,
     pub clock: Arc<dyn Clock>,
     clock_origin: u64,
     pub process_id: u32,
@@ -617,6 +622,7 @@ impl ServicesState {
     pub fn new(clock: Arc<dyn Clock>) -> Self {
         let objects_clock = Arc::clone(&clock);
         Self {
+            object_namespace: Arc::new(0u8),
             clock_origin: clock.performance_count(),
             clock,
             priority_boost_disabled: AtomicBool::new(false),
@@ -2015,6 +2021,155 @@ pub(crate) mod handlers {
     /// _Mtx_getconcrtcs: the critical-section storage address inside the object.
     pub fn mtx_getconcrtcs(context: &mut ServiceContext<'_>, mtx: u64) -> Outcome<u64> {
         super::msvc_mutex::mtx_getconcrtcs_typed(context.memory, mtx)
+    }
+
+    /// CreateSemaphoreA: insert or re-open a semaphore, narrow name.
+    pub fn create_semaphore_a(
+        context: &mut ServiceContext<'_>,
+        attributes: u64,
+        count: i32,
+        maximum: i32,
+        name: u64,
+    ) -> Outcome<u64> {
+        super::events::create_semaphore(
+            context.state,
+            context.memory,
+            context.teb,
+            false,
+            attributes,
+            count,
+            maximum,
+            name,
+            0,
+            0,
+            false,
+        )
+    }
+
+    /// CreateSemaphoreW: the wide-name form of the same creation.
+    pub fn create_semaphore_w(
+        context: &mut ServiceContext<'_>,
+        attributes: u64,
+        count: i32,
+        maximum: i32,
+        name: u64,
+    ) -> Outcome<u64> {
+        super::events::create_semaphore(
+            context.state,
+            context.memory,
+            context.teb,
+            true,
+            attributes,
+            count,
+            maximum,
+            name,
+            0,
+            0,
+            false,
+        )
+    }
+
+    /// CreateSemaphoreExA: the flags-and-access form, narrow name.
+    pub fn create_semaphore_ex_a(
+        context: &mut ServiceContext<'_>,
+        attributes: u64,
+        count: i32,
+        maximum: i32,
+        name: u64,
+        flags: u32,
+        access: u32,
+    ) -> Outcome<u64> {
+        super::events::create_semaphore(
+            context.state,
+            context.memory,
+            context.teb,
+            false,
+            attributes,
+            count,
+            maximum,
+            name,
+            flags,
+            access,
+            true,
+        )
+    }
+
+    /// CreateSemaphoreExW: the wide-name form of the extended creation.
+    pub fn create_semaphore_ex_w(
+        context: &mut ServiceContext<'_>,
+        attributes: u64,
+        count: i32,
+        maximum: i32,
+        name: u64,
+        flags: u32,
+        access: u32,
+    ) -> Outcome<u64> {
+        super::events::create_semaphore(
+            context.state,
+            context.memory,
+            context.teb,
+            true,
+            attributes,
+            count,
+            maximum,
+            name,
+            flags,
+            access,
+            true,
+        )
+    }
+
+    /// OpenSemaphoreA: open the named semaphore, narrow name.
+    pub fn open_semaphore_a(
+        context: &mut ServiceContext<'_>,
+        access: u32,
+        inherit: u32,
+        name: u64,
+    ) -> Outcome<u64> {
+        super::events::open_semaphore(
+            context.state,
+            context.memory,
+            context.teb,
+            false,
+            access,
+            inherit,
+            name,
+        )
+    }
+
+    /// OpenSemaphoreW: the wide-name form of the same open.
+    pub fn open_semaphore_w(
+        context: &mut ServiceContext<'_>,
+        access: u32,
+        inherit: u32,
+        name: u64,
+    ) -> Outcome<u64> {
+        super::events::open_semaphore(
+            context.state,
+            context.memory,
+            context.teb,
+            true,
+            access,
+            inherit,
+            name,
+        )
+    }
+
+    /// ReleaseSemaphore: release the caller's count back into the semaphore.
+    pub fn release_semaphore(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        amount: i32,
+        output: u64,
+    ) -> Outcome<u32> {
+        super::events::release_semaphore(
+            context.state,
+            context.memory,
+            context.teb,
+            handle,
+            amount,
+            output,
+        )
     }
 
     /// istream extraction operator, Ptr output form.

@@ -6,15 +6,15 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 
 | Measure | Count |
 | --- | ---: |
-| Services with a declared ABI | 424 |
+| Services with a declared ABI | 431 |
 | Data exports (variables, not functions) | 15 |
-| Generated adapters | 409 |
-| Unique handler implementations | 382 |
+| Generated adapters | 416 |
+| Unique handler implementations | 389 |
 | Implemented | 141 |
-| Partial | 283 |
+| Partial | 290 |
 | Stub | 0 |
-| Conformance-tested through guest dispatch | 424 |
-| API-set aliases (not services) | 396 |
+| Conformance-tested through guest dispatch | 431 |
+| API-set aliases (not services) | 404 |
 | Independently accepted | 0 |
 
 | Service | Signature | Status | Failure |
@@ -409,6 +409,13 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 | `msvcp140.dll!_Mtx_unlock` | `(mtx: ptr) -> u64` | implemented | with the object-validation answer malformed storage meets |
 | `msvcp140.dll!_Mtx_current_owns` | `(mtx: ptr) -> u64` | implemented | with the object-validation answer malformed storage meets |
 | `msvcp140.dll!_Mtx_getconcrtcs` | `(mtx: ptr) -> u64` | implemented | with the object-validation answer malformed storage meets |
+| `kernel32.dll!CreateSemaphoreA` | `(attributes: ptr, count: i32, maximum: i32, name: ptr) -> u64` | partial | 0 with ERROR_NOT_SUPPORTED for security attributes, 0 with ERROR_INVALID_PARAMETER for an impossible count shape, and 0 with the catalog error for an unreadable name |
+| `kernel32.dll!CreateSemaphoreW` | `(attributes: ptr, count: i32, maximum: i32, name: ptr) -> u64` | partial | 0 with ERROR_NOT_SUPPORTED for security attributes, 0 with ERROR_INVALID_PARAMETER for an impossible count shape, and 0 with the catalog error for an unreadable name |
+| `kernel32.dll!CreateSemaphoreExA` | `(attributes: ptr, count: i32, maximum: i32, name: ptr, flags: u32, access: u32) -> u64` | partial | 0 with ERROR_NOT_SUPPORTED for security attributes or excess access, and 0 with ERROR_INVALID_PARAMETER for nonzero flags or an impossible count shape |
+| `kernel32.dll!CreateSemaphoreExW` | `(attributes: ptr, count: i32, maximum: i32, name: ptr, flags: u32, access: u32) -> u64` | partial | 0 with ERROR_NOT_SUPPORTED for security attributes or excess access, and 0 with ERROR_INVALID_PARAMETER for nonzero flags or an impossible count shape |
+| `kernel32.dll!OpenSemaphoreA` | `(access: u32, inherit: u32, name: ptr) -> u64` | partial | 0 with ERROR_FILE_NOT_FOUND when the name has no live semaphore, 0 with ERROR_INVALID_NAME for a null name, and 0 with ERROR_NOT_SUPPORTED for inheritance or excess access |
+| `kernel32.dll!OpenSemaphoreW` | `(access: u32, inherit: u32, name: ptr) -> u64` | partial | 0 with ERROR_FILE_NOT_FOUND when the name has no live semaphore, 0 with ERROR_INVALID_NAME for a null name, and 0 with ERROR_NOT_SUPPORTED for inheritance or excess access |
+| `kernel32.dll!ReleaseSemaphore` | `(handle: u64, amount: i32, output: ptr) -> u32` | partial | 0 with ERROR_INVALID_HANDLE for a non-semaphore handle, 0 with ERROR_ACCESS_DENIED when the handle lacks the modify-state right, 0 with ERROR_INVALID_PARAMETER for a nonpositive amount, and 0 when the release would overflow the maximum |
 | `kernel32.dll!LocaleNameToLCID` | `(name: ptr, flags: u32) -> u32` | partial | returns zero for an unmodeled locale; last error is not set |
 | `kernel32.dll!GetUserDefaultGeoName` | `(buffer: ptr, count: i32) -> i32` | partial | returns zero when count is less than three; last error is not set |
 | `msvcp140.dll!_Mtxinit` | `(object: ptr) -> u64` | partial | unsupported for storage the critical-section machinery rejects |

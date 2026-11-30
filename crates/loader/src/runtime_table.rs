@@ -8,7 +8,7 @@ use crate::runtime::{Call, Parameter, Return, ServiceContext, ServiceMetadata};
 use crate::services::{ServicesState, handlers};
 use std::sync::Arc;
 
-pub static SERVICES: [ServiceMetadata; 424] = [
+pub static SERVICES: [ServiceMetadata; 431] = [
     ServiceMetadata {
         library: "kernel32.dll",
         symbol: "SetProcessPriorityBoost",
@@ -4305,6 +4305,83 @@ pub static SERVICES: [ServiceMetadata; 424] = [
     },
     ServiceMetadata {
         library: "kernel32.dll",
+        symbol: "CreateSemaphoreA",
+        parameters: &[Parameter { name: "attributes", kind: "ptr" }, Parameter { name: "count", kind: "i32" }, Parameter { name: "maximum", kind: "i32" }, Parameter { name: "name", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-core-synch-l1-1-0.dll"],
+        failure: "0 with ERROR_NOT_SUPPORTED for security attributes, 0 with ERROR_INVALID_PARAMETER for an impossible count shape, and 0 with the catalog error for an unreadable name",
+        reference: "synchronization.h CreateSemaphoreA",
+        tests: &["runtime_named_semaphores::original_guest_shares_named_semaphore_counts_and_lifetime"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "CreateSemaphoreW",
+        parameters: &[Parameter { name: "attributes", kind: "ptr" }, Parameter { name: "count", kind: "i32" }, Parameter { name: "maximum", kind: "i32" }, Parameter { name: "name", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-core-synch-l1-1-0.dll", "api-ms-win-core-synch-l1-2-1.dll"],
+        failure: "0 with ERROR_NOT_SUPPORTED for security attributes, 0 with ERROR_INVALID_PARAMETER for an impossible count shape, and 0 with the catalog error for an unreadable name",
+        reference: "synchronization.h CreateSemaphoreW",
+        tests: &["runtime_named_semaphores::original_guest_shares_named_semaphore_counts_and_lifetime"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "CreateSemaphoreExA",
+        parameters: &[Parameter { name: "attributes", kind: "ptr" }, Parameter { name: "count", kind: "i32" }, Parameter { name: "maximum", kind: "i32" }, Parameter { name: "name", kind: "ptr" }, Parameter { name: "flags", kind: "u32" }, Parameter { name: "access", kind: "u32" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-core-synch-ansi-l1-1-0.dll"],
+        failure: "0 with ERROR_NOT_SUPPORTED for security attributes or excess access, and 0 with ERROR_INVALID_PARAMETER for nonzero flags or an impossible count shape",
+        reference: "synchronization.h CreateSemaphoreExA",
+        tests: &["runtime_named_semaphores::original_guest_shares_named_semaphore_counts_and_lifetime"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "CreateSemaphoreExW",
+        parameters: &[Parameter { name: "attributes", kind: "ptr" }, Parameter { name: "count", kind: "i32" }, Parameter { name: "maximum", kind: "i32" }, Parameter { name: "name", kind: "ptr" }, Parameter { name: "flags", kind: "u32" }, Parameter { name: "access", kind: "u32" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-core-synch-l1-1-0.dll", "api-ms-win-core-synch-l1-2-0.dll", "api-ms-win-core-synch-l1-2-1.dll"],
+        failure: "0 with ERROR_NOT_SUPPORTED for security attributes or excess access, and 0 with ERROR_INVALID_PARAMETER for nonzero flags or an impossible count shape",
+        reference: "synchronization.h CreateSemaphoreExW",
+        tests: &["runtime_named_semaphores::original_guest_shares_named_semaphore_counts_and_lifetime"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "OpenSemaphoreA",
+        parameters: &[Parameter { name: "access", kind: "u32" }, Parameter { name: "inherit", kind: "u32" }, Parameter { name: "name", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_FILE_NOT_FOUND when the name has no live semaphore, 0 with ERROR_INVALID_NAME for a null name, and 0 with ERROR_NOT_SUPPORTED for inheritance or excess access",
+        reference: "synchronization.h OpenSemaphoreA",
+        tests: &["runtime_named_semaphores::original_guest_shares_named_semaphore_counts_and_lifetime"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "OpenSemaphoreW",
+        parameters: &[Parameter { name: "access", kind: "u32" }, Parameter { name: "inherit", kind: "u32" }, Parameter { name: "name", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_FILE_NOT_FOUND when the name has no live semaphore, 0 with ERROR_INVALID_NAME for a null name, and 0 with ERROR_NOT_SUPPORTED for inheritance or excess access",
+        reference: "synchronization.h OpenSemaphoreW",
+        tests: &["runtime_named_semaphores::original_guest_shares_named_semaphore_counts_and_lifetime"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "ReleaseSemaphore",
+        parameters: &[Parameter { name: "handle", kind: "u64" }, Parameter { name: "amount", kind: "i32" }, Parameter { name: "output", kind: "ptr" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-core-synch-l1-1-0.dll"],
+        failure: "0 with ERROR_INVALID_HANDLE for a non-semaphore handle, 0 with ERROR_ACCESS_DENIED when the handle lacks the modify-state right, 0 with ERROR_INVALID_PARAMETER for a nonpositive amount, and 0 when the release would overflow the maximum",
+        reference: "synchronization.h ReleaseSemaphore",
+        tests: &["runtime_named_semaphores::original_guest_shares_named_semaphore_counts_and_lifetime"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
         symbol: "LocaleNameToLCID",
         parameters: &[Parameter { name: "name", kind: "ptr" }, Parameter { name: "flags", kind: "u32" }],
         result: "u32",
@@ -8014,6 +8091,84 @@ pub fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
         let a0 = call.u64(0)?;
         let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
         let result: u64 = handlers::mtx_getconcrtcs(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "CreateSemaphoreA", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.i32(1)?;
+        let a2 = call.i32(2)?;
+        let a3 = call.u64(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::create_semaphore_a(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "CreateSemaphoreW", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.i32(1)?;
+        let a2 = call.i32(2)?;
+        let a3 = call.u64(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::create_semaphore_w(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "CreateSemaphoreExA", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.i32(1)?;
+        let a2 = call.i32(2)?;
+        let a3 = call.u64(3)?;
+        let a4 = call.u32(4)?;
+        let a5 = call.u32(5)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::create_semaphore_ex_a(&mut context, a0, a1, a2, a3, a4, a5)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "CreateSemaphoreExW", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.i32(1)?;
+        let a2 = call.i32(2)?;
+        let a3 = call.u64(3)?;
+        let a4 = call.u32(4)?;
+        let a5 = call.u32(5)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::create_semaphore_ex_w(&mut context, a0, a1, a2, a3, a4, a5)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "OpenSemaphoreA", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u32(0)?;
+        let a1 = call.u32(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::open_semaphore_a(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "OpenSemaphoreW", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u32(0)?;
+        let a1 = call.u32(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::open_semaphore_w(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "ReleaseSemaphore", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.i32(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::release_semaphore(&mut context, a0, a1, a2)?;
         Ok(result.place(cpu))
     });
     let s = state.clone();
