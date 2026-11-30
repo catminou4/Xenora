@@ -4159,6 +4159,18 @@ pub enum VectorPackedOp {
     MaxU16,
     /// `v_pk_min_u16` (VOP3P opcode 13): unsigned min, SCC = unchanged.
     MinU16,
+    /// `v_dot2_i32_i16` (VOP3P opcode 20): signed dot2, SCC = unchanged.
+    Dot2I16,
+    /// `v_dot2_u32_u16` (VOP3P opcode 21): unsigned dot2, SCC = unchanged.
+    Dot2U16,
+    /// `v_dot4_i32_i8` (VOP3P opcode 22): signed dot4, SCC = unchanged.
+    Dot4I8,
+    /// `v_dot4_u32_u8` (VOP3P opcode 23): unsigned dot4, SCC = unchanged.
+    Dot4U8,
+    /// `v_dot8_i32_i4` (VOP3P opcode 24): signed dot8, SCC = unchanged.
+    Dot8I4,
+    /// `v_dot8_u32_u4` (VOP3P opcode 25): unsigned dot8, SCC = unchanged.
+    Dot8U4,
 }
 
 /// VectorPackedOp by VOP3P OP field value; `None` for undeclared opcodes.
@@ -4183,12 +4195,12 @@ const VECTOR_PACKED_OP_BY_OPCODE: [Option<VectorPackedOp>; 128] = [
     None,
     None,
     None,
-    None,
-    None,
-    None,
-    None,
-    None,
-    None,
+    Some(VectorPackedOp::Dot2I16),
+    Some(VectorPackedOp::Dot2U16),
+    Some(VectorPackedOp::Dot4I8),
+    Some(VectorPackedOp::Dot4U8),
+    Some(VectorPackedOp::Dot8I4),
+    Some(VectorPackedOp::Dot8U4),
     None,
     None,
     None,
@@ -4295,7 +4307,7 @@ const VECTOR_PACKED_OP_BY_OPCODE: [Option<VectorPackedOp>; 128] = [
 
 impl VectorPackedOp {
     /// Every operation, in registry order.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 20] = [
         Self::MultiplyAddI16,
         Self::MultiplyLowU16,
         Self::AddI16,
@@ -4310,6 +4322,12 @@ impl VectorPackedOp {
         Self::SubU16,
         Self::MaxU16,
         Self::MinU16,
+        Self::Dot2I16,
+        Self::Dot2U16,
+        Self::Dot4I8,
+        Self::Dot4U8,
+        Self::Dot8I4,
+        Self::Dot8U4,
     ];
 
     /// Selects the operation from a first instruction word: the VOP3P encoding
@@ -4338,6 +4356,12 @@ impl VectorPackedOp {
             Self::SubU16 => "v_pk_sub_u16",
             Self::MaxU16 => "v_pk_max_u16",
             Self::MinU16 => "v_pk_min_u16",
+            Self::Dot2I16 => "v_dot2_i32_i16",
+            Self::Dot2U16 => "v_dot2_u32_u16",
+            Self::Dot4I8 => "v_dot4_i32_i8",
+            Self::Dot4U8 => "v_dot4_u32_u8",
+            Self::Dot8I4 => "v_dot8_i32_i4",
+            Self::Dot8U4 => "v_dot8_u32_u4",
         }
     }
 
@@ -4358,6 +4382,12 @@ impl VectorPackedOp {
             Self::SubU16 => 245,
             Self::MaxU16 => 246,
             Self::MinU16 => 247,
+            Self::Dot2I16 => 248,
+            Self::Dot2U16 => 249,
+            Self::Dot4I8 => 250,
+            Self::Dot4U8 => 251,
+            Self::Dot8I4 => 252,
+            Self::Dot8U4 => 253,
         }]
     }
 
@@ -4378,6 +4408,12 @@ impl VectorPackedOp {
             Self::SubU16 => "v_pk_sub_u16",
             Self::MaxU16 => "v_pk_max_u16",
             Self::MinU16 => "v_pk_min_u16",
+            Self::Dot2I16 => "v_dot2_i32_i16",
+            Self::Dot2U16 => "v_dot2_u32_u16",
+            Self::Dot4I8 => "v_dot4_i32_i8",
+            Self::Dot4U8 => "v_dot4_u32_u8",
+            Self::Dot8I4 => "v_dot8_i32_i4",
+            Self::Dot8U4 => "v_dot8_u32_u4",
         }
     }
 
@@ -4398,6 +4434,12 @@ impl VectorPackedOp {
             Self::SubU16 => VectorPacked::SubU16,
             Self::MaxU16 => VectorPacked::MaxU16,
             Self::MinU16 => VectorPacked::MinU16,
+            Self::Dot2I16 => VectorPacked::Dot2I16,
+            Self::Dot2U16 => VectorPacked::Dot2U16,
+            Self::Dot4I8 => VectorPacked::Dot4I8,
+            Self::Dot4U8 => VectorPacked::Dot4U8,
+            Self::Dot8I4 => VectorPacked::Dot8I4,
+            Self::Dot8U4 => VectorPacked::Dot8U4,
         }
     }
 
@@ -4419,6 +4461,12 @@ impl VectorPackedOp {
             Self::SubU16 => 2,
             Self::MaxU16 => 2,
             Self::MinU16 => 2,
+            Self::Dot2I16 => 3,
+            Self::Dot2U16 => 3,
+            Self::Dot4I8 => 3,
+            Self::Dot4U8 => 3,
+            Self::Dot8I4 => 3,
+            Self::Dot8U4 => 3,
         }
     }
 }
@@ -5655,7 +5703,7 @@ impl VectorAluVop3Op {
 /// Identity of every registry form and encoding variant; a family named in
 /// append_after_variants follows the encoding variants to keep existing
 /// positions stable, and the rest keep registry order.
-pub const FORM_IDS: [(&str, EncodingFamily); 248] = [
+pub const FORM_IDS: [(&str, EncodingFamily); 254] = [
     ("S_ADD_U32", EncodingFamily::Sop2),
     ("S_SUB_U32", EncodingFamily::Sop2),
     ("S_ADD_I32", EncodingFamily::Sop2),
@@ -5904,10 +5952,16 @@ pub const FORM_IDS: [(&str, EncodingFamily); 248] = [
     ("V_PK_SUB_U16", EncodingFamily::Vop3p),
     ("V_PK_MAX_U16", EncodingFamily::Vop3p),
     ("V_PK_MIN_U16", EncodingFamily::Vop3p),
+    ("V_DOT2_I32_I16", EncodingFamily::Vop3p),
+    ("V_DOT2_U32_U16", EncodingFamily::Vop3p),
+    ("V_DOT4_I32_I8", EncodingFamily::Vop3p),
+    ("V_DOT4_U32_U8", EncodingFamily::Vop3p),
+    ("V_DOT8_I32_I4", EncodingFamily::Vop3p),
+    ("V_DOT8_U32_U4", EncodingFamily::Vop3p),
 ];
 
 /// One validated row per registry form, in registry order.
-pub static FORMS: [FormSemantics; 248] = [
+pub static FORMS: [FormSemantics; 254] = [
     FormSemantics {
         name: "S_ADD_U32",
         family: EncodingFamily::Sop2,
@@ -11114,6 +11168,132 @@ pub static FORMS: [FormSemantics; 248] = [
         wave: Wave::Wave32,
         operands: OperandRule::Vop3pVgpr2,
         spec: &[SpecRef { document: Document::Guide, section: "12.10", page: 164 }, SpecRef { document: Document::Guide, section: "13.3.6", page: 263 }],
+        verify: &[Evidence::Reference, Evidence::Independent, Evidence::Metal, Evidence::LlvmEncoding],
+    },
+    FormSemantics {
+        name: "V_DOT2_I32_I16",
+        family: EncodingFamily::Vop3p,
+        opcode: 20,
+        operation: Operation::Dot2,
+        signedness: Signedness::Signed,
+        carry_in: CarryIn::None,
+        width: 32,
+        shift_count_bits: 0,
+        shift_amount: 0,
+        swap_sources: false,
+        source_bits: 32,
+        relation: None,
+        scc: SccEffect::Unchanged,
+        vcc: MaskEffect::Unchanged,
+        exec: MaskEffect::Unchanged,
+        wave: Wave::Wave32,
+        operands: OperandRule::Vop3pVgpr3,
+        spec: &[SpecRef { document: Document::Guide, section: "12.10", page: 164 }, SpecRef { document: Document::Guide, section: "13.3.6", page: 263 }],
+        verify: &[Evidence::Reference, Evidence::Independent, Evidence::Metal, Evidence::LlvmEncoding],
+    },
+    FormSemantics {
+        name: "V_DOT2_U32_U16",
+        family: EncodingFamily::Vop3p,
+        opcode: 21,
+        operation: Operation::Dot2,
+        signedness: Signedness::Unsigned,
+        carry_in: CarryIn::None,
+        width: 32,
+        shift_count_bits: 0,
+        shift_amount: 0,
+        swap_sources: false,
+        source_bits: 32,
+        relation: None,
+        scc: SccEffect::Unchanged,
+        vcc: MaskEffect::Unchanged,
+        exec: MaskEffect::Unchanged,
+        wave: Wave::Wave32,
+        operands: OperandRule::Vop3pVgpr3,
+        spec: &[SpecRef { document: Document::Guide, section: "12.10", page: 164 }, SpecRef { document: Document::Guide, section: "13.3.6", page: 263 }],
+        verify: &[Evidence::Reference, Evidence::Independent, Evidence::Metal, Evidence::LlvmEncoding],
+    },
+    FormSemantics {
+        name: "V_DOT4_I32_I8",
+        family: EncodingFamily::Vop3p,
+        opcode: 22,
+        operation: Operation::Dot4,
+        signedness: Signedness::Signed,
+        carry_in: CarryIn::None,
+        width: 32,
+        shift_count_bits: 0,
+        shift_amount: 0,
+        swap_sources: false,
+        source_bits: 32,
+        relation: None,
+        scc: SccEffect::Unchanged,
+        vcc: MaskEffect::Unchanged,
+        exec: MaskEffect::Unchanged,
+        wave: Wave::Wave32,
+        operands: OperandRule::Vop3pVgpr3,
+        spec: &[SpecRef { document: Document::Guide, section: "12.10", page: 165 }, SpecRef { document: Document::Guide, section: "13.3.6", page: 263 }],
+        verify: &[Evidence::Reference, Evidence::Independent, Evidence::Metal, Evidence::LlvmEncoding],
+    },
+    FormSemantics {
+        name: "V_DOT4_U32_U8",
+        family: EncodingFamily::Vop3p,
+        opcode: 23,
+        operation: Operation::Dot4,
+        signedness: Signedness::Unsigned,
+        carry_in: CarryIn::None,
+        width: 32,
+        shift_count_bits: 0,
+        shift_amount: 0,
+        swap_sources: false,
+        source_bits: 32,
+        relation: None,
+        scc: SccEffect::Unchanged,
+        vcc: MaskEffect::Unchanged,
+        exec: MaskEffect::Unchanged,
+        wave: Wave::Wave32,
+        operands: OperandRule::Vop3pVgpr3,
+        spec: &[SpecRef { document: Document::Guide, section: "12.10", page: 165 }, SpecRef { document: Document::Guide, section: "13.3.6", page: 263 }],
+        verify: &[Evidence::Reference, Evidence::Independent, Evidence::Metal, Evidence::LlvmEncoding],
+    },
+    FormSemantics {
+        name: "V_DOT8_I32_I4",
+        family: EncodingFamily::Vop3p,
+        opcode: 24,
+        operation: Operation::Dot8,
+        signedness: Signedness::Signed,
+        carry_in: CarryIn::None,
+        width: 32,
+        shift_count_bits: 0,
+        shift_amount: 0,
+        swap_sources: false,
+        source_bits: 32,
+        relation: None,
+        scc: SccEffect::Unchanged,
+        vcc: MaskEffect::Unchanged,
+        exec: MaskEffect::Unchanged,
+        wave: Wave::Wave32,
+        operands: OperandRule::Vop3pVgpr3,
+        spec: &[SpecRef { document: Document::Guide, section: "12.10", page: 165 }, SpecRef { document: Document::Guide, section: "13.3.6", page: 263 }],
+        verify: &[Evidence::Reference, Evidence::Independent, Evidence::Metal, Evidence::LlvmEncoding],
+    },
+    FormSemantics {
+        name: "V_DOT8_U32_U4",
+        family: EncodingFamily::Vop3p,
+        opcode: 25,
+        operation: Operation::Dot8,
+        signedness: Signedness::Unsigned,
+        carry_in: CarryIn::None,
+        width: 32,
+        shift_count_bits: 0,
+        shift_amount: 0,
+        swap_sources: false,
+        source_bits: 32,
+        relation: None,
+        scc: SccEffect::Unchanged,
+        vcc: MaskEffect::Unchanged,
+        exec: MaskEffect::Unchanged,
+        wave: Wave::Wave32,
+        operands: OperandRule::Vop3pVgpr3,
+        spec: &[SpecRef { document: Document::Guide, section: "12.10", page: 165 }, SpecRef { document: Document::Guide, section: "13.3.6", page: 263 }],
         verify: &[Evidence::Reference, Evidence::Independent, Evidence::Metal, Evidence::LlvmEncoding],
     },
 ];

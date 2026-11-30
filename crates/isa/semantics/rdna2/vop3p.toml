@@ -336,3 +336,130 @@ spec = [
   { document = "guide", section = "13.3.6", page = 263 },
 ]
 verify = ["reference", "independent", "metal", "llvm_encoding"]
+
+# ---- Packed integer dot products (guide 12.10, printed pages 164-165) ----
+#
+# The dot forms reuse the three-source VGPR rule. SRC0 and SRC1 hold 16-bit,
+# 8-bit or 4-bit lanes and SRC2 is a plain 32-bit accumulator; the result is
+# one 32-bit dword, so the default OP_SEL_HI2 (SRC2 high half) is irrelevant to
+# the value but is still required to be the default encoding.
+
+[[form]]
+name = "V_DOT2_I32_I16"
+family = "VOP3P"
+opcode = 20
+variant = "Dot2I16"
+operation = "dot2"
+signedness = "signed"
+carry_in = "none"
+width = 32
+scc = "unchanged"
+vcc = "unchanged"
+exec = "unchanged"
+wave = "wave32"
+operands = "vop3p_vgpr3"
+spec = [
+  { document = "guide", section = "12.10", page = 164 },
+  { document = "guide", section = "13.3.6", page = 263 },
+]
+verify = ["reference", "independent", "metal", "llvm_encoding"]
+
+[[form]]
+name = "V_DOT2_U32_U16"
+family = "VOP3P"
+opcode = 21
+variant = "Dot2U16"
+operation = "dot2"
+signedness = "unsigned"
+carry_in = "none"
+width = 32
+scc = "unchanged"
+vcc = "unchanged"
+exec = "unchanged"
+wave = "wave32"
+operands = "vop3p_vgpr3"
+spec = [
+  { document = "guide", section = "12.10", page = 164 },
+  { document = "guide", section = "13.3.6", page = 263 },
+]
+verify = ["reference", "independent", "metal", "llvm_encoding"]
+
+[[form]]
+name = "V_DOT4_I32_I8"
+family = "VOP3P"
+opcode = 22
+variant = "Dot4I8"
+operation = "dot4"
+signedness = "signed"
+carry_in = "none"
+width = 32
+scc = "unchanged"
+vcc = "unchanged"
+exec = "unchanged"
+wave = "wave32"
+operands = "vop3p_vgpr3"
+spec = [
+  { document = "guide", section = "12.10", page = 165 },
+  { document = "guide", section = "13.3.6", page = 263 },
+]
+verify = ["reference", "independent", "metal", "llvm_encoding"]
+
+[[form]]
+name = "V_DOT4_U32_U8"
+family = "VOP3P"
+opcode = 23
+variant = "Dot4U8"
+operation = "dot4"
+signedness = "unsigned"
+carry_in = "none"
+width = 32
+scc = "unchanged"
+vcc = "unchanged"
+exec = "unchanged"
+wave = "wave32"
+operands = "vop3p_vgpr3"
+spec = [
+  { document = "guide", section = "12.10", page = 165 },
+  { document = "guide", section = "13.3.6", page = 263 },
+]
+verify = ["reference", "independent", "metal", "llvm_encoding"]
+
+[[form]]
+name = "V_DOT8_I32_I4"
+family = "VOP3P"
+opcode = 24
+variant = "Dot8I4"
+operation = "dot8"
+signedness = "signed"
+carry_in = "none"
+width = 32
+scc = "unchanged"
+vcc = "unchanged"
+exec = "unchanged"
+wave = "wave32"
+operands = "vop3p_vgpr3"
+spec = [
+  { document = "guide", section = "12.10", page = 165 },
+  { document = "guide", section = "13.3.6", page = 263 },
+]
+verify = ["reference", "independent", "metal", "llvm_encoding"]
+
+[[form]]
+name = "V_DOT8_U32_U4"
+family = "VOP3P"
+opcode = 25
+variant = "Dot8U4"
+operation = "dot8"
+signedness = "unsigned"
+carry_in = "none"
+width = 32
+scc = "unchanged"
+vcc = "unchanged"
+exec = "unchanged"
+wave = "wave32"
+operands = "vop3p_vgpr3"
+spec = [
+  { document = "guide", section = "12.10", page = 165 },
+  { document = "guide", section = "13.3.6", page = 263 },
+]
+verify = ["reference", "independent", "metal", "llvm_encoding"]

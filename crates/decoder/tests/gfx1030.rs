@@ -10,7 +10,7 @@ use xenora_decoder::{
 };
 use xenora_isa::semantics::Signedness;
 use xenora_ref::{
-    BranchCondition, CompareSource, CompareWidth, Comparison, Op, PackedAlu, ScalarAlu,
+    BranchCondition, CompareSource, CompareWidth, Comparison, Op, PackedAlu, PackedDot, ScalarAlu,
     ScalarImmediate, ScalarUnary, Source, VectorAlu, VectorFloat, VectorInteger, VectorUnary,
 };
 
@@ -1034,7 +1034,32 @@ fn reference_op(instruction: Instruction) -> Op {
             assert!(op.lowering().is_multiply_add());
             Op::PackedMad(dst, src0, src1, src2)
         }
+        Instruction::VectorPackedDotVop3 {
+            op,
+            dst,
+            src0,
+            src1,
+            src2,
+            ..
+        } => {
+            assert!(op.lowering().is_dot());
+            Op::PackedDot(reference_packed_dot(op), dst, src0, src1, src2)
+        }
         Instruction::EndProgram => Op::End,
+    }
+}
+
+/// The reference interpreter's dot product for a decoded VOP3P form.
+fn reference_packed_dot(op: VectorPackedOp) -> PackedDot {
+    use xenora_isa::semantics::VectorPacked;
+    match op.lowering() {
+        VectorPacked::Dot2I16 => PackedDot::Dot2I16,
+        VectorPacked::Dot2U16 => PackedDot::Dot2U16,
+        VectorPacked::Dot4I8 => PackedDot::Dot4I8,
+        VectorPacked::Dot4U8 => PackedDot::Dot4U8,
+        VectorPacked::Dot8I4 => PackedDot::Dot8I4,
+        VectorPacked::Dot8U4 => PackedDot::Dot8U4,
+        other => panic!("{other:?} is not a dot product"),
     }
 }
 
@@ -1056,6 +1081,7 @@ fn reference_packed(op: VectorPackedOp) -> PackedAlu {
         VectorPacked::ShiftLeftB16 => PackedAlu::ShiftLeftB16,
         VectorPacked::ShiftRightB16 => PackedAlu::ShiftRightB16,
         VectorPacked::ArithmeticShiftRightI16 => PackedAlu::ArithmeticShiftRightI16,
+        other => panic!("{other:?} is not a two-source packed operation"),
     }
 }
 
@@ -1185,6 +1211,7 @@ fn compares_fixture_instructions_against_llvm() {
         include_bytes!("../../../fixtures/rdna2/vop3-integer.bin"),
         include_bytes!("../../../fixtures/rdna2/vop3-compare.bin"),
         include_bytes!("../../../fixtures/rdna2/vop3p-integer.bin"),
+        include_bytes!("../../../fixtures/rdna2/vop3p-dot.bin"),
         include_bytes!("../../../fixtures/rdna2/scalar-memory.bin"),
         include_bytes!("../../../fixtures/rdna2/runtime-branch.bin"),
         include_bytes!("../../../fixtures/rdna2/image-sample-lz-dmask1.bin"),
@@ -1198,7 +1225,7 @@ fn compares_fixture_instructions_against_llvm() {
     ] {
         count += compare_against_llvm(fixture, &mut forms);
     }
-    assert_eq!(forms.len(), 230, "forms compared: {forms:?}");
+    assert_eq!(forms.len(), 236, "forms compared: {forms:?}");
     eprintln!(
         "{count} three-way instruction comparisons across {} forms",
         forms.len()

@@ -81,6 +81,7 @@ OPERATIONS = {
     "sext": "SignExtend", "abs": "Absolute",
     "min": "Minimum", "max": "Maximum", "cselect": "Select", "bfm": "BitfieldMask",
     "mul": "Multiply", "mul_legacy": "MultiplyLegacy", "mul_hi": "MultiplyHigh", "mad": "MultiplyAdd",
+    "dot2": "Dot2", "dot4": "Dot4", "dot8": "Dot8",
     "med3": "Median", "bfe": "BitfieldExtract",
     "absdiff": "AbsoluteDifference", "lshl_add": "ShiftLeftAdd",
     "mul24": "Multiply24", "mul_hi24": "MultiplyHigh24",
@@ -184,8 +185,8 @@ LOGICAL = {
     "not", "brev", "bcnt0", "bcnt1", "ff0", "ff1", "cselect", "bfm", "swap",
 }
 ARITHMETIC = {
-    "add", "sub", "min", "max", "mul", "mul_legacy", "mul_hi", "mad", "med3", "bfe", "absdiff",
-    "lshl_add", "mul24", "mul_hi24",
+    "add", "sub", "min", "max", "mul", "mul_legacy", "mul_hi", "mad", "dot2", "dot4", "dot8",
+    "med3", "bfe", "absdiff", "lshl_add", "mul24", "mul_hi24",
 }
 SHIFTS = {"lshl", "lshr", "ashr"}
 # Operations whose S1 is an unsigned control word (a shift count or a bit-field
@@ -386,16 +387,27 @@ VECTOR_PACKED_PRIMITIVES = {
     ("lshl", "unsigned"): "ShiftLeftB16",
     ("lshr", "unsigned"): "ShiftRightB16",
     ("ashr", "signed"): "ArithmeticShiftRightI16",
+    # Integer dot products (#2173): the lane width and signedness select the
+    # per-lane extractor and the 32-bit wrapping accumulation.
+    ("dot2", "signed"): "Dot2I16",
+    ("dot2", "unsigned"): "Dot2U16",
+    ("dot4", "signed"): "Dot4I8",
+    ("dot4", "unsigned"): "Dot4U8",
+    ("dot8", "signed"): "Dot8I4",
+    ("dot8", "unsigned"): "Dot8U4",
 }
 
-# XML number formats a packed 16-bit source may have, by declared signedness.
-# The dword operand holds two 16-bit lanes, which the XML records as FMT_NUM_PK2.
+# Packed-lane XML formats by operation and signedness (#2160, #2173). The
+# dot forms read their lanes from SRC0/SRC1 and a plain 32-bit accumulator from
+# SRC2, so the format check depends on the field, not just the signedness.
 PACKED_SOURCE_FORMATS = {
-    "signed": {"FMT_NUM_PK2_I16"},
-    "unsigned": {"FMT_NUM_PK2_U16"},
+    "signed": {"FMT_NUM_PK2_I16", "FMT_NUM_PK4_I8", "FMT_NUM_PK8_I4"},
+    "unsigned": {"FMT_NUM_PK2_U16", "FMT_NUM_PK4_U8", "FMT_NUM_PK8_U4"},
     "bitwise": {"FMT_NUM_PK2_U16"},
     "float": {"FMT_NUM_PK2_F16"},
 }
+DOT_OPERATIONS = {"dot2", "dot4", "dot8"}
+DOT_ACCUMULATOR_FORMATS = {"signed": "FMT_NUM_I32", "unsigned": "FMT_NUM_U32"}
 
 # Operand rules the decoder implements, each exactly once. A registry rule must
 # match one of these shapes; anything else is an unimplemented rule.
@@ -1220,6 +1232,10 @@ def _check_xml(form, rule, snapshot, errors):
         elif is_source and data_format not in (
             {f"FMT_NUM_{'I' if form['signedness'] == 'signed' else 'U'}{form['width']}"}
             if form["operands"] in ("vopc_vcc_half", "vopc_vcc_pair")
+            else {DOT_ACCUMULATOR_FORMATS[form["signedness"]]}
+            if _rule_kind(form) == "vector_packed"
+            and form["operation"] in DOT_OPERATIONS
+            and field == "SRC2"
             else PACKED_SOURCE_FORMATS.get(form["signedness"], ())
             if _rule_kind(form) == "vector_packed"
             else SOURCE_FORMATS.get(form["signedness"], ())

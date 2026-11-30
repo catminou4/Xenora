@@ -86,6 +86,15 @@ pub enum Operation {
     /// with the product and sum wrapping at 16 bits (guide 12.10, printed
     /// pages 162-163). CLAMP, which would saturate instead, is refused.
     MultiplyAdd,
+    /// Packed two-lane integer dot product: two 16-bit lane products summed
+    /// with the 32-bit accumulator S2 (guide 12.10, printed page 164).
+    Dot2,
+    /// Packed four-lane integer dot product: four 8-bit lane products summed
+    /// with the 32-bit accumulator S2 (guide 12.10, printed page 165).
+    Dot4,
+    /// Packed eight-lane integer dot product: eight 4-bit lane products summed
+    /// with the 32-bit accumulator S2 (guide 12.10, printed page 165).
+    Dot8,
     /// Binary32 product with the DX9 legacy rule that zero times anything is zero.
     MultiplyLegacy,
     /// Median of three binary32 inputs under the guide's MED3 NaN branch.
@@ -296,12 +305,39 @@ pub enum VectorPacked {
     ShiftRightB16,
     /// Each half of S1 shifted right arithmetically by the matching count in S0.
     ArithmeticShiftRightI16,
+    /// Signed two-lane dot product: `S0.i16[0]*S1.i16[0] + S0.i16[1]*S1.i16[1] + S2.i32`.
+    Dot2I16,
+    /// Unsigned two-lane dot product.
+    Dot2U16,
+    /// Signed four-lane dot product of 8-bit lanes plus the 32-bit accumulator.
+    Dot4I8,
+    /// Unsigned four-lane dot product of 8-bit lanes plus the 32-bit accumulator.
+    Dot4U8,
+    /// Signed eight-lane dot product of 4-bit lanes plus the 32-bit accumulator.
+    Dot8I4,
+    /// Unsigned eight-lane dot product of 4-bit lanes plus the 32-bit accumulator.
+    Dot8U4,
 }
 
 impl VectorPacked {
     /// Whether the operation reads a third source (`V_PK_MAD_*`).
     pub const fn is_multiply_add(self) -> bool {
         matches!(self, Self::MultiplyAddI16 | Self::MultiplyAddU16)
+    }
+
+    /// Whether the operation is an integer dot product (`V_DOT*`), which also
+    /// reads three sources but writes one 32-bit result instead of per-half
+    /// results.
+    pub const fn is_dot(self) -> bool {
+        matches!(
+            self,
+            Self::Dot2I16
+                | Self::Dot2U16
+                | Self::Dot4I8
+                | Self::Dot4U8
+                | Self::Dot8I4
+                | Self::Dot8U4
+        )
     }
 }
 

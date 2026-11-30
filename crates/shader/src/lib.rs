@@ -143,6 +143,9 @@ enum Op {
     Packed(VectorPacked, Value, Value),
     /// VOP3P packed 16-bit multiply-add on three dword operands.
     PackedMad(VectorPacked, Value, Value, Value),
+    /// VOP3P integer dot product on two lane source dwords and a 32-bit
+    /// accumulator, producing one dword.
+    PackedDot(VectorPacked, Value, Value, Value),
     Unary(VectorUnary, Value),
     MergeLanes {
         mask: u32,
@@ -235,6 +238,7 @@ impl Op {
             Self::Ternary(_, first, second, third) => vec![first, second, third],
             Self::Packed(_, left, right) => vec![left, right],
             Self::PackedMad(_, first, second, third) => vec![first, second, third],
+            Self::PackedDot(_, first, second, third) => vec![first, second, third],
             Self::Unary(_, source) => vec![source],
             Self::MergeLanes {
                 active, inactive, ..
@@ -320,6 +324,13 @@ impl Op {
             Self::PackedMad(operation, first, second, third) => {
                 packed_mad_expression(operation, &name(first), &name(second), &name(third))
             }
+            Self::PackedDot(operation, first, second, third) => format!(
+                "xenora_{}({}, {}, {})",
+                dot_helper_name(operation),
+                name(first),
+                name(second),
+                name(third)
+            ),
             Self::MergeLanes {
                 mask,
                 active,
@@ -620,6 +631,25 @@ fn packed_ir_name(operation: VectorPacked) -> &'static str {
         VectorPacked::ShiftLeftB16 => "lshlrev.b16",
         VectorPacked::ShiftRightB16 => "lshrrev.b16",
         VectorPacked::ArithmeticShiftRightI16 => "ashrrev.i16",
+        VectorPacked::Dot2I16 => "dot2.i16",
+        VectorPacked::Dot2U16 => "dot2.u16",
+        VectorPacked::Dot4I8 => "dot4.i8",
+        VectorPacked::Dot4U8 => "dot4.u8",
+        VectorPacked::Dot8I4 => "dot8.i4",
+        VectorPacked::Dot8U4 => "dot8.u4",
+    }
+}
+
+/// MSL helper suffix of a dot product (guide 12.10, printed pages 164-165).
+fn dot_helper_name(operation: VectorPacked) -> &'static str {
+    match operation {
+        VectorPacked::Dot2I16 => "dot2_i16",
+        VectorPacked::Dot2U16 => "dot2_u16",
+        VectorPacked::Dot4I8 => "dot4_i8",
+        VectorPacked::Dot4U8 => "dot4_u8",
+        VectorPacked::Dot8I4 => "dot8_i4",
+        VectorPacked::Dot8U4 => "dot8_u4",
+        _ => unreachable!("only the six dot products use the dot template"),
     }
 }
 
@@ -655,8 +685,15 @@ fn packed_expression(operation: VectorPacked, left: &str, right: &str) -> String
             VectorPacked::ArithmeticShiftRightI16 => {
                 format!("ushort(as_type<short>({second}) >> {count})")
             }
-            VectorPacked::MultiplyAddI16 | VectorPacked::MultiplyAddU16 => {
-                unreachable!("the packed multiply-add forms have a third source")
+            VectorPacked::MultiplyAddI16
+            | VectorPacked::MultiplyAddU16
+            | VectorPacked::Dot2I16
+            | VectorPacked::Dot2U16
+            | VectorPacked::Dot4I8
+            | VectorPacked::Dot4U8
+            | VectorPacked::Dot8I4
+            | VectorPacked::Dot8U4 => {
+                unreachable!("the packed multiply-add and dot forms have a third source")
             }
         }
     };
@@ -822,12 +859,19 @@ pub fn compile_with(
     let ternaries = operations
         .iter()
         .any(|(_, operation)| matches!(operation, Op::Ternary(_, _, _, _)));
-    let helpers = match (ternaries, samples) {
-        (true, true) => format!("{MED3_F32_HELPERS}{SAMPLE_DOMAIN_HELPERS}"),
-        (true, false) => MED3_F32_HELPERS.to_string(),
-        (false, true) => SAMPLE_DOMAIN_HELPERS.to_string(),
-        (false, false) => String::new(),
-    };
+    let dots = operations
+        .iter()
+        .any(|(_, operation)| matches!(operation, Op::PackedDot(..)));
+    let mut helpers = String::new();
+    if ternaries {
+        helpers.push_str(MED3_F32_HELPERS);
+    }
+    if samples {
+        helpers.push_str(SAMPLE_DOMAIN_HELPERS);
+    }
+    if dots {
+        helpers.push_str(DOT_HELPERS);
+    }
     let mut msl = format!(
         "#include <metal_stdlib>\nusing namespace metal;\n{helpers}kernel void {ENTRY_POINT}(\n    device const uint* input [[buffer(0)]],\n    device uint* output [[buffer(1)]],\n{sampled}    uint index [[thread_position_in_grid]]{grid}) {{\n"
     );
@@ -910,6 +954,13 @@ pub fn compile_with(
                 format!("uint {dest} = {};", operation.expression(&thread, "", "")),
             ),
             Op::PackedMad(kind, first, second, third) => (
+                format!(
+                    "{dest} = packed.{} {first}, {second}, {third}",
+                    packed_ir_name(kind)
+                ),
+                format!("uint {dest} = {};", operation.expression(&thread, "", "")),
+            ),
+            Op::PackedDot(kind, first, second, third) => (
                 format!(
                     "{dest} = packed.{} {first}, {second}, {third}",
                     packed_ir_name(kind)
@@ -1269,6 +1320,61 @@ static inline uint xenora_med3_f32(uint a, uint b, uint c) {
 /// is -0.0 or the exact binary32 value of a level below `levels`, the domain
 /// `xenora_ref::texture_sampling::lod_to_mip` accepts.
 const SAMPLE_DOMAIN_HELPERS: &str = "static inline bool xenora_finite(uint bits) {\n    return (bits & 0x7f800000u) != 0x7f800000u;\n}\nstatic inline bool xenora_whole_level(uint bits, uint levels) {\n    if (bits == 0x80000000u) { return true; }\n    for (uint level = 0u; level < levels; ++level) {\n        if (bits == as_type<uint>(float(level))) { return true; }\n    }\n    return false;\n}\n";
+
+/// MSL helpers for the integer dot products (guide 12.10, printed pages
+/// 164-165). Every lane is extracted with masks and sign-extended by an
+/// unsigned multiply by an all-ones mask, then the products and the 32-bit
+/// accumulator are added with wrapping `uint` arithmetic. No floating-point
+/// operation is involved, so Metal math modes cannot change the result.
+const DOT_HELPERS: &str = "static inline uint xenora_sext16(uint v) {
+    return (v & 0xffffu) | (0xffff0000u * ((v >> 15u) & 1u));
+}
+static inline uint xenora_sext8(uint v) {
+    return (v & 0xffu) | (0xffffff00u * ((v >> 7u) & 1u));
+}
+static inline uint xenora_sext4(uint v) {
+    return (v & 0xfu) | (0xfffffff0u * ((v >> 3u) & 1u));
+}
+static inline uint xenora_dot2_i16(uint a, uint b, uint c) {
+    return xenora_sext16(a) * xenora_sext16(b)
+        + xenora_sext16(a >> 16u) * xenora_sext16(b >> 16u) + c;
+}
+static inline uint xenora_dot2_u16(uint a, uint b, uint c) {
+    return (a & 0xffffu) * (b & 0xffffu) + (a >> 16u) * (b >> 16u) + c;
+}
+static inline uint xenora_dot4_i8(uint a, uint b, uint c) {
+    return xenora_sext8(a) * xenora_sext8(b)
+        + xenora_sext8(a >> 8u) * xenora_sext8(b >> 8u)
+        + xenora_sext8(a >> 16u) * xenora_sext8(b >> 16u)
+        + xenora_sext8(a >> 24u) * xenora_sext8(b >> 24u) + c;
+}
+static inline uint xenora_dot4_u8(uint a, uint b, uint c) {
+    return (a & 0xffu) * (b & 0xffu)
+        + ((a >> 8u) & 0xffu) * ((b >> 8u) & 0xffu)
+        + ((a >> 16u) & 0xffu) * ((b >> 16u) & 0xffu)
+        + ((a >> 24u) & 0xffu) * ((b >> 24u) & 0xffu) + c;
+}
+static inline uint xenora_dot8_i4(uint a, uint b, uint c) {
+    return xenora_sext4(a) * xenora_sext4(b)
+        + xenora_sext4(a >> 4u) * xenora_sext4(b >> 4u)
+        + xenora_sext4(a >> 8u) * xenora_sext4(b >> 8u)
+        + xenora_sext4(a >> 12u) * xenora_sext4(b >> 12u)
+        + xenora_sext4(a >> 16u) * xenora_sext4(b >> 16u)
+        + xenora_sext4(a >> 20u) * xenora_sext4(b >> 20u)
+        + xenora_sext4(a >> 24u) * xenora_sext4(b >> 24u)
+        + xenora_sext4(a >> 28u) * xenora_sext4(b >> 28u) + c;
+}
+static inline uint xenora_dot8_u4(uint a, uint b, uint c) {
+    return (a & 0xfu) * (b & 0xfu)
+        + ((a >> 4u) & 0xfu) * ((b >> 4u) & 0xfu)
+        + ((a >> 8u) & 0xfu) * ((b >> 8u) & 0xfu)
+        + ((a >> 12u) & 0xfu) * ((b >> 12u) & 0xfu)
+        + ((a >> 16u) & 0xfu) * ((b >> 16u) & 0xfu)
+        + ((a >> 20u) & 0xfu) * ((b >> 20u) & 0xfu)
+        + ((a >> 24u) & 0xfu) * ((b >> 24u) & 0xfu)
+        + ((a >> 28u) & 0xfu) * ((b >> 28u) & 0xfu) + c;
+}
+";
 
 /// The synthetic binding ABI load that may provide descriptor register `slot`.
 fn descriptor_load(slot: usize) -> Option<(usize, u32, &'static str)> {
@@ -1891,6 +1997,22 @@ fn lift(decoded: &[DecodedInstruction], code_len: usize) -> Result<Vec<(usize, O
                 (
                     Some(dst),
                     Op::PackedMad(op.lowering(), first, second, third),
+                )
+            }
+            Instruction::VectorPackedDotVop3 {
+                op,
+                dst,
+                src0,
+                src1,
+                src2,
+                ..
+            } => {
+                let first = read(src0)?;
+                let second = read(src1)?;
+                let third = read(src2)?;
+                (
+                    Some(dst),
+                    Op::PackedDot(op.lowering(), first, second, third),
                 )
             }
             Instruction::ScalarUnary {
@@ -2541,6 +2663,9 @@ fn map_uses(operation: Op, map: impl Fn(Value) -> Value) -> Op {
         Op::Packed(operator, left, right) => Op::Packed(operator, map(left), map(right)),
         Op::PackedMad(operator, first, second, third) => {
             Op::PackedMad(operator, map(first), map(second), map(third))
+        }
+        Op::PackedDot(operator, first, second, third) => {
+            Op::PackedDot(operator, map(first), map(second), map(third))
         }
         Op::MergeLanes {
             mask,

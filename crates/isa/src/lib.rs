@@ -257,6 +257,17 @@ pub enum Instruction {
         src1: u8,
         src2: u8,
     },
+    /// VOP3P integer dot product with three VGPR sources
+    /// (`V_DOT2_*`, `V_DOT4_*`, `V_DOT8_*`): the lanes of S0 and S1 are
+    /// multiplied pairwise, summed and added to the 32-bit accumulator S2
+    /// (guide 12.10, printed pages 164-165).
+    VectorPackedDotVop3 {
+        op: VectorPackedOp,
+        dst: u8,
+        src0: u8,
+        src1: u8,
+        src2: u8,
+    },
     /// SOP1 32-bit unary integer operation. The move also allows an explicit
     /// VCC or EXEC half destination. Some unary operations write SCC.
     ScalarUnary {
@@ -409,9 +420,9 @@ impl Instruction {
             Self::VectorAluVop3 { op, .. } => op.assembly_name(),
             Self::VectorFloatAluVop3 { op, .. } => op.assembly_name(),
             Self::VectorTernaryVop3 { op, .. } => op.assembly_name(),
-            Self::VectorPackedVop3 { op, .. } | Self::VectorPackedMadVop3 { op, .. } => {
-                op.assembly_name()
-            }
+            Self::VectorPackedVop3 { op, .. }
+            | Self::VectorPackedMadVop3 { op, .. }
+            | Self::VectorPackedDotVop3 { op, .. } => op.assembly_name(),
             Self::ScalarUnary { op, .. } => op.mnemonic(),
             Self::ScalarAlu { op, .. } => op.mnemonic(),
             Self::ScalarCompare { op, .. } => op.mnemonic(),
@@ -606,6 +617,13 @@ impl fmt::Display for Instruction {
                 dst, src0, src1, ..
             } => write!(formatter, " v{dst}, v{src0}, v{src1}"),
             Self::VectorPackedMadVop3 {
+                dst,
+                src0,
+                src1,
+                src2,
+                ..
+            }
+            | Self::VectorPackedDotVop3 {
                 dst,
                 src0,
                 src1,

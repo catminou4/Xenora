@@ -112,6 +112,9 @@ pub enum Op {
     /// VOP3P packed 16-bit multiply-add on three VGPR sources. The signed and
     /// unsigned forms produce the same dword bits, so one variant covers both.
     PackedMad(u8, u8, u8, u8),
+    /// VOP3P integer dot product: pairwise lane products of two dwords summed
+    /// with the 32-bit accumulator in the third (guide 12.10, pages 164-165).
+    PackedDot(PackedDot, u8, u8, u8, u8),
     /// VOP1 32-bit integer or bit form: VDST and SRC0 (VGPR, SGPR, `vcc_lo`,
     /// inline integer or literal). Writes neither VCC nor SCC.
     VectorUnary(VectorUnary, u8, CompareSource),
@@ -306,6 +309,58 @@ impl PackedAlu {
                 .wrapping_add(third[half])
         });
         Self::pack(result)
+    }
+}
+
+/// Integer dot product of the VOP3P family (guide 12.10, printed pages
+/// 164-165): two, four or eight lane products summed with a 32-bit accumulator.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PackedDot {
+    Dot2I16,
+    Dot2U16,
+    Dot4I8,
+    Dot4U8,
+    Dot8I4,
+    Dot8U4,
+}
+
+impl PackedDot {
+    /// The per-lane width, lane count and signedness of the product terms.
+    fn lanes(self) -> (u32, u32, bool) {
+        match self {
+            Self::Dot2I16 => (16, 2, true),
+            Self::Dot2U16 => (16, 2, false),
+            Self::Dot4I8 => (8, 4, true),
+            Self::Dot4U8 => (8, 4, false),
+            Self::Dot8I4 => (4, 8, true),
+            Self::Dot8U4 => (4, 8, false),
+        }
+    }
+
+    /// Two's-complement sign extension of the low `bits` of a lane.
+    fn sign_extend(value: u32, bits: u32) -> u32 {
+        let shift = 32 - bits;
+        ((value << shift) as i32 >> shift) as u32
+    }
+
+    /// The exact dot product, reduced modulo 2^32: the lane products are
+    /// multiplied and added as wrapping `u32` values, which keeps the low 32
+    /// bits of every signed or unsigned sum (two's-complement arithmetic).
+    fn apply(self, first: u32, second: u32, third: u32) -> u32 {
+        let (bits, lanes, signed) = self.lanes();
+        let mask = (1u32 << bits) - 1;
+        let mut sum = third;
+        for lane in 0..lanes {
+            let shift = bits * lane;
+            let mut a = (first >> shift) & mask;
+            let mut b = (second >> shift) & mask;
+            if signed {
+                a = Self::sign_extend(a, bits);
+                b = Self::sign_extend(b, bits);
+            }
+            sum = sum.wrapping_add(a.wrapping_mul(b));
+        }
+        sum
     }
 }
 
@@ -1796,34 +1851,53 @@ pub fn decode(code: &[u8]) -> Result<Vec<DecodedInstruction>, ReferenceError> {
                 if src0 < 256 || src1 < 256 {
                     return Err(error(offset, "unsupported VOP3P source"));
                 }
-                let mad = matches!(op, 0 | 9);
-                let kind = match op {
-                    0 => PackedAlu::MultiplyAddI16,
-                    1 => PackedAlu::MultiplyLowU16,
-                    2 => PackedAlu::AddI16,
-                    3 => PackedAlu::SubI16,
-                    4 => PackedAlu::ShiftLeftB16,
-                    5 => PackedAlu::ShiftRightB16,
-                    6 => PackedAlu::ArithmeticShiftRightI16,
-                    7 => PackedAlu::MaxI16,
-                    8 => PackedAlu::MinI16,
-                    9 => PackedAlu::MultiplyAddU16,
-                    10 => PackedAlu::AddU16,
-                    11 => PackedAlu::SubU16,
-                    12 => PackedAlu::MaxU16,
-                    13 => PackedAlu::MinU16,
-                    _ => return Err(error(offset, "unsupported VOP3P opcode")),
+                let dot = match op {
+                    20 => Some(PackedDot::Dot2I16),
+                    21 => Some(PackedDot::Dot2U16),
+                    22 => Some(PackedDot::Dot4I8),
+                    23 => Some(PackedDot::Dot4U8),
+                    24 => Some(PackedDot::Dot8I4),
+                    25 => Some(PackedDot::Dot8U4),
+                    _ => None,
                 };
-                if mad {
+                if let Some(dot) = dot {
                     if src2 < 256 {
                         return Err(error(offset, "unsupported VOP3P source"));
                     }
-                    (Op::PackedMad(*dst, src0 as u8, src1 as u8, src2 as u8), 8)
+                    (
+                        Op::PackedDot(dot, *dst, src0 as u8, src1 as u8, src2 as u8),
+                        8,
+                    )
                 } else {
-                    if src2 != 128 {
-                        return Err(error(offset, "unsupported VOP3P SRC2 source"));
+                    let mad = matches!(op, 0 | 9);
+                    let kind = match op {
+                        0 => PackedAlu::MultiplyAddI16,
+                        1 => PackedAlu::MultiplyLowU16,
+                        2 => PackedAlu::AddI16,
+                        3 => PackedAlu::SubI16,
+                        4 => PackedAlu::ShiftLeftB16,
+                        5 => PackedAlu::ShiftRightB16,
+                        6 => PackedAlu::ArithmeticShiftRightI16,
+                        7 => PackedAlu::MaxI16,
+                        8 => PackedAlu::MinI16,
+                        9 => PackedAlu::MultiplyAddU16,
+                        10 => PackedAlu::AddU16,
+                        11 => PackedAlu::SubU16,
+                        12 => PackedAlu::MaxU16,
+                        13 => PackedAlu::MinU16,
+                        _ => return Err(error(offset, "unsupported VOP3P opcode")),
+                    };
+                    if mad {
+                        if src2 < 256 {
+                            return Err(error(offset, "unsupported VOP3P source"));
+                        }
+                        (Op::PackedMad(*dst, src0 as u8, src1 as u8, src2 as u8), 8)
+                    } else {
+                        if src2 != 128 {
+                            return Err(error(offset, "unsupported VOP3P SRC2 source"));
+                        }
+                        (Op::Packed(kind, *dst, src0 as u8, src1 as u8), 8)
                     }
-                    (Op::Packed(kind, *dst, src0 as u8, src1 as u8), 8)
                 }
             }
             // MIMG (guide 8.2 and 13.9 Table 100, printed page 277): byte 3
@@ -2035,6 +2109,7 @@ fn execute_wave(
                 | Op::VectorUnary(_, dst, _)
                 | Op::Packed(_, dst, ..)
                 | Op::PackedMad(dst, ..)
+                | Op::PackedDot(_, dst, ..)
                 | Op::Swap(dst, _) => {
                     if exec != 0
                         && registers
@@ -2330,6 +2405,20 @@ fn execute_wave(
                         read(lane, src1)?,
                         read(lane, src2)?,
                     );
+                    results[lane] = Some((dst, value));
+                }
+            }
+            Op::PackedDot(kind, dst, src0, src1, src2) => {
+                if exec != 0 {
+                    (0..lanes).try_for_each(|lane| {
+                        read(lane, src0)?;
+                        read(lane, src1)?;
+                        read(lane, src2)?;
+                        Ok::<(), ReferenceError>(())
+                    })?;
+                }
+                for lane in (0..lanes).filter(|&lane| executes(lane)) {
+                    let value = kind.apply(read(lane, src0)?, read(lane, src1)?, read(lane, src2)?);
                     results[lane] = Some((dst, value));
                 }
             }

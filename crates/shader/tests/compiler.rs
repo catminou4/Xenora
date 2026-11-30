@@ -149,6 +149,48 @@ fn rejects_unaligned_length_before_decoding() {
 const BRANCH: &[u8] = include_bytes!("../../../fixtures/rdna2/bitwise-branch.bin");
 const FLOAT: &[u8] = include_bytes!("../../../fixtures/rdna2/float-exact.bin");
 const VOP3P: &[u8] = include_bytes!("../../../fixtures/rdna2/vop3p-integer.bin");
+const VOP3P_DOT: &[u8] = include_bytes!("../../../fixtures/rdna2/vop3p-dot.bin");
+
+#[test]
+fn compiles_the_packed_dot_products_with_integer_msl_kernels() {
+    let result = compile(Architecture::Gfx1030, VOP3P_DOT).unwrap();
+    assert_eq!(
+        result.ir,
+        include_str!("../../../fixtures/golden/vop3p-dot.ir")
+    );
+    assert_eq!(
+        result.msl,
+        include_str!("../../../fixtures/golden/vop3p-dot.metal")
+    );
+    for snippet in [
+        "packed.dot2.i16",
+        "packed.dot2.u16",
+        "packed.dot4.i8",
+        "packed.dot4.u8",
+        "packed.dot8.i4",
+        "packed.dot8.u4",
+    ] {
+        assert!(result.ir.contains(snippet), "missing IR op {snippet}");
+    }
+    // The dot helpers are integer-only: the kernel must not contain a Metal
+    // floating-point operation or conversion for these forms.
+    for helper in [
+        "xenora_dot2_i16",
+        "xenora_dot2_u16",
+        "xenora_dot4_i8",
+        "xenora_dot4_u8",
+        "xenora_dot8_i4",
+        "xenora_dot8_u4",
+    ] {
+        assert!(result.msl.contains(helper), "missing MSL helper {helper}");
+    }
+    assert!(result.msl.contains("xenora_sext16"));
+    assert!(
+        result
+            .msl
+            .contains("uint index [[thread_position_in_grid]]")
+    );
+}
 
 #[test]
 fn compiles_the_packed_integer_forms_with_per_half_msl() {

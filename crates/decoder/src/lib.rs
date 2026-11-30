@@ -977,16 +977,24 @@ fn vop3p_packed(
         if src2 < 256 {
             return Err(unsupported(mnemonic, "expected a third VGPR source"));
         }
-        return Ok((
+        let instruction = if op.lowering().is_dot() {
+            Instruction::VectorPackedDotVop3 {
+                op,
+                dst,
+                src0: src0 as u8,
+                src1: src1 as u8,
+                src2: src2 as u8,
+            }
+        } else {
             Instruction::VectorPackedMadVop3 {
                 op,
                 dst,
                 src0: src0 as u8,
                 src1: src1 as u8,
                 src2: src2 as u8,
-            },
-            8,
-        ));
+            }
+        };
+        return Ok((instruction, 8));
     }
     if src2 != 128 {
         return Err(unsupported(mnemonic, "expected SRC2 inline zero"));

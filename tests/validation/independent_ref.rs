@@ -34,7 +34,9 @@
 //! shift-and-add multiplier and floor division for the high half, the ripple
 //! adder for add and subtract), VOP3A integer arithmetic and compares,
 //! VOP3P packed 16-bit integer arithmetic (#2160: both 16-bit halves of a
-//! dword, the per-half shift counts from S0 and the multiply-add wrap), MUBUF
+//! dword, the per-half shift counts from S0 and the multiply-add wrap), the
+//! VOP3P integer dot products (#2173: 16-, 8- and 4-bit lane products summed
+//! with a 32-bit accumulator), MUBUF
 //! load/store, SMEM `s_buffer_load_dword`/`_x2`/`_x4` with
 //! `s_waitcnt lgkmcnt(0)`, MIMG 2D `image_sample_lz`/`image_sample_l`, and the
 //! two vector waits plus `s_endpgm`. Anything else is a controlled error. The
@@ -140,6 +142,9 @@ enum Insn {
     VPacked(u32, u8, u8, u8),
     /// VOP3P packed multiply-add opcode 0 or 9: VDST and three VGPR sources.
     VPackedMad(u8, u8, u8, u8),
+    /// VOP3P integer dot product opcode 20-25: VDST, two lane sources and the
+    /// 32-bit accumulator.
+    VPackedDot(u32, u8, u8, u8, u8),
     VIntVcc(u32, u8, CmpSrc, u8),
     /// VOP1 integer opcode 55-59, binary32 rounding opcode 33-36 or integer
     /// to binary32 conversion opcode 5, 6 or 17-20: VDST, SRC0.
@@ -1253,6 +1258,7 @@ fn lane_step(
             | Insn::VUnary(_, dst, _)
             | Insn::VPacked(_, dst, ..)
             | Insn::VPackedMad(dst, ..)
+            | Insn::VPackedDot(_, dst, ..)
             | Insn::VSwap(dst, _) => {
                 if execution_mask != 0 && lane.vgpr[usize::from(dst)].is_none() {
                     return Err(format!("{offset:#x}: partial EXEC on uninitialized VGPR"));
@@ -1462,6 +1468,13 @@ fn lane_step(
             (
                 dst,
                 packed_multiply_add(read_v(src0)?, read_v(src1)?, read_v(src2)?),
+            )
+        }
+        Insn::VPackedDot(opcode, dst, src0, src1, src2) => {
+            check_destination(dst, pending_read, offset)?;
+            (
+                dst,
+                packed_dot(opcode, read_v(src0)?, read_v(src1)?, read_v(src2)?),
             )
         }
         Insn::VUnary(opcode, dst, src0) => {
@@ -1777,6 +1790,38 @@ fn vector_float(opcode: u32, a_bits: u32, b_bits: u32, offset: usize) -> Result<
     Ok(d.to_bits())
 }
 
+/// Guide 12.10 integer dot products (printed pages 164-165), evaluated with a
+/// 64-bit exact accumulator and reduced modulo 2^32, which differs from the
+/// production reference's wrapping 32-bit accumulation by construction.
+fn packed_dot(opcode: u32, first: u32, second: u32, third: u32) -> u32 {
+    let (lane_bits, lanes) = match opcode {
+        20 | 21 => (16u32, 2u32),
+        22 | 23 => (8, 4),
+        24 | 25 => (4, 8),
+        _ => unreachable!("not a packed dot product"),
+    };
+    let signed = matches!(opcode, 20 | 22 | 24);
+    let mask = (1u32 << lane_bits) - 1;
+    let sign = 1u32 << (lane_bits - 1);
+    let mut sum = i64::from(third);
+    for lane in 0..lanes {
+        let shift = lane_bits * lane;
+        let a = (first >> shift) & mask;
+        let b = (second >> shift) & mask;
+        let (a, b) = if signed {
+            // Two's complement: a value with the sign bit set is v - 2^bits.
+            (
+                i64::from(a) - i64::from(a & sign) * 2,
+                i64::from(b) - i64::from(b & sign) * 2,
+            )
+        } else {
+            (i64::from(a), i64::from(b))
+        };
+        sum += a * b;
+    }
+    sum.rem_euclid(1_i64 << 32) as u32
+}
+
 /// Guide 12.10 packed 16-bit operation, written from the printed pseudocode.
 /// Each dword carries two independent 16-bit lanes. The shifts take the low
 /// lane's count from S0[3:0] and the high lane's count from S0[19:16], shifting
@@ -2033,6 +2078,15 @@ fn decode_one(code: &[u8], offset: usize) -> Result<(Insn, usize), String> {
         let src2 = (second >> 18) & 0x1ff;
         if src0 < 256 || src1 < 256 {
             return Err(fail("unsupported VOP3P source"));
+        }
+        if matches!(opcode, 20..=25) {
+            if src2 < 256 {
+                return Err(fail("unsupported VOP3P source"));
+            }
+            return Ok((
+                Insn::VPackedDot(opcode, dst, src0 as u8, src1 as u8, src2 as u8),
+                8,
+            ));
         }
         if !matches!(opcode, 0..=13) {
             return Err(fail("unsupported VOP3P opcode"));
