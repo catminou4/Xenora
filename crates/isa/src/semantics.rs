@@ -350,6 +350,27 @@ impl VectorPacked {
         matches!(self, Self::FmaF16)
     }
 
+    /// Whether the form accepts the VOP3P CLAMP field: the integer add,
+    /// subtract and multiply-add forms, whose 16-bit lane result saturates to
+    /// the signed or unsigned range (guide 6.5, printed page 48), and the
+    /// binary16 forms, whose result is clamped to [0.0, 1.0] on the same page.
+    pub const fn supports_clamp(self) -> bool {
+        matches!(
+            self,
+            Self::AddI16
+                | Self::AddU16
+                | Self::SubI16
+                | Self::SubU16
+                | Self::MultiplyAddI16
+                | Self::MultiplyAddU16
+                | Self::AddF16
+                | Self::MulF16
+                | Self::MinF16
+                | Self::MaxF16
+                | Self::FmaF16
+        )
+    }
+
     /// Whether the operation is an integer dot product (`V_DOT*`), which also
     /// reads three sources but writes one 32-bit result instead of per-half
     /// results.

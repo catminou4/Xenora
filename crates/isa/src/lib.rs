@@ -171,6 +171,43 @@ pub enum InterpolationPhase {
     Second,
 }
 
+/// VOP3P per-half source selection and clamp fields (guide 13.3.6 Table 86).
+///
+/// The low-result-half selectors live in bits 11-13 and select the low or high
+/// 16-bit operand bits of SRC0, SRC1 and SRC2 respectively. The high-result-half
+/// selectors live in bit 14 (SRC0), bit 60 (SRC1) and bit 59 (SRC2). A set bit
+/// selects the high 16 bits. `clamp` is bit 15.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PackedSelect {
+    /// Low-half source selectors: bit 0 = SRC0, bit 1 = SRC1, bit 2 = SRC2.
+    pub low: u8,
+    /// High-half source selectors: bit 0 = SRC0, bit 1 = SRC1, bit 2 = SRC2.
+    pub high: u8,
+    /// Clamp the result: saturate integers, or clamp binary16 to [0.0, 1.0].
+    pub clamp: bool,
+}
+
+impl PackedSelect {
+    /// The default element-wise pairing: low result half reads low source bits,
+    /// high result half reads high source bits, no clamp.
+    pub const DEFAULT: Self = Self {
+        low: 0,
+        high: 0b111,
+        clamp: false,
+    };
+
+    /// Whether `source` reads its high 16 bits for the low or high result half.
+    pub const fn selects(self, source: usize, high_half: bool) -> bool {
+        let mask = if high_half { self.high } else { self.low };
+        mask & (1 << source) != 0
+    }
+
+    /// Whether this is the default element-wise pairing without clamp.
+    pub const fn is_default(self) -> bool {
+        self.low == 0 && self.high == 0b111 && !self.clamp
+    }
+}
+
 /// Instruction forms accepted by the gfx1030 decoder.
 ///
 /// Vector operations use VGPR indices and scalar operations use SGPR indices.
@@ -247,6 +284,7 @@ pub enum Instruction {
         dst: u8,
         src0: u8,
         src1: u8,
+        select: PackedSelect,
     },
     /// VOP3P packed 16-bit multiply-add with three VGPR sources
     /// (`V_PK_MAD_I16`, `V_PK_MAD_U16`): per half `S0 * S1 + S2`.
@@ -256,6 +294,7 @@ pub enum Instruction {
         src0: u8,
         src1: u8,
         src2: u8,
+        select: PackedSelect,
     },
     /// VOP3P integer dot product with three VGPR sources
     /// (`V_DOT2_*`, `V_DOT4_*`, `V_DOT8_*`): the lanes of S0 and S1 are
@@ -279,6 +318,7 @@ pub enum Instruction {
         src1: u8,
         low_neg: u8,
         high_neg: u8,
+        select: PackedSelect,
     },
     /// VOP3P packed binary16 fused multiply-add (`V_PK_FMA_F16`) with three
     /// VGPR sources and the same per-half NEG transport.
@@ -290,6 +330,7 @@ pub enum Instruction {
         src2: u8,
         low_neg: u8,
         high_neg: u8,
+        select: PackedSelect,
     },
     /// SOP1 32-bit unary integer operation. The move also allows an explicit
     /// VCC or EXEC half destination. Some unary operations write SCC.
@@ -426,26 +467,40 @@ impl fmt::Display for ScalarDestination {
     }
 }
 
-/// Appends the LLVM-style per-half negate modifiers of a packed binary16 form
-/// when any bit is set: `neg_lo:[s0,s1(,s2)]` then `neg_hi:[...]`.
-fn write_packed_neg(
+/// Appends the LLVM-style VOP3P modifiers in their canonical order:
+/// `op_sel:[...] op_sel_hi:[...] neg_lo:[...] neg_hi:[...] clamp`.
+fn write_packed_modifiers(
     formatter: &mut fmt::Formatter<'_>,
+    select: PackedSelect,
     low_neg: u8,
     high_neg: u8,
     sources: usize,
 ) -> fmt::Result {
-    for (name, mask) in [("neg_lo", low_neg), ("neg_hi", high_neg)] {
-        if mask == 0 {
-            continue;
-        }
-        write!(formatter, " {name}:[")?;
+    let mask = (1u8 << sources) - 1;
+    let list = |mask: u8| {
+        let mut text = String::new();
         for source in 0..sources {
             if source > 0 {
-                formatter.write_str(",")?;
+                text.push(',');
             }
-            write!(formatter, "{}", (mask >> source) & 1)?;
+            text.push(if mask & (1 << source) != 0 { '1' } else { '0' });
         }
-        formatter.write_str("]")?;
+        text
+    };
+    if select.low != 0 {
+        write!(formatter, " op_sel:[{}]", list(select.low))?;
+    }
+    if select.high & mask != mask {
+        write!(formatter, " op_sel_hi:[{}]", list(select.high))?;
+    }
+    if low_neg != 0 {
+        write!(formatter, " neg_lo:[{}]", list(low_neg))?;
+    }
+    if high_neg != 0 {
+        write!(formatter, " neg_hi:[{}]", list(high_neg))?;
+    }
+    if select.clamp {
+        formatter.write_str(" clamp")?;
     }
     Ok(())
 }
@@ -663,16 +718,27 @@ impl fmt::Display for Instruction {
                 )
             }
             Self::VectorPackedVop3 {
-                dst, src0, src1, ..
-            } => write!(formatter, " v{dst}, v{src0}, v{src1}"),
+                dst,
+                src0,
+                src1,
+                select,
+                ..
+            } => {
+                write!(formatter, " v{dst}, v{src0}, v{src1}")?;
+                write_packed_modifiers(formatter, select, 0, 0, 2)
+            }
             Self::VectorPackedMadVop3 {
                 dst,
                 src0,
                 src1,
                 src2,
+                select,
                 ..
+            } => {
+                write!(formatter, " v{dst}, v{src0}, v{src1}, v{src2}")?;
+                write_packed_modifiers(formatter, select, 0, 0, 3)
             }
-            | Self::VectorPackedDotVop3 {
+            Self::VectorPackedDotVop3 {
                 dst,
                 src0,
                 src1,
@@ -685,10 +751,11 @@ impl fmt::Display for Instruction {
                 src1,
                 low_neg,
                 high_neg,
+                select,
                 ..
             } => {
                 write!(formatter, " v{dst}, v{src0}, v{src1}")?;
-                write_packed_neg(formatter, low_neg, high_neg, 2)
+                write_packed_modifiers(formatter, select, low_neg, high_neg, 2)
             }
             Self::VectorPackedFloatTernaryVop3 {
                 dst,
@@ -697,10 +764,11 @@ impl fmt::Display for Instruction {
                 src2,
                 low_neg,
                 high_neg,
+                select,
                 ..
             } => {
                 write!(formatter, " v{dst}, v{src0}, v{src1}, v{src2}")?;
-                write_packed_neg(formatter, low_neg, high_neg, 3)
+                write_packed_modifiers(formatter, select, low_neg, high_neg, 3)
             }
             Self::VectorAlu {
                 op,

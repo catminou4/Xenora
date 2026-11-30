@@ -11,9 +11,9 @@ pub use graphics::{PIXEL_ENTRY_POINT, VERTEX_ENTRY_POINT, compile_graphics};
 pub use xenora_decoder::Architecture;
 use xenora_decoder::{CompareRelation, Signedness, SoppControlOp};
 use xenora_decoder::{
-    DecodeError, DecodedInstruction, Instruction, ScalarSource, ScalarUnaryOp, VectorAluOp,
-    VectorAluVop3Op, VectorBinary, VectorCompareOp, VectorLowering, VectorPacked, VectorSource,
-    VectorTernary, VectorUnary, VectorVcc,
+    DecodeError, DecodedInstruction, Instruction, PackedSelect, ScalarSource, ScalarUnaryOp,
+    VectorAluOp, VectorAluVop3Op, VectorBinary, VectorCompareOp, VectorLowering, VectorPacked,
+    VectorSource, VectorTernary, VectorUnary, VectorVcc,
 };
 
 /// SGPR index of `vcc_lo`.
@@ -139,10 +139,22 @@ enum Op {
     Constant(u32),
     Binary(Binary, Value, Value),
     Ternary(VectorTernary, Value, Value, Value),
-    /// VOP3P packed 16-bit operation on two dword operands.
-    Packed(VectorPacked, Value, Value),
+    /// VOP3P packed 16-bit operation on two dword operands, with the per-half
+    /// OP_SEL selection and CLAMP fields.
+    Packed {
+        op: VectorPacked,
+        first: Value,
+        second: Value,
+        select: PackedSelect,
+    },
     /// VOP3P packed 16-bit multiply-add on three dword operands.
-    PackedMad(VectorPacked, Value, Value, Value),
+    PackedMad {
+        op: VectorPacked,
+        first: Value,
+        second: Value,
+        third: Value,
+        select: PackedSelect,
+    },
     /// VOP3P integer dot product on two lane source dwords and a 32-bit
     /// accumulator, producing one dword.
     PackedDot(VectorPacked, Value, Value, Value),
@@ -154,6 +166,7 @@ enum Op {
         second: Value,
         low_neg: u8,
         high_neg: u8,
+        select: PackedSelect,
     },
     /// VOP3P packed binary16 fused multiply-add on three dword operands.
     PackedF16Fma {
@@ -163,6 +176,7 @@ enum Op {
         third: Value,
         low_neg: u8,
         high_neg: u8,
+        select: PackedSelect,
     },
     Unary(VectorUnary, Value),
     MergeLanes {
@@ -254,8 +268,13 @@ impl Op {
             Self::ScalarLoad { old, .. } => vec![old],
             Self::Binary(_, left, right) => vec![left, right],
             Self::Ternary(_, first, second, third) => vec![first, second, third],
-            Self::Packed(_, left, right) => vec![left, right],
-            Self::PackedMad(_, first, second, third) => vec![first, second, third],
+            Self::Packed { first, second, .. } => vec![first, second],
+            Self::PackedMad {
+                first,
+                second,
+                third,
+                ..
+            } => vec![first, second, third],
             Self::PackedDot(_, first, second, third) => vec![first, second, third],
             Self::PackedF16 { first, second, .. } => vec![first, second],
             Self::PackedF16Fma {
@@ -343,12 +362,19 @@ impl Op {
                     }
                 }
             }
-            Self::Packed(operation, left, right) => {
-                packed_expression(operation, &name(left), &name(right))
-            }
-            Self::PackedMad(operation, first, second, third) => {
-                packed_mad_expression(operation, &name(first), &name(second), &name(third))
-            }
+            Self::Packed {
+                op,
+                first,
+                second,
+                select,
+            } => packed_expression(op, &name(first), &name(second), select),
+            Self::PackedMad {
+                op,
+                first,
+                second,
+                third,
+                select,
+            } => packed_mad_expression(op, &name(first), &name(second), &name(third), select),
             Self::PackedDot(operation, first, second, third) => format!(
                 "xenora_{}({}, {}, {})",
                 dot_helper_name(operation),
@@ -362,13 +388,17 @@ impl Op {
                 second,
                 low_neg,
                 high_neg,
+                select,
             } => format!(
-                "xenora_pk_f16_{}({}, {}, {}u, {}u)",
+                "xenora_pk_f16_{}({}, {}, {}u, {}u, {}u, {}u, {}u)",
                 f16_helper_name(op),
                 name(first),
                 name(second),
                 low_neg,
-                high_neg
+                high_neg,
+                select.low,
+                select.high,
+                if select.clamp { 1 } else { 0 }
             ),
             Self::PackedF16Fma {
                 first,
@@ -376,14 +406,18 @@ impl Op {
                 third,
                 low_neg,
                 high_neg,
+                select,
                 ..
             } => format!(
-                "xenora_pk_f16_fma({}, {}, {}, {}u, {}u)",
+                "xenora_pk_f16_fma({}, {}, {}, {}u, {}u, {}u, {}u, {}u)",
                 name(first),
                 name(second),
                 name(third),
                 low_neg,
-                high_neg
+                high_neg,
+                select.low,
+                select.high,
+                if select.clamp { 1 } else { 0 }
             ),
             Self::MergeLanes {
                 mask,
@@ -712,6 +746,21 @@ fn packed_neg_suffix(low_neg: u8, high_neg: u8) -> String {
     suffix
 }
 
+/// The IR text of the non-default VOP3P selection and clamp fields.
+fn packed_select_ir_suffix(select: PackedSelect) -> String {
+    let mut suffix = String::new();
+    if select.low != 0 {
+        suffix.push_str(&format!(" sel_lo={}", select.low));
+    }
+    if select.high != 0b111 {
+        suffix.push_str(&format!(" sel_hi={}", select.high));
+    }
+    if select.clamp {
+        suffix.push_str(" clamp");
+    }
+    suffix
+}
+
 /// MSL helper suffix of a packed binary16 form (guide 12.10, page 164).
 fn f16_helper_name(operation: VectorPacked) -> &'static str {
     match operation {
@@ -738,21 +787,59 @@ fn dot_helper_name(operation: VectorPacked) -> &'static str {
 }
 
 /// The MSL expression of a two-source VOP3P packed operation on the raw dword
-/// words. Every half is computed on `ushort`, so the 16-bit results wrap at
-/// 16 bits (the guide's CLAMP, which would saturate, is refused at decode).
-/// The shifts read the low-half count from S0[3:0] and the high-half count from
-/// S0[19:16], shifting the matching half of S1 (guide 12.10).
-fn packed_expression(operation: VectorPacked, left: &str, right: &str) -> String {
-    let low_count = format!("({left} & 0xfu)");
-    let high_count = format!("(({left} >> 16u) & 0xfu)");
+/// words, honouring the OP_SEL/OP_SEL_HI half selection and CLAMP.
+///
+/// Every half is computed on `ushort` or a wider integer, so the 16-bit
+/// results wrap at 16 bits unless CLAMP is set, in which case the integer
+/// add and subtract forms saturate to their signed or unsigned range (guide
+/// 6.5, printed page 48). The shifts read the low-half count from S0[3:0] and
+/// the high-half count from S0[19:16] of the selected count half.
+fn packed_expression(
+    operation: VectorPacked,
+    left: &str,
+    right: &str,
+    select: PackedSelect,
+) -> String {
     let half = |high: bool| {
-        let first = packed_half(left, high);
-        let second = packed_half(right, high);
-        let count = if high { &high_count } else { &low_count };
+        let mask = if high { select.high } else { select.low };
+        let first = packed_half(left, mask & 1 != 0);
+        let second = packed_half(right, (mask >> 1) & 1 != 0);
         match operation {
-            VectorPacked::AddU16 | VectorPacked::AddI16 => format!("ushort({first} + {second})"),
-            VectorPacked::SubU16 | VectorPacked::SubI16 => format!("ushort({first} - {second})"),
-            VectorPacked::MultiplyLowU16 => format!("ushort(uint({first}) * uint({second}))"),
+            VectorPacked::AddI16 => {
+                if select.clamp {
+                    format!(
+                        "xenora_sat_i16(int(as_type<short>(ushort({first}))) + int(as_type<short>(ushort({second}))))"
+                    )
+                } else {
+                    format!("ushort({first} + {second})")
+                }
+            }
+            VectorPacked::AddU16 => {
+                if select.clamp {
+                    format!("xenora_sat_u16(ulong({first}) + ulong({second}))")
+                } else {
+                    format!("ushort({first} + {second})")
+                }
+            }
+            VectorPacked::SubI16 => {
+                if select.clamp {
+                    format!(
+                        "xenora_sat_i16(int(as_type<short>(ushort({first}))) - int(as_type<short>(ushort({second}))))"
+                    )
+                } else {
+                    format!("ushort({first} - {second})")
+                }
+            }
+            VectorPacked::SubU16 => {
+                if select.clamp {
+                    format!("xenora_sat_u16_signed(long({first}) - long({second}))")
+                } else {
+                    format!("ushort({first} - {second})")
+                }
+            }
+            VectorPacked::MultiplyLowU16 => {
+                format!("ushort(uint({first}) * uint({second}))")
+            }
             // Guide 12.10: MIN keeps S0 on a strict compare, MAX keeps S0 when
             // S0 >= S1. The operands are 16-bit integers, so equal halves have
             // identical bits and the tie direction only matters as documentation.
@@ -764,10 +851,10 @@ fn packed_expression(operation: VectorPacked, left: &str, right: &str) -> String
             VectorPacked::MaxI16 => {
                 format!("as_type<short>({first}) >= as_type<short>({second}) ? {first} : {second}")
             }
-            VectorPacked::ShiftLeftB16 => format!("ushort(uint({second}) << {count})"),
-            VectorPacked::ShiftRightB16 => format!("ushort(uint({second}) >> {count})"),
+            VectorPacked::ShiftLeftB16 => format!("ushort(uint({second}) << ({first} & 0xfu))"),
+            VectorPacked::ShiftRightB16 => format!("ushort(uint({second}) >> ({first} & 0xfu))"),
             VectorPacked::ArithmeticShiftRightI16 => {
-                format!("ushort(as_type<short>({second}) >> {count})")
+                format!("ushort(as_type<short>({second}) >> ({first} & 0xfu))")
             }
             VectorPacked::MultiplyAddI16
             | VectorPacked::MultiplyAddU16
@@ -777,35 +864,46 @@ fn packed_expression(operation: VectorPacked, left: &str, right: &str) -> String
             | VectorPacked::Dot4U8
             | VectorPacked::Dot8I4
             | VectorPacked::Dot8U4
-            | VectorPacked::FmaF16 => {
-                unreachable!("the packed multiply-add and dot forms have a third source")
-            }
-            VectorPacked::AddF16
+            | VectorPacked::FmaF16
+            | VectorPacked::AddF16
             | VectorPacked::MulF16
             | VectorPacked::MinF16
             | VectorPacked::MaxF16 => {
-                unreachable!("the binary16 forms have a dedicated template")
+                unreachable!("this operation has a dedicated three-source or binary16 template")
             }
         }
     };
     format!("(uint({}) | (uint({}) << 16u))", half(false), half(true))
 }
 
-/// The MSL expression of a VOP3P packed multiply-add. The product and the sum
-/// wrap at 16 bits; two's-complement wrapping is the same for the signed and
-/// unsigned forms, so one template implements both.
+/// The MSL expression of a VOP3P packed multiply-add, honouring OP_SEL and
+/// CLAMP. The product and the sum wrap at 16 bits, or saturate to the signed or
+/// unsigned 16-bit range when CLAMP is set.
 fn packed_mad_expression(
     operation: VectorPacked,
     first: &str,
     second: &str,
     third: &str,
+    select: PackedSelect,
 ) -> String {
     debug_assert!(operation.is_multiply_add());
+    let signed = matches!(operation, VectorPacked::MultiplyAddI16);
     let half = |high: bool| {
-        let a = packed_half(first, high);
-        let b = packed_half(second, high);
-        let c = packed_half(third, high);
-        format!("ushort(uint({a}) * uint({b}) + uint({c}))")
+        let mask = if high { select.high } else { select.low };
+        let a = packed_half(first, mask & 1 != 0);
+        let b = packed_half(second, (mask >> 1) & 1 != 0);
+        let c = packed_half(third, (mask >> 2) & 1 != 0);
+        if select.clamp {
+            if signed {
+                format!(
+                    "xenora_sat_i16(int(as_type<short>(ushort({a}))) * int(as_type<short>(ushort({b}))) + int(as_type<short>(ushort({c}))))"
+                )
+            } else {
+                format!("xenora_sat_u16(ulong({a}) * ulong({b}) + ulong({c}))")
+            }
+        } else {
+            format!("ushort(uint({a}) * uint({b}) + uint({c}))")
+        }
     };
     format!("(uint({}) | (uint({}) << 16u))", half(false), half(true))
 }
@@ -969,6 +1067,21 @@ pub fn compile_with(
     if f16 {
         helpers.push_str(F16_HELPERS);
     }
+    let saturating = operations.iter().any(|(_, operation)| {
+        matches!(
+            operation,
+            Op::Packed {
+                select: PackedSelect { clamp: true, .. },
+                ..
+            } | Op::PackedMad {
+                select: PackedSelect { clamp: true, .. },
+                ..
+            }
+        )
+    });
+    if saturating {
+        helpers.push_str(PACKED_SAT_HELPERS);
+    }
     let mut msl = format!(
         "#include <metal_stdlib>\nusing namespace metal;\n{helpers}kernel void {ENTRY_POINT}(\n    device const uint* input [[buffer(0)]],\n    device uint* output [[buffer(1)]],\n{sampled}    uint index [[thread_position_in_grid]]{grid}) {{\n"
     );
@@ -1046,17 +1159,37 @@ pub fn compile_with(
                 format!("{dest} = ternary.{kind:?} {first}, {second}, {third}"),
                 format!("uint {dest} = {};", operation.expression(&thread, "", "")),
             ),
-            Op::Packed(kind, left, right) => (
-                format!("{dest} = packed.{} {left}, {right}", packed_ir_name(kind)),
-                format!("uint {dest} = {};", operation.expression(&thread, "", "")),
-            ),
-            Op::PackedMad(kind, first, second, third) => (
-                format!(
-                    "{dest} = packed.{} {first}, {second}, {third}",
-                    packed_ir_name(kind)
-                ),
-                format!("uint {dest} = {};", operation.expression(&thread, "", "")),
-            ),
+            Op::Packed {
+                op,
+                first,
+                second,
+                select,
+            } => {
+                let suffix = packed_select_ir_suffix(select);
+                (
+                    format!(
+                        "{dest} = packed.{} {first}, {second}{suffix}",
+                        packed_ir_name(op)
+                    ),
+                    format!("uint {dest} = {};", operation.expression(&thread, "", "")),
+                )
+            }
+            Op::PackedMad {
+                op,
+                first,
+                second,
+                third,
+                select,
+            } => {
+                let suffix = packed_select_ir_suffix(select);
+                (
+                    format!(
+                        "{dest} = packed.{} {first}, {second}, {third}{suffix}",
+                        packed_ir_name(op)
+                    ),
+                    format!("uint {dest} = {};", operation.expression(&thread, "", "")),
+                )
+            }
             Op::PackedDot(kind, first, second, third) => (
                 format!(
                     "{dest} = packed.{} {first}, {second}, {third}",
@@ -1070,8 +1203,10 @@ pub fn compile_with(
                 second,
                 low_neg,
                 high_neg,
+                select,
             } => {
-                let suffix = packed_neg_suffix(low_neg, high_neg);
+                let suffix =
+                    packed_neg_suffix(low_neg, high_neg) + &packed_select_ir_suffix(select);
                 (
                     format!(
                         "{dest} = packed.{} {first}, {second}{suffix}",
@@ -1087,8 +1222,10 @@ pub fn compile_with(
                 third,
                 low_neg,
                 high_neg,
+                select,
             } => {
-                let suffix = packed_neg_suffix(low_neg, high_neg);
+                let suffix =
+                    packed_neg_suffix(low_neg, high_neg) + &packed_select_ir_suffix(select);
                 (
                     format!(
                         "{dest} = packed.{} {first}, {second}, {third}{suffix}",
@@ -1451,6 +1588,22 @@ static inline uint xenora_med3_f32(uint a, uint b, uint c) {
 /// `xenora_ref::texture_sampling::lod_to_mip` accepts.
 const SAMPLE_DOMAIN_HELPERS: &str = "static inline bool xenora_finite(uint bits) {\n    return (bits & 0x7f800000u) != 0x7f800000u;\n}\nstatic inline bool xenora_whole_level(uint bits, uint levels) {\n    if (bits == 0x80000000u) { return true; }\n    for (uint level = 0u; level < levels; ++level) {\n        if (bits == as_type<uint>(float(level))) { return true; }\n    }\n    return false;\n}\n";
 
+/// MSL helpers for the integer CLAMP saturation of the packed forms (guide
+/// 6.5, printed page 48): signed and unsigned 16-bit saturation of an exact
+/// integer result.
+const PACKED_SAT_HELPERS: &str = "static inline uint xenora_sat_i16(int v) {
+    int clamped = v < -32768 ? -32768 : (v > 32767 ? 32767 : v);
+    return uint(as_type<ushort>(short(clamped)));
+}
+static inline uint xenora_sat_u16(ulong v) {
+    return v > ulong(65535) ? 65535u : uint(v);
+}
+static inline uint xenora_sat_u16_signed(long v) {
+    if (v < 0) { return 0u; }
+    return v > 65535 ? 65535u : uint(v);
+}
+";
+
 /// MSL helpers for the integer dot products (guide 12.10, printed pages
 /// 164-165). Every lane is extracted with masks and sign-extended by an
 /// unsigned multiply by an all-ones mask, then the products and the 32-bit
@@ -1673,43 +1826,66 @@ static inline uint xenora_f16_max(uint a, uint b) {
 static inline uint xenora_f16_neg(uint v, uint neg) {
     return neg != 0u ? (v ^ 0x8000u) : v;
 }
-static inline uint xenora_pk_f16_add(uint a, uint b, uint lo, uint hi) {
-    uint al = xenora_f16_neg(a & 0xffffu, lo & 1u);
-    uint bl = xenora_f16_neg(b & 0xffffu, (lo >> 1u) & 1u);
-    uint ah = xenora_f16_neg(a >> 16u, hi & 1u);
-    uint bh = xenora_f16_neg(b >> 16u, (hi >> 1u) & 1u);
-    return xenora_f16_add(al, bl) | (xenora_f16_add(ah, bh) << 16u);
+static inline uint xenora_f16_pick(uint v, uint high) {
+    return high != 0u ? (v >> 16u) : (v & 0xffffu);
 }
-static inline uint xenora_pk_f16_mul(uint a, uint b, uint lo, uint hi) {
-    uint al = xenora_f16_neg(a & 0xffffu, lo & 1u);
-    uint bl = xenora_f16_neg(b & 0xffffu, (lo >> 1u) & 1u);
-    uint ah = xenora_f16_neg(a >> 16u, hi & 1u);
-    uint bh = xenora_f16_neg(b >> 16u, (hi >> 1u) & 1u);
-    return xenora_f16_mul(al, bl) | (xenora_f16_mul(ah, bh) << 16u);
+static inline uint xenora_f16_clamp01(uint v) {
+    uint raised = xenora_f16_max(0x0000u, v);
+    return xenora_f16_min(0x3c00u, raised);
 }
-static inline uint xenora_pk_f16_min(uint a, uint b, uint lo, uint hi) {
-    uint al = xenora_f16_neg(a & 0xffffu, lo & 1u);
-    uint bl = xenora_f16_neg(b & 0xffffu, (lo >> 1u) & 1u);
-    uint ah = xenora_f16_neg(a >> 16u, hi & 1u);
-    uint bh = xenora_f16_neg(b >> 16u, (hi >> 1u) & 1u);
-    return xenora_f16_min(al, bl) | (xenora_f16_min(ah, bh) << 16u);
+static inline uint xenora_pk_f16_add(uint a, uint b, uint lo, uint hi, uint sel_lo, uint sel_hi, uint clamp01) {
+    uint al = xenora_f16_neg(xenora_f16_pick(a, sel_lo & 1u), lo & 1u);
+    uint bl = xenora_f16_neg(xenora_f16_pick(b, (sel_lo >> 1u) & 1u), (lo >> 1u) & 1u);
+    uint ah = xenora_f16_neg(xenora_f16_pick(a, sel_hi & 1u), hi & 1u);
+    uint bh = xenora_f16_neg(xenora_f16_pick(b, (sel_hi >> 1u) & 1u), (hi >> 1u) & 1u);
+    uint low = xenora_f16_add(al, bl);
+    uint high = xenora_f16_add(ah, bh);
+    if (clamp01 != 0u) { low = xenora_f16_clamp01(low); high = xenora_f16_clamp01(high); }
+    return low | (high << 16u);
 }
-static inline uint xenora_pk_f16_max(uint a, uint b, uint lo, uint hi) {
-    uint al = xenora_f16_neg(a & 0xffffu, lo & 1u);
-    uint bl = xenora_f16_neg(b & 0xffffu, (lo >> 1u) & 1u);
-    uint ah = xenora_f16_neg(a >> 16u, hi & 1u);
-    uint bh = xenora_f16_neg(b >> 16u, (hi >> 1u) & 1u);
-    return xenora_f16_max(al, bl) | (xenora_f16_max(ah, bh) << 16u);
+static inline uint xenora_pk_f16_mul(uint a, uint b, uint lo, uint hi, uint sel_lo, uint sel_hi, uint clamp01) {
+    uint al = xenora_f16_neg(xenora_f16_pick(a, sel_lo & 1u), lo & 1u);
+    uint bl = xenora_f16_neg(xenora_f16_pick(b, (sel_lo >> 1u) & 1u), (lo >> 1u) & 1u);
+    uint ah = xenora_f16_neg(xenora_f16_pick(a, sel_hi & 1u), hi & 1u);
+    uint bh = xenora_f16_neg(xenora_f16_pick(b, (sel_hi >> 1u) & 1u), (hi >> 1u) & 1u);
+    uint low = xenora_f16_mul(al, bl);
+    uint high = xenora_f16_mul(ah, bh);
+    if (clamp01 != 0u) { low = xenora_f16_clamp01(low); high = xenora_f16_clamp01(high); }
+    return low | (high << 16u);
 }
-static inline uint xenora_pk_f16_fma(uint a, uint b, uint c, uint lo, uint hi) {
-    uint al = xenora_f16_neg(a & 0xffffu, lo & 1u);
-    uint bl = xenora_f16_neg(b & 0xffffu, (lo >> 1u) & 1u);
-    uint cl = xenora_f16_neg(c & 0xffffu, (lo >> 2u) & 1u);
-    uint ah = xenora_f16_neg(a >> 16u, hi & 1u);
-    uint bh = xenora_f16_neg(b >> 16u, (hi >> 1u) & 1u);
-    uint ch = xenora_f16_neg(c >> 16u, (hi >> 2u) & 1u);
-    return xenora_f16_fma(al, bl, cl) | (xenora_f16_fma(ah, bh, ch) << 16u);
+static inline uint xenora_pk_f16_min(uint a, uint b, uint lo, uint hi, uint sel_lo, uint sel_hi, uint clamp01) {
+    uint al = xenora_f16_neg(xenora_f16_pick(a, sel_lo & 1u), lo & 1u);
+    uint bl = xenora_f16_neg(xenora_f16_pick(b, (sel_lo >> 1u) & 1u), (lo >> 1u) & 1u);
+    uint ah = xenora_f16_neg(xenora_f16_pick(a, sel_hi & 1u), hi & 1u);
+    uint bh = xenora_f16_neg(xenora_f16_pick(b, (sel_hi >> 1u) & 1u), (hi >> 1u) & 1u);
+    uint low = xenora_f16_min(al, bl);
+    uint high = xenora_f16_min(ah, bh);
+    if (clamp01 != 0u) { low = xenora_f16_clamp01(low); high = xenora_f16_clamp01(high); }
+    return low | (high << 16u);
 }
+static inline uint xenora_pk_f16_max(uint a, uint b, uint lo, uint hi, uint sel_lo, uint sel_hi, uint clamp01) {
+    uint al = xenora_f16_neg(xenora_f16_pick(a, sel_lo & 1u), lo & 1u);
+    uint bl = xenora_f16_neg(xenora_f16_pick(b, (sel_lo >> 1u) & 1u), (lo >> 1u) & 1u);
+    uint ah = xenora_f16_neg(xenora_f16_pick(a, sel_hi & 1u), hi & 1u);
+    uint bh = xenora_f16_neg(xenora_f16_pick(b, (sel_hi >> 1u) & 1u), (hi >> 1u) & 1u);
+    uint low = xenora_f16_max(al, bl);
+    uint high = xenora_f16_max(ah, bh);
+    if (clamp01 != 0u) { low = xenora_f16_clamp01(low); high = xenora_f16_clamp01(high); }
+    return low | (high << 16u);
+}
+static inline uint xenora_pk_f16_fma(uint a, uint b, uint c, uint lo, uint hi, uint sel_lo, uint sel_hi, uint clamp01) {
+    uint al = xenora_f16_neg(xenora_f16_pick(a, sel_lo & 1u), lo & 1u);
+    uint bl = xenora_f16_neg(xenora_f16_pick(b, (sel_lo >> 1u) & 1u), (lo >> 1u) & 1u);
+    uint cl = xenora_f16_neg(xenora_f16_pick(c, (sel_lo >> 2u) & 1u), (lo >> 2u) & 1u);
+    uint ah = xenora_f16_neg(xenora_f16_pick(a, sel_hi & 1u), hi & 1u);
+    uint bh = xenora_f16_neg(xenora_f16_pick(b, (sel_hi >> 1u) & 1u), (hi >> 1u) & 1u);
+    uint ch = xenora_f16_neg(xenora_f16_pick(c, (sel_hi >> 2u) & 1u), (hi >> 2u) & 1u);
+    uint low = xenora_f16_fma(al, bl, cl);
+    uint high = xenora_f16_fma(ah, bh, ch);
+    if (clamp01 != 0u) { low = xenora_f16_clamp01(low); high = xenora_f16_clamp01(high); }
+    return low | (high << 16u);
+}
+
 ";
 
 /// The synthetic binding ABI load that may provide descriptor register `slot`.
@@ -2313,11 +2489,19 @@ fn lift(decoded: &[DecodedInstruction], code_len: usize) -> Result<Vec<(usize, O
                 dst,
                 src0,
                 src1,
-                ..
+                select,
             } => {
                 let left = read(src0)?;
                 let right = read(src1)?;
-                (Some(dst), Op::Packed(op.lowering(), left, right))
+                (
+                    Some(dst),
+                    Op::Packed {
+                        op: op.lowering(),
+                        first: left,
+                        second: right,
+                        select,
+                    },
+                )
             }
             Instruction::VectorPackedMadVop3 {
                 op,
@@ -2325,14 +2509,20 @@ fn lift(decoded: &[DecodedInstruction], code_len: usize) -> Result<Vec<(usize, O
                 src0,
                 src1,
                 src2,
-                ..
+                select,
             } => {
                 let first = read(src0)?;
                 let second = read(src1)?;
                 let third = read(src2)?;
                 (
                     Some(dst),
-                    Op::PackedMad(op.lowering(), first, second, third),
+                    Op::PackedMad {
+                        op: op.lowering(),
+                        first,
+                        second,
+                        third,
+                        select,
+                    },
                 )
             }
             Instruction::VectorPackedDotVop3 {
@@ -2358,6 +2548,7 @@ fn lift(decoded: &[DecodedInstruction], code_len: usize) -> Result<Vec<(usize, O
                 src1,
                 low_neg,
                 high_neg,
+                select,
             } => {
                 let first = read(src0)?;
                 let second = read(src1)?;
@@ -2369,6 +2560,7 @@ fn lift(decoded: &[DecodedInstruction], code_len: usize) -> Result<Vec<(usize, O
                         second,
                         low_neg,
                         high_neg,
+                        select,
                     },
                 )
             }
@@ -2380,6 +2572,7 @@ fn lift(decoded: &[DecodedInstruction], code_len: usize) -> Result<Vec<(usize, O
                 src2,
                 low_neg,
                 high_neg,
+                select,
             } => {
                 let first = read(src0)?;
                 let second = read(src1)?;
@@ -2393,6 +2586,7 @@ fn lift(decoded: &[DecodedInstruction], code_len: usize) -> Result<Vec<(usize, O
                         third,
                         low_neg,
                         high_neg,
+                        select,
                     },
                 )
             }
@@ -3041,10 +3235,30 @@ fn map_uses(operation: Op, map: impl Fn(Value) -> Value) -> Op {
             Op::Ternary(operator, map(first), map(second), map(third))
         }
         Op::Unary(operator, source) => Op::Unary(operator, map(source)),
-        Op::Packed(operator, left, right) => Op::Packed(operator, map(left), map(right)),
-        Op::PackedMad(operator, first, second, third) => {
-            Op::PackedMad(operator, map(first), map(second), map(third))
-        }
+        Op::Packed {
+            op,
+            first,
+            second,
+            select,
+        } => Op::Packed {
+            op,
+            first: map(first),
+            second: map(second),
+            select,
+        },
+        Op::PackedMad {
+            op,
+            first,
+            second,
+            third,
+            select,
+        } => Op::PackedMad {
+            op,
+            first: map(first),
+            second: map(second),
+            third: map(third),
+            select,
+        },
         Op::PackedDot(operator, first, second, third) => {
             Op::PackedDot(operator, map(first), map(second), map(third))
         }
@@ -3054,12 +3268,14 @@ fn map_uses(operation: Op, map: impl Fn(Value) -> Value) -> Op {
             second,
             low_neg,
             high_neg,
+            select,
         } => Op::PackedF16 {
             op,
             first: map(first),
             second: map(second),
             low_neg,
             high_neg,
+            select,
         },
         Op::PackedF16Fma {
             op,
@@ -3068,6 +3284,7 @@ fn map_uses(operation: Op, map: impl Fn(Value) -> Value) -> Op {
             third,
             low_neg,
             high_neg,
+            select,
         } => Op::PackedF16Fma {
             op,
             first: map(first),
@@ -3075,6 +3292,7 @@ fn map_uses(operation: Op, map: impl Fn(Value) -> Value) -> Op {
             third: map(third),
             low_neg,
             high_neg,
+            select,
         },
         Op::MergeLanes {
             mask,

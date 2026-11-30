@@ -15,9 +15,9 @@ kernel void xenora_compute(
     uint t8 = (uint(as_type<short>(ushort(t7)) >= as_type<short>(ushort(t1)) ? ushort(t7) : ushort(t1)) | (uint(as_type<short>(ushort(t7 >> 16u)) >= as_type<short>(ushort(t1 >> 16u)) ? ushort(t7 >> 16u) : ushort(t1 >> 16u)) << 16u));
     uint t9 = (uint((ushort(t8) < ushort(t0) ? ushort(t8) : ushort(t0))) | (uint((ushort(t8 >> 16u) < ushort(t0 >> 16u) ? ushort(t8 >> 16u) : ushort(t0 >> 16u))) << 16u));
     uint t10 = (uint((ushort(t9) >= ushort(t1) ? ushort(t9) : ushort(t1))) | (uint((ushort(t9 >> 16u) >= ushort(t1 >> 16u) ? ushort(t9 >> 16u) : ushort(t1 >> 16u))) << 16u));
-    uint t11 = (uint(ushort(uint(ushort(t10)) << (t1 & 0xfu))) | (uint(ushort(uint(ushort(t10 >> 16u)) << ((t1 >> 16u) & 0xfu))) << 16u));
-    uint t12 = (uint(ushort(uint(ushort(t11)) >> (t0 & 0xfu))) | (uint(ushort(uint(ushort(t11 >> 16u)) >> ((t0 >> 16u) & 0xfu))) << 16u));
-    uint t13 = (uint(ushort(as_type<short>(ushort(t12)) >> (t1 & 0xfu))) | (uint(ushort(as_type<short>(ushort(t12 >> 16u)) >> ((t1 >> 16u) & 0xfu))) << 16u));
+    uint t11 = (uint(ushort(uint(ushort(t10)) << (ushort(t1) & 0xfu))) | (uint(ushort(uint(ushort(t10 >> 16u)) << (ushort(t1 >> 16u) & 0xfu))) << 16u));
+    uint t12 = (uint(ushort(uint(ushort(t11)) >> (ushort(t0) & 0xfu))) | (uint(ushort(uint(ushort(t11 >> 16u)) >> (ushort(t0 >> 16u) & 0xfu))) << 16u));
+    uint t13 = (uint(ushort(as_type<short>(ushort(t12)) >> (ushort(t1) & 0xfu))) | (uint(ushort(as_type<short>(ushort(t12 >> 16u)) >> (ushort(t1 >> 16u) & 0xfu))) << 16u));
     uint t14 = (uint(ushort(uint(ushort(t13)) * uint(ushort(t0)) + uint(ushort(t1)))) | (uint(ushort(uint(ushort(t13 >> 16u)) * uint(ushort(t0 >> 16u)) + uint(ushort(t1 >> 16u)))) << 16u));
     uint t15 = (uint(ushort(uint(ushort(t14)) * uint(ushort(t1)) + uint(ushort(t0)))) | (uint(ushort(uint(ushort(t14 >> 16u)) * uint(ushort(t1 >> 16u)) + uint(ushort(t0 >> 16u)))) << 16u));
     uint t16 = t2 ^ t3;

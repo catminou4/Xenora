@@ -4,9 +4,9 @@ use std::process::{Command, Stdio};
 
 use xenora_decoder::{
     Architecture, CompareRelation, DecodeError, DecodeErrorKind, DecodedInstruction, Instruction,
-    ScalarAluOp, ScalarImmediateOp, ScalarSource, ScalarUnaryOp, VectorAluOp, VectorAluVop3Op,
-    VectorCompareOp, VectorCompareVop3Op, VectorFloatAluVop3Op, VectorPackedOp, VectorSource,
-    VectorTernaryVop3Op, VectorUnaryOp, decode, decode_at,
+    PackedSelect, ScalarAluOp, ScalarImmediateOp, ScalarSource, ScalarUnaryOp, VectorAluOp,
+    VectorAluVop3Op, VectorCompareOp, VectorCompareVop3Op, VectorFloatAluVop3Op, VectorPackedOp,
+    VectorSource, VectorTernaryVop3Op, VectorUnaryOp, decode, decode_at,
 };
 use xenora_isa::semantics::Signedness;
 use xenora_ref::{
@@ -1019,10 +1019,16 @@ fn reference_op(instruction: Instruction) -> Op {
             dst,
             src0,
             src1,
-            ..
+            select,
         } => {
             assert!(!op.lowering().is_multiply_add());
-            Op::Packed(reference_packed(op), dst, src0, src1)
+            Op::Packed(
+                reference_packed(op),
+                dst,
+                src0,
+                src1,
+                reference_select(select),
+            )
         }
         Instruction::VectorPackedMadVop3 {
             op,
@@ -1030,10 +1036,17 @@ fn reference_op(instruction: Instruction) -> Op {
             src0,
             src1,
             src2,
-            ..
+            select,
         } => {
             assert!(op.lowering().is_multiply_add());
-            Op::PackedMad(dst, src0, src1, src2)
+            Op::PackedMad(
+                reference_packed(op),
+                dst,
+                src0,
+                src1,
+                src2,
+                reference_select(select),
+            )
         }
         Instruction::VectorPackedDotVop3 {
             op,
@@ -1053,7 +1066,16 @@ fn reference_op(instruction: Instruction) -> Op {
             src1,
             low_neg,
             high_neg,
-        } => Op::PackedF16(reference_packed_f16(op), dst, src0, src1, low_neg, high_neg),
+            select,
+        } => Op::PackedF16(
+            reference_packed_f16(op),
+            dst,
+            src0,
+            src1,
+            low_neg,
+            high_neg,
+            reference_select(select),
+        ),
         Instruction::VectorPackedFloatTernaryVop3 {
             op,
             dst,
@@ -1062,11 +1084,29 @@ fn reference_op(instruction: Instruction) -> Op {
             src2,
             low_neg,
             high_neg,
+            select,
         } => {
             assert!(op.lowering().is_f16_fma());
-            Op::PackedF16Fma(dst, src0, src1, src2, low_neg, high_neg)
+            Op::PackedF16Fma(
+                dst,
+                src0,
+                src1,
+                src2,
+                low_neg,
+                high_neg,
+                reference_select(select),
+            )
         }
         Instruction::EndProgram => Op::End,
+    }
+}
+
+/// The reference interpreter's selection type for a decoded VOP3P form.
+fn reference_select(select: PackedSelect) -> xenora_ref::PackedSelect {
+    xenora_ref::PackedSelect {
+        low: select.low,
+        high: select.high,
+        clamp: select.clamp,
     }
 }
 
@@ -1246,6 +1286,7 @@ fn compares_fixture_instructions_against_llvm() {
         include_bytes!("../../../fixtures/rdna2/vop3p-integer.bin"),
         include_bytes!("../../../fixtures/rdna2/vop3p-dot.bin"),
         include_bytes!("../../../fixtures/rdna2/vop3p-f16.bin"),
+        include_bytes!("../../../fixtures/rdna2/vop3p-select.bin"),
         include_bytes!("../../../fixtures/rdna2/scalar-memory.bin"),
         include_bytes!("../../../fixtures/rdna2/runtime-branch.bin"),
         include_bytes!("../../../fixtures/rdna2/image-sample-lz-dmask1.bin"),

@@ -157,43 +157,66 @@ static inline uint xenora_f16_max(uint a, uint b) {
 static inline uint xenora_f16_neg(uint v, uint neg) {
     return neg != 0u ? (v ^ 0x8000u) : v;
 }
-static inline uint xenora_pk_f16_add(uint a, uint b, uint lo, uint hi) {
-    uint al = xenora_f16_neg(a & 0xffffu, lo & 1u);
-    uint bl = xenora_f16_neg(b & 0xffffu, (lo >> 1u) & 1u);
-    uint ah = xenora_f16_neg(a >> 16u, hi & 1u);
-    uint bh = xenora_f16_neg(b >> 16u, (hi >> 1u) & 1u);
-    return xenora_f16_add(al, bl) | (xenora_f16_add(ah, bh) << 16u);
+static inline uint xenora_f16_pick(uint v, uint high) {
+    return high != 0u ? (v >> 16u) : (v & 0xffffu);
 }
-static inline uint xenora_pk_f16_mul(uint a, uint b, uint lo, uint hi) {
-    uint al = xenora_f16_neg(a & 0xffffu, lo & 1u);
-    uint bl = xenora_f16_neg(b & 0xffffu, (lo >> 1u) & 1u);
-    uint ah = xenora_f16_neg(a >> 16u, hi & 1u);
-    uint bh = xenora_f16_neg(b >> 16u, (hi >> 1u) & 1u);
-    return xenora_f16_mul(al, bl) | (xenora_f16_mul(ah, bh) << 16u);
+static inline uint xenora_f16_clamp01(uint v) {
+    uint raised = xenora_f16_max(0x0000u, v);
+    return xenora_f16_min(0x3c00u, raised);
 }
-static inline uint xenora_pk_f16_min(uint a, uint b, uint lo, uint hi) {
-    uint al = xenora_f16_neg(a & 0xffffu, lo & 1u);
-    uint bl = xenora_f16_neg(b & 0xffffu, (lo >> 1u) & 1u);
-    uint ah = xenora_f16_neg(a >> 16u, hi & 1u);
-    uint bh = xenora_f16_neg(b >> 16u, (hi >> 1u) & 1u);
-    return xenora_f16_min(al, bl) | (xenora_f16_min(ah, bh) << 16u);
+static inline uint xenora_pk_f16_add(uint a, uint b, uint lo, uint hi, uint sel_lo, uint sel_hi, uint clamp01) {
+    uint al = xenora_f16_neg(xenora_f16_pick(a, sel_lo & 1u), lo & 1u);
+    uint bl = xenora_f16_neg(xenora_f16_pick(b, (sel_lo >> 1u) & 1u), (lo >> 1u) & 1u);
+    uint ah = xenora_f16_neg(xenora_f16_pick(a, sel_hi & 1u), hi & 1u);
+    uint bh = xenora_f16_neg(xenora_f16_pick(b, (sel_hi >> 1u) & 1u), (hi >> 1u) & 1u);
+    uint low = xenora_f16_add(al, bl);
+    uint high = xenora_f16_add(ah, bh);
+    if (clamp01 != 0u) { low = xenora_f16_clamp01(low); high = xenora_f16_clamp01(high); }
+    return low | (high << 16u);
 }
-static inline uint xenora_pk_f16_max(uint a, uint b, uint lo, uint hi) {
-    uint al = xenora_f16_neg(a & 0xffffu, lo & 1u);
-    uint bl = xenora_f16_neg(b & 0xffffu, (lo >> 1u) & 1u);
-    uint ah = xenora_f16_neg(a >> 16u, hi & 1u);
-    uint bh = xenora_f16_neg(b >> 16u, (hi >> 1u) & 1u);
-    return xenora_f16_max(al, bl) | (xenora_f16_max(ah, bh) << 16u);
+static inline uint xenora_pk_f16_mul(uint a, uint b, uint lo, uint hi, uint sel_lo, uint sel_hi, uint clamp01) {
+    uint al = xenora_f16_neg(xenora_f16_pick(a, sel_lo & 1u), lo & 1u);
+    uint bl = xenora_f16_neg(xenora_f16_pick(b, (sel_lo >> 1u) & 1u), (lo >> 1u) & 1u);
+    uint ah = xenora_f16_neg(xenora_f16_pick(a, sel_hi & 1u), hi & 1u);
+    uint bh = xenora_f16_neg(xenora_f16_pick(b, (sel_hi >> 1u) & 1u), (hi >> 1u) & 1u);
+    uint low = xenora_f16_mul(al, bl);
+    uint high = xenora_f16_mul(ah, bh);
+    if (clamp01 != 0u) { low = xenora_f16_clamp01(low); high = xenora_f16_clamp01(high); }
+    return low | (high << 16u);
 }
-static inline uint xenora_pk_f16_fma(uint a, uint b, uint c, uint lo, uint hi) {
-    uint al = xenora_f16_neg(a & 0xffffu, lo & 1u);
-    uint bl = xenora_f16_neg(b & 0xffffu, (lo >> 1u) & 1u);
-    uint cl = xenora_f16_neg(c & 0xffffu, (lo >> 2u) & 1u);
-    uint ah = xenora_f16_neg(a >> 16u, hi & 1u);
-    uint bh = xenora_f16_neg(b >> 16u, (hi >> 1u) & 1u);
-    uint ch = xenora_f16_neg(c >> 16u, (hi >> 2u) & 1u);
-    return xenora_f16_fma(al, bl, cl) | (xenora_f16_fma(ah, bh, ch) << 16u);
+static inline uint xenora_pk_f16_min(uint a, uint b, uint lo, uint hi, uint sel_lo, uint sel_hi, uint clamp01) {
+    uint al = xenora_f16_neg(xenora_f16_pick(a, sel_lo & 1u), lo & 1u);
+    uint bl = xenora_f16_neg(xenora_f16_pick(b, (sel_lo >> 1u) & 1u), (lo >> 1u) & 1u);
+    uint ah = xenora_f16_neg(xenora_f16_pick(a, sel_hi & 1u), hi & 1u);
+    uint bh = xenora_f16_neg(xenora_f16_pick(b, (sel_hi >> 1u) & 1u), (hi >> 1u) & 1u);
+    uint low = xenora_f16_min(al, bl);
+    uint high = xenora_f16_min(ah, bh);
+    if (clamp01 != 0u) { low = xenora_f16_clamp01(low); high = xenora_f16_clamp01(high); }
+    return low | (high << 16u);
 }
+static inline uint xenora_pk_f16_max(uint a, uint b, uint lo, uint hi, uint sel_lo, uint sel_hi, uint clamp01) {
+    uint al = xenora_f16_neg(xenora_f16_pick(a, sel_lo & 1u), lo & 1u);
+    uint bl = xenora_f16_neg(xenora_f16_pick(b, (sel_lo >> 1u) & 1u), (lo >> 1u) & 1u);
+    uint ah = xenora_f16_neg(xenora_f16_pick(a, sel_hi & 1u), hi & 1u);
+    uint bh = xenora_f16_neg(xenora_f16_pick(b, (sel_hi >> 1u) & 1u), (hi >> 1u) & 1u);
+    uint low = xenora_f16_max(al, bl);
+    uint high = xenora_f16_max(ah, bh);
+    if (clamp01 != 0u) { low = xenora_f16_clamp01(low); high = xenora_f16_clamp01(high); }
+    return low | (high << 16u);
+}
+static inline uint xenora_pk_f16_fma(uint a, uint b, uint c, uint lo, uint hi, uint sel_lo, uint sel_hi, uint clamp01) {
+    uint al = xenora_f16_neg(xenora_f16_pick(a, sel_lo & 1u), lo & 1u);
+    uint bl = xenora_f16_neg(xenora_f16_pick(b, (sel_lo >> 1u) & 1u), (lo >> 1u) & 1u);
+    uint cl = xenora_f16_neg(xenora_f16_pick(c, (sel_lo >> 2u) & 1u), (lo >> 2u) & 1u);
+    uint ah = xenora_f16_neg(xenora_f16_pick(a, sel_hi & 1u), hi & 1u);
+    uint bh = xenora_f16_neg(xenora_f16_pick(b, (sel_hi >> 1u) & 1u), (hi >> 1u) & 1u);
+    uint ch = xenora_f16_neg(xenora_f16_pick(c, (sel_hi >> 2u) & 1u), (hi >> 2u) & 1u);
+    uint low = xenora_f16_fma(al, bl, cl);
+    uint high = xenora_f16_fma(ah, bh, ch);
+    if (clamp01 != 0u) { low = xenora_f16_clamp01(low); high = xenora_f16_clamp01(high); }
+    return low | (high << 16u);
+}
+
 kernel void xenora_compute(
     device const uint* input [[buffer(0)]],
     device uint* output [[buffer(1)]],
@@ -201,11 +224,11 @@ kernel void xenora_compute(
     uint t0 = input[index];
     uint t1 = 0x3c01b2a1u;
     uint t2 = 0x80017bffu;
-    uint t3 = xenora_pk_f16_add(t0, t1, 1u, 0u);
-    uint t4 = xenora_pk_f16_mul(t0, t2, 0u, 3u);
-    uint t5 = xenora_pk_f16_min(t3, t4, 3u, 1u);
-    uint t6 = xenora_pk_f16_max(t5, t0, 0u, 2u);
-    uint t7 = xenora_pk_f16_fma(t6, t1, t2, 3u, 6u);
+    uint t3 = xenora_pk_f16_add(t0, t1, 1u, 0u, 0u, 7u, 0u);
+    uint t4 = xenora_pk_f16_mul(t0, t2, 0u, 3u, 0u, 7u, 0u);
+    uint t5 = xenora_pk_f16_min(t3, t4, 3u, 1u, 0u, 7u, 0u);
+    uint t6 = xenora_pk_f16_max(t5, t0, 0u, 2u, 0u, 7u, 0u);
+    uint t7 = xenora_pk_f16_fma(t6, t1, t2, 3u, 6u, 0u, 7u, 0u);
     uint t8 = t3 ^ t4;
     uint t9 = t5 ^ t8;
     uint t10 = t6 ^ t9;

@@ -151,6 +151,38 @@ const FLOAT: &[u8] = include_bytes!("../../../fixtures/rdna2/float-exact.bin");
 const VOP3P: &[u8] = include_bytes!("../../../fixtures/rdna2/vop3p-integer.bin");
 const VOP3P_DOT: &[u8] = include_bytes!("../../../fixtures/rdna2/vop3p-dot.bin");
 const VOP3P_F16: &[u8] = include_bytes!("../../../fixtures/rdna2/vop3p-f16.bin");
+const VOP3P_SELECT: &[u8] = include_bytes!("../../../fixtures/rdna2/vop3p-select.bin");
+
+#[test]
+fn compiles_the_packed_selection_and_clamp_fields() {
+    let result = compile(Architecture::Gfx1030, VOP3P_SELECT).unwrap();
+    assert_eq!(
+        result.ir,
+        include_str!("../../../fixtures/golden/vop3p-select.ir")
+    );
+    assert_eq!(
+        result.msl,
+        include_str!("../../../fixtures/golden/vop3p-select.metal")
+    );
+    for snippet in ["sel_lo=", "sel_hi=", " clamp"] {
+        assert!(result.ir.contains(snippet), "missing IR field {snippet}");
+    }
+    // Saturation helpers appear only for the clamped integer forms.
+    assert!(
+        result.msl.contains("xenora_sat_i16"),
+        "missing signed saturation"
+    );
+    assert!(
+        result.msl.contains("xenora_sat_u16"),
+        "missing unsigned saturation"
+    );
+    assert!(
+        result.msl.contains("xenora_f16_clamp01"),
+        "missing binary16 clamp"
+    );
+    // The selected-halves expression shifts the source by 16 bits.
+    assert!(result.msl.contains(">> 16u"));
+}
 
 #[test]
 fn compiles_the_packed_f16_forms_with_integer_binary16_kernels() {

@@ -49,6 +49,39 @@ fn packed_f16(op: u32, dst: u32, sources: &[u32], low_neg: u32, high_neg: u32) -
     ]
 }
 
+/// VOP3P binary16 form with explicit selection and clamp fields.
+#[allow(clippy::too_many_arguments)]
+fn packed_f16_select(
+    op: u32,
+    dst: u32,
+    sources: &[u32],
+    low_neg: u32,
+    high_neg: u32,
+    low: u32,
+    high: u32,
+    clamp: bool,
+) -> [u32; 2] {
+    let mut first =
+        0xcc00_0000 | op << 16 | dst | ((high >> 2) & 1) << 14 | low << 11 | high_neg << 8;
+    if clamp {
+        first |= 1 << 15;
+    }
+    let src2 = if sources.len() == 3 {
+        vgpr(sources[2])
+    } else {
+        128
+    };
+    [
+        first,
+        vgpr(sources[0])
+            | vgpr(sources[1]) << 9
+            | src2 << 18
+            | ((high >> 1) & 1) << 28
+            | (high & 1) << 27
+            | low_neg << 29,
+    ]
+}
+
 fn vmov(dst: u32, value: u32) -> [u32; 2] {
     [0x7e00_02ff | dst << 17, value]
 }
@@ -307,15 +340,36 @@ fn oracle_lane(op: u32, first: u16, second: u16, third: u16, low: bool, high: bo
     }
 }
 
+/// Clamp a binary16 result to [0.0, 1.0] through the guide MIN/MAX rules.
+fn clamp01(value: u16) -> Option<u16> {
+    let raised = oracle_max(0x0000, value)?;
+    oracle_min(0x3c00, raised)
+}
+
 /// The packed result of a two-source form for both halves.
-fn oracle_two(op: u32, first: u32, second: u32, low_neg: u8, high_neg: u8) -> Option<u32> {
+#[allow(clippy::too_many_arguments)]
+fn oracle_two(
+    op: u32,
+    first: u32,
+    second: u32,
+    low_neg: u8,
+    high_neg: u8,
+    select_low: u8,
+    select_high: u8,
+    clamp: bool,
+) -> Option<u32> {
     let mut result = 0;
     for half in 0..2u32 {
         let shift = 16 * half;
         let neg = if half == 0 { low_neg } else { high_neg };
-        let a = ((first >> shift) & 0xffff) as u16;
-        let b = ((second >> shift) & 0xffff) as u16;
-        let value = oracle_lane(
+        let select = if half == 0 { select_low } else { select_high };
+        let pick = |word: u32, source: u8| {
+            let chosen = if select & (1 << source) != 0 { 16 } else { 0 };
+            ((word >> chosen) & 0xffff) as u16
+        };
+        let a = pick(first, 0);
+        let b = pick(second, 1);
+        let mut value = oracle_lane(
             op,
             negate(a, neg & 1 != 0),
             negate(b, neg & 2 != 0),
@@ -323,27 +377,39 @@ fn oracle_two(op: u32, first: u32, second: u32, low_neg: u8, high_neg: u8) -> Op
             false,
             false,
         )?;
+        if clamp {
+            value = clamp01(value)?;
+        }
         result |= u32::from(value) << shift;
     }
     Some(result)
 }
 
 /// The packed result of the fused multiply-add for both halves.
+#[allow(clippy::too_many_arguments)]
 fn oracle_fma_packed(
     first: u32,
     second: u32,
     third: u32,
     low_neg: u8,
     high_neg: u8,
+    select_low: u8,
+    select_high: u8,
+    clamp: bool,
 ) -> Option<u32> {
     let mut result = 0;
     for half in 0..2u32 {
         let shift = 16 * half;
         let neg = if half == 0 { low_neg } else { high_neg };
-        let a = ((first >> shift) & 0xffff) as u16;
-        let b = ((second >> shift) & 0xffff) as u16;
-        let c = ((third >> shift) & 0xffff) as u16;
-        let value = oracle_lane(
+        let select = if half == 0 { select_low } else { select_high };
+        let pick = |word: u32, source: u8| {
+            let chosen = if select & (1 << source) != 0 { 16 } else { 0 };
+            ((word >> chosen) & 0xffff) as u16
+        };
+        let a = pick(first, 0);
+        let b = pick(second, 1);
+        let c = pick(third, 2);
+        let mut value = oracle_lane(
             14,
             negate(a, neg & 1 != 0),
             negate(b, neg & 2 != 0),
@@ -351,6 +417,9 @@ fn oracle_fma_packed(
             false,
             false,
         )?;
+        if clamp {
+            value = clamp01(value)?;
+        }
         result |= u32::from(value) << shift;
     }
     Some(result)
@@ -397,14 +466,14 @@ fn all_cases() -> Vec<Case> {
                     };
                     if swap {
                         if sources == 3 {
-                            oracle_fma_packed(second, lane, third, 0, 0).unwrap_or_else(fail)
+                            oracle_fma_packed(second, lane, third, 0, 0, 0, 0b111, false).unwrap_or_else(fail)
                         } else {
-                            oracle_two(op, second, lane, 0, 0).unwrap_or_else(fail)
+                            oracle_two(op, second, lane, 0, 0, 0, 0b111, false).unwrap_or_else(fail)
                         }
                     } else if sources == 3 {
-                        oracle_fma_packed(lane, second, third, 0, 0).unwrap_or_else(fail)
+                        oracle_fma_packed(lane, second, third, 0, 0, 0, 0b111, false).unwrap_or_else(fail)
                     } else {
-                        oracle_two(op, lane, second, 0, 0).unwrap_or_else(fail)
+                        oracle_two(op, lane, second, 0, 0, 0, 0b111, false).unwrap_or_else(fail)
                     }
                 })
                 .collect();
@@ -425,9 +494,9 @@ fn all_cases() -> Vec<Case> {
             .iter()
             .map(|&lane| {
                 if sources == 3 {
-                    oracle_fma_packed(lane, second, third, 0, 0).unwrap()
+                    oracle_fma_packed(lane, second, third, 0, 0, 0, 0b111, false).unwrap()
                 } else {
-                    oracle_two(op, lane, second, 0, 0).unwrap()
+                    oracle_two(op, lane, second, 0, 0, 0, 0b111, false).unwrap()
                 }
             })
             .collect();
@@ -436,6 +505,72 @@ fn all_cases() -> Vec<Case> {
             format!("{name} directed special values"),
             &setup,
             packed_f16(op, 2, &[1, 3, 4][..sources as usize], 0, 0),
+            input,
+            expected,
+        ));
+
+        // OP_SEL/OP_SEL_HI selection across both result halves.
+        for (low, high) in [(0b1, 0b101), (0b10, 0b110), (0b11, 0b111), (0b01, 0b100)] {
+            let alu = if sources == 3 {
+                packed_f16_select(op, 2, &[1, 3, 4], 0, 0, low, high, false)
+            } else {
+                packed_f16_select(op, 2, &[1, 3], 0, 0, low, high, false)
+            };
+            let input: Vec<u32> = (0..512u32)
+                .map(|lane| {
+                    let value = (lane.wrapping_mul(47) % 0x7c00) as u16;
+                    u32::from(value | (((lane & 1) as u16) << 15))
+                })
+                .collect();
+            let expected = input
+                .iter()
+                .map(|&lane| {
+                    if sources == 3 {
+                        oracle_fma_packed(lane, second, third, 0, 0, low as u8, high as u8, false)
+                            .unwrap()
+                    } else {
+                        oracle_two(op, lane, second, 0, 0, low as u8, high as u8, false).unwrap()
+                    }
+                })
+                .collect();
+            cases.push(case(
+                name,
+                format!("{name} op_sel={low:#b} op_sel_hi={high:#b}"),
+                &setup,
+                alu,
+                input,
+                expected,
+            ));
+        }
+        // CLAMP to [0.0, 1.0], including negative, -0, 2.0, infinity and
+        // in-range values in both halves.
+        let clamp_values = [
+            0x0000u32, 0x8000, 0x3c00, 0x4000, 0xbc00, 0x7c00, 0x3800, 0xc000,
+        ];
+        let mut input = Vec::new();
+        for pair in 0..4 {
+            input.push(clamp_values[pair * 2] | (clamp_values[pair * 2 + 1] << 16));
+        }
+        let alu = if sources == 3 {
+            packed_f16_select(op, 2, &[1, 3, 4], 0, 0, 0, 0b111, true)
+        } else {
+            packed_f16_select(op, 2, &[1, 3], 0, 0, 0, 0b111, true)
+        };
+        let expected = input
+            .iter()
+            .map(|&lane| {
+                if sources == 3 {
+                    oracle_fma_packed(lane, second, third, 0, 0, 0, 0b111, true).unwrap()
+                } else {
+                    oracle_two(op, lane, second, 0, 0, 0, 0b111, true).unwrap()
+                }
+            })
+            .collect();
+        cases.push(case(
+            name,
+            format!("{name} clamp"),
+            &setup,
+            alu,
             input,
             expected,
         ));
@@ -457,9 +592,13 @@ fn all_cases() -> Vec<Case> {
                 .iter()
                 .map(|&lane| {
                     if sources == 3 {
-                        oracle_fma_packed(lane, second, third, low as u8, high as u8).unwrap()
+                        oracle_fma_packed(
+                            lane, second, third, low as u8, high as u8, 0, 0b111, false,
+                        )
+                        .unwrap()
                     } else {
-                        oracle_two(op, lane, second, low as u8, high as u8).unwrap()
+                        oracle_two(op, lane, second, low as u8, high as u8, 0, 0b111, false)
+                            .unwrap()
                     }
                 })
                 .collect();
@@ -510,7 +649,7 @@ fn check_cpu_interpreters(cases: &[Case]) {
 #[test]
 fn packed_f16_forms_match_the_exact_oracle_on_both_cpu_interpreters() {
     let cases = all_cases();
-    assert_eq!(cases.len(), 5 * 3 + 4 * 3 + 4);
+    assert_eq!(cases.len(), 5 * 3 + 4 * 3 + 4 + 5 * 4 + 5);
     check_cpu_interpreters(&cases);
     eprintln!("vop3p_f16: {} CPU cases per interpreter", cases.len());
 }
@@ -614,20 +753,6 @@ fn unsupported_packed_f16_encodings_are_refused() {
         count += 1;
     };
     let base = packed_f16(15, 2, &[1, 3], 0, 0);
-    // OP_SEL bits 11-13 and CLAMP bit 15 are refused; bit 14 must stay set.
-    for bit in 11..16 {
-        reject(
-            format!("first-word modifier bit {bit}"),
-            [base[0] ^ 1 << bit, base[1]],
-        );
-    }
-    // OP_SEL_HI (27-28) must be 1 on both lane sources.
-    for bits in [0u32, 1, 2] {
-        reject(
-            format!("OP_SEL_HI value {bits}"),
-            [base[0], (base[1] & !(3 << 27)) | bits << 27],
-        );
-    }
     // Every source must be a VGPR.
     for (shift, name) in [(0, "SRC0"), (9, "SRC1")] {
         for selector in [0, 8, 106, 128, 160, 240, 255] {
@@ -673,7 +798,7 @@ fn unsupported_packed_f16_encodings_are_refused() {
             [base[0] & !(0x7f << 16) | opcode << 16, base[1]],
         );
     }
-    assert_eq!(count, 5 + 3 + 14 + 6 + 4 + 2 + 4);
+    assert_eq!(count, 14 + 6 + 4 + 2 + 4);
     eprintln!("vop3p_f16: {count} controlled rejections");
 }
 

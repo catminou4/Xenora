@@ -79,6 +79,26 @@ fn packed_mad(op: u32, dst: u32, src0: u32, src1: u32, src2: u32) -> [u32; 2] {
     ]
 }
 
+/// VOP3P two-source form with explicit OP_SEL/OP_SEL_HI and CLAMP fields.
+fn packed_select(
+    op: u32,
+    dst: u32,
+    src0: u32,
+    src1: u32,
+    low: u32,
+    high: u32,
+    clamp: bool,
+) -> [u32; 2] {
+    let mut first = 0xcc00_0000 | op << 16 | dst | ((high >> 2) & 1) << 14 | low << 11;
+    if clamp {
+        first |= 1 << 15;
+    }
+    [
+        first,
+        vgpr(src0) | vgpr(src1) << 9 | 128 << 18 | ((high >> 1) & 1) << 28 | (high & 1) << 27,
+    ]
+}
+
 /// v_mov_b32_e32 vDST, one literal word.
 fn vmov(dst: u32, value: u32) -> [u32; 2] {
     [0x7e00_02ff | dst << 17, value]
@@ -156,11 +176,68 @@ fn lane_result(op: u32, first: u32, second: u32) -> u32 {
     }
 }
 
+/// The per-lane selected half of a dword.
+fn selected(word: u32, high: bool) -> u32 {
+    if high {
+        (word >> 16) & 0xffff
+    } else {
+        word & 0xffff
+    }
+}
+
+/// One selected lane with the wrapping or saturating integer result.
+fn lane_selected(op: u32, a: u32, b: u32, clamp: bool) -> u32 {
+    let signed = matches!(op, 2 | 3 | 8 | 7 | 6);
+    match op {
+        2 | 3 | 10 | 11 => {
+            if clamp {
+                if signed {
+                    let value = if op == 2 {
+                        i32::from(a as i16) + i32::from(b as i16)
+                    } else {
+                        i32::from(a as i16) - i32::from(b as i16)
+                    };
+                    value.clamp(-32768, 32767) as u16 as u32
+                } else if op == 10 {
+                    (u64::from(a) + u64::from(b)).min(65535) as u32
+                } else {
+                    (i64::from(a) - i64::from(b)).clamp(0, 65535) as u32
+                }
+            } else if op == 2 || op == 10 {
+                a.wrapping_add(b) & 0xffff
+            } else {
+                a.wrapping_sub(b) & 0xffff
+            }
+        }
+        _ => lane_result(op, a, b),
+    }
+}
+
 fn expected_packed(op: u32, first: u32, second: u32) -> u32 {
-    let first = halves(first);
-    let second = halves(second);
-    let low = lane_result(op, first[0], second[0]);
-    let high = lane_result(op, first[1], second[1]);
+    expected_packed_selected(op, first, second, 0, 0b111, false)
+}
+
+fn expected_packed_selected(
+    op: u32,
+    first: u32,
+    second: u32,
+    select_low: u32,
+    select_high: u32,
+    clamp: bool,
+) -> u32 {
+    let pick = |word: u32, select: u32, source: u32| selected(word, select & (1 << source) != 0);
+    let low = lane_selected(
+        op,
+        pick(first, select_low, 0),
+        pick(second, select_low, 1),
+        clamp,
+    );
+    let high = lane_selected(
+        op,
+        pick(first, select_high, 0),
+        pick(second, select_high, 1),
+        clamp,
+    );
     low | high << 16
 }
 
@@ -252,6 +329,60 @@ fn all_cases() -> Vec<Case> {
             expected,
         ));
 
+        // Half selection across the OP_SEL and OP_SEL_HI fields for the
+        // forms whose operands are lane words, plus CLAMP where supported.
+        let clampable = matches!(op, 2 | 3 | 9 | 10 | 11 | 0);
+        for (low, high) in [(0b1, 0b101), (0b10, 0b110), (0b11, 0b111), (0b01, 0b100)] {
+            let setup = [vmov(3, 0x3c01_b2a1)];
+            let alu = if is_mad {
+                packed_mad(op, 2, 1, 3, 3)
+            } else {
+                packed_select(op, 2, 1, 3, low, high, false)
+            };
+            let _ = &alu;
+            if is_mad {
+                continue;
+            }
+            let expected = EDGE
+                .iter()
+                .map(|&lane| expected_packed_selected(op, lane, 0x3c01_b2a1, low, high, false))
+                .collect();
+            cases.push(case(
+                name,
+                "vop3p integer selection",
+                format!("{name} op_sel={low:#b} op_sel_hi={high:#b}"),
+                &setup,
+                alu,
+                EDGE.to_vec(),
+                expected,
+            ));
+        }
+        if clampable && !is_mad {
+            // Saturation boundaries for the CLAMP field.
+            let values = [
+                0x7fff_7fff,
+                0x8000_8000,
+                0xffff_ffff,
+                0x0001_ffff,
+                0x7fff_ffff,
+                0x8000_0001,
+            ];
+            let input: Vec<u32> = values.iter().copied().cycle().take(32).collect();
+            let expected = input
+                .iter()
+                .map(|&lane| expected_packed_selected(op, lane, 0xffff_0001, 0, 0b111, true))
+                .collect();
+            cases.push(case(
+                name,
+                "vop3p integer clamp",
+                format!("{name} clamp"),
+                &[vmov(3, 0xffff_0001)],
+                packed_select(op, 2, 1, 3, 0, 0b111, true),
+                input,
+                expected,
+            ));
+        }
+
         // Two packed constants: exercises both halves without any lane input
         // and, for the shifts, the boundary counts 0 and 15 in each half.
         let first = 0x000f_0000;
@@ -334,7 +465,7 @@ fn check_cpu_interpreters(cases: &[Case]) {
 #[test]
 fn packed_integer_forms_match_the_guide_on_both_cpu_interpreters() {
     let cases = all_cases();
-    assert_eq!(cases.len(), 14 * 3 + 2);
+    assert_eq!(cases.len(), 14 * 3 + 2 + 12 * 4 + 4);
     check_cpu_interpreters(&cases);
     eprintln!("vop3p_integer: {} CPU cases per interpreter", cases.len());
 }
@@ -378,18 +509,26 @@ fn unsupported_packed_integer_encodings_are_refused() {
     };
     let base = packed(2, 2, 1, 3);
     let mad = packed_mad(0, 2, 1, 3, 4);
-    // The first-word modifier byte: NEG_HI, OP_SEL, OP_SEL_HI2 and CLAMP.
-    for bit in 8..16 {
+    // The integer forms refuse the NEG_HI bits 8-10 and the NEG bits 29-31;
+    // OP_SEL, OP_SEL_HI and CLAMP are transported for the forms that support
+    // them.
+    for bit in 8..11 {
         reject(
-            format!("first-word modifier bit {bit}"),
+            format!("first-word NEG_HI bit {bit}"),
             [base[0] ^ 1 << bit, base[1]],
         );
     }
-    // OP_SEL_HI (bits 27-28) must be 1 on both sources and NEG (29-31) clear.
-    for bits in [0u32, 1, 2, 4, 8, 16] {
+    for bits in [4u32, 8, 16] {
         reject(
-            format!("OP_SEL_HI/NEG value {bits:#x}"),
+            format!("NEG value {bits:#x}"),
             [base[0], (base[1] & !(0x1f << 27)) | bits << 27],
+        );
+    }
+    // CLAMP is refused on the integer forms without a saturating result.
+    for opcode in [1u32, 5, 12] {
+        reject(
+            format!("clamp on opcode {opcode}"),
+            [base[0] & !(0x7f << 16) | opcode << 16 | 1 << 15, base[1]],
         );
     }
     // Source selectors outside the VGPR bank: normal SGPRs, vcc_lo, inline
@@ -424,7 +563,7 @@ fn unsupported_packed_integer_encodings_are_refused() {
             [base[0] & !(0x7f << 16) | opcode << 16, base[1]],
         );
     }
-    assert_eq!(count, 8 + 6 + 22 + 7 + 5 + 5);
+    assert_eq!(count, 3 + 3 + 3 + 22 + 7 + 5 + 5);
     eprintln!("vop3p_integer: {count} controlled rejections");
 }
 

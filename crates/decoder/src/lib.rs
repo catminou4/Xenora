@@ -4,8 +4,8 @@ use std::fmt;
 
 pub use xenora_isa::{
     Architecture, CompareRelation, ExportTarget, ImageSampleOp, Instruction, InterpolationPhase,
-    ScalarAluOp, ScalarCompareOp, ScalarImmediateCompareOp, ScalarImmediateOp, ScalarSource,
-    ScalarUnaryOp, SoppControlOp, VectorAluOp, VectorAluVop3Op, VectorCompareOp,
+    PackedSelect, ScalarAluOp, ScalarCompareOp, ScalarImmediateCompareOp, ScalarImmediateOp,
+    ScalarSource, ScalarUnaryOp, SoppControlOp, VectorAluOp, VectorAluVop3Op, VectorCompareOp,
     VectorCompareVop3Op, VectorFloatAluVop3Op, VectorPackedOp, VectorSource, VectorSwapOp,
     VectorTernaryVop3Op, VectorUnaryOp,
 };
@@ -954,37 +954,41 @@ fn vop3p_packed(
     second: u32,
 ) -> Result<(Instruction, u8), DecodeErrorKind> {
     let mnemonic = op.assembly_name();
-    let f16 = op.lowering().is_f16();
-    // The packed binary16 forms transport per-half negate modifiers, so only
-    // OP_SEL, CLAMP and the reserved bit 23 must stay clear. Every other VOP3P
-    // form keeps the same default fields and refuses the negate bits.
-    if f16 {
-        if first & 0xf800 != 0x4000 {
+    let lowering = op.lowering();
+    let f16 = lowering.is_f16();
+    let dot = lowering.is_dot();
+    let low = ((first >> 11) & 7) as u8;
+    let high =
+        (((second >> 27) & 1) | (((second >> 28) & 1) << 1) | (((first >> 14) & 1) << 2)) as u8;
+    let clamp = first & 0x8000 != 0;
+    let low_neg = ((second >> 29) & 7) as u8;
+    let high_neg = ((first >> 8) & 7) as u8;
+    if dot {
+        // The dot products keep the default element-wise fields: no selection,
+        // no clamp, no negate modifiers, OP_SEL_HI2 default.
+        if first & 0xff00 != 0x4000 || second >> 27 != 3 {
             return Err(unsupported(
                 mnemonic,
-                "expected OP_SEL 0, OP_SEL_HI2 1, and CLAMP clear",
-            ));
-        }
-        if (second >> 27) & 3 != 3 {
-            return Err(unsupported(
-                mnemonic,
-                "expected OP_SEL_HI 1 on both sources",
+                "expected the default selection, negate and clamp fields",
             ));
         }
     } else {
-        if first & 0xff00 != 0x4000 {
-            return Err(unsupported(
-                mnemonic,
-                "expected OP_SEL 0, OP_SEL_HI2 1, and CLAMP and NEG_HI clear",
-            ));
+        if !f16 && (low_neg != 0 || high_neg != 0) {
+            return Err(unsupported(mnemonic, "negate modifiers are unsupported"));
         }
-        if second >> 27 != 3 {
-            return Err(unsupported(
-                mnemonic,
-                "expected OP_SEL_HI 1 on both sources and NEG clear",
-            ));
+        if clamp && !lowering.supports_clamp() {
+            return Err(unsupported(mnemonic, "clamp is unsupported for this form"));
         }
     }
+    // The unused SRC2 selection bits of a two-source form are ignored and
+    // canonicalized to the default high-half value, so any producer encoding is
+    // accepted without changing the result.
+    let (low, high) = if !dot && op.source_operands() == 2 {
+        (low & 0b011, (high & 0b011) | 0b100)
+    } else {
+        (low, high)
+    };
+    let select = PackedSelect { low, high, clamp };
     let src0 = second & 0x1ff;
     let src1 = (second >> 9) & 0x1ff;
     let src2 = (second >> 18) & 0x1ff;
@@ -992,13 +996,11 @@ fn vop3p_packed(
         return Err(unsupported(mnemonic, "expected two VGPR sources"));
     }
     let dst = first as u8;
-    let low_neg = ((second >> 29) & 7) as u8;
-    let high_neg = ((first >> 8) & 7) as u8;
     if op.source_operands() == 3 {
         if src2 < 256 {
             return Err(unsupported(mnemonic, "expected a third VGPR source"));
         }
-        let instruction = if op.lowering().is_dot() {
+        let instruction = if dot {
             Instruction::VectorPackedDotVop3 {
                 op,
                 dst,
@@ -1015,6 +1017,7 @@ fn vop3p_packed(
                 src2: src2 as u8,
                 low_neg,
                 high_neg,
+                select,
             }
         } else {
             Instruction::VectorPackedMadVop3 {
@@ -1023,6 +1026,7 @@ fn vop3p_packed(
                 src0: src0 as u8,
                 src1: src1 as u8,
                 src2: src2 as u8,
+                select,
             }
         };
         return Ok((instruction, 8));
@@ -1038,6 +1042,7 @@ fn vop3p_packed(
             src1: src1 as u8,
             low_neg,
             high_neg,
+            select,
         }
     } else {
         Instruction::VectorPackedVop3 {
@@ -1045,6 +1050,7 @@ fn vop3p_packed(
             dst,
             src0: src0 as u8,
             src1: src1 as u8,
+            select,
         }
     };
     Ok((instruction, 8))

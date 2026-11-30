@@ -140,19 +140,21 @@ enum Insn {
     VFloatVop3(u32, u8, CmpSrc, CmpSrc, u8, u8),
     /// VOP3 three-input binary32 form: VDST, SRC0/SRC1/SRC2, ABS and NEG.
     VTernaryVop3(u8, CmpSrc, CmpSrc, CmpSrc, u8, u8),
-    /// VOP3P packed 16-bit opcode 1-8 or 10-13: VDST and two VGPR sources.
-    VPacked(u32, u8, u8, u8),
-    /// VOP3P packed multiply-add opcode 0 or 9: VDST and three VGPR sources.
-    VPackedMad(u8, u8, u8, u8),
+    /// VOP3P packed 16-bit opcode 1-8 or 10-13: VDST and two VGPR sources with
+    /// the per-half OP_SEL selection and CLAMP fields.
+    VPacked(u32, u8, u8, u8, u8, u8, bool),
+    /// VOP3P packed multiply-add opcode 0 or 9: VDST, three VGPR sources and
+    /// the per-half OP_SEL selection and CLAMP fields.
+    VPackedMad(u32, u8, u8, u8, u8, u8, u8, bool),
     /// VOP3P integer dot product opcode 20-25: VDST, two lane sources and the
     /// 32-bit accumulator.
     VPackedDot(u32, u8, u8, u8, u8),
-    /// VOP3P packed binary16 opcode 15-18: VDST, two VGPR sources and the
-    /// low/high negate masks.
-    VPackedF16(u32, u8, u8, u8, u8, u8),
+    /// VOP3P packed binary16 opcode 15-18: VDST, two VGPR sources, the low/high
+    /// negate masks and the selection and clamp fields.
+    VPackedF16(u32, u8, u8, u8, u8, u8, u8, u8, bool),
     /// VOP3P packed binary16 fused multiply-add opcode 14: VDST, three VGPR
-    /// sources and the low/high negate masks.
-    VPackedF16Fma(u8, u8, u8, u8, u8, u8),
+    /// sources, the low/high negate masks and the selection and clamp fields.
+    VPackedF16Fma(u8, u8, u8, u8, u8, u8, u8, u8, bool),
     VIntVcc(u32, u8, CmpSrc, u8),
     /// VOP1 integer opcode 55-59, binary32 rounding opcode 33-36 or integer
     /// to binary32 conversion opcode 5, 6 or 17-20: VDST, SRC0.
@@ -1265,7 +1267,7 @@ fn lane_step(
             | Insn::VInt(_, dst, ..)
             | Insn::VUnary(_, dst, _)
             | Insn::VPacked(_, dst, ..)
-            | Insn::VPackedMad(dst, ..)
+            | Insn::VPackedMad(_, dst, ..)
             | Insn::VPackedDot(_, dst, ..)
             | Insn::VPackedF16(_, dst, ..)
             | Insn::VPackedF16Fma(dst, ..)
@@ -1469,15 +1471,33 @@ fn lane_step(
             let third = modify(read_source(src2)?, 2);
             (dst, binary32_med3(first, second, third, offset)?)
         }
-        Insn::VPacked(opcode, dst, src0, src1) => {
-            check_destination(dst, pending_read, offset)?;
-            (dst, packed_integer(opcode, read_v(src0)?, read_v(src1)?))
-        }
-        Insn::VPackedMad(dst, src0, src1, src2) => {
+        Insn::VPacked(opcode, dst, src0, src1, select_low, select_high, clamp) => {
             check_destination(dst, pending_read, offset)?;
             (
                 dst,
-                packed_multiply_add(read_v(src0)?, read_v(src1)?, read_v(src2)?),
+                packed_integer(
+                    opcode,
+                    read_v(src0)?,
+                    read_v(src1)?,
+                    select_low,
+                    select_high,
+                    clamp,
+                ),
+            )
+        }
+        Insn::VPackedMad(opcode, dst, src0, src1, src2, select_low, select_high, clamp) => {
+            check_destination(dst, pending_read, offset)?;
+            (
+                dst,
+                packed_multiply_add(
+                    opcode,
+                    read_v(src0)?,
+                    read_v(src1)?,
+                    read_v(src2)?,
+                    select_low,
+                    select_high,
+                    clamp,
+                ),
             )
         }
         Insn::VPackedDot(opcode, dst, src0, src1, src2) => {
@@ -1487,13 +1507,43 @@ fn lane_step(
                 packed_dot(opcode, read_v(src0)?, read_v(src1)?, read_v(src2)?),
             )
         }
-        Insn::VPackedF16(opcode, dst, src0, src1, low_neg, high_neg) => {
+        Insn::VPackedF16(
+            opcode,
+            dst,
+            src0,
+            src1,
+            low_neg,
+            high_neg,
+            select_low,
+            select_high,
+            clamp,
+        ) => {
             check_destination(dst, pending_read, offset)?;
-            let value = packed_f16(opcode, read_v(src0)?, read_v(src1)?, 0, low_neg, high_neg)
-                .map_err(|()| format!("{offset:#x}: binary16 operand or result outside domain"))?;
+            let value = packed_f16(
+                opcode,
+                read_v(src0)?,
+                read_v(src1)?,
+                0,
+                low_neg,
+                high_neg,
+                select_low,
+                select_high,
+                clamp,
+            )
+            .map_err(|()| format!("{offset:#x}: binary16 operand or result outside domain"))?;
             (dst, value)
         }
-        Insn::VPackedF16Fma(dst, src0, src1, src2, low_neg, high_neg) => {
+        Insn::VPackedF16Fma(
+            dst,
+            src0,
+            src1,
+            src2,
+            low_neg,
+            high_neg,
+            select_low,
+            select_high,
+            clamp,
+        ) => {
             check_destination(dst, pending_read, offset)?;
             let value = packed_f16(
                 14,
@@ -1502,6 +1552,9 @@ fn lane_step(
                 read_v(src2)?,
                 low_neg,
                 high_neg,
+                select_low,
+                select_high,
+                clamp,
             )
             .map_err(|()| format!("{offset:#x}: binary16 operand or result outside domain"))?;
             (dst, value)
@@ -1819,6 +1872,37 @@ fn vector_float(opcode: u32, a_bits: u32, b_bits: u32, offset: usize) -> Result<
     Ok(d.to_bits())
 }
 
+/// Guide 12.10 integer dot products (printed pages 164-165), evaluated with a
+/// 64-bit exact accumulator and reduced modulo 2^32, which differs from the
+/// production reference's wrapping 32-bit accumulation by construction.
+fn packed_dot(opcode: u32, first: u32, second: u32, third: u32) -> u32 {
+    let (lane_bits, lanes) = match opcode {
+        20 | 21 => (16u32, 2u32),
+        22 | 23 => (8, 4),
+        24 | 25 => (4, 8),
+        _ => unreachable!("not a packed dot product"),
+    };
+    let signed = matches!(opcode, 20 | 22 | 24);
+    let mask = (1u32 << lane_bits) - 1;
+    let sign = 1u32 << (lane_bits - 1);
+    let mut sum = i64::from(third);
+    for lane in 0..lanes {
+        let shift = lane_bits * lane;
+        let a = (first >> shift) & mask;
+        let b = (second >> shift) & mask;
+        let (a, b) = if signed {
+            (
+                i64::from(a) - i64::from(a & sign) * 2,
+                i64::from(b) - i64::from(b & sign) * 2,
+            )
+        } else {
+            (i64::from(a), i64::from(b))
+        };
+        sum += a * b;
+    }
+    sum.rem_euclid(1_i64 << 32) as u32
+}
+
 /// Exact binary16 value of a finite or zero half, in units of 2^-48. `None`
 /// for infinities and NaNs.
 fn f16_units(bits: u16) -> Option<(bool, u128)> {
@@ -1976,6 +2060,25 @@ fn f16_lane(opcode: u32, a: u16, b: u16) -> Option<u16> {
             if f16_is_zero(a) && f16_is_zero(b) {
                 return Some(if opcode == 17 { a | b } else { a & b });
             }
+            let a_inf = f16_is_inf(a);
+            let b_inf = f16_is_inf(b);
+            if a_inf || b_inf {
+                let a_neg = a & 0x8000 != 0;
+                let b_neg = b & 0x8000 != 0;
+                let less = match (a_inf, b_inf) {
+                    (true, true) => !a_neg && b_neg,
+                    (true, false) => a_neg,
+                    (false, true) => !b_neg,
+                    (false, false) => unreachable!(),
+                };
+                return Some(if opcode == 17 {
+                    if less { a } else { b }
+                } else if less {
+                    b
+                } else {
+                    a
+                });
+            }
             let negative = |bits: u16| bits & 0x8000 != 0;
             let a_neg = negative(a);
             let b_neg = negative(b);
@@ -2041,7 +2144,9 @@ fn f16_fma_lane(a: u16, b: u16, c: u16) -> Option<u16> {
     }
 }
 
-/// The two binary16 lanes of a packed form, applying the low/high negate masks.
+/// The two binary16 lanes of a packed form, applying the per-half selection,
+/// the low/high negate masks and the [0.0, 1.0] CLAMP when set.
+#[allow(clippy::too_many_arguments)]
 fn packed_f16(
     opcode: u32,
     first: u32,
@@ -2049,13 +2154,18 @@ fn packed_f16(
     third: u32,
     low_neg: u8,
     high_neg: u8,
+    select_low: u8,
+    select_high: u8,
+    clamp: bool,
 ) -> Result<u32, ()> {
     let mut result = 0u32;
     for half in 0..2u32 {
         let shift = 16 * half;
+        let select = if half == 0 { select_low } else { select_high };
         let neg = if half == 0 { low_neg } else { high_neg };
         let apply = |value: u32, bit: u8| -> u16 {
-            let bits = ((value >> shift) & 0xffff) as u16;
+            let chosen = (select >> bit) & 1;
+            let bits = ((value >> (16 * u32::from(chosen))) & 0xffff) as u16;
             if neg & (1 << bit) != 0 {
                 bits ^ 0x8000
             } else {
@@ -2064,69 +2174,70 @@ fn packed_f16(
         };
         let a = apply(first, 0);
         let b = apply(second, 1);
-        let value = if opcode == 14 {
+        let mut value = if opcode == 14 {
             let c = apply(third, 2);
             f16_fma_lane(a, b, c).ok_or(())?
         } else {
             f16_lane(opcode, a, b).ok_or(())?
         };
+        if clamp {
+            let raised = f16_lane(18, 0x0000, value).ok_or(())?;
+            value = f16_lane(17, 0x3c00, raised).ok_or(())?;
+        }
         result |= u32::from(value) << shift;
     }
     Ok(result)
 }
 
-/// Guide 12.10 integer dot products (printed pages 164-165), evaluated with a
-/// 64-bit exact accumulator and reduced modulo 2^32, which differs from the
-/// production reference's wrapping 32-bit accumulation by construction.
-fn packed_dot(opcode: u32, first: u32, second: u32, third: u32) -> u32 {
-    let (lane_bits, lanes) = match opcode {
-        20 | 21 => (16u32, 2u32),
-        22 | 23 => (8, 4),
-        24 | 25 => (4, 8),
-        _ => unreachable!("not a packed dot product"),
-    };
-    let signed = matches!(opcode, 20 | 22 | 24);
-    let mask = (1u32 << lane_bits) - 1;
-    let sign = 1u32 << (lane_bits - 1);
-    let mut sum = i64::from(third);
-    for lane in 0..lanes {
-        let shift = lane_bits * lane;
-        let a = (first >> shift) & mask;
-        let b = (second >> shift) & mask;
-        let (a, b) = if signed {
-            // Two's complement: a value with the sign bit set is v - 2^bits.
-            (
-                i64::from(a) - i64::from(a & sign) * 2,
-                i64::from(b) - i64::from(b & sign) * 2,
-            )
-        } else {
-            (i64::from(a), i64::from(b))
-        };
-        sum += a * b;
-    }
-    sum.rem_euclid(1_i64 << 32) as u32
-}
-
 /// Guide 12.10 packed 16-bit operation, written from the printed pseudocode.
-/// Each dword carries two independent 16-bit lanes. The shifts take the low
-/// lane's count from S0[3:0] and the high lane's count from S0[19:16], shifting
-/// S1; the arithmetic shift is a floor division of the sign-extended lane, not
-/// a host signed shift. Integer results wrap at 16 bits (CLAMP is refused).
-fn packed_integer(opcode: u32, first: u32, second: u32) -> u32 {
-    let lane = |word: u32, half: u32| (word >> (16 * half)) & 0xffff;
+/// Each dword carries two independent 16-bit lanes selected by OP_SEL. The
+/// shifts take the low lane's count from S0[3:0] and the high lane's count from
+/// S0[19:16] while shifting S1, and the arithmetic shift is a floor division of
+/// the sign-extended lane. Integer results wrap at 16 bits unless CLAMP is set,
+/// in which case add, subtract and multiply-add saturate to the signed or
+/// unsigned 16-bit range (guide 6.5).
+fn packed_integer(
+    opcode: u32,
+    first: u32,
+    second: u32,
+    select_low: u8,
+    select_high: u8,
+    clamp: bool,
+) -> u32 {
     let signed_less = |a: u32, b: u32| (a ^ 0x8000) < (b ^ 0x8000);
     let mut packed = 0;
-    for half in 0..2 {
-        let a = lane(first, half);
-        let b = lane(second, half);
+    for half in 0..2u32 {
+        let select = if half == 0 { select_low } else { select_high };
+        let pick = |word: u32, bit: u8| (word >> (16 * u32::from(bit))) & 0xffff;
+        let a = pick(first, select & 1);
+        let b = pick(second, (select >> 1) & 1);
         let count = a & 0xf;
         let value = match opcode {
-            // Guide 12.10 opcodes 2, 3, 10, 11: per-half add and subtract.
-            2 | 10 => a.wrapping_add(b),
-            3 | 11 => a.wrapping_sub(b),
-            // Opcode 1: the low 16 bits of the unsigned product.
+            2 | 10 => {
+                if clamp {
+                    if opcode == 2 {
+                        (i32::from(a as i16) + i32::from(b as i16)).clamp(-32768, 32767) as u16
+                            as u32
+                    } else {
+                        (i64::from(a) + i64::from(b)).min(65535) as u32
+                    }
+                } else {
+                    a.wrapping_add(b)
+                }
+            }
+            3 | 11 => {
+                if clamp {
+                    if opcode == 3 {
+                        (i32::from(a as i16) - i32::from(b as i16)).clamp(-32768, 32767) as u16
+                            as u32
+                    } else {
+                        (i64::from(a) - i64::from(b)).clamp(0, 65535) as u32
+                    }
+                } else {
+                    a.wrapping_sub(b)
+                }
+            }
             1 => a.wrapping_mul(b),
-            // Opcodes 7, 8: `(S0 >= S1) ? S0 : S1` and `(S0 < S1) ? S0 : S1`.
             7 => {
                 if signed_less(a, b) {
                     b
@@ -2141,7 +2252,6 @@ fn packed_integer(opcode: u32, first: u32, second: u32) -> u32 {
                     b
                 }
             }
-            // Opcodes 12, 13: the same orders on unsigned lanes.
             12 => {
                 if a >= b {
                     a
@@ -2156,11 +2266,8 @@ fn packed_integer(opcode: u32, first: u32, second: u32) -> u32 {
                     b
                 }
             }
-            // Opcode 4: S1 << S0's lane count, truncated to the lane.
             4 => b.wrapping_mul(1 << count),
-            // Opcode 5: S1 >> S0's lane count, filling with zeros.
             5 => b >> count,
-            // Opcode 6: arithmetic right shift of S1's lane.
             _ => {
                 let wide = if b & 0x8000 != 0 {
                     i64::from(b) - 0x1_0000
@@ -2175,17 +2282,36 @@ fn packed_integer(opcode: u32, first: u32, second: u32) -> u32 {
     packed
 }
 
-/// Guide 12.10 opcodes 0 and 9: per lane `S0 * S1 + S2`, wrapping at 16 bits.
-/// Two's-complement wrapping gives the signed and unsigned forms the same bits.
-fn packed_multiply_add(first: u32, second: u32, third: u32) -> u32 {
+/// Guide 12.10 opcodes 0 and 9: per lane `S0 * S1 + S2`, wrapping at 16 bits or
+/// saturating when CLAMP is set.
+fn packed_multiply_add(
+    opcode: u32,
+    first: u32,
+    second: u32,
+    third: u32,
+    select_low: u8,
+    select_high: u8,
+    clamp: bool,
+) -> u32 {
+    let signed = opcode == 0;
     let mut packed = 0;
-    for half in 0..2 {
-        let shift = 16 * half;
-        let a = (first >> shift) & 0xffff;
-        let b = (second >> shift) & 0xffff;
-        let c = (third >> shift) & 0xffff;
-        let value = a.wrapping_mul(b).wrapping_add(c);
-        packed |= (value & 0xffff) << shift;
+    for half in 0..2u32 {
+        let select = if half == 0 { select_low } else { select_high };
+        let pick = |word: u32, bit: u8| (word >> (16 * u32::from(bit))) & 0xffff;
+        let a = pick(first, select & 1);
+        let b = pick(second, (select >> 1) & 1);
+        let c = pick(third, (select >> 2) & 1);
+        let value = if clamp {
+            if signed {
+                (i64::from(a as i16) * i64::from(b as i16) + i64::from(c as i16))
+                    .clamp(-32768, 32767) as u16 as u32
+            } else {
+                (i64::from(a) * i64::from(b) + i64::from(c)).min(65535) as u32
+            }
+        } else {
+            a.wrapping_mul(b).wrapping_add(c)
+        };
+        packed |= (value & 0xffff) << (16 * half);
     }
     packed
 }
@@ -2345,51 +2471,83 @@ fn decode_one(code: &[u8], offset: usize) -> Result<(Insn, usize), String> {
         return Ok((insn, len));
     }
     // VOP3P (guide 13.3.6, printed pages 263-265): ENCODING 0b110011 in
-    // bits 31:26, VDST in bits 7:0, the modifier byte in bits 15:8 with the
-    // default OP_SEL_HI2 and the others clear, OP[6:0] in bits 22:16, then the
-    // three 9-bit selectors, OP_SEL_HI (both set) and NEG (clear).
+    // bits 31:26, VDST in bits 7:0, OP[6:0] in bits 22:16, the three 9-bit
+    // source selectors and the per-half selection, negate and clamp fields.
     if first >> 26 == 0b110011 {
         let dst = first as u8;
         let mods = (first >> 8) & 0xff;
-        if mods & 0xf8 != 0x40 {
-            return Err(fail("unsupported VOP3P modifiers"));
-        }
         let opcode = (first >> 16) & 0x7f;
         let second = word(code, offset + 4).map_err(|_| fail("truncated VOP3P"))?;
-        if (second >> 27) & 3 != 3 {
-            return Err(fail("unsupported VOP3P OP_SEL_HI"));
-        }
-        let f16 = matches!(opcode, 14..=18);
-        if !f16 && (mods != 0x40 || second >> 27 != 3) {
-            return Err(fail("unsupported VOP3P modifiers"));
-        }
+        let select_low = ((first >> 11) & 7) as u8;
+        let select_high =
+            (((second >> 27) & 1) | (((second >> 28) & 1) << 1) | (((first >> 14) & 1) << 2)) as u8;
+        let clamp = first & 0x8000 != 0;
         let low_neg = ((second >> 29) & 7) as u8;
         let high_neg = (mods & 7) as u8;
+        let f16 = matches!(opcode, 14..=18);
+        let dot = matches!(opcode, 20..=25);
+        if dot {
+            if mods != 0x40 || second >> 27 != 3 {
+                return Err(fail("unsupported VOP3P selection or clamp fields"));
+            }
+        } else {
+            if !f16 && (low_neg != 0 || high_neg != 0) {
+                return Err(fail("unsupported VOP3P negate modifiers"));
+            }
+            if clamp && !matches!(opcode, 0 | 2 | 3 | 9 | 10 | 11 | 14..=18) {
+                return Err(fail("unsupported VOP3P clamp"));
+            }
+        }
         let src0 = second & 0x1ff;
         let src1 = (second >> 9) & 0x1ff;
         let src2 = (second >> 18) & 0x1ff;
         if src0 < 256 || src1 < 256 {
             return Err(fail("unsupported VOP3P source"));
         }
+        if !dot && !matches!(opcode, 0 | 9 | 14) && src2 != 128 {
+            return Err(fail("unsupported VOP3P SRC2 source"));
+        }
+        let (select_low, select_high) = if !dot && !matches!(opcode, 0 | 9 | 14) {
+            (select_low & 0b011, (select_high & 0b011) | 0b100)
+        } else {
+            (select_low, select_high)
+        };
         if f16 {
             if opcode == 14 {
                 if src2 < 256 {
                     return Err(fail("unsupported VOP3P source"));
                 }
                 return Ok((
-                    Insn::VPackedF16Fma(dst, src0 as u8, src1 as u8, src2 as u8, low_neg, high_neg),
+                    Insn::VPackedF16Fma(
+                        dst,
+                        src0 as u8,
+                        src1 as u8,
+                        src2 as u8,
+                        low_neg,
+                        high_neg,
+                        select_low,
+                        select_high,
+                        clamp,
+                    ),
                     8,
                 ));
             }
-            if src2 != 128 {
-                return Err(fail("unsupported VOP3P SRC2 source"));
-            }
             return Ok((
-                Insn::VPackedF16(opcode, dst, src0 as u8, src1 as u8, low_neg, high_neg),
+                Insn::VPackedF16(
+                    opcode,
+                    dst,
+                    src0 as u8,
+                    src1 as u8,
+                    low_neg,
+                    high_neg,
+                    select_low,
+                    select_high,
+                    clamp,
+                ),
                 8,
             ));
         }
-        if matches!(opcode, 20..=25) {
+        if dot {
             if src2 < 256 {
                 return Err(fail("unsupported VOP3P source"));
             }
@@ -2405,12 +2563,32 @@ fn decode_one(code: &[u8], offset: usize) -> Result<(Insn, usize), String> {
             if src2 < 256 {
                 return Err(fail("unsupported VOP3P source"));
             }
-            return Ok((Insn::VPackedMad(dst, src0 as u8, src1 as u8, src2 as u8), 8));
+            return Ok((
+                Insn::VPackedMad(
+                    opcode,
+                    dst,
+                    src0 as u8,
+                    src1 as u8,
+                    src2 as u8,
+                    select_low,
+                    select_high,
+                    clamp,
+                ),
+                8,
+            ));
         }
-        if src2 != 128 {
-            return Err(fail("unsupported VOP3P SRC2 source"));
-        }
-        return Ok((Insn::VPacked(opcode, dst, src0 as u8, src1 as u8), 8));
+        return Ok((
+            Insn::VPacked(
+                opcode,
+                dst,
+                src0 as u8,
+                src1 as u8,
+                select_low,
+                select_high,
+                clamp,
+            ),
+            8,
+        ));
     }
     if first >> 26 == 0b110101 {
         let dst = first as u8;
