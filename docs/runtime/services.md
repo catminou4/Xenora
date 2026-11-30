@@ -6,14 +6,14 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 
 | Measure | Count |
 | --- | ---: |
-| Services with a declared ABI | 333 |
+| Services with a declared ABI | 335 |
 | Data exports (variables, not functions) | 7 |
-| Generated adapters | 326 |
-| Unique handler implementations | 308 |
-| Implemented | 112 |
+| Generated adapters | 328 |
+| Unique handler implementations | 310 |
+| Implemented | 114 |
 | Partial | 221 |
 | Stub | 0 |
-| Conformance-tested through guest dispatch | 333 |
+| Conformance-tested through guest dispatch | 335 |
 | API-set aliases (not services) | 390 |
 | Independently accepted | 0 |
 
@@ -352,3 +352,5 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 | `msvcp140.dll!_Cnd_register_at_thread_exit` | `(cnd: ptr, mtx: ptr, res: ptr) -> u64` | implemented | never: recording the notification always succeeds |
 | `msvcp140.dll!_Cnd_unregister_at_thread_exit` | `(mtx: ptr) -> u64` | implemented | never: dropping the registrations always succeeds |
 | `msvcp140.dll!_Cnd_do_broadcast_at_thread_exit` | `() -> u64` | implemented | never of its own: the drain delivers each registered notification, exactly as the documented thread-exit behavior requires |
+| `msvcp140_2.dll!__std_smf_hypot3` | `(x: f64, y: f64, z: f64) -> f64` | implemented | never: the scaled computation answers every finite or non-finite input, exactly as the contract requires |
+| `msvcp140_2.dll!__std_smf_hypot3f` | `(x: f32, y: f32, z: f32) -> f32` | implemented | never: the scaled computation answers every finite or non-finite input, exactly as the contract requires |

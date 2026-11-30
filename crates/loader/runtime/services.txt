@@ -2899,3 +2899,21 @@ service msvcp140.dll _Cnd_do_broadcast_at_thread_exit() -> u64
     fails never of its own: the drain delivers each registered notification, exactly as the documented thread-exit behavior requires
     ref xnotify.cpp _Cnd_do_broadcast_at_thread_exit
     test guest_msvc_condition_exit::condition_exit_notifications_follow_the_microsoft_contract
+
+# The MSVCP140_2 special-math-function surface, following the released C++17
+# contract: the three-argument norm computes without intermediate overflow,
+# arguments and result traveling through the typed floating-point ABI.
+
+service msvcp140_2.dll __std_smf_hypot3(x: f64, y: f64, z: f64) -> f64
+    handler std_smf_hypot3
+    status implemented
+    fails never: the scaled computation answers every finite or non-finite input, exactly as the contract requires
+    ref smf.cpp __std_smf_hypot3
+    test guest_msvc_hypot3::hypot3_follows_the_norm_contract_without_intermediate_overflow
+
+service msvcp140_2.dll __std_smf_hypot3f(x: f32, y: f32, z: f32) -> f32
+    handler std_smf_hypot3f
+    status implemented
+    fails never: the scaled computation answers every finite or non-finite input, exactly as the contract requires
+    ref smf.cpp __std_smf_hypot3f
+    test guest_msvc_hypot3::hypot3_follows_the_norm_contract_without_intermediate_overflow

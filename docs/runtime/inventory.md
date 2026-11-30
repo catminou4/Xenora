@@ -13,8 +13,8 @@ independent acceptance or compatibility claims.
 | Measure | Count |
 | --- | --- |
 | Canonical services | 1364 |
-| Typed registry services | 333 |
-| Manual code registrations | 1031 |
+| Typed registry services | 335 |
+| Manual code registrations | 1029 |
 | Canonical libraries | 38 |
 | Implemented | 327 |
 | Partial | 1037 |
@@ -48,7 +48,7 @@ independent acceptance or compatibility claims.
 | <code>libstdc++-6.dll</code> | <code>c++-support</code> | 18 | 3 | 15 | 0 | 15 | 3 | 0 | 0 |
 | <code>libwinpthread-1.dll</code> | <code>c++-support</code> | 8 | 0 | 8 | 0 | 4 | 4 | 0 | 0 |
 | <code>msvcp140.dll</code> | <code>other</code> | 245 | 11 | 234 | 6 | 51 | 194 | 0 | 0 |
-| <code>msvcp140_2.dll</code> | <code>other</code> | 2 | 0 | 2 | 0 | 2 | 0 | 0 | 0 |
+| <code>msvcp140_2.dll</code> | <code>other</code> | 2 | 2 | 0 | 0 | 2 | 0 | 0 | 0 |
 | <code>msvcp140_atomic_wait.dll</code> | <code>other</code> | 2 | 0 | 2 | 0 | 0 | 2 | 0 | 0 |
 | <code>msvcp140_codecvt_ids.dll</code> | <code>other</code> | 4 | 0 | 4 | 4 | 0 | 4 | 0 | 0 |
 | <code>msvcrt.dll</code> | <code>c-runtime</code> | 41 | 20 | 21 | 7 | 14 | 27 | 0 | 14 |
