@@ -271,15 +271,6 @@ impl References {
         next.is_some()
     }
 
-    /// Retract the reference a failed dynamic attach never published. The
-    /// image stays mapped and catalogued — memory is never reclaimed — but
-    /// with neither a count nor a pin it is invisible to `GetModuleHandle`
-    /// and `GetProcAddress`, matching the loaded-ness a failed `DllMain`
-    /// attach would leave on Windows.
-    fn retract(&mut self, handle: u64) {
-        self.counts.remove(&handle);
-        self.pinned.remove(&handle);
-    }
 }
 
 fn read_name(

@@ -479,9 +479,12 @@ pub(crate) fn prepare_runtime_module_load(
             Some(&tls),
         )
         .map_err(RuntimeLoadError::InitializationPlan)?;
-        Ok(init_plan)
+        // `tls` leaves the closure with the plan: the replication-template
+        // extraction consumes it after the transaction commits, while
+        // `reservations` stays closure-internal — nothing outside needs it.
+        Ok((tls, init_plan))
     })();
-    let init_plan = match prepared {
+    let (tls, init_plan) = match prepared {
         Ok(done) => done,
         Err(error) => {
             *memory = before;
