@@ -14,8 +14,6 @@ use crate::memory::GuestMemory;
 
 use super::msvc_ios_lifecycle::field;
 
-const MODULE: &str = "msvcp140.dll";
-
 /// Public x64 `basic_ios` field offsets relative to the `ios_base` subobject,
 /// shared with the lifecycle module: flags at 24, precision at 32, width at
 /// 40, narrow fill byte at 88.
