@@ -41,13 +41,6 @@ use std::sync::{Arc, Mutex};
 use crate::cpu::ExitReason;
 use crate::memory::{GuestMemory, MemoryError, PROCESS_HEAP};
 
-const MODULE: &str = "msvcp140.dll";
-const XALLOC: &str = "?xalloc@ios_base@std@@SAHXZ";
-const IWORD: &str = "?iword@ios_base@std@@QEAAAEAJH@Z";
-const PWORD: &str = "?pword@ios_base@std@@QEAAAEAPEAXH@Z";
-const FINDARR: &str = "?_Findarr@ios_base@std@@AEAAAEAU_Iosarray@12@H@Z";
-const INDEX_DATA: &str = "?_Index@ios_base@std@@0HA";
-
 /// Offset of the `_Arr` head word inside the `ios_base` subobject.
 pub(super) const ARRAY_HEAD: u64 = 48;
 /// Microsoft x64 `_Iosarray` node layout: next link, signed index, 32-bit
@@ -292,8 +285,5 @@ pub(super) fn index_data(
     state: &Arc<ServicesState>,
     memory: &mut GuestMemory,
 ) -> Result<u64, MemoryError> {
-    state
-        .msvc_ios_storage
-        .index_cell(memory)
-        .map_err(|_| MemoryError::UnmappedAddress(0))
+    super::cell_memory(state.msvc_ios_storage.index_cell(memory))
 }
