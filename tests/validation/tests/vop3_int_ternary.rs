@@ -212,6 +212,26 @@ fn cases() -> Vec<Case> {
             }
         }
     }
+
+    // The overlap reads the add result. Lanes 8–11 read the original v2.
+    let mut code = setup(33, 0x8000_0001, 0x00ff, false);
+    code.extend(vop3(877, 2, 1, 255, 254)); // v_add3_u32 wraps to 0x21
+    code.extend(smov(126, 0x0f0f));
+    code.extend(vop3(879, 2, 2, 255, 254)); // v_lshl_or_b32 shifts by 33 & 31
+    // Include finish's XOR with the unchanged VCC in each literal.
+    let mut expected = vec![0xb8fa_8635; 32]; // inactive in both operations
+    expected[..4].fill(0x9357_9b9c); // active in both operations
+    expected[4..8].fill(0x1357_9bfe); // active only in the add
+    expected[8..12].fill(0xc40d_a00a); // active only in the shift
+    cases.push(Case {
+        form: "v_add3_u32 and v_lshl_or_b32",
+        family: "vop3 integer ternary",
+        label: "dependent VOP3 ternaries under overlapping EXEC masks".into(),
+        code: finish(code, 2),
+        input: vec![0x7fff_ffff; 32],
+        expected,
+    });
+
     cases
 }
 
@@ -275,7 +295,7 @@ fn failures(
 
 fn checked_cases() -> Vec<Case> {
     let cases = cases();
-    assert_eq!(cases.len(), 17 * 6 * 6 * 4 * 3);
+    assert_eq!(cases.len(), 17 * 6 * 6 * 4 * 3 + 1);
     cases
 }
 
