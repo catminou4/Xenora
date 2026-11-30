@@ -67,18 +67,11 @@ fn sopc(opcode: u32, left: u32, right: u32) -> u32 {
     0xbf00_0000 | opcode << 16 | right << 8 | left
 }
 
-fn program(opcode: u32, registers: (u32, u32), values: (u64, u64), scc: bool) -> Vec<u8> {
-    let (left, right) = registers;
-    let (a, b) = values;
-    let mut code = Vec::new();
-    code.extend(scalar_move(left, a as u32));
-    code.extend(scalar_move(left + 1, (a >> 32) as u32));
-    code.extend(scalar_move(right, b as u32));
-    code.extend(scalar_move(right + 1, (b >> 32) as u32));
+fn observe_scc(mut code: Vec<u32>, predicate: u32, scc: bool) -> Vec<u8> {
     // Seed SCC to the opposite of the expected result with s_cmp_eq_u32.
     code.push(if scc { 0xbf06_8180 } else { 0xbf06_8080 });
     code.extend([
-        sopc(opcode, left, right),
+        predicate,
         0x7e04_0280, // v2 = 0
         0xbf84_0001, // s_cbranch_scc0 skips the next instruction
         0x7e04_0281, // v2 = 1
@@ -88,6 +81,28 @@ fn program(opcode: u32, registers: (u32, u32), values: (u64, u64), scc: bool) ->
         0xbf81_0000, // s_endpgm
     ]);
     words(&code)
+}
+
+fn program(opcode: u32, registers: (u32, u32), values: (u64, u64), scc: bool) -> Vec<u8> {
+    let (left, right) = registers;
+    let (a, b) = values;
+    let mut code = Vec::new();
+    code.extend(scalar_move(left, a as u32));
+    code.extend(scalar_move(left + 1, (a >> 32) as u32));
+    code.extend(scalar_move(right, b as u32));
+    code.extend(scalar_move(right + 1, (b >> 32) as u32));
+    observe_scc(code, sopc(opcode, left, right), scc)
+}
+
+fn loaded_program(opcode: u32, scc: bool) -> Vec<u8> {
+    let mut code = Vec::new();
+    for register in 8..12 {
+        code.extend(scalar_move(register, 0));
+    }
+    // Load both operand pairs from the synthetic input and make them visible.
+    // llvm-mc for gfx1030: s_buffer_load_dwordx4 s[8:11], s[0:3], 0.
+    code.extend([0xf428_0200, 0xfa00_0000, 0xbf8c_c07f]);
+    observe_scc(code, sopc(opcode, 8, 10), scc)
 }
 
 fn cases() -> Vec<Case> {
@@ -106,6 +121,22 @@ fn cases() -> Vec<Case> {
                 expected: vec![u32::from(scc); LANE_COUNT],
             });
         }
+        let (left, right) = values;
+        let mut input = vec![0; LANE_COUNT];
+        input[..4].copy_from_slice(&[
+            left as u32,
+            (left >> 32) as u32,
+            right as u32,
+            (right >> 32) as u32,
+        ]);
+        cases.push(Case {
+            form,
+            family: "SOPC loaded bit tests and wide compares",
+            label: format!("{form}: loaded {left:#018x}, {right:#018x}"),
+            code: loaded_program(opcode, scc),
+            input,
+            expected: vec![u32::from(scc); LANE_COUNT],
+        });
     };
     for (value, index, bit) in B32_ANCHORS {
         let values = (0xa5a5_a5a5_0000_0000 | u64::from(value), u64::from(index));
@@ -126,7 +157,7 @@ fn cases() -> Vec<Case> {
 #[test]
 fn sopc_bit_tests_and_wide_compares_match_literal_scc_results() {
     let cases = cases();
-    assert_eq!(cases.len(), 100);
+    assert_eq!(cases.len(), 150);
     harness::check_reference(&cases).assert_none("compiler and reference SOPC cases");
     for case in &cases {
         let actual = independent_ref::execute(&case.code, &case.input)
