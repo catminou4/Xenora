@@ -76,6 +76,10 @@ exact revision and known limitations.
   survival past the first free, full unload at zero
   (`refcount_runtime_fixture` CLI test).
 
+- Added a manual hosted C runtime integration fixture for R1. The verifier
+  builds two original guests, checks the sorted report on stdout and through
+  guest file export, and reports any missing runtime bindings (#2089).
+
 
 ### Added
 
