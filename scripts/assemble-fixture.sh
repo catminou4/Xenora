@@ -19,6 +19,7 @@ fixtures='add bitwise-branch float-exact or shifts ashr
     vop3-compare vector-unary vector-compare-64 vector-compare-16 scalar-memory runtime-branch
     vector-round vector-compare-f32 vop3-compare-f32
     vector-f32 vop3-float-975 llvm-xcheck
+    sopc-bit-tests-b32 sopc-bit-tests-b64 sopc-wide-compare
     image-sample-lz-dmask1 image-sample-lz-dmask8 image-sample-lz-dmask5
     image-sample-lz-dmaskf image-sample-l-lod0 image-sample-l-lod1
     vector-convert'

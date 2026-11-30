@@ -6,9 +6,9 @@ use xenora_isa::semantics::{
     Signedness, Wave,
 };
 use xenora_isa::{
-    CompareRelation, ScalarAluOp, ScalarCompareOp, ScalarImmediateCompareOp, ScalarImmediateOp,
-    ScalarUnaryOp, VectorAluOp, VectorAluVop3Op, VectorCompareOp, VectorCompareVop3Op,
-    VectorFloatAluVop3Op, VectorTernaryVop3Op,
+    CompareRelation, ScalarAluOp, ScalarBitTestOp, ScalarCompareOp, ScalarImmediateCompareOp,
+    ScalarImmediateOp, ScalarUnaryOp, VectorAluOp, VectorAluVop3Op, VectorCompareOp,
+    VectorCompareVop3Op, VectorFloatAluVop3Op, VectorTernaryVop3Op,
 };
 
 #[test]
@@ -75,8 +75,16 @@ fn scalar_compare_dispatch_selects_exactly_the_registry_sopc_forms() {
         assert_eq!(row.name.to_ascii_lowercase(), op.mnemonic());
         assert_eq!(row.relation, Some(op.relation()));
     }
+    for op in ScalarBitTestOp::ALL {
+        let row = op.semantics();
+        assert_eq!(row.family, EncodingFamily::Sopc);
+        assert_eq!(row.name.to_ascii_lowercase(), op.mnemonic());
+        assert_eq!(row.relation, None);
+    }
     dispatch_selects_exactly(EncodingFamily::Sopc, |word| {
-        ScalarCompareOp::from_word(word).map(|op| op.semantics().name)
+        ScalarCompareOp::from_word(word)
+            .map(|op| op.semantics().name)
+            .or_else(|| ScalarBitTestOp::from_word(word).map(|op| op.semantics().name))
     });
 }
 

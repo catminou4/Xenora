@@ -184,6 +184,21 @@ enum Op {
         left: Value,
         right: Value,
     },
+    /// A wave-uniform 64-bit SOPC equality compare (`s_cmp_{eq,lg}_u64`).
+    ScalarTest64Eq {
+        not_equal: bool,
+        left_lo: Value,
+        left_hi: Value,
+        right_lo: Value,
+        right_hi: Value,
+    },
+    /// A wave-uniform 32- or 64-bit SOPC bit test (`s_bitcmp{0,1}_b{32,64}`).
+    ScalarBitTest {
+        expected: bool,
+        low: Value,
+        high: Option<Value>,
+        bit_index: Value,
+    },
     /// A branch taken when `mask` is zero: `s_cbranch_vccz` on a lane-derived
     /// VCC_LO or `s_cbranch_scc0` on a run-time SCC (IR annotation only).
     RuntimeBranch {
@@ -246,6 +261,25 @@ impl Op {
             Self::RuntimeBranch { mask, .. } => vec![mask],
             Self::RuntimeElse { .. } => Vec::new(),
             Self::ScalarTest { left, right, .. } => vec![left, right],
+            Self::ScalarTest64Eq {
+                left_lo,
+                left_hi,
+                right_lo,
+                right_hi,
+                ..
+            } => vec![left_lo, left_hi, right_lo, right_hi],
+            Self::ScalarBitTest {
+                low,
+                high,
+                bit_index,
+                ..
+            } => {
+                let mut operands = vec![low, bit_index];
+                if let Some(high) = high {
+                    operands.push(high);
+                }
+                operands
+            }
             Self::VccArithmetic {
                 left, right, mask, ..
             } => vec![left, right, mask],
@@ -376,6 +410,38 @@ impl Op {
                 let (left, right) = (name(left), name(right));
                 let test = relation_expression(relation, signed, &left, &right);
                 format!("({test}) ? 1u : 0u")
+            }
+            Self::ScalarTest64Eq {
+                not_equal,
+                left_lo,
+                left_hi,
+                right_lo,
+                right_hi,
+            } => {
+                let (llo, lhi, rlo, rhi) =
+                    (name(left_lo), name(left_hi), name(right_lo), name(right_hi));
+                if not_equal {
+                    format!("({llo} != {rlo} || {lhi} != {rhi}) ? 1u : 0u")
+                } else {
+                    format!("({llo} == {rlo} && {lhi} == {rhi}) ? 1u : 0u")
+                }
+            }
+            Self::ScalarBitTest {
+                expected,
+                low,
+                high,
+                bit_index,
+            } => {
+                let low = name(low);
+                let index = name(bit_index);
+                let word = match high {
+                    Some(high) => format!("((({index} & 32u) != 0u) ? {} : {low})", name(high)),
+                    None => low,
+                };
+                format!(
+                    "((({word} >> ({index} & 31u)) & 1u) == {}u) ? 1u : 0u",
+                    u32::from(expected)
+                )
             }
             Self::Store(_)
             | Self::ScalarBranch { .. }
@@ -829,6 +895,37 @@ pub fn compile_with(
                     "{dest} = test.uniform {relation:?}.{} {left}, {right}",
                     if signed { "i32" } else { "u32" }
                 ),
+                format!("uint {dest} = {};", operation.expression(&thread, "", "")),
+            ),
+            Op::ScalarTest64Eq {
+                not_equal,
+                left_lo,
+                left_hi,
+                right_lo,
+                right_hi,
+            } => (
+                format!(
+                    "{dest} = test.uniform {}.u64 [{left_lo}, {left_hi}], [{right_lo}, {right_hi}]",
+                    if not_equal { "NotEqual" } else { "Equal" }
+                ),
+                format!("uint {dest} = {};", operation.expression(&thread, "", "")),
+            ),
+            Op::ScalarBitTest {
+                expected,
+                low,
+                high,
+                bit_index,
+            } => (
+                match high {
+                    Some(high) => format!(
+                        "{dest} = bittest.uniform.{} [{low}, {high}], {bit_index}",
+                        u32::from(expected)
+                    ),
+                    None => format!(
+                        "{dest} = bittest.uniform.{} {low}, {bit_index}",
+                        u32::from(expected)
+                    ),
+                },
                 format!("uint {dest} = {};", operation.expression(&thread, "", "")),
             ),
             Op::MergeLanes {
@@ -1826,6 +1923,40 @@ fn lift(decoded: &[DecodedInstruction], code_len: usize) -> Result<Vec<(usize, O
                 }
                 continue;
             }
+            Instruction::ScalarCompare { op, src0, src1 } if op.width() == 64 => {
+                let (ScalarSource::Register(r0), ScalarSource::Register(r1)) = (src0, src1) else {
+                    return Err(error("64-bit SOPC compare requires SGPR pair operands"));
+                };
+                if is_runtime(ScalarSource::Register(r0))
+                    || is_runtime(ScalarSource::Register(r0 + 1))
+                    || is_runtime(ScalarSource::Register(r1))
+                    || is_runtime(ScalarSource::Register(r1 + 1))
+                {
+                    let left_lo = read_uniform(r0, &mut operations, &mut facts)?;
+                    let left_hi = read_uniform(r0 + 1, &mut operations, &mut facts)?;
+                    let right_lo = read_uniform(r1, &mut operations, &mut facts)?;
+                    let right_hi = read_uniform(r1 + 1, &mut operations, &mut facts)?;
+                    scc = Scc::Runtime(Value(operations.len()));
+                    operations.push((
+                        offset,
+                        Op::ScalarTest64Eq {
+                            not_equal: op.relation() == CompareRelation::NotEqual,
+                            left_lo,
+                            left_hi,
+                            right_lo,
+                            right_hi,
+                        },
+                    ));
+                    facts.push(KnownBits::UNKNOWN);
+                    continue;
+                }
+                let left = u64::from(read_scalar(ScalarSource::Register(r0))?)
+                    | (u64::from(read_scalar(ScalarSource::Register(r0 + 1))?) << 32);
+                let right = u64::from(read_scalar(ScalarSource::Register(r1))?)
+                    | (u64::from(read_scalar(ScalarSource::Register(r1 + 1))?) << 32);
+                scc = Scc::Known(op.test_bits(left, right));
+                continue;
+            }
             Instruction::ScalarCompare { op, src0, src1 } => {
                 let operand = |source, operations: &mut Vec<_>, facts: &mut Vec<_>| {
                     Ok(match source {
@@ -1855,6 +1986,43 @@ fn lift(decoded: &[DecodedInstruction], code_len: usize) -> Result<Vec<(usize, O
                     },
                 ));
                 facts.push(KnownBits::UNKNOWN);
+                continue;
+            }
+            Instruction::ScalarBitTest { op, src0, src1 } => {
+                let wide = op.width() == 64;
+                if is_runtime(ScalarSource::Register(src0))
+                    || (wide && is_runtime(ScalarSource::Register(src0 + 1)))
+                    || is_runtime(ScalarSource::Register(src1))
+                {
+                    let low = read_uniform(src0, &mut operations, &mut facts)?;
+                    let high = if wide {
+                        Some(read_uniform(src0 + 1, &mut operations, &mut facts)?)
+                    } else {
+                        None
+                    };
+                    let bit_index = read_uniform(src1, &mut operations, &mut facts)?;
+                    scc = Scc::Runtime(Value(operations.len()));
+                    operations.push((
+                        offset,
+                        Op::ScalarBitTest {
+                            expected: op.expected_bit(),
+                            low,
+                            high,
+                            bit_index,
+                        },
+                    ));
+                    facts.push(KnownBits::UNKNOWN);
+                    continue;
+                }
+                let lo = read_scalar(ScalarSource::Register(src0))?;
+                let hi = if wide {
+                    read_scalar(ScalarSource::Register(src0 + 1))?
+                } else {
+                    0
+                };
+                let index = read_scalar(ScalarSource::Register(src1))?;
+                let value = u64::from(lo) | (u64::from(hi) << 32);
+                scc = Scc::Known(op.test_bits(value, index));
                 continue;
             }
             // docs/shaders/scalar-immediate.md.
@@ -2463,6 +2631,30 @@ fn map_uses(operation: Op, map: impl Fn(Value) -> Value) -> Op {
             signed,
             left: map(left),
             right: map(right),
+        },
+        Op::ScalarTest64Eq {
+            not_equal,
+            left_lo,
+            left_hi,
+            right_lo,
+            right_hi,
+        } => Op::ScalarTest64Eq {
+            not_equal,
+            left_lo: map(left_lo),
+            left_hi: map(left_hi),
+            right_lo: map(right_lo),
+            right_hi: map(right_hi),
+        },
+        Op::ScalarBitTest {
+            expected,
+            low,
+            high,
+            bit_index,
+        } => Op::ScalarBitTest {
+            expected,
+            low: map(low),
+            high: high.map(&map),
+            bit_index: map(bit_index),
         },
         Op::JoinRuntime {
             test,

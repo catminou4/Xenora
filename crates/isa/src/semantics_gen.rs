@@ -57,8 +57,8 @@ impl ImageSampleOp {
     /// The validated registry row.
     pub fn semantics(self) -> &'static FormSemantics {
         &FORMS[match self {
-            Self::ImageSampleLz => 232,
-            Self::ImageSampleL => 233,
+            Self::ImageSampleLz => 238,
+            Self::ImageSampleL => 239,
         }]
     }
 }
@@ -447,30 +447,30 @@ impl ScalarUnaryOp {
     /// The validated registry row.
     pub fn semantics(self) -> &'static FormSemantics {
         &FORMS[match self {
-            Self::MovB32 => 61,
-            Self::NotB32 => 62,
-            Self::BrevB32 => 63,
-            Self::Bcnt0I32B32 => 64,
-            Self::Bcnt1I32B32 => 65,
-            Self::Ff0I32B32 => 66,
-            Self::Ff1I32B32 => 67,
-            Self::FlbitI32B32 => 68,
-            Self::FlbitI32 => 69,
-            Self::SextI32I8 => 70,
-            Self::SextI32I16 => 71,
-            Self::AndSaveExecB32 => 72,
-            Self::OrSaveExecB32 => 73,
-            Self::XorSaveExecB32 => 74,
-            Self::Andn2SaveExecB32 => 75,
-            Self::Orn2SaveExecB32 => 76,
-            Self::NandSaveExecB32 => 77,
-            Self::NorSaveExecB32 => 78,
-            Self::XnorSaveExecB32 => 79,
-            Self::Andn1SaveExecB32 => 80,
-            Self::Orn1SaveExecB32 => 81,
-            Self::Andn1WrexecB32 => 82,
-            Self::Andn2WrexecB32 => 83,
-            Self::AbsI32 => 84,
+            Self::MovB32 => 67,
+            Self::NotB32 => 68,
+            Self::BrevB32 => 69,
+            Self::Bcnt0I32B32 => 70,
+            Self::Bcnt1I32B32 => 71,
+            Self::Ff0I32B32 => 72,
+            Self::Ff1I32B32 => 73,
+            Self::FlbitI32B32 => 74,
+            Self::FlbitI32 => 75,
+            Self::SextI32I8 => 76,
+            Self::SextI32I16 => 77,
+            Self::AndSaveExecB32 => 78,
+            Self::OrSaveExecB32 => 79,
+            Self::XorSaveExecB32 => 80,
+            Self::Andn2SaveExecB32 => 81,
+            Self::Orn2SaveExecB32 => 82,
+            Self::NandSaveExecB32 => 83,
+            Self::NorSaveExecB32 => 84,
+            Self::XnorSaveExecB32 => 85,
+            Self::Andn1SaveExecB32 => 86,
+            Self::Orn1SaveExecB32 => 87,
+            Self::Andn1WrexecB32 => 88,
+            Self::Andn2WrexecB32 => 89,
+            Self::AbsI32 => 90,
         }]
     }
 
@@ -1150,7 +1150,7 @@ impl ScalarAluOp {
     }
 }
 
-/// SOPC operations declared in the semantic registry (operand rule `sopc_scalar`).
+/// SOPC operations declared in the semantic registry (operand rules `sopc_scalar`, `sopc_sgpr_pair`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ScalarCompareOp {
     /// `s_cmp_eq_i32` (SOPC opcode 0): signed compare eq, SCC = relation.
@@ -1177,6 +1177,10 @@ pub enum ScalarCompareOp {
     CmpLtU32,
     /// `s_cmp_le_u32` (SOPC opcode 11): unsigned compare le, SCC = relation.
     CmpLeU32,
+    /// `s_cmp_eq_u64` (SOPC opcode 18): unsigned compare eq, SCC = relation.
+    CmpEqU64,
+    /// `s_cmp_lg_u64` (SOPC opcode 19): unsigned compare lg, SCC = relation.
+    CmpLgU64,
 }
 
 /// ScalarCompareOp by SOPC OP field value; `None` for undeclared opcodes.
@@ -1197,6 +1201,285 @@ const SCALAR_COMPARE_OP_BY_OPCODE: [Option<ScalarCompareOp>; 128] = [
     None,
     None,
     None,
+    None,
+    None,
+    Some(ScalarCompareOp::CmpEqU64),
+    Some(ScalarCompareOp::CmpLgU64),
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+];
+
+impl ScalarCompareOp {
+    /// Every operation, in registry order.
+    pub const ALL: [Self; 14] = [
+        Self::CmpEqI32,
+        Self::CmpLgI32,
+        Self::CmpGtI32,
+        Self::CmpGeI32,
+        Self::CmpLtI32,
+        Self::CmpLeI32,
+        Self::CmpEqU32,
+        Self::CmpLgU32,
+        Self::CmpGtU32,
+        Self::CmpGeU32,
+        Self::CmpLtU32,
+        Self::CmpLeU32,
+        Self::CmpEqU64,
+        Self::CmpLgU64,
+    ];
+
+    /// Selects the operation from a first instruction word: the SOPC encoding
+    /// bits (mask 0xff80_0000) and then the OP field (bits 16-22).
+    pub const fn from_word(word: u32) -> Option<Self> {
+        if word & 0xff80_0000 != 0xbf00_0000 {
+            return None;
+        }
+        SCALAR_COMPARE_OP_BY_OPCODE[((word >> 16) & 0x7f) as usize]
+    }
+
+    /// Lower-case mnemonic.
+    pub const fn mnemonic(self) -> &'static str {
+        match self {
+            Self::CmpEqI32 => "s_cmp_eq_i32",
+            Self::CmpLgI32 => "s_cmp_lg_i32",
+            Self::CmpGtI32 => "s_cmp_gt_i32",
+            Self::CmpGeI32 => "s_cmp_ge_i32",
+            Self::CmpLtI32 => "s_cmp_lt_i32",
+            Self::CmpLeI32 => "s_cmp_le_i32",
+            Self::CmpEqU32 => "s_cmp_eq_u32",
+            Self::CmpLgU32 => "s_cmp_lg_u32",
+            Self::CmpGtU32 => "s_cmp_gt_u32",
+            Self::CmpGeU32 => "s_cmp_ge_u32",
+            Self::CmpLtU32 => "s_cmp_lt_u32",
+            Self::CmpLeU32 => "s_cmp_le_u32",
+            Self::CmpEqU64 => "s_cmp_eq_u64",
+            Self::CmpLgU64 => "s_cmp_lg_u64",
+        }
+    }
+
+    /// The validated registry row.
+    pub fn semantics(self) -> &'static FormSemantics {
+        &FORMS[match self {
+            Self::CmpEqI32 => 33,
+            Self::CmpLgI32 => 34,
+            Self::CmpGtI32 => 35,
+            Self::CmpGeI32 => 36,
+            Self::CmpLtI32 => 37,
+            Self::CmpLeI32 => 38,
+            Self::CmpEqU32 => 39,
+            Self::CmpLgU32 => 40,
+            Self::CmpGtU32 => 41,
+            Self::CmpGeU32 => 42,
+            Self::CmpLtU32 => 43,
+            Self::CmpLeU32 => 44,
+            Self::CmpEqU64 => 49,
+            Self::CmpLgU64 => 50,
+        }]
+    }
+
+    /// Operand width in bits (`16`, `32`, or `64`).
+    pub const fn width(self) -> u8 {
+        match self {
+            Self::CmpEqI32 => 32,
+            Self::CmpLgI32 => 32,
+            Self::CmpGtI32 => 32,
+            Self::CmpGeI32 => 32,
+            Self::CmpLtI32 => 32,
+            Self::CmpLeI32 => 32,
+            Self::CmpEqU32 => 32,
+            Self::CmpLgU32 => 32,
+            Self::CmpGtU32 => 32,
+            Self::CmpGeU32 => 32,
+            Self::CmpLtU32 => 32,
+            Self::CmpLeU32 => 32,
+            Self::CmpEqU64 => 64,
+            Self::CmpLgU64 => 64,
+        }
+    }
+
+    /// The relation tested, with S0 on the left.
+    pub const fn relation(self) -> CompareRelation {
+        match self {
+            Self::CmpEqI32 => CompareRelation::Equal,
+            Self::CmpLgI32 => CompareRelation::NotEqual,
+            Self::CmpGtI32 => CompareRelation::Greater,
+            Self::CmpGeI32 => CompareRelation::GreaterOrEqual,
+            Self::CmpLtI32 => CompareRelation::Less,
+            Self::CmpLeI32 => CompareRelation::LessOrEqual,
+            Self::CmpEqU32 => CompareRelation::Equal,
+            Self::CmpLgU32 => CompareRelation::NotEqual,
+            Self::CmpGtU32 => CompareRelation::Greater,
+            Self::CmpGeU32 => CompareRelation::GreaterOrEqual,
+            Self::CmpLtU32 => CompareRelation::Less,
+            Self::CmpLeU32 => CompareRelation::LessOrEqual,
+            Self::CmpEqU64 => CompareRelation::Equal,
+            Self::CmpLgU64 => CompareRelation::NotEqual,
+        }
+    }
+
+    /// The SCC: whether the relation holds for S0 and S1.
+    pub const fn test(self, src0: u32, src1: u32) -> bool {
+        self.test_bits(src0 as u64, src1 as u64)
+    }
+
+    /// Test raw operand bits at the width declared by this compare form.
+    pub const fn test_bits(self, src0: u64, src1: u64) -> bool {
+        match self {
+            Self::CmpEqI32 => primitive::eq_b32(src0 as u32, src1 as u32),
+            Self::CmpLgI32 => primitive::ne_b32(src0 as u32, src1 as u32),
+            Self::CmpGtI32 => primitive::gt_i32(src0 as u32, src1 as u32),
+            Self::CmpGeI32 => primitive::ge_i32(src0 as u32, src1 as u32),
+            Self::CmpLtI32 => primitive::lt_i32(src0 as u32, src1 as u32),
+            Self::CmpLeI32 => primitive::le_i32(src0 as u32, src1 as u32),
+            Self::CmpEqU32 => primitive::eq_b32(src0 as u32, src1 as u32),
+            Self::CmpLgU32 => primitive::ne_b32(src0 as u32, src1 as u32),
+            Self::CmpGtU32 => primitive::gt_u32(src0 as u32, src1 as u32),
+            Self::CmpGeU32 => primitive::ge_u32(src0 as u32, src1 as u32),
+            Self::CmpLtU32 => primitive::lt_u32(src0 as u32, src1 as u32),
+            Self::CmpLeU32 => primitive::le_u32(src0 as u32, src1 as u32),
+            Self::CmpEqU64 => src0 == src1,
+            Self::CmpLgU64 => src0 != src1,
+        }
+    }
+}
+
+/// SOPC operations declared in the semantic registry (operand rules `sopc_sgpr`, `sopc_sgpr_pair_bit`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ScalarBitTestOp {
+    /// `s_bitcmp0_b32` (SOPC opcode 12): bitwise bitcmp0, SCC = relation.
+    BitCmp0B32,
+    /// `s_bitcmp1_b32` (SOPC opcode 13): bitwise bitcmp1, SCC = relation.
+    BitCmp1B32,
+    /// `s_bitcmp0_b64` (SOPC opcode 14): bitwise bitcmp0, SCC = relation.
+    BitCmp0B64,
+    /// `s_bitcmp1_b64` (SOPC opcode 15): bitwise bitcmp1, SCC = relation.
+    BitCmp1B64,
+}
+
+/// ScalarBitTestOp by SOPC OP field value; `None` for undeclared opcodes.
+const SCALAR_BIT_TEST_OP_BY_OPCODE: [Option<ScalarBitTestOp>; 128] = [
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    None,
+    Some(ScalarBitTestOp::BitCmp0B32),
+    Some(ScalarBitTestOp::BitCmp1B32),
+    Some(ScalarBitTestOp::BitCmp0B64),
+    Some(ScalarBitTestOp::BitCmp1B64),
     None,
     None,
     None,
@@ -1311,21 +1594,13 @@ const SCALAR_COMPARE_OP_BY_OPCODE: [Option<ScalarCompareOp>; 128] = [
     None,
 ];
 
-impl ScalarCompareOp {
+impl ScalarBitTestOp {
     /// Every operation, in registry order.
-    pub const ALL: [Self; 12] = [
-        Self::CmpEqI32,
-        Self::CmpLgI32,
-        Self::CmpGtI32,
-        Self::CmpGeI32,
-        Self::CmpLtI32,
-        Self::CmpLeI32,
-        Self::CmpEqU32,
-        Self::CmpLgU32,
-        Self::CmpGtU32,
-        Self::CmpGeU32,
-        Self::CmpLtU32,
-        Self::CmpLeU32,
+    pub const ALL: [Self; 4] = [
+        Self::BitCmp0B32,
+        Self::BitCmp1B32,
+        Self::BitCmp0B64,
+        Self::BitCmp1B64,
     ];
 
     /// Selects the operation from a first instruction word: the SOPC encoding
@@ -1334,79 +1609,53 @@ impl ScalarCompareOp {
         if word & 0xff80_0000 != 0xbf00_0000 {
             return None;
         }
-        SCALAR_COMPARE_OP_BY_OPCODE[((word >> 16) & 0x7f) as usize]
+        SCALAR_BIT_TEST_OP_BY_OPCODE[((word >> 16) & 0x7f) as usize]
     }
 
     /// Lower-case mnemonic.
     pub const fn mnemonic(self) -> &'static str {
         match self {
-            Self::CmpEqI32 => "s_cmp_eq_i32",
-            Self::CmpLgI32 => "s_cmp_lg_i32",
-            Self::CmpGtI32 => "s_cmp_gt_i32",
-            Self::CmpGeI32 => "s_cmp_ge_i32",
-            Self::CmpLtI32 => "s_cmp_lt_i32",
-            Self::CmpLeI32 => "s_cmp_le_i32",
-            Self::CmpEqU32 => "s_cmp_eq_u32",
-            Self::CmpLgU32 => "s_cmp_lg_u32",
-            Self::CmpGtU32 => "s_cmp_gt_u32",
-            Self::CmpGeU32 => "s_cmp_ge_u32",
-            Self::CmpLtU32 => "s_cmp_lt_u32",
-            Self::CmpLeU32 => "s_cmp_le_u32",
+            Self::BitCmp0B32 => "s_bitcmp0_b32",
+            Self::BitCmp1B32 => "s_bitcmp1_b32",
+            Self::BitCmp0B64 => "s_bitcmp0_b64",
+            Self::BitCmp1B64 => "s_bitcmp1_b64",
         }
     }
 
     /// The validated registry row.
     pub fn semantics(self) -> &'static FormSemantics {
         &FORMS[match self {
-            Self::CmpEqI32 => 33,
-            Self::CmpLgI32 => 34,
-            Self::CmpGtI32 => 35,
-            Self::CmpGeI32 => 36,
-            Self::CmpLtI32 => 37,
-            Self::CmpLeI32 => 38,
-            Self::CmpEqU32 => 39,
-            Self::CmpLgU32 => 40,
-            Self::CmpGtU32 => 41,
-            Self::CmpGeU32 => 42,
-            Self::CmpLtU32 => 43,
-            Self::CmpLeU32 => 44,
+            Self::BitCmp0B32 => 45,
+            Self::BitCmp1B32 => 46,
+            Self::BitCmp0B64 => 47,
+            Self::BitCmp1B64 => 48,
         }]
     }
 
-    /// The relation tested, with S0 on the left.
-    pub const fn relation(self) -> CompareRelation {
+    /// Operand width of S0 in bits (`32` or `64`).
+    pub const fn width(self) -> u8 {
         match self {
-            Self::CmpEqI32 => CompareRelation::Equal,
-            Self::CmpLgI32 => CompareRelation::NotEqual,
-            Self::CmpGtI32 => CompareRelation::Greater,
-            Self::CmpGeI32 => CompareRelation::GreaterOrEqual,
-            Self::CmpLtI32 => CompareRelation::Less,
-            Self::CmpLeI32 => CompareRelation::LessOrEqual,
-            Self::CmpEqU32 => CompareRelation::Equal,
-            Self::CmpLgU32 => CompareRelation::NotEqual,
-            Self::CmpGtU32 => CompareRelation::Greater,
-            Self::CmpGeU32 => CompareRelation::GreaterOrEqual,
-            Self::CmpLtU32 => CompareRelation::Less,
-            Self::CmpLeU32 => CompareRelation::LessOrEqual,
+            Self::BitCmp0B32 => 32,
+            Self::BitCmp1B32 => 32,
+            Self::BitCmp0B64 => 64,
+            Self::BitCmp1B64 => 64,
         }
     }
 
-    /// The SCC: whether the relation holds for S0 and S1.
-    pub const fn test(self, src0: u32, src1: u32) -> bool {
+    /// Whether SCC becomes set when the selected bit is `1` (`true`) or `0` (`false`).
+    pub const fn expected_bit(self) -> bool {
         match self {
-            Self::CmpEqI32 => primitive::eq_b32(src0, src1),
-            Self::CmpLgI32 => primitive::ne_b32(src0, src1),
-            Self::CmpGtI32 => primitive::gt_i32(src0, src1),
-            Self::CmpGeI32 => primitive::ge_i32(src0, src1),
-            Self::CmpLtI32 => primitive::lt_i32(src0, src1),
-            Self::CmpLeI32 => primitive::le_i32(src0, src1),
-            Self::CmpEqU32 => primitive::eq_b32(src0, src1),
-            Self::CmpLgU32 => primitive::ne_b32(src0, src1),
-            Self::CmpGtU32 => primitive::gt_u32(src0, src1),
-            Self::CmpGeU32 => primitive::ge_u32(src0, src1),
-            Self::CmpLtU32 => primitive::lt_u32(src0, src1),
-            Self::CmpLeU32 => primitive::le_u32(src0, src1),
+            Self::BitCmp0B32 => false,
+            Self::BitCmp1B32 => true,
+            Self::BitCmp0B64 => false,
+            Self::BitCmp1B64 => true,
         }
+    }
+
+    /// The SCC: whether the masked bit of `src0` equals `expected_bit()`.
+    pub const fn test_bits(self, src0: u64, bit_index: u32) -> bool {
+        let shift = bit_index & (if self.width() == 64 { 63 } else { 31 });
+        ((src0 >> shift) & 1 != 0) == self.expected_bit()
     }
 }
 
@@ -1522,18 +1771,18 @@ impl ScalarImmediateCompareOp {
     /// The validated registry row.
     pub fn semantics(self) -> &'static FormSemantics {
         &FORMS[match self {
-            Self::CmpkEqI32 => 47,
-            Self::CmpkLgI32 => 48,
-            Self::CmpkGtI32 => 49,
-            Self::CmpkGeI32 => 50,
-            Self::CmpkLtI32 => 51,
-            Self::CmpkLeI32 => 52,
-            Self::CmpkEqU32 => 53,
-            Self::CmpkLgU32 => 54,
-            Self::CmpkGtU32 => 55,
-            Self::CmpkGeU32 => 56,
-            Self::CmpkLtU32 => 57,
-            Self::CmpkLeU32 => 58,
+            Self::CmpkEqI32 => 53,
+            Self::CmpkLgI32 => 54,
+            Self::CmpkGtI32 => 55,
+            Self::CmpkGeI32 => 56,
+            Self::CmpkLtI32 => 57,
+            Self::CmpkLeI32 => 58,
+            Self::CmpkEqU32 => 59,
+            Self::CmpkLgU32 => 60,
+            Self::CmpkGtU32 => 61,
+            Self::CmpkGeU32 => 62,
+            Self::CmpkLtU32 => 63,
+            Self::CmpkLeU32 => 64,
         }]
     }
 
@@ -1655,10 +1904,10 @@ impl ScalarImmediateOp {
     /// The validated registry row.
     pub fn semantics(self) -> &'static FormSemantics {
         &FORMS[match self {
-            Self::MovkI32 => 45,
-            Self::CmovkI32 => 46,
-            Self::AddkI32 => 59,
-            Self::MulkI32 => 60,
+            Self::MovkI32 => 51,
+            Self::CmovkI32 => 52,
+            Self::AddkI32 => 65,
+            Self::MulkI32 => 66,
         }]
     }
 
@@ -1892,12 +2141,12 @@ impl SoppControlOp {
     /// The validated registry row.
     pub fn semantics(self) -> &'static FormSemantics {
         &FORMS[match self {
-            Self::EndProgram => 191,
-            Self::Branch => 192,
-            Self::BranchSccZero => 193,
-            Self::BranchVccZero => 194,
-            Self::BranchExecZero => 195,
-            Self::WaitLoad => 196,
+            Self::EndProgram => 197,
+            Self::Branch => 198,
+            Self::BranchSccZero => 199,
+            Self::BranchVccZero => 200,
+            Self::BranchExecZero => 201,
+            Self::WaitLoad => 202,
         }]
     }
 
@@ -2292,21 +2541,21 @@ impl VectorUnaryOp {
     /// The validated registry row.
     pub fn semantics(self) -> &'static FormSemantics {
         &FORMS[match self {
-            Self::NotB32 => 85,
-            Self::BfrevB32 => 86,
-            Self::FfbhU32 => 87,
-            Self::FfblB32 => 88,
-            Self::FfbhI32 => 89,
-            Self::TruncF32 => 91,
-            Self::CeilF32 => 92,
-            Self::RndneF32 => 93,
-            Self::FloorF32 => 94,
-            Self::CvtF32I32 => 95,
-            Self::CvtF32U32 => 96,
-            Self::CvtF32Ubyte0 => 97,
-            Self::CvtF32Ubyte1 => 98,
-            Self::CvtF32Ubyte2 => 99,
-            Self::CvtF32Ubyte3 => 100,
+            Self::NotB32 => 91,
+            Self::BfrevB32 => 92,
+            Self::FfbhU32 => 93,
+            Self::FfblB32 => 94,
+            Self::FfbhI32 => 95,
+            Self::TruncF32 => 97,
+            Self::CeilF32 => 98,
+            Self::RndneF32 => 99,
+            Self::FloorF32 => 100,
+            Self::CvtF32I32 => 101,
+            Self::CvtF32U32 => 102,
+            Self::CvtF32Ubyte0 => 103,
+            Self::CvtF32Ubyte1 => 104,
+            Self::CvtF32Ubyte2 => 105,
+            Self::CvtF32Ubyte3 => 106,
         }]
     }
 
@@ -2645,7 +2894,7 @@ impl VectorSwapOp {
     /// The validated registry row.
     pub fn semantics(self) -> &'static FormSemantics {
         &FORMS[match self {
-            Self::SwapB32 => 90,
+            Self::SwapB32 => 96,
         }]
     }
 
@@ -2869,35 +3118,35 @@ impl VectorAluOp {
     /// The validated registry row.
     pub fn semantics(self) -> &'static FormSemantics {
         &FORMS[match self {
-            Self::MulI32I24 => 101,
-            Self::MulHiI32I24 => 102,
-            Self::MulU32U24 => 103,
-            Self::MulHiU32U24 => 104,
-            Self::MinI32 => 105,
-            Self::MaxI32 => 106,
-            Self::MinU32 => 107,
-            Self::MaxU32 => 108,
-            Self::XnorB32 => 109,
-            Self::AddNcU32 => 110,
-            Self::SubNcU32 => 111,
-            Self::SubrevNcU32 => 112,
-            Self::LshrrevB32 => 113,
-            Self::AshrrevI32 => 114,
-            Self::LshlrevB32 => 115,
-            Self::AndB32 => 116,
-            Self::OrB32 => 117,
-            Self::XorB32 => 118,
-            Self::CndmaskB32 => 119,
-            Self::AddCoCiU32 => 120,
-            Self::SubCoCiU32 => 121,
-            Self::SubrevCoCiU32 => 122,
-            Self::AddF32 => 123,
-            Self::SubF32 => 124,
-            Self::SubrevF32 => 125,
-            Self::MulF32 => 126,
-            Self::MulLegacyF32 => 127,
-            Self::MinF32 => 128,
-            Self::MaxF32 => 129,
+            Self::MulI32I24 => 107,
+            Self::MulHiI32I24 => 108,
+            Self::MulU32U24 => 109,
+            Self::MulHiU32U24 => 110,
+            Self::MinI32 => 111,
+            Self::MaxI32 => 112,
+            Self::MinU32 => 113,
+            Self::MaxU32 => 114,
+            Self::XnorB32 => 115,
+            Self::AddNcU32 => 116,
+            Self::SubNcU32 => 117,
+            Self::SubrevNcU32 => 118,
+            Self::LshrrevB32 => 119,
+            Self::AshrrevI32 => 120,
+            Self::LshlrevB32 => 121,
+            Self::AndB32 => 122,
+            Self::OrB32 => 123,
+            Self::XorB32 => 124,
+            Self::CndmaskB32 => 125,
+            Self::AddCoCiU32 => 126,
+            Self::SubCoCiU32 => 127,
+            Self::SubrevCoCiU32 => 128,
+            Self::AddF32 => 129,
+            Self::SubF32 => 130,
+            Self::SubrevF32 => 131,
+            Self::MulF32 => 132,
+            Self::MulLegacyF32 => 133,
+            Self::MinF32 => 134,
+            Self::MaxF32 => 135,
         }]
     }
 
@@ -4102,7 +4351,7 @@ impl VectorTernaryVop3Op {
     /// The validated registry row.
     pub fn semantics(self) -> &'static FormSemantics {
         &FORMS[match self {
-            Self::Med3F32 => 190,
+            Self::Med3F32 => 196,
         }]
     }
 
@@ -4656,66 +4905,66 @@ impl VectorCompareOp {
     /// The validated registry row.
     pub fn semantics(self) -> &'static FormSemantics {
         &FORMS[match self {
-            Self::CmpLtI32 => 130,
-            Self::CmpEqI32 => 131,
-            Self::CmpLeI32 => 132,
-            Self::CmpGtI32 => 133,
-            Self::CmpNeI32 => 134,
-            Self::CmpGeI32 => 135,
-            Self::CmpLtU32 => 136,
-            Self::CmpEqU32 => 137,
-            Self::CmpLeU32 => 138,
-            Self::CmpGtU32 => 139,
-            Self::CmpNeU32 => 140,
-            Self::CmpGeU32 => 141,
-            Self::CmpFI32 => 142,
-            Self::CmpTI32 => 143,
-            Self::CmpFU32 => 144,
-            Self::CmpTU32 => 145,
-            Self::CmpLtI64 => 146,
-            Self::CmpEqI64 => 147,
-            Self::CmpLeI64 => 148,
-            Self::CmpGtI64 => 149,
-            Self::CmpNeI64 => 150,
-            Self::CmpGeI64 => 151,
-            Self::CmpLtU64 => 152,
-            Self::CmpEqU64 => 153,
-            Self::CmpLeU64 => 154,
-            Self::CmpGtU64 => 155,
-            Self::CmpNeU64 => 156,
-            Self::CmpGeU64 => 157,
-            Self::CmpFI64 => 158,
-            Self::CmpTI64 => 159,
-            Self::CmpFU64 => 160,
-            Self::CmpTU64 => 161,
-            Self::CmpLtI16 => 162,
-            Self::CmpEqI16 => 163,
-            Self::CmpLeI16 => 164,
-            Self::CmpGtI16 => 165,
-            Self::CmpNeI16 => 166,
-            Self::CmpGeI16 => 167,
-            Self::CmpLtU16 => 168,
-            Self::CmpEqU16 => 169,
-            Self::CmpLeU16 => 170,
-            Self::CmpGtU16 => 171,
-            Self::CmpNeU16 => 172,
-            Self::CmpGeU16 => 173,
-            Self::CmpFF32 => 174,
-            Self::CmpLtF32 => 175,
-            Self::CmpEqF32 => 176,
-            Self::CmpLeF32 => 177,
-            Self::CmpGtF32 => 178,
-            Self::CmpLgF32 => 179,
-            Self::CmpGeF32 => 180,
-            Self::CmpOF32 => 181,
-            Self::CmpUF32 => 182,
-            Self::CmpNgeF32 => 183,
-            Self::CmpNlgF32 => 184,
-            Self::CmpNgtF32 => 185,
-            Self::CmpNleF32 => 186,
-            Self::CmpNeqF32 => 187,
-            Self::CmpNltF32 => 188,
-            Self::CmpTruF32 => 189,
+            Self::CmpLtI32 => 136,
+            Self::CmpEqI32 => 137,
+            Self::CmpLeI32 => 138,
+            Self::CmpGtI32 => 139,
+            Self::CmpNeI32 => 140,
+            Self::CmpGeI32 => 141,
+            Self::CmpLtU32 => 142,
+            Self::CmpEqU32 => 143,
+            Self::CmpLeU32 => 144,
+            Self::CmpGtU32 => 145,
+            Self::CmpNeU32 => 146,
+            Self::CmpGeU32 => 147,
+            Self::CmpFI32 => 148,
+            Self::CmpTI32 => 149,
+            Self::CmpFU32 => 150,
+            Self::CmpTU32 => 151,
+            Self::CmpLtI64 => 152,
+            Self::CmpEqI64 => 153,
+            Self::CmpLeI64 => 154,
+            Self::CmpGtI64 => 155,
+            Self::CmpNeI64 => 156,
+            Self::CmpGeI64 => 157,
+            Self::CmpLtU64 => 158,
+            Self::CmpEqU64 => 159,
+            Self::CmpLeU64 => 160,
+            Self::CmpGtU64 => 161,
+            Self::CmpNeU64 => 162,
+            Self::CmpGeU64 => 163,
+            Self::CmpFI64 => 164,
+            Self::CmpTI64 => 165,
+            Self::CmpFU64 => 166,
+            Self::CmpTU64 => 167,
+            Self::CmpLtI16 => 168,
+            Self::CmpEqI16 => 169,
+            Self::CmpLeI16 => 170,
+            Self::CmpGtI16 => 171,
+            Self::CmpNeI16 => 172,
+            Self::CmpGeI16 => 173,
+            Self::CmpLtU16 => 174,
+            Self::CmpEqU16 => 175,
+            Self::CmpLeU16 => 176,
+            Self::CmpGtU16 => 177,
+            Self::CmpNeU16 => 178,
+            Self::CmpGeU16 => 179,
+            Self::CmpFF32 => 180,
+            Self::CmpLtF32 => 181,
+            Self::CmpEqF32 => 182,
+            Self::CmpLeF32 => 183,
+            Self::CmpGtF32 => 184,
+            Self::CmpLgF32 => 185,
+            Self::CmpGeF32 => 186,
+            Self::CmpOF32 => 187,
+            Self::CmpUF32 => 188,
+            Self::CmpNgeF32 => 189,
+            Self::CmpNlgF32 => 190,
+            Self::CmpNgtF32 => 191,
+            Self::CmpNleF32 => 192,
+            Self::CmpNeqF32 => 193,
+            Self::CmpNltF32 => 194,
+            Self::CmpTruF32 => 195,
         }]
     }
 
@@ -4851,6 +5100,72 @@ impl VectorCompareOp {
         }
     }
 
+    /// Operand width in bits (`16`, `32`, or `64`).
+    pub const fn width(self) -> u8 {
+        match self {
+            Self::CmpLtI32 => 32,
+            Self::CmpEqI32 => 32,
+            Self::CmpLeI32 => 32,
+            Self::CmpGtI32 => 32,
+            Self::CmpNeI32 => 32,
+            Self::CmpGeI32 => 32,
+            Self::CmpLtU32 => 32,
+            Self::CmpEqU32 => 32,
+            Self::CmpLeU32 => 32,
+            Self::CmpGtU32 => 32,
+            Self::CmpNeU32 => 32,
+            Self::CmpGeU32 => 32,
+            Self::CmpFI32 => 32,
+            Self::CmpTI32 => 32,
+            Self::CmpFU32 => 32,
+            Self::CmpTU32 => 32,
+            Self::CmpLtI64 => 64,
+            Self::CmpEqI64 => 64,
+            Self::CmpLeI64 => 64,
+            Self::CmpGtI64 => 64,
+            Self::CmpNeI64 => 64,
+            Self::CmpGeI64 => 64,
+            Self::CmpLtU64 => 64,
+            Self::CmpEqU64 => 64,
+            Self::CmpLeU64 => 64,
+            Self::CmpGtU64 => 64,
+            Self::CmpNeU64 => 64,
+            Self::CmpGeU64 => 64,
+            Self::CmpFI64 => 64,
+            Self::CmpTI64 => 64,
+            Self::CmpFU64 => 64,
+            Self::CmpTU64 => 64,
+            Self::CmpLtI16 => 16,
+            Self::CmpEqI16 => 16,
+            Self::CmpLeI16 => 16,
+            Self::CmpGtI16 => 16,
+            Self::CmpNeI16 => 16,
+            Self::CmpGeI16 => 16,
+            Self::CmpLtU16 => 16,
+            Self::CmpEqU16 => 16,
+            Self::CmpLeU16 => 16,
+            Self::CmpGtU16 => 16,
+            Self::CmpNeU16 => 16,
+            Self::CmpGeU16 => 16,
+            Self::CmpFF32 => 32,
+            Self::CmpLtF32 => 32,
+            Self::CmpEqF32 => 32,
+            Self::CmpLeF32 => 32,
+            Self::CmpGtF32 => 32,
+            Self::CmpLgF32 => 32,
+            Self::CmpGeF32 => 32,
+            Self::CmpOF32 => 32,
+            Self::CmpUF32 => 32,
+            Self::CmpNgeF32 => 32,
+            Self::CmpNlgF32 => 32,
+            Self::CmpNgtF32 => 32,
+            Self::CmpNleF32 => 32,
+            Self::CmpNeqF32 => 32,
+            Self::CmpNltF32 => 32,
+            Self::CmpTruF32 => 32,
+        }
+    }
+
     /// The relation tested, with S0 on the left.
     pub const fn relation(self) -> CompareRelation {
         match self {
@@ -4922,7 +5237,7 @@ impl VectorCompareOp {
         self.test_bits(src0 as u64, src1 as u64)
     }
 
-    /// Test raw operand bits at the width declared by this VOPC form.
+    /// Test raw operand bits at the width declared by this compare form.
     pub const fn test_bits(self, src0: u64, src1: u64) -> bool {
         match self {
             Self::CmpLtI32 => primitive::lt_i32(src0 as u32, src1 as u32),
@@ -5158,28 +5473,28 @@ impl VectorCompareVop3Op {
     /// The validated registry row of this encoding.
     pub fn semantics(self) -> &'static FormSemantics {
         &FORMS[match self {
-            Self::CmpLtF32 => 197,
-            Self::CmpEqF32 => 198,
-            Self::CmpLeF32 => 199,
-            Self::CmpGtF32 => 200,
-            Self::CmpLgF32 => 201,
-            Self::CmpGeF32 => 202,
-            Self::CmpLtI32 => 203,
-            Self::CmpEqI32 => 204,
-            Self::CmpLeI32 => 205,
-            Self::CmpGtI32 => 206,
-            Self::CmpNeI32 => 207,
-            Self::CmpGeI32 => 208,
-            Self::CmpLtU32 => 209,
-            Self::CmpEqU32 => 210,
-            Self::CmpLeU32 => 211,
-            Self::CmpGtU32 => 212,
-            Self::CmpNeU32 => 213,
-            Self::CmpGeU32 => 214,
-            Self::CmpFI32 => 215,
-            Self::CmpTI32 => 216,
-            Self::CmpFU32 => 217,
-            Self::CmpTU32 => 218,
+            Self::CmpLtF32 => 203,
+            Self::CmpEqF32 => 204,
+            Self::CmpLeF32 => 205,
+            Self::CmpGtF32 => 206,
+            Self::CmpLgF32 => 207,
+            Self::CmpGeF32 => 208,
+            Self::CmpLtI32 => 209,
+            Self::CmpEqI32 => 210,
+            Self::CmpLeI32 => 211,
+            Self::CmpGtI32 => 212,
+            Self::CmpNeI32 => 213,
+            Self::CmpGeI32 => 214,
+            Self::CmpLtU32 => 215,
+            Self::CmpEqU32 => 216,
+            Self::CmpLeU32 => 217,
+            Self::CmpGtU32 => 218,
+            Self::CmpNeU32 => 219,
+            Self::CmpGeU32 => 220,
+            Self::CmpFI32 => 221,
+            Self::CmpTI32 => 222,
+            Self::CmpFU32 => 223,
+            Self::CmpTU32 => 224,
         }]
     }
 }
@@ -5227,7 +5542,7 @@ impl VectorFloatAluVop3Op {
     /// The validated registry row of this encoding.
     pub fn semantics(self) -> &'static FormSemantics {
         &FORMS[match self {
-            Self::MulLegacyF32 => 231,
+            Self::MulLegacyF32 => 237,
         }]
     }
 }
@@ -5341,18 +5656,18 @@ impl VectorAluVop3Op {
     /// The validated registry row of this encoding.
     pub fn semantics(self) -> &'static FormSemantics {
         &FORMS[match self {
-            Self::AddNcU32 => 219,
-            Self::MulI32I24 => 220,
-            Self::MulHiI32I24 => 221,
-            Self::MulU32U24 => 222,
-            Self::MulHiU32U24 => 223,
-            Self::MinI32 => 224,
-            Self::MaxI32 => 225,
-            Self::MinU32 => 226,
-            Self::MaxU32 => 227,
-            Self::XnorB32 => 228,
-            Self::SubNcU32 => 229,
-            Self::SubrevNcU32 => 230,
+            Self::AddNcU32 => 225,
+            Self::MulI32I24 => 226,
+            Self::MulHiI32I24 => 227,
+            Self::MulU32U24 => 228,
+            Self::MulHiU32U24 => 229,
+            Self::MinI32 => 230,
+            Self::MaxI32 => 231,
+            Self::MinU32 => 232,
+            Self::MaxU32 => 233,
+            Self::XnorB32 => 234,
+            Self::SubNcU32 => 235,
+            Self::SubrevNcU32 => 236,
         }]
     }
 }
@@ -5360,7 +5675,7 @@ impl VectorAluVop3Op {
 /// Identity of every registry form and encoding variant; a family named in
 /// append_after_variants follows the encoding variants to keep existing
 /// positions stable, and the rest keep registry order.
-pub const FORM_IDS: [(&str, EncodingFamily); 234] = [
+pub const FORM_IDS: [(&str, EncodingFamily); 240] = [
     ("S_ADD_U32", EncodingFamily::Sop2),
     ("S_SUB_U32", EncodingFamily::Sop2),
     ("S_ADD_I32", EncodingFamily::Sop2),
@@ -5406,6 +5721,12 @@ pub const FORM_IDS: [(&str, EncodingFamily); 234] = [
     ("S_CMP_GE_U32", EncodingFamily::Sopc),
     ("S_CMP_LT_U32", EncodingFamily::Sopc),
     ("S_CMP_LE_U32", EncodingFamily::Sopc),
+    ("S_BITCMP0_B32", EncodingFamily::Sopc),
+    ("S_BITCMP1_B32", EncodingFamily::Sopc),
+    ("S_BITCMP0_B64", EncodingFamily::Sopc),
+    ("S_BITCMP1_B64", EncodingFamily::Sopc),
+    ("S_CMP_EQ_U64", EncodingFamily::Sopc),
+    ("S_CMP_LG_U64", EncodingFamily::Sopc),
     ("S_MOVK_I32", EncodingFamily::Sopk),
     ("S_CMOVK_I32", EncodingFamily::Sopk),
     ("S_CMPK_EQ_I32", EncodingFamily::Sopk),
@@ -5598,7 +5919,7 @@ pub const FORM_IDS: [(&str, EncodingFamily); 234] = [
 ];
 
 /// One validated row per registry form, in registry order.
-pub static FORMS: [FormSemantics; 234] = [
+pub static FORMS: [FormSemantics; 240] = [
     FormSemantics {
         name: "S_ADD_U32",
         family: EncodingFamily::Sop2,
@@ -6542,6 +6863,132 @@ pub static FORMS: [FormSemantics; 234] = [
         wave: Wave::Any,
         operands: OperandRule::SopcScalar,
         spec: &[SpecRef { document: Document::Guide, section: "12.4", page: 0 }, SpecRef { document: Document::Guide, section: "5.3", page: 33 }],
+        verify: &[Evidence::Reference, Evidence::Independent, Evidence::Metal, Evidence::LlvmEncoding],
+    },
+    FormSemantics {
+        name: "S_BITCMP0_B32",
+        family: EncodingFamily::Sopc,
+        opcode: 12,
+        operation: Operation::BitCmp0,
+        signedness: Signedness::Bitwise,
+        carry_in: CarryIn::None,
+        width: 32,
+        shift_count_bits: 0,
+        shift_amount: 0,
+        swap_sources: false,
+        source_bits: 32,
+        relation: None,
+        scc: SccEffect::Relation,
+        vcc: MaskEffect::Unchanged,
+        exec: MaskEffect::Unchanged,
+        wave: Wave::Any,
+        operands: OperandRule::SopcSgpr,
+        spec: &[SpecRef { document: Document::Guide, section: "12.4", page: 123 }, SpecRef { document: Document::Guide, section: "5.3", page: 33 }],
+        verify: &[Evidence::Reference, Evidence::Independent, Evidence::Metal, Evidence::LlvmEncoding],
+    },
+    FormSemantics {
+        name: "S_BITCMP1_B32",
+        family: EncodingFamily::Sopc,
+        opcode: 13,
+        operation: Operation::BitCmp1,
+        signedness: Signedness::Bitwise,
+        carry_in: CarryIn::None,
+        width: 32,
+        shift_count_bits: 0,
+        shift_amount: 0,
+        swap_sources: false,
+        source_bits: 32,
+        relation: None,
+        scc: SccEffect::Relation,
+        vcc: MaskEffect::Unchanged,
+        exec: MaskEffect::Unchanged,
+        wave: Wave::Any,
+        operands: OperandRule::SopcSgpr,
+        spec: &[SpecRef { document: Document::Guide, section: "12.4", page: 123 }, SpecRef { document: Document::Guide, section: "5.3", page: 33 }],
+        verify: &[Evidence::Reference, Evidence::Independent, Evidence::Metal, Evidence::LlvmEncoding],
+    },
+    FormSemantics {
+        name: "S_BITCMP0_B64",
+        family: EncodingFamily::Sopc,
+        opcode: 14,
+        operation: Operation::BitCmp0,
+        signedness: Signedness::Bitwise,
+        carry_in: CarryIn::None,
+        width: 64,
+        shift_count_bits: 0,
+        shift_amount: 0,
+        swap_sources: false,
+        source_bits: 64,
+        relation: None,
+        scc: SccEffect::Relation,
+        vcc: MaskEffect::Unchanged,
+        exec: MaskEffect::Unchanged,
+        wave: Wave::Any,
+        operands: OperandRule::SopcSgprPairBit,
+        spec: &[SpecRef { document: Document::Guide, section: "12.4", page: 123 }, SpecRef { document: Document::Guide, section: "5.3", page: 33 }],
+        verify: &[Evidence::Reference, Evidence::Independent, Evidence::Metal, Evidence::LlvmEncoding],
+    },
+    FormSemantics {
+        name: "S_BITCMP1_B64",
+        family: EncodingFamily::Sopc,
+        opcode: 15,
+        operation: Operation::BitCmp1,
+        signedness: Signedness::Bitwise,
+        carry_in: CarryIn::None,
+        width: 64,
+        shift_count_bits: 0,
+        shift_amount: 0,
+        swap_sources: false,
+        source_bits: 64,
+        relation: None,
+        scc: SccEffect::Relation,
+        vcc: MaskEffect::Unchanged,
+        exec: MaskEffect::Unchanged,
+        wave: Wave::Any,
+        operands: OperandRule::SopcSgprPairBit,
+        spec: &[SpecRef { document: Document::Guide, section: "12.4", page: 123 }, SpecRef { document: Document::Guide, section: "5.3", page: 33 }],
+        verify: &[Evidence::Reference, Evidence::Independent, Evidence::Metal, Evidence::LlvmEncoding],
+    },
+    FormSemantics {
+        name: "S_CMP_EQ_U64",
+        family: EncodingFamily::Sopc,
+        opcode: 18,
+        operation: Operation::Compare,
+        signedness: Signedness::Unsigned,
+        carry_in: CarryIn::None,
+        width: 64,
+        shift_count_bits: 0,
+        shift_amount: 0,
+        swap_sources: false,
+        source_bits: 64,
+        relation: Some(CompareRelation::Equal),
+        scc: SccEffect::Relation,
+        vcc: MaskEffect::Unchanged,
+        exec: MaskEffect::Unchanged,
+        wave: Wave::Any,
+        operands: OperandRule::SopcSgprPair,
+        spec: &[SpecRef { document: Document::Guide, section: "12.4", page: 123 }, SpecRef { document: Document::Guide, section: "5.3", page: 33 }],
+        verify: &[Evidence::Reference, Evidence::Independent, Evidence::Metal, Evidence::LlvmEncoding],
+    },
+    FormSemantics {
+        name: "S_CMP_LG_U64",
+        family: EncodingFamily::Sopc,
+        opcode: 19,
+        operation: Operation::Compare,
+        signedness: Signedness::Unsigned,
+        carry_in: CarryIn::None,
+        width: 64,
+        shift_count_bits: 0,
+        shift_amount: 0,
+        swap_sources: false,
+        source_bits: 64,
+        relation: Some(CompareRelation::NotEqual),
+        scc: SccEffect::Relation,
+        vcc: MaskEffect::Unchanged,
+        exec: MaskEffect::Unchanged,
+        wave: Wave::Any,
+        operands: OperandRule::SopcSgprPair,
+        spec: &[SpecRef { document: Document::Guide, section: "12.4", page: 123 }, SpecRef { document: Document::Guide, section: "5.3", page: 33 }],
         verify: &[Evidence::Reference, Evidence::Independent, Evidence::Metal, Evidence::LlvmEncoding],
     },
     FormSemantics {

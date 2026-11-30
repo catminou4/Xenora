@@ -19,8 +19,8 @@ pub use rdna2::{
     V_MOV_B32, V_MUL_F32, V_OR_B32, V_XOR_B32,
 };
 pub use semantics_gen::{
-    ImageSampleOp, ScalarAluOp, ScalarCompareOp, ScalarImmediateCompareOp, ScalarImmediateOp,
-    ScalarUnaryOp, SoppControlOp, VectorAluOp, VectorAluVop3Op, VectorCompareOp,
+    ImageSampleOp, ScalarAluOp, ScalarBitTestOp, ScalarCompareOp, ScalarImmediateCompareOp,
+    ScalarImmediateOp, ScalarUnaryOp, SoppControlOp, VectorAluOp, VectorAluVop3Op, VectorCompareOp,
     VectorCompareVop3Op, VectorFloatAluVop3Op, VectorSwapOp, VectorTernaryVop3Op, VectorUnaryOp,
 };
 
@@ -252,11 +252,17 @@ pub enum Instruction {
         src0: ScalarSource,
         src1: ScalarSource,
     },
-    /// SOPC 32-bit integer compare writing only SCC.
+    /// SOPC integer compare writing only SCC (32-bit general scalar sources, or 64-bit SGPR pairs).
     ScalarCompare {
         op: ScalarCompareOp,
         src0: ScalarSource,
         src1: ScalarSource,
+    },
+    /// SOPC bit test writing only SCC (s0-s105 or even SGPR pair for 64-bit `src0`, s0-s105 `src1`).
+    ScalarBitTest {
+        op: ScalarBitTestOp,
+        src0: u8,
+        src1: u8,
     },
     /// SOPK 32-bit integer operation on SDST (s0-s105, never s0-s7) and the
     /// 16-bit immediate `simm16`; `s_addk_i32` also writes SCC and
@@ -392,6 +398,7 @@ impl Instruction {
             Self::ScalarUnary { op, .. } => op.mnemonic(),
             Self::ScalarAlu { op, .. } => op.mnemonic(),
             Self::ScalarCompare { op, .. } => op.mnemonic(),
+            Self::ScalarBitTest { op, .. } => op.mnemonic(),
             Self::ScalarImmediate { op, .. } => op.mnemonic(),
             Self::ScalarImmediateCompare { op, .. } => op.mnemonic(),
             Self::VectorCompare { op, .. } => op.assembly_name(),
@@ -476,7 +483,23 @@ impl fmt::Display for Instruction {
             Self::ScalarAlu {
                 dst, src0, src1, ..
             } => write!(formatter, " {}, {src0}, {src1}", ScalarDestination(dst)),
+            Self::ScalarCompare {
+                op,
+                src0: ScalarSource::Register(b0),
+                src1: ScalarSource::Register(b1),
+            } if op.width() == 64 => {
+                write!(
+                    formatter,
+                    " s[{b0}:{}], s[{b1}:{}]",
+                    u16::from(b0) + 1,
+                    u16::from(b1) + 1
+                )
+            }
             Self::ScalarCompare { src0, src1, .. } => write!(formatter, " {src0}, {src1}"),
+            Self::ScalarBitTest { op, src0, src1 } if op.width() == 64 => {
+                write!(formatter, " s[{src0}:{}], s{src1}", u16::from(src0) + 1)
+            }
+            Self::ScalarBitTest { src0, src1, .. } => write!(formatter, " s{src0}, s{src1}"),
             Self::ScalarImmediate { dst, simm16, .. } => {
                 write!(formatter, " s{dst}, {simm16:#x}")
             }

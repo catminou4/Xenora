@@ -4,8 +4,8 @@ use std::fmt;
 
 pub use xenora_isa::{
     Architecture, CompareRelation, ExportTarget, ImageSampleOp, Instruction, InterpolationPhase,
-    ScalarAluOp, ScalarCompareOp, ScalarImmediateCompareOp, ScalarImmediateOp, ScalarSource,
-    ScalarUnaryOp, SoppControlOp, VectorAluOp, VectorAluVop3Op, VectorCompareOp,
+    ScalarAluOp, ScalarBitTestOp, ScalarCompareOp, ScalarImmediateCompareOp, ScalarImmediateOp,
+    ScalarSource, ScalarUnaryOp, SoppControlOp, VectorAluOp, VectorAluVop3Op, VectorCompareOp,
     VectorCompareVop3Op, VectorFloatAluVop3Op, VectorSource, VectorSwapOp, VectorTernaryVop3Op,
     VectorUnaryOp,
 };
@@ -428,6 +428,23 @@ fn decode_gfx1030(bytes: &[u8], offset: usize) -> Result<(Instruction, u8), Deco
         let mnemonic = op.mnemonic();
         let src0_bits = first as u8;
         let src1_bits = (first >> 8) as u8;
+        if op.width() == 64 {
+            if src0_bits > 104
+                || !src0_bits.is_multiple_of(2)
+                || src1_bits > 104
+                || !src1_bits.is_multiple_of(2)
+            {
+                return Err(unsupported(mnemonic, "expected an even normal SGPR pair"));
+            }
+            return Ok((
+                Instruction::ScalarCompare {
+                    op,
+                    src0: ScalarSource::Register(src0_bits),
+                    src1: ScalarSource::Register(src1_bits),
+                },
+                4,
+            ));
+        }
         if src0_bits == 255 && src1_bits == 255 {
             return Err(unsupported(
                 mnemonic,
@@ -439,6 +456,29 @@ fn decode_gfx1030(bytes: &[u8], offset: usize) -> Result<(Instruction, u8), Deco
         return Ok((
             Instruction::ScalarCompare { op, src0, src1 },
             len0.max(len1),
+        ));
+    }
+    if let Some(op) = ScalarBitTestOp::from_word(first) {
+        let mnemonic = op.mnemonic();
+        let src0_bits = first as u8;
+        let src1_bits = (first >> 8) as u8;
+        if op.width() == 64 {
+            if src0_bits > 104 || !src0_bits.is_multiple_of(2) {
+                return Err(unsupported(mnemonic, "expected an even normal SGPR pair"));
+            }
+        } else if src0_bits > 105 {
+            return Err(unsupported(mnemonic, "expected a normal SGPR"));
+        }
+        if src1_bits > 105 {
+            return Err(unsupported(mnemonic, "expected a normal SGPR"));
+        }
+        return Ok((
+            Instruction::ScalarBitTest {
+                op,
+                src0: src0_bits,
+                src1: src1_bits,
+            },
+            4,
         ));
     }
     if let Some(op) = ScalarImmediateOp::from_word(first) {

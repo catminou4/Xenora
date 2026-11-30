@@ -785,6 +785,16 @@ fn reference_op(instruction: Instruction) -> Op {
             Op::ScalarUnary(unary, dst, src)
         }
         Instruction::ScalarCompare { op, src0, src1 } => {
+            if op.width() == 64 {
+                let (ScalarSource::Register(b0), ScalarSource::Register(b1)) = (src0, src1) else {
+                    unreachable!("64-bit SOPC compares accept only SGPR pairs");
+                };
+                return Op::ScalarCompare64 {
+                    not_equal: op.relation() == CompareRelation::NotEqual,
+                    src0: b0,
+                    src1: b1,
+                };
+            }
             let (src0, src1) = (reference_scalar(src0), reference_scalar(src1));
             // The reference keeps CompareEqual for EQ and uses its VOPC relation
             // offsets (LT 1, EQ 2, LE 3, GT 4, NE 5, GE 6) for the rest.
@@ -800,6 +810,12 @@ fn reference_op(instruction: Instruction) -> Op {
                 ),
             }
         }
+        Instruction::ScalarBitTest { op, src0, src1 } => Op::ScalarBitTest {
+            expected_bit: op.expected_bit(),
+            wide: op.width() == 64,
+            src0,
+            src1,
+        },
         Instruction::ScalarImmediate { op, dst, simm16 } => Op::ScalarImmediate(
             match op {
                 ScalarImmediateOp::MovkI32 => ScalarImmediate::Move,
@@ -1150,12 +1166,15 @@ fn compares_fixture_instructions_against_llvm() {
         include_bytes!("../../../fixtures/rdna2/image-sample-lz-dmaskf.bin"),
         include_bytes!("../../../fixtures/rdna2/image-sample-l-lod0.bin"),
         include_bytes!("../../../fixtures/rdna2/image-sample-l-lod1.bin"),
+        include_bytes!("../../../fixtures/rdna2/sopc-bit-tests-b32.bin"),
+        include_bytes!("../../../fixtures/rdna2/sopc-bit-tests-b64.bin"),
+        include_bytes!("../../../fixtures/rdna2/sopc-wide-compare.bin"),
         high_registers,
         &matrix,
     ] {
         count += compare_against_llvm(fixture, &mut forms);
     }
-    assert_eq!(forms.len(), 216, "forms compared: {forms:?}");
+    assert_eq!(forms.len(), 222, "forms compared: {forms:?}");
     eprintln!(
         "{count} three-way instruction comparisons across {} forms",
         forms.len()

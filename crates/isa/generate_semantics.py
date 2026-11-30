@@ -85,6 +85,7 @@ OPERATIONS = {
     "mul24": "Multiply24", "mul_hi24": "MultiplyHigh24",
     "mov": "Move", "cmov": "ConditionalMove", "swap": "Swap",
     "trunc": "Truncate", "ceil": "Ceiling", "rndne": "RoundNearestEven", "floor": "Floor",
+    "bitcmp0": "BitCmp0", "bitcmp1": "BitCmp1",
     # MIMG image sample forms. They have no primitive.rs function: the
     # operation names the texture sample the decoder, reference, interpreters
     # and MSL lowering implement.
@@ -181,14 +182,15 @@ LOGICAL = {
     "and", "or", "xor", "andn2", "orn2", "nand", "nor", "xnor",
     "andn1", "orn1",
     "not", "brev", "bcnt0", "bcnt1", "ff0", "ff1", "cselect", "bfm", "swap",
+    "bitcmp0", "bitcmp1",
 }
 ARITHMETIC = {
     "add", "sub", "min", "max", "mul", "mul_legacy", "mul_hi", "med3", "bfe", "absdiff", "lshl_add", "mul24", "mul_hi24",
 }
 SHIFTS = {"lshl", "lshr", "ashr"}
-# Operations whose S1 is an unsigned control word (a shift count or a bit-field
-# descriptor), so the XML gives it FMT_NUM_U32 whatever the form's signedness.
-CONTROL_S1 = SHIFTS | {"bfe"}
+# Operations whose S1 is an unsigned control word (a shift count, bit-field
+# descriptor or bit index), so the XML gives it FMT_NUM_U32 whatever S0's width.
+CONTROL_S1 = SHIFTS | {"bfe", "bitcmp0", "bitcmp1"}
 # Operations that always read SCC: the select condition. They need carry_in scc.
 SCC_READERS = {"cselect", "cmov"}
 # XML number formats a source may have for each declared signedness.
@@ -494,6 +496,59 @@ OPERAND_RULES = {
         # SOPC has no destination field; the decoder rejects these sources.
         "unsupported": {combo for combo in UNSUPPORTED_COMBOS if not combo.startswith("dst_")},
         "kind": "compare",
+    },
+    "sopc_sgpr": {
+        "rust": "SopcSgpr",
+        "enum": "ScalarBitTestOp",
+        "shape": {
+            "family": "SOPC",
+            "src": [
+                {"field": "SSRC0", "class": "sgpr", "min": 0, "max": 105},
+                {"field": "SSRC1", "class": "sgpr", "min": 0, "max": 105},
+            ],
+            "max_literals": 0,
+        },
+        "unsupported": {
+            combo for combo in UNSUPPORTED_COMBOS
+            if not combo.startswith("dst_") and combo != "two_literals"
+        } | {"src_inline", "src_literal"},
+        "kind": "scalar_bit_test",
+    },
+    "sopc_sgpr_pair_bit": {
+        "rust": "SopcSgprPairBit",
+        "enum": "ScalarBitTestOp",
+        "shape": {
+            "family": "SOPC",
+            "src": [
+                {"field": "SSRC0", "class": "sgpr_pair", "min": 0, "max": 104},
+                {"field": "SSRC1", "class": "sgpr", "min": 0, "max": 105},
+            ],
+            "max_literals": 0,
+        },
+        "unsupported": {
+            combo for combo in UNSUPPORTED_COMBOS
+            if not combo.startswith("dst_") and combo != "two_literals"
+        } | {"src_inline", "src_literal"},
+        "kind": "scalar_bit_test",
+        "width": 64,
+    },
+    "sopc_sgpr_pair": {
+        "rust": "SopcSgprPair",
+        "enum": "ScalarCompareOp",
+        "shape": {
+            "family": "SOPC",
+            "src": [
+                {"field": "SSRC0", "class": "sgpr_pair", "min": 0, "max": 104},
+                {"field": "SSRC1", "class": "sgpr_pair", "min": 0, "max": 104},
+            ],
+            "max_literals": 0,
+        },
+        "unsupported": {
+            combo for combo in UNSUPPORTED_COMBOS
+            if not combo.startswith("dst_") and combo != "two_literals"
+        } | {"src_inline", "src_literal"},
+        "kind": "compare",
+        "width": 64,
     },
     "sop1_sgpr": {
         "rust": "Sop1Sgpr",
@@ -1110,7 +1165,7 @@ def _check_xml(form, rule, snapshot, errors):
                 errors.append(f"{label}: {field} direction disagrees with the XML")
             continue
         bits = form.get(SOURCE_BITS_KEY) if is_source else None
-        expected = bits if type(bits) is int else form["width"]
+        expected = 32 if field == count_field else (bits if type(bits) is int else form["width"])
         if not is_source and form["vcc"] == "sdst_lane_mask":
             # The XML describes the Wave64 pair. The Wave32 ABI writes one SGPR.
             expected = 64
@@ -1133,7 +1188,8 @@ def _check_xml(form, rule, snapshot, errors):
                 errors.append(f"{label}: {field} has XML format {data_format}, not FMT_NUM_I{bits}")
         elif is_source and data_format not in (
             {f"FMT_NUM_{'I' if form['signedness'] == 'signed' else 'U'}{form['width']}"}
-            if form["operands"] in ("vopc_vcc_half", "vopc_vcc_pair")
+            if form["operands"]
+            in ("vopc_vcc_half", "vopc_vcc_pair", "sopc_sgpr_pair", "sopc_sgpr_pair_bit")
             else SOURCE_FORMATS.get(form["signedness"], ())
         ):
             errors.append(
@@ -1381,6 +1437,14 @@ def validate(registry, snapshot):
             }[_rule_kind(form)]
             lowering = table.get(key)
             primitive = None if lowering is None else ("unchanged", lowering, False)
+        elif _rule_kind(form) == "scalar_bit_test":
+            if RELATION_KEY in form:
+                errors.append(f"{label}: {RELATION_KEY} on a bit-test operation")
+            if form["operation"] not in ("bitcmp0", "bitcmp1"):
+                errors.append(f"{label}: bit-test rule requires bitcmp0 or bitcmp1")
+            if form["carry_in"] != "none":
+                errors.append(f"{label}: carry_in {form['carry_in']} contradicts bit-test")
+            primitive = ("relation", None, False)
         elif _rule_kind(form) == "image":
             if RELATION_KEY in form:
                 errors.append(f"{label}: {RELATION_KEY} on an image sample operation")
@@ -1424,6 +1488,7 @@ def validate(registry, snapshot):
             ) or form["exec"] != "unchanged"
             else "vector_ternary" if _rule_kind(form) == "vector_ternary"
             else "vector" if _rule_kind(form) == "vector" and form["operation"] not in UNARY
+            else "scalar_bit_test" if _rule_kind(form) == "scalar_bit_test"
             else "control" if form["operation"] in CONTROL_OPERATIONS
             else "immediate" if _rule_kind(form) == "immediate"
             else "image" if form["operation"] in IMAGE_OPERATIONS
@@ -2301,10 +2366,45 @@ def _render_enum(rule_name, forms, snapshot, positions):
             for form in forms
         ]
         out += ["        }", "    }"]
+    if kind == "scalar_bit_test":
+        out += [
+            "",
+            "    /// Operand width of S0 in bits (`32` or `64`).",
+            "    pub const fn width(self) -> u8 {",
+            "        match self {",
+            *[f"            Self::{form['variant']} => {form['width']}," for form in forms],
+            "        }",
+            "    }",
+            "",
+            "    /// Whether SCC becomes set when the selected bit is `1` (`true`) or `0` (`false`).",
+            "    pub const fn expected_bit(self) -> bool {",
+            "        match self {",
+            *[
+                f"            Self::{form['variant']} => {'true' if form['operation'] == 'bitcmp1' else 'false'},"
+                for form in forms
+            ],
+            "        }",
+            "    }",
+            "",
+            "    /// The SCC: whether the masked bit of `src0` equals `expected_bit()`.",
+            "    pub const fn test_bits(self, src0: u64, bit_index: u32) -> bool {",
+            "        let shift = bit_index & (if self.width() == 64 { 63 } else { 31 });",
+            "        ((src0 >> shift) & 1 != 0) == self.expected_bit()",
+            "    }",
+            "}",
+        ]
+        return out
     if kind in ("compare", "vector_compare"):
         result = "SCC" if kind == "compare" else "per-lane result"
         has_pairs = any(form["width"] == 64 for form in forms)
         out += [
+            "",
+            "    /// Operand width in bits (`16`, `32`, or `64`).",
+            "    pub const fn width(self) -> u8 {",
+            "        match self {",
+            *[f"            Self::{form['variant']} => {form['width']}," for form in forms],
+            "        }",
+            "    }",
             "",
             "    /// The relation tested, with S0 on the left.",
             "    pub const fn relation(self) -> CompareRelation {",
@@ -2326,7 +2426,7 @@ def _render_enum(rule_name, forms, snapshot, positions):
                 "        self.test_bits(src0 as u64, src1 as u64)",
                 "    }",
                 "",
-                "    /// Test raw operand bits at the width declared by this VOPC form.",
+                "    /// Test raw operand bits at the width declared by this compare form.",
                 "    pub const fn test_bits(self, src0: u64, src1: u64) -> bool {",
             ]
         out += ["        match self {"]

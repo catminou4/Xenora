@@ -139,6 +139,10 @@ pub enum Operation {
     ConvertByte2ToF32,
     /// Unsigned byte 3 (bits 31:24) to binary32 (guide 12.8).
     ConvertByte3ToF32,
+    /// SOPC bit test: SCC = (S0[S1[4:0] or S1[5:0]] == 0).
+    BitCmp0,
+    /// SOPC bit test: SCC = (S0[S1[4:0] or S1[5:0]] == 1).
+    BitCmp1,
 }
 
 /// Per-lane operation with one input and one result: integer and bit forms,
@@ -355,6 +359,15 @@ pub enum OperandRule {
     /// SOPC: no destination; SSRC0/SSRC1 as for SOP2 sources (s0-s105, inline
     /// integers -16..64 or one literal word). Everything else is rejected.
     SopcScalar,
+    /// SOPC 32-bit bit test: no destination; SSRC0 and SSRC1 are normal SGPRs
+    /// (s0-s105), with no inline constants, special registers or literals.
+    SopcSgpr,
+    /// SOPC 64-bit bit test: no destination; SSRC0 is an aligned even normal
+    /// SGPR pair (s[0:1]..s[104:105]) and SSRC1 is a normal SGPR (s0-s105).
+    SopcSgprPairBit,
+    /// SOPC 64-bit integer compare: no destination; SSRC0 and SSRC1 are aligned
+    /// even normal SGPR pairs (s[0:1]..s[104:105]).
+    SopcSgprPair,
     /// SOP1 unary: SDST is s0-s105; SSRC0 is s0-s105, an inline integer -16..64 or
     /// a literal word. Everything else is rejected as unsupported.
     Sop1Sgpr,
