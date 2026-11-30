@@ -105,6 +105,35 @@ fn loaded_program(opcode: u32, scc: bool) -> Vec<u8> {
     observe_scc(code, sopc(opcode, 8, 10), scc)
 }
 
+const B32_UPPER_SENTINEL: u32 = 0x5a5a_0000;
+const INDEX_HIGH_SENTINEL: u32 = 0x1357_9bdf;
+
+fn loaded_case(
+    opcode: u32,
+    form: &'static str,
+    family: &'static str,
+    label: String,
+    left: u64,
+    right: u64,
+    scc: bool,
+) -> Case {
+    let mut input = vec![0; LANE_COUNT];
+    input[..4].copy_from_slice(&[
+        left as u32,
+        (left >> 32) as u32,
+        right as u32,
+        (right >> 32) as u32,
+    ]);
+    Case {
+        form,
+        family,
+        label,
+        code: loaded_program(opcode, scc),
+        input,
+        expected: vec![u32::from(scc); LANE_COUNT],
+    }
+}
+
 fn cases() -> Vec<Case> {
     let mut cases = Vec::new();
     let mut add = |(opcode, form), values: (u64, u64), scc| {
@@ -151,13 +180,127 @@ fn cases() -> Vec<Case> {
         add(FORMS[4], (left, right), equal);
         add(FORMS[5], (left, right), !equal);
     }
+
+    let anchor_count = cases.len();
+    assert_eq!(anchor_count, 150, "existing anchor case count");
+
+    // Runtime bit-test workloads: width 32/64 x bit index x 2 raw indices x 2 states x 2 forms.
+    for bit in 0u32..32 {
+        let onehot = 1u32 << bit;
+        let complement = !onehot;
+        for raw_index in [bit, bit | 0xa5a5_a580] {
+            let index_pair = u64::from(raw_index) | (u64::from(INDEX_HIGH_SENTINEL) << 32);
+            for selected in [false, true] {
+                let low = if selected { onehot } else { complement };
+                let left = u64::from(low) | (u64::from(B32_UPPER_SENTINEL) << 32);
+                for (opcode, form, expect_selected) in
+                    [(12, "s_bitcmp0_b32", false), (13, "s_bitcmp1_b32", true)]
+                {
+                    let scc = if expect_selected { selected } else { !selected };
+                    cases.push(loaded_case(
+                        opcode,
+                        form,
+                        "SOPC runtime B32 bit tests",
+                        format!(
+                            "{form}: bit={bit} raw={raw_index:#010x} selected={selected} left={left:#018x}"
+                        ),
+                        left,
+                        index_pair,
+                        scc,
+                    ));
+                }
+            }
+        }
+    }
+    let after_b32 = cases.len();
+    assert_eq!(
+        after_b32 - anchor_count,
+        256,
+        "B32 runtime bit-test case count"
+    );
+
+    for bit in 0u32..64 {
+        let onehot = 1u64 << bit;
+        let complement = !onehot;
+        for raw_index in [bit, bit | 0xa5a5_a580] {
+            let index_pair = u64::from(raw_index) | (u64::from(INDEX_HIGH_SENTINEL) << 32);
+            for selected in [false, true] {
+                let left = if selected { onehot } else { complement };
+                for (opcode, form, expect_selected) in
+                    [(14, "s_bitcmp0_b64", false), (15, "s_bitcmp1_b64", true)]
+                {
+                    let scc = if expect_selected { selected } else { !selected };
+                    cases.push(loaded_case(
+                        opcode,
+                        form,
+                        "SOPC runtime B64 bit tests",
+                        format!(
+                            "{form}: bit={bit} raw={raw_index:#010x} selected={selected} left={left:#018x}"
+                        ),
+                        left,
+                        index_pair,
+                        scc,
+                    ));
+                }
+            }
+        }
+    }
+    let after_b64 = cases.len();
+    assert_eq!(
+        after_b64 - after_b32,
+        512,
+        "B64 runtime bit-test case count"
+    );
+
+    // Wide compare workloads: left = base ^ onehot, right equal or that bit flipped.
+    let base_left: u64 = 0x1234_fedc_0000_8000;
+    for bit in 0u32..64 {
+        let onehot = 1u64 << bit;
+        let left = base_left ^ onehot;
+        for (right, equal) in [(left, true), (left ^ onehot, false)] {
+            for (opcode, form, expect_equal) in
+                [(18, "s_cmp_eq_u64", true), (19, "s_cmp_lg_u64", false)]
+            {
+                let scc = if expect_equal { equal } else { !equal };
+                cases.push(loaded_case(
+                    opcode,
+                    form,
+                    "SOPC runtime wide compares",
+                    format!(
+                        "{form}: bit={bit} left={left:#018x} right={right:#018x} equal={equal}"
+                    ),
+                    left,
+                    right,
+                    scc,
+                ));
+            }
+        }
+    }
+    let after_wide = cases.len();
+    assert_eq!(
+        after_wide - after_b64,
+        256,
+        "wide compare runtime case count"
+    );
+    assert_eq!(after_wide - anchor_count, 1024, "new runtime case count");
+
     cases
 }
 
 #[test]
 fn sopc_bit_tests_and_wide_compares_match_literal_scc_results() {
     let cases = cases();
-    assert_eq!(cases.len(), 150);
+    let anchor_count = 150;
+    let b32_runtime = 32 * 2 * 2 * 2;
+    let b64_runtime = 64 * 2 * 2 * 2;
+    let wide_runtime = 64 * 2 * 2;
+    assert_eq!(b32_runtime + b64_runtime, 768);
+    assert_eq!(wide_runtime, 256);
+    assert_eq!(
+        cases.len(),
+        anchor_count + b32_runtime + b64_runtime + wide_runtime
+    );
+    assert_eq!(cases.len(), 1174);
     harness::check_reference(&cases).assert_none("compiler and reference SOPC cases");
     for case in &cases {
         let actual = independent_ref::execute(&case.code, &case.input)

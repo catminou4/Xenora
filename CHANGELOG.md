@@ -18,6 +18,8 @@ exact revision and known limitations.
 
 
 ### Added
+- Added 1,024 runtime SOPC cases covering every bit index, ignored upper index bits and every single-bit difference in 64-bit comparisons. Both CPU interpreters and local Metal readback passed (#2112).
+
 - Implemented the six remaining RDNA 2 SOPC forms (`s_bitcmp0_b32`, `s_bitcmp1_b32`, `s_bitcmp0_b64`, `s_bitcmp1_b64`, `s_cmp_eq_u64`, `s_cmp_lg_u64`) for normal general SGPRs and even SGPR pairs across `xenora-isa`, `xenora-decoder`, `xenora-shader`, `xenora-ref`, the independent validation interpreter, LLVM three-way checks, and native Metal readback (#2112).
 
 - The MSVCP codecvt locale::id data exports moved into the typed runtime-service catalog as partial-status entries: the four zero-initialized specialization cells, lazily allocated on first binding, with their lazy-slot state moving into the shared services state.
