@@ -6,15 +6,15 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 
 | Measure | Count |
 | --- | ---: |
-| Services with a declared ABI | 364 |
+| Services with a declared ABI | 366 |
 | Data exports (variables, not functions) | 10 |
-| Generated adapters | 354 |
-| Unique handler implementations | 332 |
+| Generated adapters | 356 |
+| Unique handler implementations | 334 |
 | Implemented | 122 |
-| Partial | 242 |
+| Partial | 244 |
 | Stub | 0 |
-| Conformance-tested through guest dispatch | 364 |
-| API-set aliases (not services) | 390 |
+| Conformance-tested through guest dispatch | 366 |
+| API-set aliases (not services) | 392 |
 | Independently accepted | 0 |
 
 | Service | Signature | Status | Failure |
@@ -383,3 +383,5 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 | `msvcp140.dll!_Mtx_unlock` | `(mtx: ptr) -> u64` | implemented | with the object-validation answer malformed storage meets |
 | `msvcp140.dll!_Mtx_current_owns` | `(mtx: ptr) -> u64` | implemented | with the object-validation answer malformed storage meets |
 | `msvcp140.dll!_Mtx_getconcrtcs` | `(mtx: ptr) -> u64` | implemented | with the object-validation answer malformed storage meets |
+| `kernel32.dll!LocaleNameToLCID` | `(name: ptr, flags: u32) -> u32` | partial | never: an unknown or unsupported locale name is the documented zero answer, not an error |
+| `kernel32.dll!GetUserDefaultGeoName` | `(buffer: ptr, count: i32) -> i32` | partial | never: a small buffer is the documented zero answer, not an error |
