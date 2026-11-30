@@ -704,7 +704,8 @@ pub(super) fn locale_name_to_lcid_service(
 }
 
 /// `GetUserDefaultGeoName`: the two-letter geo name of the one modeled region,
-/// returning the required length in units whether or not the buffer holds it.
+/// returning three on success or zero when the count is below three. A zero
+/// count does not perform the Windows size query; last error is not set.
 pub(super) fn get_user_default_geo_name(
     memory: &mut crate::memory::GuestMemory,
     buffer: u64,
