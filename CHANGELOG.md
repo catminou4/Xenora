@@ -18,6 +18,8 @@ exact revision and known limitations.
 
 
 ### Added
+- Added a Wave32 VOP3SDST regression shader that propagates carry between two additions under partial EXEC (#1866). The new case passed both CPU interpreters and a local Apple M1 Max Metal readback with API and shader validation enabled.
+
 - Wave32 RDNA2 shader coverage expanded by 92 encoding-validated forms: 86 VOP3/VOP3SDST integer, floating-point compare, unary, conversion, rounding, ternary, explicit-mask carry and wide/constant compare encodings, plus six narrowed sub-dword MUBUF load/store encodings. Decoder, compiler lowering, production and independent reference execution enforce the documented narrowed operand domains, including explicit VCC shapes, 64-bit source pairs, byte-granular sub-dword memory behavior and inactive-lane destination preservation. Local validation covers the form-specific CPU matrices and native Apple Metal readback with API and shader validation enabled; malformed operands, modifiers, truncations and out-of-scope memory shapes remain controlled refusals. Independent acceptance, Xbox hardware verification and game compatibility are not claimed.
 - The MSVCP codecvt locale::id data exports moved into the typed runtime-service catalog as partial-status entries: the four zero-initialized specialization cells, lazily allocated on first binding, with their lazy-slot state moving into the shared services state.
 
