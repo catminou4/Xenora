@@ -18,6 +18,8 @@ exact revision and known limitations.
 
 
 ### Added
+- Added bounded `MTLHeap` placement resource allocation and `MTLResidencySet` residency tracking (`HeapArena`, `HeapBuffer`, `HeapTexture`) in `xenora-metal` with guest virtual address range checking, deterministic drop-time coalescing, explicit refusal of sparse/managed/console-ABI requests, and native GPU tests in `crates/metal/tests/heap_resources.rs` (#2035).
+
 - The MSVCP codecvt locale::id data exports moved into the typed runtime-service catalog as partial-status entries: the four zero-initialized specialization cells, lazily allocated on first binding, with their lazy-slot state moving into the shared services state.
 
 - The MSVCP ios_base sparse-storage surface moved into the typed runtime-service catalog as five partial-status entries: the xalloc index allocation, the iword/pword slot references, the _Findarr node resolution with its bounded chain walk, and the _Index counter data export — the sparse storage state moving into the shared services state.
