@@ -21,7 +21,8 @@ pub use rdna2::{
 pub use semantics_gen::{
     ImageSampleOp, ScalarAluOp, ScalarCompareOp, ScalarImmediateCompareOp, ScalarImmediateOp,
     ScalarUnaryOp, SoppControlOp, VectorAluOp, VectorAluVop3Op, VectorCompareOp,
-    VectorCompareVop3Op, VectorFloatAluVop3Op, VectorSwapOp, VectorTernaryVop3Op, VectorUnaryOp,
+    VectorCompareVop3Op, VectorFloatAluVop3Op, VectorPackedOp, VectorSwapOp, VectorTernaryVop3Op,
+    VectorUnaryOp,
 };
 
 impl VectorAluOp {
@@ -237,6 +238,25 @@ pub enum Instruction {
         abs: u8,
         neg: u8,
     },
+    /// VOP3P packed 16-bit operation with two VGPR sources: `V_PK_ADD_*`,
+    /// `V_PK_SUB_*`, `V_PK_MUL_LO_U16`, `V_PK_MIN_*`, `V_PK_MAX_*` and the
+    /// three reversed shifts. Every modifier field is at its default and the
+    /// unused SRC2 field selects inline integer zero (guide 13.3.6).
+    VectorPackedVop3 {
+        op: VectorPackedOp,
+        dst: u8,
+        src0: u8,
+        src1: u8,
+    },
+    /// VOP3P packed 16-bit multiply-add with three VGPR sources
+    /// (`V_PK_MAD_I16`, `V_PK_MAD_U16`): per half `S0 * S1 + S2`.
+    VectorPackedMadVop3 {
+        op: VectorPackedOp,
+        dst: u8,
+        src0: u8,
+        src1: u8,
+        src2: u8,
+    },
     /// SOP1 32-bit unary integer operation. The move also allows an explicit
     /// VCC or EXEC half destination. Some unary operations write SCC.
     ScalarUnary {
@@ -389,6 +409,9 @@ impl Instruction {
             Self::VectorAluVop3 { op, .. } => op.assembly_name(),
             Self::VectorFloatAluVop3 { op, .. } => op.assembly_name(),
             Self::VectorTernaryVop3 { op, .. } => op.assembly_name(),
+            Self::VectorPackedVop3 { op, .. } | Self::VectorPackedMadVop3 { op, .. } => {
+                op.assembly_name()
+            }
             Self::ScalarUnary { op, .. } => op.mnemonic(),
             Self::ScalarAlu { op, .. } => op.mnemonic(),
             Self::ScalarCompare { op, .. } => op.mnemonic(),
@@ -579,6 +602,16 @@ impl fmt::Display for Instruction {
                     source(src2, 2)
                 )
             }
+            Self::VectorPackedVop3 {
+                dst, src0, src1, ..
+            } => write!(formatter, " v{dst}, v{src0}, v{src1}"),
+            Self::VectorPackedMadVop3 {
+                dst,
+                src0,
+                src1,
+                src2,
+                ..
+            } => write!(formatter, " v{dst}, v{src0}, v{src1}, v{src2}"),
             Self::VectorAlu {
                 op,
                 dst,

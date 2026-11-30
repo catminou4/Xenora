@@ -80,7 +80,8 @@ OPERATIONS = {
     "ff0": "FindFirstZero", "ff1": "FindFirstOne", "flbit": "FindLastBit",
     "sext": "SignExtend", "abs": "Absolute",
     "min": "Minimum", "max": "Maximum", "cselect": "Select", "bfm": "BitfieldMask",
-    "mul": "Multiply", "mul_legacy": "MultiplyLegacy", "mul_hi": "MultiplyHigh", "med3": "Median", "bfe": "BitfieldExtract",
+    "mul": "Multiply", "mul_legacy": "MultiplyLegacy", "mul_hi": "MultiplyHigh", "mad": "MultiplyAdd",
+    "med3": "Median", "bfe": "BitfieldExtract",
     "absdiff": "AbsoluteDifference", "lshl_add": "ShiftLeftAdd",
     "mul24": "Multiply24", "mul_hi24": "MultiplyHigh24",
     "mov": "Move", "cmov": "ConditionalMove", "swap": "Swap",
@@ -183,7 +184,8 @@ LOGICAL = {
     "not", "brev", "bcnt0", "bcnt1", "ff0", "ff1", "cselect", "bfm", "swap",
 }
 ARITHMETIC = {
-    "add", "sub", "min", "max", "mul", "mul_legacy", "mul_hi", "med3", "bfe", "absdiff", "lshl_add", "mul24", "mul_hi24",
+    "add", "sub", "min", "max", "mul", "mul_legacy", "mul_hi", "mad", "med3", "bfe", "absdiff",
+    "lshl_add", "mul24", "mul_hi24",
 }
 SHIFTS = {"lshl", "lshr", "ashr"}
 # Operations whose S1 is an unsigned control word (a shift count or a bit-field
@@ -232,7 +234,14 @@ EXEC_COMBINE = {"and", "or", "xor", "andn2", "orn2", "nand", "nor", "xnor", "and
 WAVE = {"any": "Any", "wave32": "Wave32"}
 # The synthetic compute fixture ABI fixes the wave size for these operand-rule
 # kinds and for the VCC-reading VOP2 rule. Other forms declare "any".
-WAVE_BY_KIND = {"control": "wave32", "vector_compare": "wave32", "vector_unary": "wave32", "vector_swap": "wave32", "image": "wave32"}
+WAVE_BY_KIND = {
+    "control": "wave32",
+    "vector_compare": "wave32",
+    "vector_unary": "wave32",
+    "vector_swap": "wave32",
+    "image": "wave32",
+    "vector_packed": "wave32",
+}
 VCC_VECTOR_PRIMITIVES = {
     ("cselect", "bitwise"): "Select",
     ("add", "unsigned"): "AddCarry",
@@ -355,6 +364,37 @@ VECTOR_PRIMITIVES = {
 # VOP3 three-input float forms: (operation, signedness) -> VectorTernary.
 VECTOR_TERNARY_PRIMITIVES = {
     ("med3", "float"): "Med3F32",
+}
+
+# VOP3P packed 16-bit forms (#2160): (operation, signedness) -> VectorPacked.
+# The lowering names the per-half operation its MSL template and the reference
+# interpreters implement; the mnemonic never selects behaviour.
+VECTOR_PACKED_PRIMITIVES = {
+    ("add", "unsigned"): "AddU16",
+    ("add", "signed"): "AddI16",
+    ("sub", "unsigned"): "SubU16",
+    ("sub", "signed"): "SubI16",
+    ("mul", "unsigned"): "MultiplyLowU16",
+    ("mad", "unsigned"): "MultiplyAddU16",
+    ("mad", "signed"): "MultiplyAddI16",
+    ("min", "unsigned"): "MinU16",
+    ("min", "signed"): "MinI16",
+    ("max", "unsigned"): "MaxU16",
+    ("max", "signed"): "MaxI16",
+    # Guide 12.10: LSHLREV/LSHRREV shift S1 by S0's per-half count; ASHRREV
+    # shifts the signed S1 value arithmetically by the same per-half count.
+    ("lshl", "unsigned"): "ShiftLeftB16",
+    ("lshr", "unsigned"): "ShiftRightB16",
+    ("ashr", "signed"): "ArithmeticShiftRightI16",
+}
+
+# XML number formats a packed 16-bit source may have, by declared signedness.
+# The dword operand holds two 16-bit lanes, which the XML records as FMT_NUM_PK2.
+PACKED_SOURCE_FORMATS = {
+    "signed": {"FMT_NUM_PK2_I16"},
+    "unsigned": {"FMT_NUM_PK2_U16"},
+    "bitwise": {"FMT_NUM_PK2_U16"},
+    "float": {"FMT_NUM_PK2_F16"},
 }
 
 # Operand rules the decoder implements, each exactly once. A registry rule must
@@ -832,6 +872,51 @@ OPERAND_RULES = {
         "kind": "vector_ternary",
     },
     # ---- end VOP2 binary32 arithmetic (#784) ----
+    # ---- VOP3P packed 16-bit integer arithmetic (#2160) ----
+    # Guide 13.3.6: VDST is 8 bits, so any VGPR is representable. Both sources
+    # are VGPRs at 256-511; scalar, inline, literal, NULL, trap and special
+    # selectors are refused, as are OP_SEL, OP_SEL_HI/OP_SEL_HI2 half swaps,
+    # CLAMP and the NEG/NEG_HI modifiers. The two-source rule also requires the
+    # unused SRC2 field to select inline integer zero (128), as LLVM encodes it.
+    "vop3p_vgpr2": {
+        "rust": "Vop3pVgpr2",
+        "enum": "VectorPackedOp",
+        "shape": {
+            "family": "VOP3P",
+            "dst": {"field": "VDST", "class": "vgpr", "min": 0, "max": 255},
+            "src": [
+                {"field": "SRC0", "class": "vgpr"},
+                {"field": "SRC1", "class": "vgpr"},
+            ],
+            "max_literals": 0,
+        },
+        "unsupported": {
+            "src_sgpr", "src_vcc", "src_exec", "src_m0", "src_ttmp", "src_null",
+            "src_inline", "src_float_inline", "src_special", "src_literal",
+            "modifiers", "output_modifiers", "op_sel", "src2",
+        },
+        "kind": "vector_packed",
+    },
+    "vop3p_vgpr3": {
+        "rust": "Vop3pVgpr3",
+        "enum": "VectorPackedOp",
+        "shape": {
+            "family": "VOP3P",
+            "dst": {"field": "VDST", "class": "vgpr", "min": 0, "max": 255},
+            "src": [
+                {"field": "SRC0", "class": "vgpr"},
+                {"field": "SRC1", "class": "vgpr"},
+                {"field": "SRC2", "class": "vgpr"},
+            ],
+            "max_literals": 0,
+        },
+        "unsupported": {
+            "src_sgpr", "src_vcc", "src_exec", "src_m0", "src_ttmp", "src_null",
+            "src_inline", "src_float_inline", "src_special", "src_literal",
+            "modifiers", "output_modifiers", "op_sel",
+        },
+        "kind": "vector_packed",
+    },
     # MIMG image sample (IMAGE_SAMPLE_LZ and IMAGE_SAMPLE_L). The image operand
     # structure (VDATA, VADDR, SRSRC, SSAMP, plus the DMASK, DIM, R128 and
     # modifier fields) does not fit the src/dst shape of the ALU rules, so the
@@ -1124,9 +1209,10 @@ def _check_xml(form, rule, snapshot, errors):
         if (is_input, is_output) != direction:
             errors.append(f"{label}: {field} direction disagrees with the XML")
         if field == count_field:
-            if data_format != "FMT_NUM_U32":
+            wanted = "FMT_NUM_PK2_U16" if _rule_kind(form) == "vector_packed" else "FMT_NUM_U32"
+            if data_format != wanted:
                 errors.append(
-                    f"{label}: control operand {field} has XML format {data_format}, not FMT_NUM_U32"
+                    f"{label}: control operand {field} has XML format {data_format}, not {wanted}"
                 )
         elif type(bits) is int:
             if data_format != f"FMT_NUM_I{bits}":
@@ -1134,6 +1220,8 @@ def _check_xml(form, rule, snapshot, errors):
         elif is_source and data_format not in (
             {f"FMT_NUM_{'I' if form['signedness'] == 'signed' else 'U'}{form['width']}"}
             if form["operands"] in ("vopc_vcc_half", "vopc_vcc_pair")
+            else PACKED_SOURCE_FORMATS.get(form["signedness"], ())
+            if _rule_kind(form) == "vector_packed"
             else SOURCE_FORMATS.get(form["signedness"], ())
         ):
             errors.append(
@@ -1292,7 +1380,14 @@ def validate(registry, snapshot):
             )
         if form["operation"] in SHIFTS:
             bits = form.get(SHIFT_KEY)
-            if type(bits) is not int or not 0 < bits < 32 or (1 << bits) != form["width"]:
+            if _rule_kind(form) == "vector_packed":
+                # A packed dword holds two 16-bit lanes, so the per-half count
+                # is four bits wide even though the XML operand is 32 bits.
+                if type(bits) is not int or bits != 4:
+                    errors.append(
+                        f"{label}: {SHIFT_KEY} must be log2 of the packed lane width (16), got {bits!r}"
+                    )
+            elif type(bits) is not int or not 0 < bits < 32 or (1 << bits) != form["width"]:
                 errors.append(
                     f"{label}: {SHIFT_KEY} must be log2 of the width ({form['width']}), got {bits!r}"
                 )
@@ -1310,7 +1405,7 @@ def validate(registry, snapshot):
             order = form[SOURCE_ORDER_KEY]
             if not isinstance(order, str) or order not in SOURCE_ORDERS:
                 errors.append(f"{label}: unknown {SOURCE_ORDER_KEY} {order!r}")
-            elif _rule_kind(form) != "vector":
+            elif _rule_kind(form) not in ("vector", "vector_packed"):
                 errors.append(f"{label}: {SOURCE_ORDER_KEY} on a non-vector form")
         if not reads_vcc and form["operation"] in SCC_READERS and form["carry_in"] != "scc":
             errors.append(f"{label}: operation {form['operation']} reads SCC (requires carry_in scc)")
@@ -1369,7 +1464,9 @@ def validate(registry, snapshot):
             if RELATION_KEY in form or form["width"] != 32:
                 errors.append(f"{label}: control operation requires width 32 and no relation")
             primitive = ("unchanged", None, form["operation"] == "branch_scc_zero")
-        elif _rule_kind(form) in ("vector", "vector_unary", "vector_swap", "vector_ternary"):
+        elif _rule_kind(form) in (
+            "vector", "vector_unary", "vector_swap", "vector_ternary", "vector_packed"
+        ):
             if RELATION_KEY in form:
                 errors.append(f"{label}: {RELATION_KEY} on a non-compare operation")
             key = (form["operation"], form["signedness"])
@@ -1378,6 +1475,7 @@ def validate(registry, snapshot):
                 "vector_unary": VECTOR_UNARY_PRIMITIVES,
                 "vector_swap": {("swap", "bitwise"): "Swap"},
                 "vector_ternary": VECTOR_TERNARY_PRIMITIVES,
+                "vector_packed": VECTOR_PACKED_PRIMITIVES,
             }[_rule_kind(form)]
             lowering = table.get(key)
             primitive = None if lowering is None else ("unchanged", lowering, False)
@@ -1423,6 +1521,7 @@ def validate(registry, snapshot):
                 form["operation"] == "mov" and form["family"] == "SOP1"
             ) or form["exec"] != "unchanged"
             else "vector_ternary" if _rule_kind(form) == "vector_ternary"
+            else "vector_packed" if _rule_kind(form) == "vector_packed"
             else "vector" if _rule_kind(form) == "vector" and form["operation"] not in UNARY
             else "control" if form["operation"] in CONTROL_OPERATIONS
             else "immediate" if _rule_kind(form) == "immediate"
@@ -1632,7 +1731,8 @@ def render(registry, snapshot):
         "use crate::primitive;",
         "use crate::semantics::{",
         "    CarryIn, Document, Evidence, FormSemantics, MaskEffect, Operation, OperandRule, SccEffect,",
-        "    Signedness, SpecRef, VectorBinary, VectorLowering, VectorTernary, VectorUnary, VectorVcc, Wave,",
+        "    Signedness, SpecRef, VectorBinary, VectorLowering, VectorPacked, VectorTernary, VectorUnary,",
+        "    VectorVcc, Wave,"
         "};",
         "use crate::CompareRelation;",
         "",
@@ -2197,6 +2297,41 @@ def _render_enum(rule_name, forms, snapshot, positions):
                 ]
         out += ["        }", "    }", "}"]
         return out
+    if kind == "vector_packed":
+        out += [
+            "",
+            "    /// Assembler name of the VOP3P encoding, as LLVM prints it.",
+            "    pub const fn assembly_name(self) -> &'static str {",
+            "        match self {",
+        ]
+        out += [f"            Self::{form['variant']} => \"{form['name'].lower()}\"," for form in forms]
+        out += [
+            "        }",
+            "    }",
+            "",
+            "    /// The per-half operation its MSL lowering uses.",
+            "    pub const fn lowering(self) -> VectorPacked {",
+            "        match self {",
+        ]
+        out += [
+            f"            Self::{form['variant']} => "
+            f"VectorPacked::{VECTOR_PACKED_PRIMITIVES[(form['operation'], form['signedness'])]},"
+            for form in forms
+        ]
+        out += [
+            "        }",
+            "    }",
+            "",
+            "    /// Number of source operands the form reads (two, or three for the",
+            "    /// packed multiply-add forms).",
+            "    pub const fn source_operands(self) -> u8 {",
+            "        match self {",
+        ]
+        for form in forms:
+            count = len(OPERAND_RULES[form["operands"]]["shape"]["src"])
+            out.append(f"            Self::{form['variant']} => {count},")
+        out += ["        }", "    }"]
+        return out + ["}"]
     if kind == "vector_ternary":
         out += [
             "",

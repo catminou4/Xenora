@@ -82,6 +82,10 @@ pub enum Operation {
     BitfieldMask,
     /// Low 32 bits of the product.
     Multiply,
+    /// Packed multiply-add of the two 16-bit lanes: `S0 * S1 + S2` per half,
+    /// with the product and sum wrapping at 16 bits (guide 12.10, printed
+    /// pages 162-163). CLAMP, which would saturate instead, is refused.
+    MultiplyAdd,
     /// Binary32 product with the DX9 legacy rule that zero times anything is zero.
     MultiplyLegacy,
     /// Median of three binary32 inputs under the guide's MED3 NaN branch.
@@ -254,6 +258,53 @@ pub enum VectorTernary {
     Med3F32,
 }
 
+/// Per-lane packed 16-bit operation selected by the VOP3P registry forms.
+///
+/// Guide 12.10, printed pages 162-164: each variant operates on both 16-bit
+/// halves of the dword. The integer results wrap at 16 bits; CLAMP, which
+/// would saturate, is outside the first batch. The operand order matches the
+/// encoding fields: for the three shift variants S0 carries the per-half
+/// count (`S0.u[3:0]` for the low half, `S0.u[19:16]` for the high half) and
+/// S1 the shifted value, because the guide pseudocode is `D = S1 op S0`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum VectorPacked {
+    /// Unsigned 16-bit addition of each half.
+    AddU16,
+    /// Signed 16-bit addition of each half, wrapping at 16 bits.
+    AddI16,
+    /// Unsigned 16-bit subtraction of each half.
+    SubU16,
+    /// Signed 16-bit subtraction of each half, wrapping at 16 bits.
+    SubI16,
+    /// Low 16 bits of each half's unsigned product.
+    MultiplyLowU16,
+    /// Signed 16-bit multiply-add of each half, wrapping at 16 bits.
+    MultiplyAddI16,
+    /// Unsigned 16-bit multiply-add of each half, wrapping at 16 bits.
+    MultiplyAddU16,
+    /// Unsigned 16-bit minimum of each half.
+    MinU16,
+    /// Signed 16-bit minimum of each half.
+    MinI16,
+    /// Unsigned 16-bit maximum of each half.
+    MaxU16,
+    /// Signed 16-bit maximum of each half.
+    MaxI16,
+    /// Each half of S1 shifted left by the matching count in S0, filling with zeros.
+    ShiftLeftB16,
+    /// Each half of S1 shifted right by the matching count in S0, filling with zeros.
+    ShiftRightB16,
+    /// Each half of S1 shifted right arithmetically by the matching count in S0.
+    ArithmeticShiftRightI16,
+}
+
+impl VectorPacked {
+    /// Whether the operation reads a third source (`V_PK_MAD_*`).
+    pub const fn is_multiply_add(self) -> bool {
+        matches!(self, Self::MultiplyAddI16 | Self::MultiplyAddU16)
+    }
+}
+
 /// How the operands are interpreted. `Bitwise` exactly when the operation is logical.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Signedness {
@@ -420,6 +471,15 @@ pub enum OperandRule {
     /// VOP3 binary32 three-input form: three narrowed float sources with
     /// per-source ABS/NEG; OP_SEL, CLAMP and OMOD are refused.
     Vop3F32Ternary,
+    /// VOP3P packed 16-bit form with two sources: VDST is a VGPR, SRC0 and
+    /// SRC1 are VGPRs, SRC2 selects inline integer zero, OP_SEL and OP_SEL_HI
+    /// keep the default element-wise pairing and CLAMP/NEG/OP_SEL_HI2 are at
+    /// their defaults. Everything else is rejected as unsupported.
+    Vop3pVgpr2,
+    /// VOP3P packed 16-bit multiply-add: as `Vop3pVgpr2`, with SRC2 a third
+    /// VGPR source; the default OP_SEL_HI2 selects its high half for the high
+    /// result half.
+    Vop3pVgpr3,
     /// VOP1 swap: VDST and SRC0 each read and write a VGPR.
     Vop1Swap,
     /// MIMG 2D sample (IMAGE_SAMPLE_LZ and IMAGE_SAMPLE_L): VDATA is the first

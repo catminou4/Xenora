@@ -6,8 +6,8 @@ pub use xenora_isa::{
     Architecture, CompareRelation, ExportTarget, ImageSampleOp, Instruction, InterpolationPhase,
     ScalarAluOp, ScalarCompareOp, ScalarImmediateCompareOp, ScalarImmediateOp, ScalarSource,
     ScalarUnaryOp, SoppControlOp, VectorAluOp, VectorAluVop3Op, VectorCompareOp,
-    VectorCompareVop3Op, VectorFloatAluVop3Op, VectorSource, VectorSwapOp, VectorTernaryVop3Op,
-    VectorUnaryOp,
+    VectorCompareVop3Op, VectorFloatAluVop3Op, VectorPackedOp, VectorSource, VectorSwapOp,
+    VectorTernaryVop3Op, VectorUnaryOp,
 };
 use xenora_isa::{
     BUFFER_LOAD_DWORD, BUFFER_STORE_DWORD, EXP, S_WAITCNT_VSCNT, V_INTERP_P1_F32, V_INTERP_P2_F32,
@@ -17,7 +17,7 @@ use xenora_isa::{
 use xenora_isa::meta::EncodingFamily;
 use xenora_isa::semantics::{FORM_IDS, OperandRule};
 pub use xenora_isa::semantics::{
-    Signedness, VectorBinary, VectorLowering, VectorTernary, VectorUnary, VectorVcc,
+    Signedness, VectorBinary, VectorLowering, VectorPacked, VectorTernary, VectorUnary, VectorVcc,
 };
 
 /// Metadata forms that [`decode`] turns into an [`Instruction`] for at least one
@@ -390,6 +390,10 @@ fn decode_gfx1030(bytes: &[u8], offset: usize) -> Result<(Instruction, u8), Deco
     if let Some(op) = VectorTernaryVop3Op::from_word(first) {
         let second = word(bytes, 8)?;
         return vop3_f32_ternary(op, first, second, bytes);
+    }
+    if let Some(op) = VectorPackedOp::from_word(first) {
+        let second = word(bytes, 8)?;
+        return vop3p_packed(op, first, second);
     }
     if let Some(op) = VectorFloatAluVop3Op::from_word(first) {
         let second = word(bytes, 8)?;
@@ -934,6 +938,67 @@ fn vop3_f32_ternary(
             neg,
         },
         len,
+    ))
+}
+
+/// VOP3P packed 16-bit operation (RDNA 2 ISA section 13.3.6, printed pages
+/// 263-265). VDST is the low byte of the first word. The first batch keeps the
+/// default element-wise pairing: OP_SEL is 0 for the low result half and
+/// OP_SEL_HI (with OP_SEL_HI2 for SRC2) is 1 for the high half, so every result
+/// half reads the same half of each source. CLAMP, NEG and NEG_HI are clear,
+/// every source is a VGPR, and a two-source form requires its unused SRC2 field
+/// to select inline integer zero.
+fn vop3p_packed(
+    op: VectorPackedOp,
+    first: u32,
+    second: u32,
+) -> Result<(Instruction, u8), DecodeErrorKind> {
+    let mnemonic = op.assembly_name();
+    if first & 0xff00 != 0x4000 {
+        return Err(unsupported(
+            mnemonic,
+            "expected OP_SEL 0, OP_SEL_HI2 1, and CLAMP and NEG_HI clear",
+        ));
+    }
+    if second >> 27 != 3 {
+        return Err(unsupported(
+            mnemonic,
+            "expected OP_SEL_HI 1 on both sources and NEG clear",
+        ));
+    }
+    let src0 = second & 0x1ff;
+    let src1 = (second >> 9) & 0x1ff;
+    let src2 = (second >> 18) & 0x1ff;
+    if src0 < 256 || src1 < 256 {
+        return Err(unsupported(mnemonic, "expected two VGPR sources"));
+    }
+    let dst = first as u8;
+    if op.source_operands() == 3 {
+        if src2 < 256 {
+            return Err(unsupported(mnemonic, "expected a third VGPR source"));
+        }
+        return Ok((
+            Instruction::VectorPackedMadVop3 {
+                op,
+                dst,
+                src0: src0 as u8,
+                src1: src1 as u8,
+                src2: src2 as u8,
+            },
+            8,
+        ));
+    }
+    if src2 != 128 {
+        return Err(unsupported(mnemonic, "expected SRC2 inline zero"));
+    }
+    Ok((
+        Instruction::VectorPackedVop3 {
+            op,
+            dst,
+            src0: src0 as u8,
+            src1: src1 as u8,
+        },
+        8,
     ))
 }
 

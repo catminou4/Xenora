@@ -5,13 +5,13 @@ use std::process::{Command, Stdio};
 use xenora_decoder::{
     Architecture, CompareRelation, DecodeError, DecodeErrorKind, DecodedInstruction, Instruction,
     ScalarAluOp, ScalarImmediateOp, ScalarSource, ScalarUnaryOp, VectorAluOp, VectorAluVop3Op,
-    VectorCompareOp, VectorCompareVop3Op, VectorFloatAluVop3Op, VectorSource, VectorTernaryVop3Op,
-    VectorUnaryOp, decode, decode_at,
+    VectorCompareOp, VectorCompareVop3Op, VectorFloatAluVop3Op, VectorPackedOp, VectorSource,
+    VectorTernaryVop3Op, VectorUnaryOp, decode, decode_at,
 };
 use xenora_isa::semantics::Signedness;
 use xenora_ref::{
-    BranchCondition, CompareSource, CompareWidth, Comparison, Op, ScalarAlu, ScalarImmediate,
-    ScalarUnary, Source, VectorAlu, VectorFloat, VectorInteger, VectorUnary,
+    BranchCondition, CompareSource, CompareWidth, Comparison, Op, PackedAlu, ScalarAlu,
+    ScalarImmediate, ScalarUnary, Source, VectorAlu, VectorFloat, VectorInteger, VectorUnary,
 };
 
 const FIXTURE: &[u8] = include_bytes!("../../../fixtures/rdna2/add.bin");
@@ -1013,7 +1013,49 @@ fn reference_op(instruction: Instruction) -> Op {
             };
             Op::VectorTernaryVop3(dst, source(src0), source(src1), source(src2), abs, neg)
         }
+        Instruction::VectorPackedVop3 {
+            op,
+            dst,
+            src0,
+            src1,
+            ..
+        } => {
+            assert!(!op.lowering().is_multiply_add());
+            Op::Packed(reference_packed(op), dst, src0, src1)
+        }
+        Instruction::VectorPackedMadVop3 {
+            op,
+            dst,
+            src0,
+            src1,
+            src2,
+            ..
+        } => {
+            assert!(op.lowering().is_multiply_add());
+            Op::PackedMad(dst, src0, src1, src2)
+        }
         Instruction::EndProgram => Op::End,
+    }
+}
+
+/// The reference interpreter's packed operation for a decoded VOP3P form.
+fn reference_packed(op: VectorPackedOp) -> PackedAlu {
+    use xenora_isa::semantics::VectorPacked;
+    match op.lowering() {
+        VectorPacked::AddU16 => PackedAlu::AddU16,
+        VectorPacked::AddI16 => PackedAlu::AddI16,
+        VectorPacked::SubU16 => PackedAlu::SubU16,
+        VectorPacked::SubI16 => PackedAlu::SubI16,
+        VectorPacked::MultiplyLowU16 => PackedAlu::MultiplyLowU16,
+        VectorPacked::MultiplyAddI16 => PackedAlu::MultiplyAddI16,
+        VectorPacked::MultiplyAddU16 => PackedAlu::MultiplyAddU16,
+        VectorPacked::MinU16 => PackedAlu::MinU16,
+        VectorPacked::MinI16 => PackedAlu::MinI16,
+        VectorPacked::MaxU16 => PackedAlu::MaxU16,
+        VectorPacked::MaxI16 => PackedAlu::MaxI16,
+        VectorPacked::ShiftLeftB16 => PackedAlu::ShiftLeftB16,
+        VectorPacked::ShiftRightB16 => PackedAlu::ShiftRightB16,
+        VectorPacked::ArithmeticShiftRightI16 => PackedAlu::ArithmeticShiftRightI16,
     }
 }
 
@@ -1142,6 +1184,7 @@ fn compares_fixture_instructions_against_llvm() {
         include_bytes!("../../../fixtures/rdna2/vector-compare-f32.bin"),
         include_bytes!("../../../fixtures/rdna2/vop3-integer.bin"),
         include_bytes!("../../../fixtures/rdna2/vop3-compare.bin"),
+        include_bytes!("../../../fixtures/rdna2/vop3p-integer.bin"),
         include_bytes!("../../../fixtures/rdna2/scalar-memory.bin"),
         include_bytes!("../../../fixtures/rdna2/runtime-branch.bin"),
         include_bytes!("../../../fixtures/rdna2/image-sample-lz-dmask1.bin"),
@@ -1155,7 +1198,7 @@ fn compares_fixture_instructions_against_llvm() {
     ] {
         count += compare_against_llvm(fixture, &mut forms);
     }
-    assert_eq!(forms.len(), 216, "forms compared: {forms:?}");
+    assert_eq!(forms.len(), 230, "forms compared: {forms:?}");
     eprintln!(
         "{count} three-way instruction comparisons across {} forms",
         forms.len()

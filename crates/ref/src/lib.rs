@@ -107,6 +107,11 @@ pub enum Op {
     VectorFloatVop3(VectorFloat, u8, CompareSource, CompareSource, u8, u8),
     /// VOP3 three-input binary32 form with per-source ABS/NEG modifiers.
     VectorTernaryVop3(u8, CompareSource, CompareSource, CompareSource, u8, u8),
+    /// VOP3P packed 16-bit form on two VGPR sources.
+    Packed(PackedAlu, u8, u8, u8),
+    /// VOP3P packed 16-bit multiply-add on three VGPR sources. The signed and
+    /// unsigned forms produce the same dword bits, so one variant covers both.
+    PackedMad(u8, u8, u8, u8),
     /// VOP1 32-bit integer or bit form: VDST and SRC0 (VGPR, SGPR, `vcc_lo`,
     /// inline integer or literal). Writes neither VCC nor SCC.
     VectorUnary(VectorUnary, u8, CompareSource),
@@ -213,6 +218,94 @@ impl Comparison {
             // V_CMP_TRU_F32: `D[threadId] = 1`.
             _ => true,
         }
+    }
+}
+
+/// Packed 16-bit operation of the VOP3P first batch (guide 12.10, printed
+/// pages 162-164). Each variant works on the two 16-bit halves of a dword.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PackedAlu {
+    AddU16,
+    AddI16,
+    SubU16,
+    SubI16,
+    MultiplyLowU16,
+    MultiplyAddI16,
+    MultiplyAddU16,
+    MinU16,
+    MinI16,
+    MaxU16,
+    MaxI16,
+    ShiftLeftB16,
+    ShiftRightB16,
+    ArithmeticShiftRightI16,
+}
+
+impl PackedAlu {
+    /// Both halves of a dword as unsigned 16-bit words, low half first.
+    fn halves(value: u32) -> [u16; 2] {
+        [value as u16, (value >> 16) as u16]
+    }
+
+    /// Packs the low and high half results back into a dword.
+    fn pack(halves: [u16; 2]) -> u32 {
+        u32::from(halves[0]) | (u32::from(halves[1]) << 16)
+    }
+
+    /// The per-half result of a two-source form. The shifts read their counts
+    /// from S0's halves (guide 12.10: low count S0.u[3:0], high count
+    /// S0.u[19:16]) and shift the matching half of S1.
+    fn apply(self, first: u32, second: u32) -> u32 {
+        let first = Self::halves(first);
+        let second = Self::halves(second);
+        let mut result = [0u16; 2];
+        for half in 0..2 {
+            let (a, b) = (first[half], second[half]);
+            result[half] = match self {
+                Self::AddU16 | Self::AddI16 => a.wrapping_add(b),
+                Self::SubU16 | Self::SubI16 => a.wrapping_sub(b),
+                Self::MultiplyLowU16 => a.wrapping_mul(b),
+                Self::MinU16 => a.min(b),
+                Self::MaxU16 => a.max(b),
+                Self::MinI16 => {
+                    if (a as i16) < (b as i16) {
+                        a
+                    } else {
+                        b
+                    }
+                }
+                Self::MaxI16 => {
+                    if (a as i16) >= (b as i16) {
+                        a
+                    } else {
+                        b
+                    }
+                }
+                Self::ShiftLeftB16 => {
+                    (u32::from(b).wrapping_shl(u32::from(first[half] & 0xf))) as u16
+                }
+                Self::ShiftRightB16 => b >> (a & 0xf),
+                Self::ArithmeticShiftRightI16 => (i32::from(b as i16) >> (a & 0xf)) as u16,
+                Self::MultiplyAddI16 | Self::MultiplyAddU16 => {
+                    unreachable!("the multiply-add forms have a third source")
+                }
+            };
+        }
+        Self::pack(result)
+    }
+
+    /// The per-half two's-complement multiply-add: `S0 * S1 + S2` wrapping at
+    /// 16 bits. The signed and unsigned forms produce the same dword bits.
+    fn multiply_add(first: u32, second: u32, third: u32) -> u32 {
+        let first = Self::halves(first);
+        let second = Self::halves(second);
+        let third = Self::halves(third);
+        let result = [0, 1].map(|half| {
+            first[half]
+                .wrapping_mul(second[half])
+                .wrapping_add(third[half])
+        });
+        Self::pack(result)
     }
 }
 
@@ -1688,6 +1781,51 @@ pub fn decode(code: &[u8]) -> Result<Vec<DecodedInstruction>, ReferenceError> {
                 };
                 (Op::Move(dst, src), length)
             }
+            // VOP3P (guide 13.3.6, printed pages 263-265): ENCODING 0b110011
+            // in byte 3, VDST in byte 0, the modifier byte 1 (OP_SEL_HI2
+            // default 1, NEG_HI/OP_SEL/CLAMP clear), OP[6:0] in byte 2 and the
+            // three 9-bit selectors, OP_SEL_HI and NEG in the second dword.
+            [dst, 0x40, op, 0xcc..=0xcf, lo, middle, high, flags, ..]
+                if flags & 0x18 == 0x18 && flags & 0xe0 == 0 =>
+            {
+                let src0 = u16::from(*lo) | (u16::from(*middle & 1) << 8);
+                let src1 = u16::from(*middle >> 1) | (u16::from(*high & 3) << 7);
+                let src2 = u16::from(*high >> 2) | (u16::from(*flags & 7) << 6);
+                // The first batch reads VGPRs only; the two-source forms keep
+                // the unused SRC2 field at inline integer zero (128).
+                if src0 < 256 || src1 < 256 {
+                    return Err(error(offset, "unsupported VOP3P source"));
+                }
+                let mad = matches!(op, 0 | 9);
+                let kind = match op {
+                    0 => PackedAlu::MultiplyAddI16,
+                    1 => PackedAlu::MultiplyLowU16,
+                    2 => PackedAlu::AddI16,
+                    3 => PackedAlu::SubI16,
+                    4 => PackedAlu::ShiftLeftB16,
+                    5 => PackedAlu::ShiftRightB16,
+                    6 => PackedAlu::ArithmeticShiftRightI16,
+                    7 => PackedAlu::MaxI16,
+                    8 => PackedAlu::MinI16,
+                    9 => PackedAlu::MultiplyAddU16,
+                    10 => PackedAlu::AddU16,
+                    11 => PackedAlu::SubU16,
+                    12 => PackedAlu::MaxU16,
+                    13 => PackedAlu::MinU16,
+                    _ => return Err(error(offset, "unsupported VOP3P opcode")),
+                };
+                if mad {
+                    if src2 < 256 {
+                        return Err(error(offset, "unsupported VOP3P source"));
+                    }
+                    (Op::PackedMad(*dst, src0 as u8, src1 as u8, src2 as u8), 8)
+                } else {
+                    if src2 != 128 {
+                        return Err(error(offset, "unsupported VOP3P SRC2 source"));
+                    }
+                    (Op::Packed(kind, *dst, src0 as u8, src1 as u8), 8)
+                }
+            }
             // MIMG (guide 8.2 and 13.9 Table 100, printed page 277): byte 3
             // carries the ENCODING 0b111100 and the opcode's high bit; byte 2
             // its low six bits and byte 0 its low bit. Non-NSA is two dwords.
@@ -1895,6 +2033,8 @@ fn execute_wave(
                 | Op::VectorInteger(_, dst, ..)
                 | Op::VectorFloat(_, dst, ..)
                 | Op::VectorUnary(_, dst, _)
+                | Op::Packed(_, dst, ..)
+                | Op::PackedMad(dst, ..)
                 | Op::Swap(dst, _) => {
                     if exec != 0
                         && registers
@@ -2159,6 +2299,37 @@ fn execute_wave(
                     let third = modify(read_source(src2)?, 2);
                     let value = f32_median(first, second, third)
                         .ok_or_else(|| error(offset, "binary32 operand outside median domain"))?;
+                    results[lane] = Some((dst, value));
+                }
+            }
+            Op::Packed(kind, dst, src0, src1) => {
+                if exec != 0 {
+                    (0..lanes).try_for_each(|lane| {
+                        read(lane, src0)?;
+                        read(lane, src1)?;
+                        Ok::<(), ReferenceError>(())
+                    })?;
+                }
+                for lane in (0..lanes).filter(|&lane| executes(lane)) {
+                    let value = kind.apply(read(lane, src0)?, read(lane, src1)?);
+                    results[lane] = Some((dst, value));
+                }
+            }
+            Op::PackedMad(dst, src0, src1, src2) => {
+                if exec != 0 {
+                    (0..lanes).try_for_each(|lane| {
+                        read(lane, src0)?;
+                        read(lane, src1)?;
+                        read(lane, src2)?;
+                        Ok::<(), ReferenceError>(())
+                    })?;
+                }
+                for lane in (0..lanes).filter(|&lane| executes(lane)) {
+                    let value = PackedAlu::multiply_add(
+                        read(lane, src0)?,
+                        read(lane, src1)?,
+                        read(lane, src2)?,
+                    );
                     results[lane] = Some((dst, value));
                 }
             }

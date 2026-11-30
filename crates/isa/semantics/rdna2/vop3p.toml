@@ -1,0 +1,338 @@
+# VOP3P encodings of the gfx1030 semantic registry; included by ../rdna2.toml.
+# Data only; see the root file for the field meanings.
+#
+# The first VOP3P batch (#2160): packed 16-bit integer arithmetic, guide 12.10,
+# printed pages 162-164, encoded per guide 13.3.6, printed pages 263-265. Both
+# operand rules narrow the encoding to Wave32, VGPR sources and an 8-bit VGPR
+# destination, with every modifier field clear or default:
+#
+# - OP_SEL (13:11) and OP_SEL_HI (60:59 / 14) keep the default element-wise
+#   pairing, OP_SEL = 0 low and OP_SEL_HI (with OP_SEL_HI2) = 1 high, so each
+#   result half reads the same half of every source;
+# - CLAMP (15) stays clear, so integer results wrap instead of saturating
+#   (guide 6.5, printed page 48);
+# - NEG (63:61) and NEG_HI (10:8) stay clear; the integer forms do not use them.
+#
+# Scalar, inline, literal, NULL, trap and special sources stay refused, as do
+# literals and non-VGPR destinations. The two-source rule requires the unused
+# SRC2 field to select inline integer zero, as LLVM encodes it.
+
+[operand_rules.vop3p_vgpr2]
+family = "VOP3P"
+dst = { field = "VDST", class = "vgpr", min = 0, max = 255 }
+src = [
+  { field = "SRC0", class = "vgpr" },
+  { field = "SRC1", class = "vgpr" },
+]
+max_literals = 0
+unsupported = [
+  "src_sgpr", "src_vcc", "src_exec", "src_m0", "src_ttmp", "src_null",
+  "src_inline", "src_float_inline", "src_special", "src_literal",
+  "modifiers", "output_modifiers", "op_sel", "src2",
+]
+
+[operand_rules.vop3p_vgpr3]
+family = "VOP3P"
+dst = { field = "VDST", class = "vgpr", min = 0, max = 255 }
+src = [
+  { field = "SRC0", class = "vgpr" },
+  { field = "SRC1", class = "vgpr" },
+  { field = "SRC2", class = "vgpr" },
+]
+max_literals = 0
+unsupported = [
+  "src_sgpr", "src_vcc", "src_exec", "src_m0", "src_ttmp", "src_null",
+  "src_inline", "src_float_inline", "src_special", "src_literal",
+  "modifiers", "output_modifiers", "op_sel",
+]
+
+# ---- Packed signed and unsigned 16-bit arithmetic (guide 12.10) ----
+
+[[form]]
+name = "V_PK_MAD_I16"
+family = "VOP3P"
+opcode = 0
+variant = "MultiplyAddI16"
+operation = "mad"
+signedness = "signed"
+carry_in = "none"
+width = 32
+scc = "unchanged"
+vcc = "unchanged"
+exec = "unchanged"
+wave = "wave32"
+operands = "vop3p_vgpr3"
+spec = [
+  { document = "guide", section = "12.10", page = 162 },
+  { document = "guide", section = "13.3.6", page = 263 },
+]
+verify = ["reference", "independent", "metal", "llvm_encoding"]
+
+[[form]]
+name = "V_PK_MUL_LO_U16"
+family = "VOP3P"
+opcode = 1
+variant = "MultiplyLowU16"
+operation = "mul"
+signedness = "unsigned"
+carry_in = "none"
+width = 32
+scc = "unchanged"
+vcc = "unchanged"
+exec = "unchanged"
+wave = "wave32"
+operands = "vop3p_vgpr2"
+spec = [
+  { document = "guide", section = "12.10", page = 163 },
+  { document = "guide", section = "13.3.6", page = 263 },
+]
+verify = ["reference", "independent", "metal", "llvm_encoding"]
+
+[[form]]
+name = "V_PK_ADD_I16"
+family = "VOP3P"
+opcode = 2
+variant = "AddI16"
+operation = "add"
+signedness = "signed"
+carry_in = "none"
+width = 32
+scc = "unchanged"
+vcc = "unchanged"
+exec = "unchanged"
+wave = "wave32"
+operands = "vop3p_vgpr2"
+spec = [
+  { document = "guide", section = "12.10", page = 163 },
+  { document = "guide", section = "13.3.6", page = 263 },
+]
+verify = ["reference", "independent", "metal", "llvm_encoding"]
+
+[[form]]
+name = "V_PK_SUB_I16"
+family = "VOP3P"
+opcode = 3
+variant = "SubI16"
+operation = "sub"
+signedness = "signed"
+carry_in = "none"
+width = 32
+scc = "unchanged"
+vcc = "unchanged"
+exec = "unchanged"
+wave = "wave32"
+operands = "vop3p_vgpr2"
+spec = [
+  { document = "guide", section = "12.10", page = 163 },
+  { document = "guide", section = "13.3.6", page = 263 },
+]
+verify = ["reference", "independent", "metal", "llvm_encoding"]
+
+# Guide 12.10, printed page 163: the low-half shift count is S0.u[3:0] and the
+# high-half count is S0.u[19:16]; S1 supplies the values. The dword is 32 bits
+# wide in the XML, while each half is a 16-bit lane, so the count width is 4.
+[[form]]
+name = "V_PK_LSHLREV_B16"
+family = "VOP3P"
+opcode = 4
+variant = "ShiftLeftB16"
+operation = "lshl"
+signedness = "unsigned"
+carry_in = "none"
+width = 32
+source_order = "reversed"
+shift_count_bits = 4
+scc = "unchanged"
+vcc = "unchanged"
+exec = "unchanged"
+wave = "wave32"
+operands = "vop3p_vgpr2"
+spec = [
+  { document = "guide", section = "12.10", page = 163 },
+  { document = "guide", section = "13.3.6", page = 263 },
+]
+verify = ["reference", "independent", "metal", "llvm_encoding"]
+
+[[form]]
+name = "V_PK_LSHRREV_B16"
+family = "VOP3P"
+opcode = 5
+variant = "ShiftRightB16"
+operation = "lshr"
+signedness = "unsigned"
+carry_in = "none"
+width = 32
+source_order = "reversed"
+shift_count_bits = 4
+scc = "unchanged"
+vcc = "unchanged"
+exec = "unchanged"
+wave = "wave32"
+operands = "vop3p_vgpr2"
+spec = [
+  { document = "guide", section = "12.10", page = 163 },
+  { document = "guide", section = "13.3.6", page = 263 },
+]
+verify = ["reference", "independent", "metal", "llvm_encoding"]
+
+[[form]]
+name = "V_PK_ASHRREV_I16"
+family = "VOP3P"
+opcode = 6
+variant = "ArithmeticShiftRightI16"
+operation = "ashr"
+signedness = "signed"
+carry_in = "none"
+width = 32
+source_order = "reversed"
+shift_count_bits = 4
+scc = "unchanged"
+vcc = "unchanged"
+exec = "unchanged"
+wave = "wave32"
+operands = "vop3p_vgpr2"
+spec = [
+  { document = "guide", section = "12.10", page = 163 },
+  { document = "guide", section = "13.3.6", page = 263 },
+]
+verify = ["reference", "independent", "metal", "llvm_encoding"]
+
+[[form]]
+name = "V_PK_MAX_I16"
+family = "VOP3P"
+opcode = 7
+variant = "MaxI16"
+operation = "max"
+signedness = "signed"
+carry_in = "none"
+width = 32
+scc = "unchanged"
+vcc = "unchanged"
+exec = "unchanged"
+wave = "wave32"
+operands = "vop3p_vgpr2"
+spec = [
+  { document = "guide", section = "12.10", page = 163 },
+  { document = "guide", section = "13.3.6", page = 263 },
+]
+verify = ["reference", "independent", "metal", "llvm_encoding"]
+
+[[form]]
+name = "V_PK_MIN_I16"
+family = "VOP3P"
+opcode = 8
+variant = "MinI16"
+operation = "min"
+signedness = "signed"
+carry_in = "none"
+width = 32
+scc = "unchanged"
+vcc = "unchanged"
+exec = "unchanged"
+wave = "wave32"
+operands = "vop3p_vgpr2"
+spec = [
+  { document = "guide", section = "12.10", page = 163 },
+  { document = "guide", section = "13.3.6", page = 263 },
+]
+verify = ["reference", "independent", "metal", "llvm_encoding"]
+
+[[form]]
+name = "V_PK_MAD_U16"
+family = "VOP3P"
+opcode = 9
+variant = "MultiplyAddU16"
+operation = "mad"
+signedness = "unsigned"
+carry_in = "none"
+width = 32
+scc = "unchanged"
+vcc = "unchanged"
+exec = "unchanged"
+wave = "wave32"
+operands = "vop3p_vgpr3"
+spec = [
+  { document = "guide", section = "12.10", page = 163 },
+  { document = "guide", section = "13.3.6", page = 263 },
+]
+verify = ["reference", "independent", "metal", "llvm_encoding"]
+
+[[form]]
+name = "V_PK_ADD_U16"
+family = "VOP3P"
+opcode = 10
+variant = "AddU16"
+operation = "add"
+signedness = "unsigned"
+carry_in = "none"
+width = 32
+scc = "unchanged"
+vcc = "unchanged"
+exec = "unchanged"
+wave = "wave32"
+operands = "vop3p_vgpr2"
+spec = [
+  { document = "guide", section = "12.10", page = 163 },
+  { document = "guide", section = "13.3.6", page = 263 },
+]
+verify = ["reference", "independent", "metal", "llvm_encoding"]
+
+[[form]]
+name = "V_PK_SUB_U16"
+family = "VOP3P"
+opcode = 11
+variant = "SubU16"
+operation = "sub"
+signedness = "unsigned"
+carry_in = "none"
+width = 32
+scc = "unchanged"
+vcc = "unchanged"
+exec = "unchanged"
+wave = "wave32"
+operands = "vop3p_vgpr2"
+spec = [
+  { document = "guide", section = "12.10", page = 164 },
+  { document = "guide", section = "13.3.6", page = 263 },
+]
+verify = ["reference", "independent", "metal", "llvm_encoding"]
+
+[[form]]
+name = "V_PK_MAX_U16"
+family = "VOP3P"
+opcode = 12
+variant = "MaxU16"
+operation = "max"
+signedness = "unsigned"
+carry_in = "none"
+width = 32
+scc = "unchanged"
+vcc = "unchanged"
+exec = "unchanged"
+wave = "wave32"
+operands = "vop3p_vgpr2"
+spec = [
+  { document = "guide", section = "12.10", page = 164 },
+  { document = "guide", section = "13.3.6", page = 263 },
+]
+verify = ["reference", "independent", "metal", "llvm_encoding"]
+
+[[form]]
+name = "V_PK_MIN_U16"
+family = "VOP3P"
+opcode = 13
+variant = "MinU16"
+operation = "min"
+signedness = "unsigned"
+carry_in = "none"
+width = 32
+scc = "unchanged"
+vcc = "unchanged"
+exec = "unchanged"
+wave = "wave32"
+operands = "vop3p_vgpr2"
+spec = [
+  { document = "guide", section = "12.10", page = 164 },
+  { document = "guide", section = "13.3.6", page = 263 },
+]
+verify = ["reference", "independent", "metal", "llvm_encoding"]

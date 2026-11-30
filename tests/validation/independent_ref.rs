@@ -32,7 +32,9 @@
 //! MUL_I32_I24, MUL_HI_I32_I24, MUL_U32_U24, MUL_HI_U32_U24, MIN/MAX (I32,
 //! U32), XNOR and ADD/SUB/SUBREV_NC_U32 (any SRC0 a VOPC compare takes; a
 //! shift-and-add multiplier and floor division for the high half, the ripple
-//! adder for add and subtract), VOP3A integer arithmetic and compares, MUBUF
+//! adder for add and subtract), VOP3A integer arithmetic and compares,
+//! VOP3P packed 16-bit integer arithmetic (#2160: both 16-bit halves of a
+//! dword, the per-half shift counts from S0 and the multiply-add wrap), MUBUF
 //! load/store, SMEM `s_buffer_load_dword`/`_x2`/`_x4` with
 //! `s_waitcnt lgkmcnt(0)`, MIMG 2D `image_sample_lz`/`image_sample_l`, and the
 //! two vector waits plus `s_endpgm`. Anything else is a controlled error. The
@@ -134,6 +136,10 @@ enum Insn {
     VFloatVop3(u32, u8, CmpSrc, CmpSrc, u8, u8),
     /// VOP3 three-input binary32 form: VDST, SRC0/SRC1/SRC2, ABS and NEG.
     VTernaryVop3(u8, CmpSrc, CmpSrc, CmpSrc, u8, u8),
+    /// VOP3P packed 16-bit opcode 1-8 or 10-13: VDST and two VGPR sources.
+    VPacked(u32, u8, u8, u8),
+    /// VOP3P packed multiply-add opcode 0 or 9: VDST and three VGPR sources.
+    VPackedMad(u8, u8, u8, u8),
     VIntVcc(u32, u8, CmpSrc, u8),
     /// VOP1 integer opcode 55-59, binary32 rounding opcode 33-36 or integer
     /// to binary32 conversion opcode 5, 6 or 17-20: VDST, SRC0.
@@ -1245,6 +1251,8 @@ fn lane_step(
             | Insn::VShiftRightArithmetic(dst, ..)
             | Insn::VInt(_, dst, ..)
             | Insn::VUnary(_, dst, _)
+            | Insn::VPacked(_, dst, ..)
+            | Insn::VPackedMad(dst, ..)
             | Insn::VSwap(dst, _) => {
                 if execution_mask != 0 && lane.vgpr[usize::from(dst)].is_none() {
                     return Err(format!("{offset:#x}: partial EXEC on uninitialized VGPR"));
@@ -1444,6 +1452,17 @@ fn lane_step(
             let second = modify(read_source(src1)?, 1);
             let third = modify(read_source(src2)?, 2);
             (dst, binary32_med3(first, second, third, offset)?)
+        }
+        Insn::VPacked(opcode, dst, src0, src1) => {
+            check_destination(dst, pending_read, offset)?;
+            (dst, packed_integer(opcode, read_v(src0)?, read_v(src1)?))
+        }
+        Insn::VPackedMad(dst, src0, src1, src2) => {
+            check_destination(dst, pending_read, offset)?;
+            (
+                dst,
+                packed_multiply_add(read_v(src0)?, read_v(src1)?, read_v(src2)?),
+            )
         }
         Insn::VUnary(opcode, dst, src0) => {
             check_destination(dst, pending_read, offset)?;
@@ -1758,6 +1777,89 @@ fn vector_float(opcode: u32, a_bits: u32, b_bits: u32, offset: usize) -> Result<
     Ok(d.to_bits())
 }
 
+/// Guide 12.10 packed 16-bit operation, written from the printed pseudocode.
+/// Each dword carries two independent 16-bit lanes. The shifts take the low
+/// lane's count from S0[3:0] and the high lane's count from S0[19:16], shifting
+/// S1; the arithmetic shift is a floor division of the sign-extended lane, not
+/// a host signed shift. Integer results wrap at 16 bits (CLAMP is refused).
+fn packed_integer(opcode: u32, first: u32, second: u32) -> u32 {
+    let lane = |word: u32, half: u32| (word >> (16 * half)) & 0xffff;
+    let signed_less = |a: u32, b: u32| (a ^ 0x8000) < (b ^ 0x8000);
+    let mut packed = 0;
+    for half in 0..2 {
+        let a = lane(first, half);
+        let b = lane(second, half);
+        let count = a & 0xf;
+        let value = match opcode {
+            // Guide 12.10 opcodes 2, 3, 10, 11: per-half add and subtract.
+            2 | 10 => a.wrapping_add(b),
+            3 | 11 => a.wrapping_sub(b),
+            // Opcode 1: the low 16 bits of the unsigned product.
+            1 => a.wrapping_mul(b),
+            // Opcodes 7, 8: `(S0 >= S1) ? S0 : S1` and `(S0 < S1) ? S0 : S1`.
+            7 => {
+                if signed_less(a, b) {
+                    b
+                } else {
+                    a
+                }
+            }
+            8 => {
+                if signed_less(a, b) {
+                    a
+                } else {
+                    b
+                }
+            }
+            // Opcodes 12, 13: the same orders on unsigned lanes.
+            12 => {
+                if a >= b {
+                    a
+                } else {
+                    b
+                }
+            }
+            13 => {
+                if a < b {
+                    a
+                } else {
+                    b
+                }
+            }
+            // Opcode 4: S1 << S0's lane count, truncated to the lane.
+            4 => b.wrapping_mul(1 << count),
+            // Opcode 5: S1 >> S0's lane count, filling with zeros.
+            5 => b >> count,
+            // Opcode 6: arithmetic right shift of S1's lane.
+            _ => {
+                let wide = if b & 0x8000 != 0 {
+                    i64::from(b) - 0x1_0000
+                } else {
+                    i64::from(b)
+                };
+                (wide.div_euclid(1_i64 << count) & 0xffff) as u32
+            }
+        };
+        packed |= (value & 0xffff) << (16 * half);
+    }
+    packed
+}
+
+/// Guide 12.10 opcodes 0 and 9: per lane `S0 * S1 + S2`, wrapping at 16 bits.
+/// Two's-complement wrapping gives the signed and unsigned forms the same bits.
+fn packed_multiply_add(first: u32, second: u32, third: u32) -> u32 {
+    let mut packed = 0;
+    for half in 0..2 {
+        let shift = 16 * half;
+        let a = (first >> shift) & 0xffff;
+        let b = (second >> shift) & 0xffff;
+        let c = (third >> shift) & 0xffff;
+        let value = a.wrapping_mul(b).wrapping_add(c);
+        packed |= (value & 0xffff) << shift;
+    }
+    packed
+}
+
 fn decode(code: &[u8]) -> Result<Vec<(usize, Insn)>, String> {
     let mut program = Vec::new();
     let mut offset = 0;
@@ -1911,6 +2013,40 @@ fn decode_one(code: &[u8], offset: usize) -> Result<(Insn, usize), String> {
         let (src0, len) = vector_src0(code, offset, first, "VOP2")?;
         let insn = Insn::VInt(vop2_op, (first >> 17) as u8, src0, (first >> 9) as u8);
         return Ok((insn, len));
+    }
+    // VOP3P (guide 13.3.6, printed pages 263-265): ENCODING 0b110011 in
+    // bits 31:26, VDST in bits 7:0, the modifier byte in bits 15:8 with the
+    // default OP_SEL_HI2 and the others clear, OP[6:0] in bits 22:16, then the
+    // three 9-bit selectors, OP_SEL_HI (both set) and NEG (clear).
+    if first >> 26 == 0b110011 {
+        let dst = first as u8;
+        if (first >> 8) & 0xff != 0x40 {
+            return Err(fail("unsupported VOP3P modifiers"));
+        }
+        let opcode = (first >> 16) & 0x7f;
+        let second = word(code, offset + 4).map_err(|_| fail("truncated VOP3P"))?;
+        if second >> 27 != 3 {
+            return Err(fail("unsupported VOP3P OP_SEL_HI or NEG"));
+        }
+        let src0 = second & 0x1ff;
+        let src1 = (second >> 9) & 0x1ff;
+        let src2 = (second >> 18) & 0x1ff;
+        if src0 < 256 || src1 < 256 {
+            return Err(fail("unsupported VOP3P source"));
+        }
+        if !matches!(opcode, 0..=13) {
+            return Err(fail("unsupported VOP3P opcode"));
+        }
+        if matches!(opcode, 0 | 9) {
+            if src2 < 256 {
+                return Err(fail("unsupported VOP3P source"));
+            }
+            return Ok((Insn::VPackedMad(dst, src0 as u8, src1 as u8, src2 as u8), 8));
+        }
+        if src2 != 128 {
+            return Err(fail("unsupported VOP3P SRC2 source"));
+        }
+        return Ok((Insn::VPacked(opcode, dst, src0 as u8, src1 as u8), 8));
     }
     if first >> 26 == 0b110101 {
         let dst = first as u8;

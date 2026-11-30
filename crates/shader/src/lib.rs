@@ -12,8 +12,8 @@ pub use xenora_decoder::Architecture;
 use xenora_decoder::{CompareRelation, Signedness, SoppControlOp};
 use xenora_decoder::{
     DecodeError, DecodedInstruction, Instruction, ScalarSource, ScalarUnaryOp, VectorAluOp,
-    VectorAluVop3Op, VectorBinary, VectorCompareOp, VectorLowering, VectorSource, VectorTernary,
-    VectorUnary, VectorVcc,
+    VectorAluVop3Op, VectorBinary, VectorCompareOp, VectorLowering, VectorPacked, VectorSource,
+    VectorTernary, VectorUnary, VectorVcc,
 };
 
 /// SGPR index of `vcc_lo`.
@@ -139,6 +139,10 @@ enum Op {
     Constant(u32),
     Binary(Binary, Value, Value),
     Ternary(VectorTernary, Value, Value, Value),
+    /// VOP3P packed 16-bit operation on two dword operands.
+    Packed(VectorPacked, Value, Value),
+    /// VOP3P packed 16-bit multiply-add on three dword operands.
+    PackedMad(VectorPacked, Value, Value, Value),
     Unary(VectorUnary, Value),
     MergeLanes {
         mask: u32,
@@ -229,6 +233,8 @@ impl Op {
             Self::ScalarLoad { old, .. } => vec![old],
             Self::Binary(_, left, right) => vec![left, right],
             Self::Ternary(_, first, second, third) => vec![first, second, third],
+            Self::Packed(_, left, right) => vec![left, right],
+            Self::PackedMad(_, first, second, third) => vec![first, second, third],
             Self::Unary(_, source) => vec![source],
             Self::MergeLanes {
                 active, inactive, ..
@@ -307,6 +313,12 @@ impl Op {
                         format!("xenora_med3_f32({first}, {second}, {third})")
                     }
                 }
+            }
+            Self::Packed(operation, left, right) => {
+                packed_expression(operation, &name(left), &name(right))
+            }
+            Self::PackedMad(operation, first, second, third) => {
+                packed_mad_expression(operation, &name(first), &name(second), &name(third))
             }
             Self::MergeLanes {
                 mask,
@@ -581,6 +593,95 @@ fn vector_expression(operation: VectorBinary, left: &str, right: &str) -> String
     }
 }
 
+/// One 16-bit lane of a dword operand: the low half, or the high half moved
+/// down. The shift is on the unsigned word so the conversion only truncates.
+fn packed_half(operand: &str, high: bool) -> String {
+    if high {
+        format!("ushort({operand} >> 16u)")
+    } else {
+        format!("ushort({operand})")
+    }
+}
+
+/// The IR mnemonic of a packed operation (guide 12.10 naming).
+fn packed_ir_name(operation: VectorPacked) -> &'static str {
+    match operation {
+        VectorPacked::AddU16 => "add.u16",
+        VectorPacked::AddI16 => "add.i16",
+        VectorPacked::SubU16 => "sub.u16",
+        VectorPacked::SubI16 => "sub.i16",
+        VectorPacked::MultiplyLowU16 => "mul_lo.u16",
+        VectorPacked::MultiplyAddI16 => "mad.i16",
+        VectorPacked::MultiplyAddU16 => "mad.u16",
+        VectorPacked::MinU16 => "min.u16",
+        VectorPacked::MinI16 => "min.i16",
+        VectorPacked::MaxU16 => "max.u16",
+        VectorPacked::MaxI16 => "max.i16",
+        VectorPacked::ShiftLeftB16 => "lshlrev.b16",
+        VectorPacked::ShiftRightB16 => "lshrrev.b16",
+        VectorPacked::ArithmeticShiftRightI16 => "ashrrev.i16",
+    }
+}
+
+/// The MSL expression of a two-source VOP3P packed operation on the raw dword
+/// words. Every half is computed on `ushort`, so the 16-bit results wrap at
+/// 16 bits (the guide's CLAMP, which would saturate, is refused at decode).
+/// The shifts read the low-half count from S0[3:0] and the high-half count from
+/// S0[19:16], shifting the matching half of S1 (guide 12.10).
+fn packed_expression(operation: VectorPacked, left: &str, right: &str) -> String {
+    let low_count = format!("({left} & 0xfu)");
+    let high_count = format!("(({left} >> 16u) & 0xfu)");
+    let half = |high: bool| {
+        let first = packed_half(left, high);
+        let second = packed_half(right, high);
+        let count = if high { &high_count } else { &low_count };
+        match operation {
+            VectorPacked::AddU16 | VectorPacked::AddI16 => format!("ushort({first} + {second})"),
+            VectorPacked::SubU16 | VectorPacked::SubI16 => format!("ushort({first} - {second})"),
+            VectorPacked::MultiplyLowU16 => format!("ushort(uint({first}) * uint({second}))"),
+            // Guide 12.10: MIN keeps S0 on a strict compare, MAX keeps S0 when
+            // S0 >= S1. The operands are 16-bit integers, so equal halves have
+            // identical bits and the tie direction only matters as documentation.
+            VectorPacked::MinU16 => format!("({first} < {second} ? {first} : {second})"),
+            VectorPacked::MaxU16 => format!("({first} >= {second} ? {first} : {second})"),
+            VectorPacked::MinI16 => {
+                format!("as_type<short>({first}) < as_type<short>({second}) ? {first} : {second}")
+            }
+            VectorPacked::MaxI16 => {
+                format!("as_type<short>({first}) >= as_type<short>({second}) ? {first} : {second}")
+            }
+            VectorPacked::ShiftLeftB16 => format!("ushort(uint({second}) << {count})"),
+            VectorPacked::ShiftRightB16 => format!("ushort(uint({second}) >> {count})"),
+            VectorPacked::ArithmeticShiftRightI16 => {
+                format!("ushort(as_type<short>({second}) >> {count})")
+            }
+            VectorPacked::MultiplyAddI16 | VectorPacked::MultiplyAddU16 => {
+                unreachable!("the packed multiply-add forms have a third source")
+            }
+        }
+    };
+    format!("(uint({}) | (uint({}) << 16u))", half(false), half(true))
+}
+
+/// The MSL expression of a VOP3P packed multiply-add. The product and the sum
+/// wrap at 16 bits; two's-complement wrapping is the same for the signed and
+/// unsigned forms, so one template implements both.
+fn packed_mad_expression(
+    operation: VectorPacked,
+    first: &str,
+    second: &str,
+    third: &str,
+) -> String {
+    debug_assert!(operation.is_multiply_add());
+    let half = |high: bool| {
+        let a = packed_half(first, high);
+        let b = packed_half(second, high);
+        let c = packed_half(third, high);
+        format!("ushort(uint({a}) * uint({b}) + uint({c}))")
+    };
+    format!("(uint({}) | (uint({}) << 16u))", half(false), half(true))
+}
+
 fn float_arithmetic(left: &str, symbol: &str, right: &str) -> String {
     format!("as_type<uint>(as_type<float>({left}) {symbol} as_type<float>({right}))")
 }
@@ -802,6 +903,17 @@ pub fn compile_with(
             ),
             Op::Ternary(kind, first, second, third) => (
                 format!("{dest} = ternary.{kind:?} {first}, {second}, {third}"),
+                format!("uint {dest} = {};", operation.expression(&thread, "", "")),
+            ),
+            Op::Packed(kind, left, right) => (
+                format!("{dest} = packed.{} {left}, {right}", packed_ir_name(kind)),
+                format!("uint {dest} = {};", operation.expression(&thread, "", "")),
+            ),
+            Op::PackedMad(kind, first, second, third) => (
+                format!(
+                    "{dest} = packed.{} {first}, {second}, {third}",
+                    packed_ir_name(kind)
+                ),
                 format!("uint {dest} = {};", operation.expression(&thread, "", "")),
             ),
             Op::ScalarBranch { target, taken } => {
@@ -1754,6 +1866,33 @@ fn lift(decoded: &[DecodedInstruction], code_len: usize) -> Result<Vec<(usize, O
                 );
                 (Some(dst), Op::Ternary(op.lowering(), first, second, third))
             }
+            Instruction::VectorPackedVop3 {
+                op,
+                dst,
+                src0,
+                src1,
+                ..
+            } => {
+                let left = read(src0)?;
+                let right = read(src1)?;
+                (Some(dst), Op::Packed(op.lowering(), left, right))
+            }
+            Instruction::VectorPackedMadVop3 {
+                op,
+                dst,
+                src0,
+                src1,
+                src2,
+                ..
+            } => {
+                let first = read(src0)?;
+                let second = read(src1)?;
+                let third = read(src2)?;
+                (
+                    Some(dst),
+                    Op::PackedMad(op.lowering(), first, second, third),
+                )
+            }
             Instruction::ScalarUnary {
                 op: op @ ScalarUnaryOp::MovB32,
                 dst,
@@ -2399,6 +2538,10 @@ fn map_uses(operation: Op, map: impl Fn(Value) -> Value) -> Op {
             Op::Ternary(operator, map(first), map(second), map(third))
         }
         Op::Unary(operator, source) => Op::Unary(operator, map(source)),
+        Op::Packed(operator, left, right) => Op::Packed(operator, map(left), map(right)),
+        Op::PackedMad(operator, first, second, third) => {
+            Op::PackedMad(operator, map(first), map(second), map(third))
+        }
         Op::MergeLanes {
             mask,
             active,

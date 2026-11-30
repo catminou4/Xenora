@@ -148,6 +148,43 @@ fn rejects_unaligned_length_before_decoding() {
 
 const BRANCH: &[u8] = include_bytes!("../../../fixtures/rdna2/bitwise-branch.bin");
 const FLOAT: &[u8] = include_bytes!("../../../fixtures/rdna2/float-exact.bin");
+const VOP3P: &[u8] = include_bytes!("../../../fixtures/rdna2/vop3p-integer.bin");
+
+#[test]
+fn compiles_the_packed_integer_forms_with_per_half_msl() {
+    let result = compile(Architecture::Gfx1030, VOP3P).unwrap();
+    assert_eq!(
+        result.ir,
+        include_str!("../../../fixtures/golden/vop3p-integer.ir")
+    );
+    assert_eq!(
+        result.msl,
+        include_str!("../../../fixtures/golden/vop3p-integer.metal")
+    );
+
+    // The MSL must compute each 16-bit half from the matching half of the
+    // sources; the shifts read their counts from S0[3:0] and S0[19:16].
+    for snippet in [
+        "packed.add.u16",
+        "packed.add.i16",
+        "packed.sub.u16",
+        "packed.sub.i16",
+        "packed.mul_lo.u16",
+        "packed.min.i16",
+        "packed.max.i16",
+        "packed.min.u16",
+        "packed.max.u16",
+        "packed.lshlrev.b16",
+        "packed.lshrrev.b16",
+        "packed.ashrrev.i16",
+        "packed.mad.i16",
+        "packed.mad.u16",
+    ] {
+        assert!(result.ir.contains(snippet), "missing IR op {snippet}");
+    }
+    assert!(result.msl.contains("ushort(t0 >> 16u)"));
+    assert!(result.msl.contains(">> 16u) & 0xfu"));
+}
 
 #[test]
 fn uniform_branch_selects_each_known_path() {
