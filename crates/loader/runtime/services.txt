@@ -3315,6 +3315,51 @@ service msvcp140.dll _Mtx_getconcrtcs(mtx: ptr) -> u64
     ref mutex.cpp _Mtx_getconcrtcs
     test guest_msvc_mutex::mutex_lifetime_layout_and_contention_follow_the_microsoft_contract
 
+# Mutexes documented in synchronization.h: recursive ownership for the owner,
+# exclusion across threads, named mutexes and security attributes bounded
+# out exactly as the handwritten services bounded them.
+
+service kernel32.dll CreateMutexA(attributes: ptr, initial_owner: u32, name: ptr) -> u64
+    handler create_mutex
+    status partial
+    alias api-ms-win-core-synch-l1-1-0.dll
+    fails 0 with ERROR_NOT_SUPPORTED for security attributes or a name, which the bounded surface does not carry
+    ref synchronization.h CreateMutexA
+    test runtime_synch::mutexes_are_recursive_for_their_owner_and_exclusive_across_threads
+
+service kernel32.dll CreateMutexW(attributes: ptr, initial_owner: u32, name: ptr) -> u64
+    handler create_mutex
+    status partial
+    alias api-ms-win-core-synch-l1-1-0.dll
+    fails 0 with ERROR_NOT_SUPPORTED for security attributes or a name, which the bounded surface does not carry
+    ref synchronization.h CreateMutexW
+    test runtime_synch::mutexes_are_recursive_for_their_owner_and_exclusive_across_threads
+
+service kernel32.dll CreateMutexExA(attributes: ptr, name: ptr, flags: u32, access: u32) -> u64
+    handler create_mutex_ex
+    status partial
+    alias api-ms-win-core-synch-l1-1-0.dll
+    fails 0 with ERROR_NOT_SUPPORTED for security attributes, a name or excess access, and 0 with ERROR_INVALID_PARAMETER for unknown flags
+    ref synchronization.h CreateMutexExA
+    test runtime_synch::mutexes_are_recursive_for_their_owner_and_exclusive_across_threads
+
+service kernel32.dll CreateMutexExW(attributes: ptr, name: ptr, flags: u32, access: u32) -> u64
+    handler create_mutex_ex
+    status partial
+    alias api-ms-win-core-synch-l1-1-0.dll
+    fails 0 with ERROR_NOT_SUPPORTED for security attributes, a name or excess access, and 0 with ERROR_INVALID_PARAMETER for unknown flags
+    ref synchronization.h CreateMutexExW
+    test runtime_synch::mutexes_are_recursive_for_their_owner_and_exclusive_across_threads
+
+service kernel32.dll ReleaseMutex(handle: u64) -> u32
+    handler release_mutex
+    status partial
+    alias api-ms-win-core-synch-l1-1-0.dll
+    fails 0 with ERROR_INVALID_HANDLE for a non-mutex handle, and 0 with ERROR_NOT_OWNER when the caller owns no entry
+    ref synchronization.h ReleaseMutex
+    test runtime_synch::mutexes_are_recursive_for_their_owner_and_exclusive_across_threads
+
+
 # Locale and geo probes documented in winnls.h: only the en-US locale and the
 # US region are modeled, as the module documentation bounds the contract.
 

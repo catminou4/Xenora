@@ -2017,6 +2017,34 @@ pub(crate) mod handlers {
         super::msvc_mutex::mtx_getconcrtcs_typed(context.memory, mtx)
     }
 
+    /// CreateMutexA/CreateMutexW: insert an anonymous mutex, initially owned
+    /// when the caller asks.
+    pub fn create_mutex(
+        context: &mut ServiceContext<'_>,
+        attributes: u64,
+        initial_owner: u32,
+        name: u64,
+    ) -> Outcome<u64> {
+        super::events::create_mutex(context.state, context.teb, attributes, initial_owner, name)
+    }
+
+    /// CreateMutexExA/CreateMutexExW: the flags-and-access form of the same
+    /// creation.
+    pub fn create_mutex_ex(
+        context: &mut ServiceContext<'_>,
+        attributes: u64,
+        name: u64,
+        flags: u32,
+        access: u32,
+    ) -> Outcome<u64> {
+        super::events::create_mutex_ex(context.state, context.teb, attributes, name, flags, access)
+    }
+
+    /// ReleaseMutex: release one entry of the caller's ownership.
+    pub fn release_mutex(context: &mut ServiceContext<'_>, handle: u64) -> Outcome<u32> {
+        super::events::release_mutex(context.state, context.teb, handle)
+    }
+
     /// istream extraction operator, Ptr output form.
     pub fn istream_extract_ptr_fp(
         context: &mut ServiceContext<'_>,

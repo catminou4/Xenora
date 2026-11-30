@@ -222,6 +222,74 @@ fn insert_mutex(
     insert_waitable(state, teb, object, access)
 }
 
+/// `CreateMutexA`/`CreateMutexW`: insert an anonymous mutex, initially owned
+/// when the caller asks. Named mutexes and security attributes are the
+/// documented unsupported shapes.
+pub(super) fn create_mutex(
+    state: &ServicesState,
+    teb: u64,
+    attributes: u64,
+    initial_owner: u32,
+    name: u64,
+) -> Result<u64, ExitReason> {
+    if attributes != 0 || name != 0 {
+        return state.fail(teb, ERROR_NOT_SUPPORTED, 0);
+    }
+    insert_mutex(state, teb, initial_owner != 0, MUTEX_ALL_ACCESS)
+}
+
+/// `CreateMutexExA`/`CreateMutexExW`: the flags-and-access form of the same
+/// creation.
+pub(super) fn create_mutex_ex(
+    state: &ServicesState,
+    teb: u64,
+    attributes: u64,
+    name: u64,
+    flags: u32,
+    access: u32,
+) -> Result<u64, ExitReason> {
+    if attributes != 0 || name != 0 || access & !MUTEX_ALL_ACCESS != 0 {
+        return state.fail(teb, ERROR_NOT_SUPPORTED, 0);
+    }
+    if flags & !CREATE_MUTEX_INITIAL_OWNER != 0 {
+        return state.fail(teb, ERROR_INVALID_PARAMETER, 0);
+    }
+    let initial_owner = flags & CREATE_MUTEX_INITIAL_OWNER != 0;
+    insert_mutex(state, teb, initial_owner, access)
+}
+
+/// `ReleaseMutex`: release one entry of the caller's ownership, signalling
+/// waiters when the mutex frees.
+pub(super) fn release_mutex(
+    state: &ServicesState,
+    teb: u64,
+    handle: u64,
+) -> Result<u32, ExitReason> {
+    let objects = state.objects.lock().expect("guest object state");
+    let Some(GuestObject::Waitable {
+        state: waitable, ..
+    }) = objects.handles.get(&handle)
+    else {
+        return state.fail(teb, ERROR_INVALID_HANDLE, 0);
+    };
+    let mut waitable = waitable.lock().expect("guest waitable state");
+    let Waitable::Mutex {
+        owner, recursion, ..
+    } = &mut *waitable
+    else {
+        return state.fail(teb, ERROR_INVALID_HANDLE, 0);
+    };
+    if *owner != Some(teb) {
+        return state.fail(teb, ERROR_NOT_OWNER, 0);
+    }
+    *recursion -= 1;
+    if *recursion == 0 {
+        *owner = None;
+        state.hooks.signal();
+    }
+    Ok(1)
+}
+
 pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
     for symbol in ["CreateEventA", "CreateEventW"] {
         let state = Arc::clone(state);
@@ -419,62 +487,6 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
         Ok(1)
     });
 
-    for symbol in ["CreateMutexA", "CreateMutexW"] {
-        let state = Arc::clone(state);
-        registry.register(KERNEL32, symbol, move |args, cpu, mem| {
-            let attributes = args.get(0, mem).map_err(ExitReason::MemoryFault)?;
-            let initial_owner = args.get(1, mem).map_err(ExitReason::MemoryFault)? as u32 != 0;
-            let name = args.get(2, mem).map_err(ExitReason::MemoryFault)?;
-            if attributes != 0 || name != 0 {
-                return state.fail(cpu.gs_base, ERROR_NOT_SUPPORTED, 0);
-            }
-            insert_mutex(&state, cpu.gs_base, initial_owner, MUTEX_ALL_ACCESS)
-        });
-    }
-
-    for symbol in ["CreateMutexExA", "CreateMutexExW"] {
-        let state = Arc::clone(state);
-        registry.register(KERNEL32, symbol, move |args, cpu, mem| {
-            let attributes = args.get(0, mem).map_err(ExitReason::MemoryFault)?;
-            let name = args.get(1, mem).map_err(ExitReason::MemoryFault)?;
-            let flags = args.get(2, mem).map_err(ExitReason::MemoryFault)? as u32;
-            let access = args.get(3, mem).map_err(ExitReason::MemoryFault)? as u32;
-            if attributes != 0 || name != 0 || access & !MUTEX_ALL_ACCESS != 0 {
-                return state.fail(cpu.gs_base, ERROR_NOT_SUPPORTED, 0);
-            }
-            if flags & !CREATE_MUTEX_INITIAL_OWNER != 0 {
-                return state.fail(cpu.gs_base, ERROR_INVALID_PARAMETER, 0);
-            }
-            let initial_owner = flags & CREATE_MUTEX_INITIAL_OWNER != 0;
-            insert_mutex(&state, cpu.gs_base, initial_owner, access)
-        });
-    }
-
-    let release = Arc::clone(state);
-    registry.register(KERNEL32, "ReleaseMutex", move |args, cpu, mem| {
-        let handle = args.get(0, mem).map_err(ExitReason::MemoryFault)?;
-        let objects = release.objects.lock().expect("guest object state");
-        let Some(GuestObject::Waitable { state, .. }) = objects.handles.get(&handle) else {
-            return release.fail(cpu.gs_base, ERROR_INVALID_HANDLE, 0);
-        };
-        let mut state = state.lock().expect("guest waitable state");
-        let Waitable::Mutex {
-            owner, recursion, ..
-        } = &mut *state
-        else {
-            return release.fail(cpu.gs_base, ERROR_INVALID_HANDLE, 0);
-        };
-        if *owner != Some(cpu.gs_base) {
-            return release.fail(cpu.gs_base, ERROR_NOT_OWNER, 0);
-        }
-        *recursion -= 1;
-        if *recursion == 0 {
-            *owner = None;
-            release.hooks.signal();
-        }
-        Ok(1)
-    });
-
     for (symbol, extended) in [
         ("WaitForSingleObject", false),
         ("WaitForSingleObjectEx", true),
@@ -553,11 +565,6 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
         "CreateSemaphoreA",
         "CreateSemaphoreW",
         "ReleaseSemaphore",
-        "CreateMutexA",
-        "CreateMutexW",
-        "CreateMutexExA",
-        "CreateMutexExW",
-        "ReleaseMutex",
         "WaitForSingleObject",
         "WaitForSingleObjectEx",
         "WaitForMultipleObjects",
