@@ -6,15 +6,15 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 
 | Measure | Count |
 | --- | ---: |
-| Services with a declared ABI | 424 |
+| Services with a declared ABI | 425 |
 | Data exports (variables, not functions) | 15 |
-| Generated adapters | 409 |
-| Unique handler implementations | 382 |
+| Generated adapters | 410 |
+| Unique handler implementations | 383 |
 | Implemented | 141 |
-| Partial | 283 |
+| Partial | 284 |
 | Stub | 0 |
-| Conformance-tested through guest dispatch | 424 |
-| API-set aliases (not services) | 396 |
+| Conformance-tested through guest dispatch | 425 |
+| API-set aliases (not services) | 397 |
 | Independently accepted | 0 |
 
 | Service | Signature | Status | Failure |
@@ -443,3 +443,4 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 | `msvcp140.dll!_Tolower` | `(c: u64, locale: u64) -> u64` | partial | with the limit answer a named locale vector meets, exactly as the documented quirk requires |
 | `msvcp140.dll!_Toupper` | `(c: u64, locale: u64) -> u64` | partial | with the limit answer a named locale vector meets, exactly as the documented quirk requires |
 | `ucrtbase.dll!_get_stream_buffer_pointers` | `(file: ptr, out_a: ptr, out_b: ptr, out_c: ptr) -> u64` | partial | never of its own: the EINVAL answer on a null file is the documented contract |
+| `kernel32.dll!DeviceIoControl` | `(handle: ptr, code: u64, in_buffer: ptr, in_size: u64, out_buffer: ptr, out_size: u64, returned: ptr, overlapped: ptr) -> u64` | partial | 0 with ERROR_INVALID_HANDLE for a handle the machine does not know, ERROR_NOT_SUPPORTED for every control code but the reparse-point read and for objects that are not reparse-opened files, the file-gone error for a link no longer on the drive, and ERROR_INVALID_PARAMETER for an output too small for the serialization, exactly as documented for the machine's one answer |

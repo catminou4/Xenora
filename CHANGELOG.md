@@ -8,6 +8,9 @@ exact revision and known limitations.
 
 ### Changed
 
+- The kernel32 `DeviceIoControl` service now generates from the runtime catalog alongside the other file services, preserving the documented contract exactly: device drivers need devices the machine does not have, so every control code fails honestly except the one the file system itself answers — `FSCTL_GET_REPARSE_POINT` on a reparse-opened handle serializes the symlink exactly as the `IO_REPARSE_TAG_SYMLINK` buffer of Windows lays it out, the entire readlink chain of a mingw guest. Verified locally against the synthetic fixtures of `runtime_file_types`.
+
+
 - Documented repository-local noreply email setup and checks for public commit identities and DCO sign-offs. Existing history requires separate cleanup; configuration and `.mailmap` do not remove stored addresses (#2061).
 
 - `docs/interfaces.md` now documents the verified loader-reentrancy

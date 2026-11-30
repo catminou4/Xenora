@@ -820,6 +820,79 @@ fn read_filetime(memory: &GuestMemory, ptr: u64) -> Option<u64> {
     memory.read_u64(ptr).ok()
 }
 
+// ---- typed device control service, one per catalog handler ----
+
+/// DeviceIoControl needs device drivers the machine does not have — except
+/// the one control code the file system itself answers:
+/// FSCTL_GET_REPARSE_POINT on a handle opened through the reparse-point
+/// flag serializes the symlink exactly as the IO_REPARSE_TAG_SYMLINK
+/// buffer of Windows lays it out, which is the entire readlink chain of a
+/// mingw guest.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn device_io_control_typed(
+    state: &ServicesState,
+    teb: u64,
+    memory: &mut GuestMemory,
+    handle: u64,
+    code: u64,
+    out: u64,
+    capacity: u64,
+    returned: u64,
+) -> Result<u64, ExitReason> {
+    let target = {
+        let objects = state.objects.lock().expect("guest object state");
+        let Some(object) = objects.handles.get(&handle) else {
+            return state.fail(teb, ERROR_INVALID_HANDLE, 0);
+        };
+        if code as u32 != 0x0009_00a8 {
+            return state.fail(teb, ERROR_NOT_SUPPORTED, 0);
+        }
+        let GuestObject::File(file) = object else {
+            return state.fail(teb, ERROR_NOT_SUPPORTED, 0);
+        };
+        if !file.reparse {
+            return state.fail(teb, ERROR_NOT_SUPPORTED, 0);
+        }
+        let Some(target) = objects.drive_readlink(&file.path) else {
+            return state.fail(teb, FILE_NOT_FOUND, 0);
+        };
+        target.to_owned()
+    };
+    let capacity = capacity as usize;
+    // The substitute and print names sit in the path buffer back to back,
+    // both in the target text exactly as the link was written: offset 0
+    // for the substitute, the substitute length for the print.
+    let wide: Vec<u16> = target.encode_utf16().collect();
+    let name_bytes = wide.len() * 2;
+    let total = 20 + name_bytes * 2;
+    if out == 0 || capacity < total {
+        return state.fail(teb, ERROR_INVALID_PARAMETER, 0);
+    }
+    let mut block = vec![0u8; total];
+    block[0..4].copy_from_slice(&0xa000_000cu32.to_le_bytes()); // IO_REPARSE_TAG_SYMLINK
+    block[4..6].copy_from_slice(&((total - 8) as u16).to_le_bytes());
+    block[8..10].copy_from_slice(&0u16.to_le_bytes()); // substitute offset
+    block[10..12].copy_from_slice(&(name_bytes as u16).to_le_bytes());
+    block[12..14].copy_from_slice(&(name_bytes as u16).to_le_bytes()); // print offset
+    block[14..16].copy_from_slice(&(name_bytes as u16).to_le_bytes());
+    let relative = u32::from(!target.starts_with('\\'));
+    block[16..20].copy_from_slice(&relative.to_le_bytes());
+    for (index, unit) in wide.iter().enumerate() {
+        block[20 + index * 2..22 + index * 2].copy_from_slice(&unit.to_le_bytes());
+        block[20 + name_bytes + index * 2..22 + name_bytes + index * 2]
+            .copy_from_slice(&unit.to_le_bytes());
+    }
+    memory
+        .write_bytes(out, &block)
+        .map_err(ExitReason::MemoryFault)?;
+    if returned != 0 {
+        memory
+            .write_bytes(returned, &(total as u32).to_le_bytes())
+            .map_err(ExitReason::MemoryFault)?;
+    }
+    Ok(1)
+}
+
 pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
     let open = Arc::clone(state);
     registry.register(KERNEL32, "CreateFileW", move |args, cpu, memory| {
@@ -3017,67 +3090,6 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
     );
     registry.alias(FILE_API, KERNEL32, "LocalFileTimeToFileTime");
 
-    // DeviceIoControl needs device drivers the machine does not have -
-    // except the one control code the file system itself answers:
-    // FSCTL_GET_REPARSE_POINT on a handle opened through the reparse-point
-    // flag serializes the symlink exactly as the IO_REPARSE_TAG_SYMLINK
-    // buffer of Windows lays it out, which is the entire readlink chain of
-    // a mingw guest.
-    let device_control = Arc::clone(state);
-    registry.register(KERNEL32, "DeviceIoControl", move |args, cpu, memory| {
-        let objects = device_control.objects.lock().expect("guest object state");
-        let Some(object) = objects.handles.get(&args.rcx) else {
-            return device_control.fail(cpu.gs_base, ERROR_INVALID_HANDLE, 0);
-        };
-        if args.rdx as u32 != 0x0009_00a8 {
-            return device_control.fail(cpu.gs_base, ERROR_NOT_SUPPORTED, 0);
-        }
-        let GuestObject::File(file) = object else {
-            return device_control.fail(cpu.gs_base, ERROR_NOT_SUPPORTED, 0);
-        };
-        if !file.reparse {
-            return device_control.fail(cpu.gs_base, ERROR_NOT_SUPPORTED, 0);
-        }
-        let Some(target) = objects.drive_readlink(&file.path) else {
-            return device_control.fail(cpu.gs_base, FILE_NOT_FOUND, 0);
-        };
-        let out = args.get(4, memory).map_err(ExitReason::MemoryFault)?;
-        let capacity = args.get(5, memory).map_err(ExitReason::MemoryFault)? as usize;
-        let returned = args.get(6, memory).map_err(ExitReason::MemoryFault)?;
-        // The substitute and print names sit in the path buffer back to
-        // back, both in the target text exactly as the link was written:
-        // offset 0 for the substitute, the substitute length for the print.
-        let wide: Vec<u16> = target.encode_utf16().collect();
-        let name_bytes = wide.len() * 2;
-        let total = 20 + name_bytes * 2;
-        if out == 0 || capacity < total {
-            return device_control.fail(cpu.gs_base, ERROR_INVALID_PARAMETER, 0);
-        }
-        let mut block = vec![0u8; total];
-        block[0..4].copy_from_slice(&0xa000_000cu32.to_le_bytes()); // IO_REPARSE_TAG_SYMLINK
-        block[4..6].copy_from_slice(&((total - 8) as u16).to_le_bytes());
-        block[8..10].copy_from_slice(&0u16.to_le_bytes()); // substitute offset
-        block[10..12].copy_from_slice(&(name_bytes as u16).to_le_bytes());
-        block[12..14].copy_from_slice(&(name_bytes as u16).to_le_bytes()); // print offset
-        block[14..16].copy_from_slice(&(name_bytes as u16).to_le_bytes());
-        let relative = u32::from(!target.starts_with('\\'));
-        block[16..20].copy_from_slice(&relative.to_le_bytes());
-        for (index, unit) in wide.iter().enumerate() {
-            block[20 + index * 2..22 + index * 2].copy_from_slice(&unit.to_le_bytes());
-            block[20 + name_bytes + index * 2..22 + name_bytes + index * 2]
-                .copy_from_slice(&unit.to_le_bytes());
-        }
-        memory
-            .write_bytes(out, &block)
-            .map_err(ExitReason::MemoryFault)?;
-        if returned != 0 {
-            memory
-                .write_bytes(returned, &(total as u32).to_le_bytes())
-                .map_err(ExitReason::MemoryFault)?;
-        }
-        Ok(1)
-    });
-
     for symbol in [
         "CreateFileW",
         "GetFileSizeEx",
@@ -3136,7 +3148,6 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
         "IsDBCSLeadByteEx",
         "SetFileTime",
         "SetSystemTime",
-        "DeviceIoControl",
     ] {
         registry.alias(FILE_API, KERNEL32, symbol);
         registry.set_status(KERNEL32, symbol, ServiceStatus::Partial);

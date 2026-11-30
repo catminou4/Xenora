@@ -3589,3 +3589,18 @@ service ucrtbase.dll _get_stream_buffer_pointers(file: ptr, out_a: ptr, out_b: p
     ref crt stdio streams
     test crt_stream_buffer_pointers::stream_buffer_pointers_writes_the_documented_fields
     test crt_stream_buffer_pointers::stream_buffer_pointers_rejects_a_null_file_with_einval
+
+# The device control of kernel32. Device drivers need devices the machine
+# does not have — except the one control code the file system itself
+# answers: FSCTL_GET_REPARSE_POINT on a handle opened through the
+# reparse-point flag serializes the symlink exactly as the
+# IO_REPARSE_TAG_SYMLINK buffer of Windows lays it out, which is the
+# entire readlink chain of a mingw guest.
+
+service kernel32.dll DeviceIoControl(handle: ptr, code: u64, in_buffer: ptr, in_size: u64, out_buffer: ptr, out_size: u64, returned: ptr, overlapped: ptr) -> u64
+    handler device_io_control
+    status partial
+    fails 0 with ERROR_INVALID_HANDLE for a handle the machine does not know, ERROR_NOT_SUPPORTED for every control code but the reparse-point read and for objects that are not reparse-opened files, the file-gone error for a link no longer on the drive, and ERROR_INVALID_PARAMETER for an output too small for the serialization, exactly as documented for the machine's one answer
+    ref winioctl.h DeviceIoControl
+    alias api-ms-win-core-file-l1-1-0.dll
+    test runtime_file_types::device_control_library_ex_and_the_fixed_environment

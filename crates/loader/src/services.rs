@@ -2445,6 +2445,33 @@ pub(crate) mod handlers {
         codecvt_id_data(state, memory, 3)
     }
 
+    /// DeviceIoControl answers the one control code the file system itself owns.
+    #[allow(clippy::too_many_arguments)]
+    pub fn device_io_control(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        code: u64,
+        in_buffer: u64,
+        in_size: u64,
+        out_buffer: u64,
+        out_size: u64,
+        returned: u64,
+        overlapped: u64,
+    ) -> Outcome<u64> {
+        let teb = context.teb;
+        let _ = (in_buffer, in_size, overlapped);
+        super::files::device_io_control_typed(
+            context.state,
+            teb,
+            context.memory,
+            handle,
+            code,
+            out_buffer,
+            out_size,
+            returned,
+        )
+    }
+
     // The Itanium C++ ABI guard protocol lives in `services/cxx_abi.rs`.
     pub(crate) use super::cxx_abi::{cxx_guard_abort, cxx_guard_acquire, cxx_guard_release};
 
