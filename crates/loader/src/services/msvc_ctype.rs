@@ -20,7 +20,6 @@ use crate::cpu::ExitReason;
 use crate::memory::{GuestMemory, MemoryError, PROCESS_HEAP};
 use std::sync::Mutex;
 
-const MODULE: &str = "msvcp140.dll";
 const LIMIT: ExitReason = ExitReason::IllegalInstruction(0xFE);
 const TABLE_ENTRIES: usize = 256;
 const TABLE_BYTES: usize = TABLE_ENTRIES * 2;

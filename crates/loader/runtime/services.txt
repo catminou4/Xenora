@@ -2363,6 +2363,15 @@ service ucrtbase.dll _set_invalid_parameter_handler(handler: ptr) -> ptr
     ref stdlib.h _set_invalid_parameter_handler
     test crt_startup_handlers_return_the_previous_handler
 
+service ucrtbase.dll _set_fmode(mode: i32) -> i32
+    handler set_file_mode
+    status partial
+    alias api-ms-win-crt-stdio-l1-1-0.dll
+    note writes the shared _fmode cell for _O_TEXT, _O_BINARY or _O_WTEXT and answers zero; another value answers EINVAL without changing the cell
+    fails sets errno to EINVAL for an unsupported mode; the invalid-parameter callback contract is not modelled
+    ref Microsoft Learn, C runtime library reference, _set_fmode
+    test set_fmode_updates_the_guest_file_mode_cell
+
 service ucrtbase.dll __p__fmode() -> ptr
     handler file_mode_pointer
     status partial
@@ -3142,3 +3151,15 @@ service msvcp140.dll _Toupper(c: u64, locale: u64) -> u64
     fails with the limit answer a named locale vector meets, exactly as the documented quirk requires
     ref iostream ctype
     test msvc_ctype::case_conversion_rejects_a_named_locale_vector
+
+# The ucrtbase stream buffer pointers accessor: the documented out-pointer
+# triple for a standard stream, with the null-file errno answer.
+
+service ucrtbase.dll _get_stream_buffer_pointers(file: ptr, out_a: ptr, out_b: ptr, out_c: ptr) -> u64
+    handler get_stream_buffer_pointers
+    status partial
+    fails never of its own: the EINVAL answer on a null file is the documented contract
+    alias api-ms-win-crt-stdio-l1-1-0.dll
+    ref crt stdio streams
+    test crt_stream_buffer_pointers::stream_buffer_pointers_writes_the_documented_fields
+    test crt_stream_buffer_pointers::stream_buffer_pointers_rejects_a_null_file_with_einval
