@@ -16,6 +16,12 @@ exact revision and known limitations.
   blanket "loader-lock reentrancy unsupported" claim was wrong about
   merged behavior.
 
+- `docs/interfaces.md` now describes the implemented bounded
+  `CreateProcessA/W` re-execution contract instead of the obsolete blanket
+  refusal: deferred child execution, redirected standard handles,
+  `CREATE_UNICODE_ENVIRONMENT`, the 32,768-byte environment-block cap and
+  null-block inheritance (#1823).
+
 
 ### Added
 - The MSVCP codecvt locale::id data exports moved into the typed runtime-service catalog as partial-status entries: the four zero-initialized specialization cells, lazily allocated on first binding, with their lazy-slot state moving into the shared services state.
