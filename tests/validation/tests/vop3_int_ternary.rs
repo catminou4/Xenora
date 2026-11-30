@@ -246,6 +246,78 @@ fn shift_add_runtime_cases() -> Vec<Case> {
     cases
 }
 
+fn bfi_runtime_selector_cases() -> Vec<Case> {
+    let mut inputs = Vec::with_capacity(70);
+    inputs.push(0u32);
+    inputs.push(u32::MAX);
+    for bit in 0..32u32 {
+        inputs.push(1u32 << bit);
+    }
+    for bit in 0..32u32 {
+        inputs.push(!(1u32 << bit));
+    }
+    inputs.extend([
+        0x1234_5678u32,
+        0x8765_4321u32,
+        0xf0e1_d2c3u32,
+        0x0f1e_2d3cu32,
+    ]);
+    assert_eq!(inputs.len(), 70);
+
+    let pairs: [(&str, u32, u32); 4] = [
+        ("complementary", 0xffff_0000u32, 0x0000_ffffu32),
+        ("equal", 0xa5a5_5a5au32, 0xa5a5_5a5au32),
+        ("nontrivial-deadbeef", 0xdead_beefu32, 0x1357_9bdfu32),
+        ("nontrivial-boundary", 0x8000_0001u32, 0x7fff_fffeu32),
+    ];
+    let exec_masks: [(&str, u32); 3] = [
+        ("full", 0xffff_ffffu32),
+        ("alternating", 0xa5a5_a5a5u32),
+        ("boundary", 0x8000_0001u32),
+    ];
+
+    let mut cases = Vec::with_capacity(12);
+    for (pattern, selected, unselected) in pairs {
+        for (exec_name, exec) in exec_masks {
+            let mut code = setup(selected, unselected, exec, false);
+            code.extend(vop3(330, 1, 1, 255, 254));
+            let expected_output = inputs
+                .iter()
+                .enumerate()
+                .map(|(lane, &selector)| {
+                    let d = if exec & (1 << (lane % 32)) != 0 {
+                        let mut active = 0u32;
+                        for bit in 0..32u32 {
+                            let mask = 1u32 << bit;
+                            let chosen = if selector & mask != 0 {
+                                selected & mask
+                            } else {
+                                unselected & mask
+                            };
+                            active |= chosen;
+                        }
+                        active
+                    } else {
+                        selector
+                    };
+                    d ^ 0x1357_9bdfu32
+                })
+                .collect();
+            cases.push(Case {
+                form: "v_bfi_b32",
+                family: "vop3 integer ternary",
+                label: format!(
+                    "v_bfi_b32 runtime selector, {pattern}, selected={selected:#x}, unselected={unselected:#x}, EXEC={exec:#x} ({exec_name})"
+                ),
+                code: finish(code, 1),
+                input: inputs.clone(),
+                expected: expected_output,
+            });
+        }
+    }
+    cases
+}
+
 fn cases() -> Vec<Case> {
     let mut cases = Vec::new();
     for (op, name) in FORMS {
@@ -306,6 +378,7 @@ fn cases() -> Vec<Case> {
 
     cases.extend(bfe_full_grid_cases());
     cases.extend(shift_add_runtime_cases());
+    cases.extend(bfi_runtime_selector_cases());
 
     // The overlap reads the add result. Lanes 8–11 read the original v2.
     let mut code = setup(33, 0x8000_0001, 0x00ff, false);
@@ -389,7 +462,7 @@ fn failures(
 
 fn checked_cases() -> Vec<Case> {
     let cases = cases();
-    assert_eq!(cases.len(), 17 * 6 * 6 * 4 * 3 + 1 + 8 + 8);
+    assert_eq!(cases.len(), 17 * 6 * 6 * 4 * 3 + 1 + 8 + 8 + 12);
     cases
 }
 

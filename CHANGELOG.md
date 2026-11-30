@@ -18,6 +18,8 @@ exact revision and known limitations.
 
 
 ### Added
+- Added 840 lane checks for Wave32 bitfield insertion with all one-bit and one-clear-bit selectors, aliased destinations and partial execution masks. Both CPU interpreters and local Metal readback passed (#1897).
+
 - Added 568 lane checks for the two Wave32 shift-add forms. They cover all 32 shift amounts, ignored high bits and a partial final wave. Both CPU interpreters and local Metal readback passed (#1897).
 
 - Added regression coverage for all 32 bit offsets and 32 encoded widths of signed and unsigned 32-bit Wave32 bitfield extraction. Both CPU interpreters and local Metal readback passed all 8,192 new lane results (#1897).
