@@ -16,6 +16,7 @@ exact revision and known limitations.
 
 
 ### Added
+- The MSVCP istream float and pointer extraction operators moved into the typed runtime-service catalog as four implemented-status entries — the float, double and long-double forms plus the void-pointer hexadecimal form — with new integration conformance covering decimal parsing, hexadecimal address reading and the failbit-on-empty contract.
 
 - Exact static imports for the five existing bounded Universal CRT string
   handlers now resolve through `api-ms-win-crt-string-l1-1-0.dll`, and

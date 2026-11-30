@@ -4,8 +4,8 @@
 //! (`operator>>`) for floating-point (`float`, `double`, `long double`) and
 //! `void*` pointer types.
 
+use super::ServicesState;
 use crate::cpu::ExitReason;
-use crate::imports::{ImportRegistry, ServiceStatus};
 use crate::memory::GuestMemory;
 use crate::services::msvc_ios_lifecycle::{BASIC_IOS_LAST_FIELD, field};
 
@@ -336,17 +336,6 @@ fn extract_float(
     Ok(istream)
 }
 
-pub(super) fn register(registry: &mut ImportRegistry) {
-    for &(symbol, kind) in EXPORTS {
-        registry.register_with_status(
-            MSVCP140,
-            symbol,
-            ServiceStatus::Implemented,
-            move |args, _, memory| extract_value(memory, args.rcx, args.rdx, kind),
-        );
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -415,4 +404,43 @@ mod tests {
             EOFBIT
         );
     }
+}
+
+/// Extraction into the Ptr output cell.
+pub(super) fn extract_ptr_typed(
+    state: &ServicesState,
+    memory: &mut GuestMemory,
+    istream: u64,
+    out: u64,
+) -> Result<u64, ExitReason> {
+    let _ = state;
+    extract_value(memory, istream, out, ExtractKind::Ptr)
+}
+
+// ---- typed implementations, one per catalog handler ----
+
+/// The extraction operators share one body parameterized by the extraction
+/// kind; each typed wrapper fixes the kind exactly as the handwritten
+/// loop's per-export closures did.
+
+/// Extraction into the F32 output cell.
+pub(super) fn extract_f32_typed(
+    state: &ServicesState,
+    memory: &mut GuestMemory,
+    istream: u64,
+    out: u64,
+) -> Result<u64, ExitReason> {
+    let _ = state;
+    extract_value(memory, istream, out, ExtractKind::F32)
+}
+
+/// Extraction into the F64 output cell.
+pub(super) fn extract_f64_typed(
+    state: &ServicesState,
+    memory: &mut GuestMemory,
+    istream: u64,
+    out: u64,
+) -> Result<u64, ExitReason> {
+    let _ = state;
+    extract_value(memory, istream, out, ExtractKind::F64)
 }

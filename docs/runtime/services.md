@@ -6,14 +6,14 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 
 | Measure | Count |
 | --- | ---: |
-| Services with a declared ABI | 364 |
+| Services with a declared ABI | 368 |
 | Data exports (variables, not functions) | 10 |
-| Generated adapters | 354 |
-| Unique handler implementations | 332 |
-| Implemented | 122 |
+| Generated adapters | 358 |
+| Unique handler implementations | 335 |
+| Implemented | 126 |
 | Partial | 242 |
 | Stub | 0 |
-| Conformance-tested through guest dispatch | 364 |
+| Conformance-tested through guest dispatch | 368 |
 | API-set aliases (not services) | 390 |
 | Independently accepted | 0 |
 
@@ -383,3 +383,7 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 | `msvcp140.dll!_Mtx_unlock` | `(mtx: ptr) -> u64` | implemented | with the object-validation answer malformed storage meets |
 | `msvcp140.dll!_Mtx_current_owns` | `(mtx: ptr) -> u64` | implemented | with the object-validation answer malformed storage meets |
 | `msvcp140.dll!_Mtx_getconcrtcs` | `(mtx: ptr) -> u64` | implemented | with the object-validation answer malformed storage meets |
+| `msvcp140.dll!??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@AEAM@Z` | `(istream: ptr, out: ptr) -> u64` | implemented | never of its own: extraction arithmetic and the failbit contract is the whole documented behavior |
+| `msvcp140.dll!??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@AEAN@Z` | `(istream: ptr, out: ptr) -> u64` | implemented | never of its own: extraction arithmetic and the failbit contract is the whole documented behavior |
+| `msvcp140.dll!??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@AEAO@Z` | `(istream: ptr, out: ptr) -> u64` | implemented | never of its own: extraction arithmetic and the failbit contract is the whole documented behavior |
+| `msvcp140.dll!??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@AEAPEAX@Z` | `(istream: ptr, out: ptr) -> u64` | implemented | never of its own: extraction arithmetic and the failbit contract is the whole documented behavior |

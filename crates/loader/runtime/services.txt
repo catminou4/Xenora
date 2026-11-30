@@ -3117,3 +3117,35 @@ service msvcp140.dll _Mtx_getconcrtcs(mtx: ptr) -> u64
     fails with the object-validation answer malformed storage meets
     ref mutex.cpp _Mtx_getconcrtcs
     test guest_msvc_mutex::mutex_lifetime_layout_and_contention_follow_the_microsoft_contract
+
+# The MSVCP istream float and pointer extraction operators: the float,
+# double and long-double forms plus the void-pointer hexadecimal form,
+# sharing the documented extraction arithmetic.
+
+service msvcp140.dll ??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@AEAM@Z(istream: ptr, out: ptr) -> u64
+    handler istream_extract_f32_fp
+    status implemented
+    fails never of its own: extraction arithmetic and the failbit contract is the whole documented behavior
+    ref iostream istream extraction
+    test msvc_istream_float::float_extraction_skips_whitespace_and_parses_decimal
+
+service msvcp140.dll ??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@AEAN@Z(istream: ptr, out: ptr) -> u64
+    handler istream_extract_f64_fp
+    status implemented
+    fails never of its own: extraction arithmetic and the failbit contract is the whole documented behavior
+    ref iostream istream extraction
+    test msvc_istream_float::float_extraction_skips_whitespace_and_parses_decimal
+
+service msvcp140.dll ??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@AEAO@Z(istream: ptr, out: ptr) -> u64
+    handler istream_extract_f64_fp
+    status implemented
+    fails never of its own: extraction arithmetic and the failbit contract is the whole documented behavior
+    ref iostream istream extraction
+    test msvc_istream_float::float_extraction_skips_whitespace_and_parses_decimal
+
+service msvcp140.dll ??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@AEAPEAX@Z(istream: ptr, out: ptr) -> u64
+    handler istream_extract_ptr_fp
+    status implemented
+    fails never of its own: extraction arithmetic and the failbit contract is the whole documented behavior
+    ref iostream istream extraction
+    test msvc_istream_float::pointer_extraction_reads_hexadecimal_addresses
