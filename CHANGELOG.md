@@ -18,6 +18,9 @@ exact revision and known limitations.
 
 
 ### Added
+
+- A research-only RDNA 2 preparation pack for `v_dot2_f32_f16`, `v_cmpx_eq_u32`, `v_fma_f32`, `image_load`, basic DS access, multi-word MUBUF, bounded loops and DPP lane controls: original llvm-mc syntax fixtures, exact arithmetic and lane tables, open semantic questions, and trusted-MSL probes. No decoder, compiler, reference-execution or independent-acceptance support is claimed for these forms (#526, #190, #188, #1898).
+
 - The MSVCP codecvt locale::id data exports moved into the typed runtime-service catalog as partial-status entries: the four zero-initialized specialization cells, lazily allocated on first binding, with their lazy-slot state moving into the shared services state.
 
 - The MSVCP ios_base sparse-storage surface moved into the typed runtime-service catalog as five partial-status entries: the xalloc index allocation, the iword/pword slot references, the _Findarr node resolution with its bounded chain walk, and the _Index counter data export — the sparse storage state moving into the shared services state.
