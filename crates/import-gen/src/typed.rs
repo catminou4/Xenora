@@ -754,7 +754,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn mangled_export_names_are_valid_symbols() {
         let good = entry(
             "msvcp140.dll ??0_Lockit@std@@QEAA@XZ(object: ptr) -> u64",
@@ -771,6 +770,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn data_exports_reject_function_shapes() {
         // A data export without a provider cannot bind a cell.
         let missing = data_entry("").replace("provider value_data\n", "");

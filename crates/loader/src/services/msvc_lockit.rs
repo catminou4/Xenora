@@ -23,13 +23,8 @@
 use super::ServicesState;
 use super::synch::{self, CS_SIZE, blocked, enter_section, initialize_section, leave_section};
 use crate::cpu::ExitReason;
-use crate::imports::ImportRegistry;
 use crate::memory::{GuestMemory, PROCESS_HEAP};
-use std::sync::Arc;
 
-const MODULE: &str = "msvcp140.dll";
-const UCRT: &str = "ucrtbase.dll";
-const LOCALE_APISET: &str = "api-ms-win-crt-locale-l1-1-0.dll";
 const SPIN: u64 = 4000;
 const SLOTS: u64 = 8;
 const LOCALE_SLOT: u64 = SLOTS; // hidden section index 8 of the shared block
@@ -153,9 +148,6 @@ fn legacy_lock(
     }
 }
 
-const LOCINFO_CTOR: &str = "??0_Locinfo@std@@QEAA@HPEBD@Z";
-const LOCINFO_DTOR: &str = "??1_Locinfo@std@@QEAA@XZ";
-
 fn read_c_string(memory: &GuestMemory, ptr: u64, max: usize) -> Result<Vec<u8>, ExitReason> {
     if ptr == 0 {
         return Ok(Vec::new());
@@ -220,12 +212,6 @@ fn locinfo_dtor(memory: &mut GuestMemory, this: u64) -> Result<u64, ExitReason> 
         memory.write_u64(this, 0).map_err(ExitReason::MemoryFault)?;
     }
     Ok(this)
-}
-
-pub(super) fn register(_registry: &mut ImportRegistry, _state: &Arc<ServicesState>) {
-    // Every service in this module lives in the typed runtime-service
-    // catalog: the `_Mtx` critical-section surface, the `_Lockit` guards and
-    // legacy statics, the shared locale locks and the `_Locinfo` lifetime.
 }
 
 // ---- typed implementations, one per catalog handler ----
