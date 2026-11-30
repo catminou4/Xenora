@@ -1162,23 +1162,29 @@ def _check_xml(form, rule, snapshot, errors):
         else:
             implicit.add(kind)
     def exact_vcc(field):
-        return field.get("class") == "sgpr" and field.get("min") == 106 and field.get("max") == 106
+        return (
+            isinstance(field, dict)
+            and field.get("class") == "sgpr"
+            and field.get("min") == 106
+            and field.get("max") == 106
+        )
 
+    well_formed = _well_formed(rule)
     explicit_vcc_input = bool(
-        rule
+        well_formed
         and any(
             exact_vcc(src)
             and operands.get(src["field"], (None, None, None, None, None))[:2]
             == ("FMT_NUM_M64", "OPR_SREG")
             and operands[src["field"]][3:]
             == (True, False)
-            for src in rule.get("src", [])
+            for src in rule["src"]
         )
     )
     explicit_vcc_output = bool(
-        rule
-        and "sdst" in rule
-        and exact_vcc(rule["sdst"])
+        well_formed
+        and exact_vcc(rule.get("sdst"))
+        and isinstance(rule["sdst"].get("field"), str)
         and operands.get(rule["sdst"]["field"], (None, None, None, None, None))[:2]
         == ("FMT_NUM_M64", "OPR_SREG")
         and operands[rule["sdst"]["field"]][3:]
@@ -1196,7 +1202,7 @@ def _check_xml(form, rule, snapshot, errors):
             errors.append(f"{label}: vcc lane_mask but the XML has no implicit or explicit VCC output")
         if ("FMT_NUM_M64", 64, False, True) in vcc_operands:
             vcc_operands.remove(("FMT_NUM_M64", 64, False, True))
-    elif vcc_operands:
+    if vcc_operands:
         implicit.add("OPR_VCC")
     if control_mask and mask_inputs != 1:
         errors.append(f"{label}: expected one implicit {control_mask} input in the XML")
