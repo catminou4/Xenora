@@ -3315,6 +3315,35 @@ service msvcp140.dll _Mtx_getconcrtcs(mtx: ptr) -> u64
     ref mutex.cpp _Mtx_getconcrtcs
     test guest_msvc_mutex::mutex_lifetime_layout_and_contention_follow_the_microsoft_contract
 
+# Address waits documented in synchapi.h: the comparison width is a full
+# SIZE_T register, the millisecond timeout a DWORD. The wait parks the thread
+# in the scheduler when the values still compare equal.
+
+service kernel32.dll WaitOnAddress(address: ptr, compare: ptr, size: u64, timeout: u32) -> bool32
+    handler wait_on_address
+    status partial
+    alias api-ms-win-core-synch-l1-2-0.dll
+    fails FALSE with ERROR_INVALID_PARAMETER for a width outside 1, 2, 4 or 8; FALSE with ERROR_TIMEOUT when the deadline expires; FALSE with ERROR_NOT_SUPPORTED when no scheduler is attached
+    ref synchapi.h WaitOnAddress
+    test guest_address_wait::compiled_guest_waits_and_wakes_under_the_scheduler
+
+service kernel32.dll WakeByAddressSingle(address: ptr) -> void
+    handler wake_by_address_single
+    status partial
+    alias api-ms-win-core-synch-l1-2-0.dll
+    fails never; waking an address nobody waits on is a documented no-op
+    ref synchapi.h WakeByAddressSingle
+    test guest_address_wait::compiled_guest_waits_and_wakes_under_the_scheduler
+
+service kernel32.dll WakeByAddressAll(address: ptr) -> void
+    handler wake_by_address_all
+    status partial
+    alias api-ms-win-core-synch-l1-2-0.dll
+    fails never; waking an address nobody waits on is a documented no-op
+    ref synchapi.h WakeByAddressAll
+    test guest_address_wait::compiled_guest_waits_and_wakes_under_the_scheduler
+
+
 # Locale and geo probes documented in winnls.h: only the en-US locale and the
 # US region are modeled, as the module documentation bounds the contract.
 
