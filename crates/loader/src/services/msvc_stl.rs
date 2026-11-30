@@ -14,12 +14,6 @@ use crate::memory::{GuestMemory, MemoryError, PROCESS_HEAP};
 use std::sync::{Arc, Mutex};
 
 const MODULE: &str = "msvcp140.dll";
-const COUNT_DATA: &str = "?_Init_cnt@Init@ios_base@std@@0HA";
-const COUNT: &str = "?_Init_cnt_func@Init@ios_base@std@@CAAEAHXZ";
-const CTOR: &str = "?_Init_ctor@Init@ios_base@std@@CAXPEAV123@@Z";
-const DTOR: &str = "?_Init_dtor@Init@ios_base@std@@CAXPEAV123@@Z";
-const PUBLIC_CTOR: &str = "??0Init@ios_base@std@@QEAA@XZ";
-const PUBLIC_DTOR: &str = "??1Init@ios_base@std@@QEAA@XZ";
 const COUT: &str = "?cout@std@@3V?$basic_ostream@DU?$char_traits@D@std@@@1@A";
 const CLOG: &str = "?clog@std@@3V?$basic_ostream@DU?$char_traits@D@std@@@1@A";
 const STANDARD_OSTREAMS: [(u32, &str); 2] = [(1, COUT), (2, CLOG)];
@@ -46,7 +40,7 @@ fn count_address(slot: &mut Option<u64>, memory: &mut GuestMemory) -> Result<u64
 }
 
 pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
-    let standard_ostreams = Arc::new(StandardOstreamSlots::default());
+    let standard_ostreams = Arc::clone(&state.msvc_standard_ostreams);
 
     // Microsoft x64 locale::facet has a 32-bit reference count at offset 8.
     // Both calls share a lock so their guest-memory update is indivisible.
@@ -88,120 +82,7 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
     register_istream_input(registry);
     // x64 ios_base stores its iostate after the vptr and _Stdstr. These
     // accessors inspect only that field; construction remains unsupported.
-    // Microsoft STL ulocale.cpp defines one zero-initialized locale::id per
-    // specialization. Each is a distinct pointer-sized guest object.
-    for symbol in [
-        "?id@?$codecvt@_SDU_Mbstatet@@@std@@2V0locale@2@A",
-        "?id@?$codecvt@_S_QU_Mbstatet@@@std@@2V0locale@2@A",
-        "?id@?$codecvt@_UDU_Mbstatet@@@std@@2V0locale@2@A",
-        "?id@?$codecvt@_U_QU_Mbstatet@@@std@@2V0locale@2@A",
-    ] {
-        let address = Mutex::new(None);
-        registry.register_data(
-            "msvcp140_codecvt_ids.dll",
-            symbol,
-            ServiceStatus::Partial,
-            move |memory| {
-                let mut slot = address.lock().expect("Microsoft codecvt id");
-                if let Some(existing) = *slot {
-                    return Ok(existing);
-                }
-                let value = memory.map_heap_allocation(PROCESS_HEAP, 8)?;
-                memory.write_u64(value, 0)?;
-                *slot = Some(value);
-                Ok(value)
-            },
-        );
-    }
-    let cell = Arc::new(Mutex::new(None));
-    let data = Arc::clone(&cell);
-    registry.register_data(MODULE, COUNT_DATA, ServiceStatus::Partial, move |memory| {
-        super::cell_memory(count_address(
-            &mut data.lock().expect("MSVC initialization count"),
-            memory,
-        ))
-    });
-    let count = Arc::clone(&cell);
-    registry.register_with_status(
-        MODULE,
-        COUNT,
-        ServiceStatus::Partial,
-        move |_, _, memory| {
-            count_address(
-                &mut count.lock().expect("MSVC initialization count"),
-                memory,
-            )
-        },
-    );
-    // A data import receives the address of the provider's guest cell. Here
-    // the cell is a small writable object whose state word the supported
-    // queries and methods read; no streambuf vtable or locale is synthesized.
-    for (index, (_, symbol)) in STANDARD_OSTREAMS.into_iter().enumerate() {
-        let streams = Arc::clone(&standard_ostreams);
-        registry.register_data(MODULE, symbol, ServiceStatus::Partial, move |memory| {
-            let mut slots = streams.lock().expect("Microsoft standard ostream objects");
-            if let Some(address) = slots[index] {
-                return Ok(address);
-            }
-            let address = memory.map_heap_allocation(PROCESS_HEAP, STANDARD_OSTREAM_BYTES)?;
-            for offset in (0..STANDARD_OSTREAM_BYTES as u64).step_by(8) {
-                memory.write_u64(address + offset, 0)?;
-            }
-            slots[index] = Some(address);
-            Ok(address)
-        });
-    }
-    for symbol in [CTOR, PUBLIC_CTOR] {
-        let count = Arc::clone(&cell);
-        registry.register_with_status(
-            MODULE,
-            symbol,
-            ServiceStatus::Partial,
-            move |args, _, memory| {
-                let mut guard = count.lock().expect("MSVC initialization count");
-                let address = count_address(&mut guard, memory)?;
-                let old = memory.read_u32(address).map_err(ExitReason::MemoryFault)? as i32;
-                let new = if old < 0 {
-                    1
-                } else {
-                    old.checked_add(1).ok_or(LIMIT)?
-                };
-                memory
-                    .write_u32(address, new as u32)
-                    .map_err(ExitReason::MemoryFault)?;
-                Ok(if symbol == PUBLIC_CTOR { args.rcx } else { 0 })
-            },
-        );
-    }
-    for symbol in [DTOR, PUBLIC_DTOR] {
-        let count = Arc::clone(&cell);
-        let streams = Arc::clone(&standard_ostreams);
-        let state = Arc::clone(state);
-        registry.register_with_status(
-            MODULE,
-            symbol,
-            ServiceStatus::Partial,
-            move |_, _, memory| {
-                let mut guard = count.lock().expect("MSVC initialization count");
-                let address = count_address(&mut guard, memory)?;
-                let old = memory.read_u32(address).map_err(ExitReason::MemoryFault)? as i32;
-                let new = old.checked_sub(1).ok_or(LIMIT)?;
-                memory
-                    .write_u32(address, new as u32)
-                    .map_err(ExitReason::MemoryFault)?;
-                if new == 0 {
-                    let slots = *streams.lock().expect("Microsoft standard ostream objects");
-                    // Microsoft STL flushes clog before cout in the last Init destructor.
-                    for ((file, _), object) in STANDARD_OSTREAMS.into_iter().zip(slots).rev() {
-                        if let Some(object) = object {
-                            flush_standard_ostream(&state, memory, object, file)?;
-                        }
-                    }
-                }
-                Ok(0)
-            },
-        );
-    }
+
 }
 
 /// Resolve a synthesized guest ostream to its CRT standard file index.
@@ -331,14 +212,6 @@ const OSTREAM_FLUSH: &str = "?flush@?$basic_ostream@DU?$char_traits@D@std@@@std@
 // basic_ios::clear merges badbit for a null buffer before delegating, and the
 // exceptions setter re-clears the current state so an intersecting mask
 // throws. Throwing is the explicit runtime limit pending ios_base::failure.
-const IOS_BASE_CLEAR: &str = "?clear@ios_base@std@@QEAAXH@Z";
-const IOS_BASE_CLEAR_RERAISE: &str = "?clear@ios_base@std@@QEAAXH_N@Z";
-const IOS_BASE_SETSTATE: &str = "?setstate@ios_base@std@@QEAAXH@Z";
-const IOS_BASE_SETSTATE_RERAISE: &str = "?setstate@ios_base@std@@QEAAXH_N@Z";
-const IOS_BASE_EXCEPT_GET: &str = "?exceptions@ios_base@std@@QEBAHXZ";
-const IOS_BASE_EXCEPT_SET: &str = "?exceptions@ios_base@std@@QEAAXH@Z";
-const BASIC_IOS_CLEAR: &str = "?clear@?$basic_ios@DU?$char_traits@D@std@@@std@@QEAAXH_N@Z";
-const BASIC_IOS_SETSTATE: &str = "?setstate@?$basic_ios@DU?$char_traits@D@std@@@std@@QEAAXH_N@Z";
 
 fn field(base: u64, offset: u64) -> Result<u64, ExitReason> {
     base.checked_add(offset)
@@ -1125,36 +998,169 @@ fn register_ostream_write(
 
 /// Expose the standard UCRT streams' live, unbuffered pointer fields. Opened
 /// file streams still use a different representation and stop explicitly.
-pub(super) fn register_stream_buffer_pointers(
-    registry: &mut ImportRegistry,
-    state: &Arc<super::ServicesState>,
-) {
-    let state = Arc::clone(state);
-    registry.register_with_status(
-        "ucrtbase.dll",
-        "_get_stream_buffer_pointers",
-        ServiceStatus::Partial,
-        move |args, cpu, memory| {
-            if args.rcx == 0 {
-                super::crt::set_errno(memory, cpu.gs_base, super::crt::EINVAL)?;
-                return Ok(u64::from(super::crt::EINVAL));
+///
+/// `_get_stream_buffer_pointers`: the documented out-pointer triple for a
+/// standard stream, with the null-file errno answer exactly as the
+/// handwritten body did.
+pub(super) fn get_stream_buffer_pointers_typed(
+    state: &ServicesState,
+    memory: &mut GuestMemory,
+    teb: u64,
+    file: u64,
+    out_a: u64,
+    out_b: u64,
+    out_c: u64,
+) -> Result<u64, ExitReason> {
+    if file == 0 {
+        super::crt::set_errno(memory, teb, super::crt::EINVAL)?;
+        return Ok(u64::from(super::crt::EINVAL));
+    }
+    let fields = state.crt_streams().standard_buffer_fields(file)?;
+    for (out, value) in [out_a, out_b, out_c].into_iter().zip(fields) {
+        if out != 0 {
+            memory
+                .write_u64(out, value)
+                .map_err(ExitReason::MemoryFault)?;
+        }
+    }
+    Ok(0)
+}
+
+// ---- typed implementations, one per catalog handler ----
+
+/// The lazy initialization-count cell, allocated on first use exactly as
+/// the handwritten providers allocated it.
+fn init_count_cell(state: &ServicesState, memory: &mut GuestMemory) -> Result<u64, ExitReason> {
+    let mut guard = state
+        .ios_init_count
+        .lock()
+        .expect("MSVC initialization count");
+    count_address(&mut guard, memory)
+}
+
+/// `?_Init_cnt@Init@ios_base@std@@0HA` data provider: the count cell's address.
+pub(super) fn init_cnt_data(
+    state: &Arc<ServicesState>,
+    memory: &mut GuestMemory,
+) -> Result<u64, MemoryError> {
+    init_count_cell(state, memory).map_err(|_| MemoryError::UnmappedAddress(0))
+}
+
+/// `_Init_cnt_func`: the count cell's address through the function form.
+pub(super) fn init_cnt_func_typed(
+    state: &ServicesState,
+    memory: &mut GuestMemory,
+) -> Result<u64, ExitReason> {
+    init_count_cell(state, memory)
+}
+
+/// The standard ostream object provider: a lazy zero-filled cell per stream,
+/// shared with the still-handwritten flush and write operations through the
+/// one slots array the services state carries.
+pub(super) fn standard_ostream_data(
+    state: &Arc<ServicesState>,
+    memory: &mut GuestMemory,
+    index: usize,
+) -> Result<u64, MemoryError> {
+    {
+        let slots = state
+            .msvc_standard_ostreams
+            .lock()
+            .expect("Microsoft standard ostream objects");
+        if let Some(address) = slots[index] {
+            return Ok(address);
+        }
+    }
+    let address = memory.map_heap_allocation(PROCESS_HEAP, STANDARD_OSTREAM_BYTES)?;
+    for offset in (0..STANDARD_OSTREAM_BYTES as u64).step_by(8) {
+        memory.write_u64(address + offset, 0)?;
+    }
+    state
+        .msvc_standard_ostreams
+        .lock()
+        .expect("Microsoft standard ostream objects")[index] = Some(address);
+    Ok(address)
+}
+
+/// cout's object cell.
+pub(super) fn cout_data(
+    state: &Arc<ServicesState>,
+    memory: &mut GuestMemory,
+) -> Result<u64, MemoryError> {
+    standard_ostream_data(state, memory, 0)
+}
+
+/// clog's object cell.
+pub(super) fn clog_data(
+    state: &Arc<ServicesState>,
+    memory: &mut GuestMemory,
+) -> Result<u64, MemoryError> {
+    standard_ostream_data(state, memory, 1)
+}
+
+/// Init constructors, both spellings: increment the initialization count,
+/// a negative count meaning the first construction exactly as documented.
+pub(super) fn init_ctor_typed(
+    state: &ServicesState,
+    memory: &mut GuestMemory,
+    object: u64,
+    public: bool,
+) -> Result<u64, ExitReason> {
+    let address = init_count_cell(state, memory)?;
+    let old = memory.read_u32(address).map_err(ExitReason::MemoryFault)? as i32;
+    let new = if old < 0 {
+        1
+    } else {
+        old.checked_add(1).ok_or(LIMIT)?
+    };
+    memory
+        .write_u32(address, new as u32)
+        .map_err(ExitReason::MemoryFault)?;
+    Ok(if public { object } else { 0 })
+}
+
+/// The public constructor form, answering the object.
+pub(super) fn init_public_ctor_typed(
+    state: &ServicesState,
+    memory: &mut GuestMemory,
+    object: u64,
+) -> Result<u64, ExitReason> {
+    init_ctor_typed(state, memory, object, true)
+}
+
+/// The static constructor form.
+pub(super) fn init_static_ctor_typed(
+    state: &ServicesState,
+    memory: &mut GuestMemory,
+    object: u64,
+) -> Result<u64, ExitReason> {
+    init_ctor_typed(state, memory, object, false)
+}
+
+/// Init destructors, both spellings: decrement the count, flushing clog
+/// before cout exactly as the Microsoft STL does in the last destruction.
+pub(super) fn init_dtor_typed(
+    state: &ServicesState,
+    memory: &mut GuestMemory,
+) -> Result<u64, ExitReason> {
+    let address = init_count_cell(state, memory)?;
+    let old = memory.read_u32(address).map_err(ExitReason::MemoryFault)? as i32;
+    let new = old.checked_sub(1).ok_or(LIMIT)?;
+    memory
+        .write_u32(address, new as u32)
+        .map_err(ExitReason::MemoryFault)?;
+    if new == 0 {
+        let slots = *state
+            .msvc_standard_ostreams
+            .lock()
+            .expect("Microsoft standard ostream objects");
+        for ((file, _), object) in STANDARD_OSTREAMS.into_iter().zip(slots).rev() {
+            if let Some(object) = object {
+                flush_standard_ostream(state, memory, object, file)?;
             }
-            let fields = state.crt_streams().standard_buffer_fields(args.rcx)?;
-            for (out, value) in [args.rdx, args.r8, args.r9].into_iter().zip(fields) {
-                if out != 0 {
-                    memory
-                        .write_u64(out, value)
-                        .map_err(ExitReason::MemoryFault)?;
-                }
-            }
-            Ok(0)
-        },
-    );
-    registry.alias(
-        "api-ms-win-crt-stdio-l1-1-0.dll",
-        "ucrtbase.dll",
-        "_get_stream_buffer_pointers",
-    );
+        }
+    }
+    Ok(0)
 }
 
 // ---- typed implementations, one per catalog handler ----
