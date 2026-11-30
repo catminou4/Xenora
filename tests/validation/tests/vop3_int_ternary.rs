@@ -189,6 +189,63 @@ fn bfe_full_grid_cases() -> Vec<Case> {
     cases
 }
 
+fn shift_add_runtime_cases() -> Vec<Case> {
+    let mut shifts = Vec::with_capacity(71);
+    for shift in 0u32..32 {
+        shifts.push(shift);
+    }
+    for shift in 0u32..32 {
+        shifts.push(0x8000_0000 | shift);
+    }
+    for shift in [0u32, 1, 7, 15, 16, 30, 31] {
+        shifts.push(0xffff_ffe0 | shift);
+    }
+    assert_eq!(shifts.len(), 71);
+
+    let pairs: [(u32, u32); 4] = [
+        (1, 0),
+        (0x8000_0000, 1),
+        (u32::MAX, 1),
+        (0xaaaa_aaaa, 0x5555_5556),
+    ];
+    let mut cases = Vec::with_capacity(8);
+    for (op, name) in [(838u32, "v_lshl_add_u32"), (839u32, "v_add_lshl_u32")] {
+        for (a, addend) in pairs {
+            let mut code = vec![0xe030_2000, 0x8000_0100, 0xbf8c_3f70];
+            code.extend(vmov(3, a));
+            code.extend(vmov(4, addend));
+            let (inst, expected_output): ([u32; 2], Vec<u32>) = if op == 838 {
+                (
+                    vop3(op, 2, 3, 1, 4),
+                    shifts
+                        .iter()
+                        .map(|&shift| expected(op, a, shift, addend))
+                        .collect(),
+                )
+            } else {
+                (
+                    vop3(op, 2, 3, 4, 1),
+                    shifts
+                        .iter()
+                        .map(|&shift| expected(op, a, addend, shift))
+                        .collect(),
+                )
+            };
+            code.extend(inst);
+            code.extend([0xe070_2000, 0x8001_0200, 0xbbfd_0000, 0xbf81_0000]);
+            cases.push(Case {
+                form: name,
+                family: "vop3 integer ternary",
+                label: format!("{name} runtime shift cover, a={a:#x}, addend={addend:#x}"),
+                code: words(&code),
+                input: shifts.clone(),
+                expected: expected_output,
+            });
+        }
+    }
+    cases
+}
+
 fn cases() -> Vec<Case> {
     let mut cases = Vec::new();
     for (op, name) in FORMS {
@@ -248,6 +305,7 @@ fn cases() -> Vec<Case> {
     }
 
     cases.extend(bfe_full_grid_cases());
+    cases.extend(shift_add_runtime_cases());
 
     // The overlap reads the add result. Lanes 8–11 read the original v2.
     let mut code = setup(33, 0x8000_0001, 0x00ff, false);
@@ -331,7 +389,7 @@ fn failures(
 
 fn checked_cases() -> Vec<Case> {
     let cases = cases();
-    assert_eq!(cases.len(), 17 * 6 * 6 * 4 * 3 + 1 + 8);
+    assert_eq!(cases.len(), 17 * 6 * 6 * 4 * 3 + 1 + 8 + 8);
     cases
 }
 
