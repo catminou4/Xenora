@@ -434,6 +434,9 @@ pub(crate) fn prepare_runtime_module_load(
                 base: bases[index],
                 size: parsed[index].size_of_image,
                 exports: node.exports.clone(),
+                // Validation-only metadata: the registration closure captures
+                // the real detach initializers from the attach sequence.
+                detach: None,
             },
         )
         .collect();
