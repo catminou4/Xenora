@@ -2445,6 +2445,90 @@ pub(crate) mod handlers {
         codecvt_id_data(state, memory, 3)
     }
 
+    /// GetFileAttributesW answers the documented attribute bits of the path.
+    pub fn get_file_attributes_w(context: &mut ServiceContext<'_>, path: u64) -> Outcome<u64> {
+        let teb = context.teb;
+        super::files::get_file_attributes_typed(context.state, context.memory, teb, path, false)
+    }
+
+    /// GetFileAttributesA answers the documented attribute bits of the path.
+    pub fn get_file_attributes_a(context: &mut ServiceContext<'_>, path: u64) -> Outcome<u64> {
+        let teb = context.teb;
+        super::files::get_file_attributes_typed(context.state, context.memory, teb, path, true)
+    }
+
+    /// GetFileAttributesExW packs the WIN32_FILE_ATTRIBUTE_DATA structure.
+    pub fn get_file_attributes_ex_w(
+        context: &mut ServiceContext<'_>,
+        path: u64,
+        class: u64,
+        output: u64,
+    ) -> Outcome<u64> {
+        let teb = context.teb;
+        super::files::get_file_attributes_ex_typed(
+            context.state,
+            context.memory,
+            teb,
+            path,
+            class,
+            output,
+            false,
+        )
+    }
+
+    /// GetFileAttributesExA packs the WIN32_FILE_ATTRIBUTE_DATA structure.
+    pub fn get_file_attributes_ex_a(
+        context: &mut ServiceContext<'_>,
+        path: u64,
+        class: u64,
+        output: u64,
+    ) -> Outcome<u64> {
+        let teb = context.teb;
+        super::files::get_file_attributes_ex_typed(
+            context.state,
+            context.memory,
+            teb,
+            path,
+            class,
+            output,
+            true,
+        )
+    }
+
+    /// SetFileAttributesW accepts the normal and archive bits.
+    pub fn set_file_attributes_w(
+        context: &mut ServiceContext<'_>,
+        path: u64,
+        attributes: u64,
+    ) -> Outcome<u64> {
+        let teb = context.teb;
+        super::files::set_file_attributes_typed(
+            context.state,
+            context.memory,
+            teb,
+            path,
+            attributes,
+            false,
+        )
+    }
+
+    /// SetFileAttributesA accepts the normal and archive bits.
+    pub fn set_file_attributes_a(
+        context: &mut ServiceContext<'_>,
+        path: u64,
+        attributes: u64,
+    ) -> Outcome<u64> {
+        let teb = context.teb;
+        super::files::set_file_attributes_typed(
+            context.state,
+            context.memory,
+            teb,
+            path,
+            attributes,
+            true,
+        )
+    }
+
     // The Itanium C++ ABI guard protocol lives in `services/cxx_abi.rs`.
     pub(crate) use super::cxx_abi::{cxx_guard_abort, cxx_guard_acquire, cxx_guard_release};
 

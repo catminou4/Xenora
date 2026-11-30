@@ -18,6 +18,9 @@ exact revision and known limitations.
 
 
 ### Added
+
+- `kernel32.dll` now generates the file-attribute services from the typed runtime-service catalog: `GetFileAttributesW`, `GetFileAttributesA`, `GetFileAttributesExW`, `GetFileAttributesExA`, `SetFileAttributesW` and `SetFileAttributesA`, with their api-ms-win-core-file API-set aliases. The contracts are unchanged: the attribute bits are the truth of the object with the reparse point answering itself, the extended form packs the tracked FILETIMEs and the high-low size split at the documented offsets, and the setter accepts only the normal and archive bits for a path the machine knows. Local Apple Silicon verification only: no Windows, Xbox, game-execution or independent-acceptance claim is made.
+
 - The MSVCP codecvt locale::id data exports moved into the typed runtime-service catalog as partial-status entries: the four zero-initialized specialization cells, lazily allocated on first binding, with their lazy-slot state moving into the shared services state.
 
 - The MSVCP ios_base sparse-storage surface moved into the typed runtime-service catalog as five partial-status entries: the xalloc index allocation, the iword/pword slot references, the _Findarr node resolution with its bounded chain walk, and the _Index counter data export — the sparse storage state moving into the shared services state.

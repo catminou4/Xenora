@@ -820,6 +820,158 @@ fn read_filetime(memory: &GuestMemory, ptr: u64) -> Option<u64> {
     memory.read_u64(ptr).ok()
 }
 
+// ---- typed file-attribute services, one per catalog handler ----
+
+/// GetFileAttributes answers the documented attribute bits of the path:
+/// directory, reparse point over the normal bits for a symlink exactly as
+/// the link answers on Windows, normal for a file, and the failure value
+/// 0xFFFFFFFF with the file or path not found error telling missing parents
+/// apart.
+pub(super) fn get_file_attributes_typed(
+    state: &ServicesState,
+    memory: &mut GuestMemory,
+    teb: u64,
+    path_ptr: u64,
+    narrow: bool,
+) -> Result<u64, ExitReason> {
+    const INVALID_ATTRIBUTES: u64 = u32::MAX as u64;
+    let reader = if narrow {
+        kernel32_path_a
+    } else {
+        kernel32_path_w
+    };
+    let Some(path) = reader(state, memory, path_ptr).map_err(ExitReason::MemoryFault)? else {
+        return state.fail(teb, INVALID_NAME, INVALID_ATTRIBUTES);
+    };
+    let objects = state.objects.lock().expect("guest object state");
+    if objects.directories.contains(&path) {
+        return Ok(0x10); // FILE_ATTRIBUTE_DIRECTORY
+    }
+    if objects.symlinks.contains_key(&path) {
+        return Ok(0x80 | 0x400); // normal bits under FILE_ATTRIBUTE_REPARSE_POINT
+    }
+    if objects.files.contains_key(&path) || objects.hardlinks.contains_key(&path) {
+        return Ok(0x80); // FILE_ATTRIBUTE_NORMAL
+    }
+    let parent = parent(&path);
+    let error = if parent.is_empty() || objects.directories.contains(parent) {
+        FILE_NOT_FOUND
+    } else {
+        PATH_NOT_FOUND
+    };
+    state.fail(teb, error, INVALID_ATTRIBUTES)
+}
+
+/// GetFileAttributesEx packs the WIN32_FILE_ATTRIBUTE_DATA structure exactly
+/// as documented: the attributes, the three tracked FILETIMEs and the size
+/// in its high-low split. The reparse point answers itself rather than its
+/// target, exactly as Windows reports the link.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn get_file_attributes_ex_typed(
+    state: &ServicesState,
+    memory: &mut GuestMemory,
+    teb: u64,
+    path_ptr: u64,
+    class: u64,
+    output: u64,
+    narrow: bool,
+) -> Result<u64, ExitReason> {
+    if class != 0 {
+        return state.fail(teb, ERROR_INVALID_PARAMETER, 0);
+    }
+    let reader = if narrow {
+        read_guest_path_a
+    } else {
+        read_guest_path
+    };
+    let Some(raw) = reader(memory, path_ptr).map_err(ExitReason::MemoryFault)? else {
+        return state.fail(teb, INVALID_NAME, 0);
+    };
+    let Some(path) = resolve_bare_path(state, &raw) else {
+        return state.fail(teb, INVALID_NAME, 0);
+    };
+    if output == 0 {
+        return state.fail(teb, ERROR_NOACCESS, 0);
+    }
+    let objects = state.objects.lock().expect("guest object state");
+    let (attributes, size) = if path.is_empty() || objects.directories.contains(&path) {
+        (0x10u32, 0u64)
+    } else if objects.symlinks.contains_key(&path) {
+        (0x80u32 | 0x400, 0u64)
+    } else if let Some(content) = objects.files.get(
+        objects
+            .hardlinks
+            .get(&path)
+            .map_or(path.as_str(), String::as_str),
+    ) {
+        (0x80u32, content.len() as u64)
+    } else {
+        let parent = parent(&path);
+        let error = if parent.is_empty() || objects.directories.contains(parent) {
+            FILE_NOT_FOUND
+        } else {
+            PATH_NOT_FOUND
+        };
+        return state.fail(teb, error, 0);
+    };
+    memory
+        .write_u32(output, attributes)
+        .map_err(ExitReason::MemoryFault)?;
+    let times_key = objects
+        .hardlinks
+        .get(&path)
+        .map_or(path.as_str(), String::as_str);
+    let times = objects
+        .file_times
+        .get(times_key)
+        .copied()
+        .unwrap_or(EPOCH_FILETIME3);
+    for (slot, offset) in [4u64, 12, 20].into_iter().enumerate() {
+        memory
+            .write_u64(output + offset, times[slot])
+            .map_err(ExitReason::MemoryFault)?;
+    }
+    memory
+        .write_u32(output + 28, (size >> 32) as u32)
+        .map_err(ExitReason::MemoryFault)?;
+    memory
+        .write_u32(output + 32, size as u32)
+        .map_err(ExitReason::MemoryFault)?;
+    Ok(1)
+}
+
+/// SetFileAttributes accepts the documented normal and archive bits for a
+/// path the machine knows, refusing everything else exactly as the
+/// handwritten implementation did.
+pub(super) fn set_file_attributes_typed(
+    state: &ServicesState,
+    memory: &mut GuestMemory,
+    teb: u64,
+    path_ptr: u64,
+    attributes: u64,
+    narrow: bool,
+) -> Result<u64, ExitReason> {
+    let reader = if narrow {
+        kernel32_path_a
+    } else {
+        kernel32_path_w
+    };
+    let Some(path) = reader(state, memory, path_ptr).map_err(ExitReason::MemoryFault)? else {
+        return state.fail(teb, INVALID_NAME, 0);
+    };
+    if attributes != 0x80 && attributes != 0x20 {
+        return state.fail(teb, ERROR_NOT_SUPPORTED, 0);
+    }
+    let objects = state.objects.lock().expect("guest object state");
+    if !objects.files.contains_key(&path)
+        && !objects.hardlinks.contains_key(&path)
+        && !objects.directories.contains(&path)
+    {
+        return state.fail(teb, FILE_NOT_FOUND, 0);
+    }
+    Ok(1)
+}
+
 pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
     let open = Arc::clone(state);
     registry.register(KERNEL32, "CreateFileW", move |args, cpu, memory| {
@@ -1259,66 +1411,6 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
             return delete.fail(cpu.gs_base, FILE_NOT_FOUND, 0);
         }
         Ok(1)
-    });
-
-    let attributes = Arc::clone(state);
-    registry.register(KERNEL32, "GetFileAttributesW", move |args, cpu, memory| {
-        const INVALID_ATTRIBUTES: u64 = u32::MAX as u64;
-        let Some(path) =
-            kernel32_path_w(&attributes, memory, args.rcx).map_err(ExitReason::MemoryFault)?
-        else {
-            return attributes.fail(cpu.gs_base, INVALID_NAME, INVALID_ATTRIBUTES);
-        };
-        let objects = attributes.objects.lock().expect("guest object state");
-        if objects.directories.contains(&path) {
-            return Ok(0x10); // FILE_ATTRIBUTE_DIRECTORY
-        }
-        if objects.symlinks.contains_key(&path) {
-            // FILE_ATTRIBUTE_REPARSE_POINT over the normal bits, exactly as
-            // the link answers on Windows - and what busybox-w32's own
-            // is_symlink reads to tell the link from the file.
-            return Ok(0x80 | 0x400);
-        }
-        if objects.files.contains_key(&path) || objects.hardlinks.contains_key(&path) {
-            return Ok(0x80); // FILE_ATTRIBUTE_NORMAL
-        }
-        let parent = parent(&path);
-        let error = if parent.is_empty() || objects.directories.contains(parent) {
-            FILE_NOT_FOUND
-        } else {
-            PATH_NOT_FOUND
-        };
-        attributes.fail(cpu.gs_base, error, INVALID_ATTRIBUTES)
-    });
-
-    let attributes_a = Arc::clone(state);
-    registry.register(KERNEL32, "GetFileAttributesA", move |args, cpu, memory| {
-        const INVALID_ATTRIBUTES: u64 = u32::MAX as u64;
-        let Some(path) =
-            kernel32_path_a(&attributes_a, memory, args.rcx).map_err(ExitReason::MemoryFault)?
-        else {
-            return attributes_a.fail(cpu.gs_base, INVALID_NAME, INVALID_ATTRIBUTES);
-        };
-        let objects = attributes_a.objects.lock().expect("guest object state");
-        if objects.directories.contains(&path) {
-            return Ok(0x10); // FILE_ATTRIBUTE_DIRECTORY
-        }
-        if objects.symlinks.contains_key(&path) {
-            // FILE_ATTRIBUTE_REPARSE_POINT over the normal bits, exactly as
-            // the link answers on Windows - and what busybox-w32's own
-            // is_symlink reads to tell the link from the file.
-            return Ok(0x80 | 0x400);
-        }
-        if objects.files.contains_key(&path) || objects.hardlinks.contains_key(&path) {
-            return Ok(0x80); // FILE_ATTRIBUTE_NORMAL
-        }
-        let parent = parent(&path);
-        let error = if parent.is_empty() || objects.directories.contains(parent) {
-            FILE_NOT_FOUND
-        } else {
-            PATH_NOT_FOUND
-        };
-        attributes_a.fail(cpu.gs_base, error, INVALID_ATTRIBUTES)
     });
 
     let rename = Arc::clone(state);
@@ -2100,45 +2192,6 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
     // SetFileAttributesW: only the normal/archive bit is modelled - the
     // drive keeps no attribute state yet, so setting normal succeeds and
     // anything else is refused rather than silently dropped.
-    let set_attributes = Arc::clone(state);
-    registry.register(KERNEL32, "SetFileAttributesW", move |args, cpu, memory| {
-        let Some(path) =
-            kernel32_path_w(&set_attributes, memory, args.rcx).map_err(ExitReason::MemoryFault)?
-        else {
-            return set_attributes.fail(cpu.gs_base, INVALID_NAME, 0);
-        };
-        if args.rdx != 0x80 && args.rdx != 0x20 {
-            return set_attributes.fail(cpu.gs_base, ERROR_NOT_SUPPORTED, 0);
-        }
-        let objects = set_attributes.objects.lock().expect("guest object state");
-        if !objects.files.contains_key(&path)
-            && !objects.hardlinks.contains_key(&path)
-            && !objects.directories.contains(&path)
-        {
-            return set_attributes.fail(cpu.gs_base, FILE_NOT_FOUND, 0);
-        }
-        Ok(1)
-    });
-
-    let set_attributes_a = Arc::clone(state);
-    registry.register(KERNEL32, "SetFileAttributesA", move |args, cpu, memory| {
-        let Some(path) = kernel32_path_a(&set_attributes_a, memory, args.rcx)
-            .map_err(ExitReason::MemoryFault)?
-        else {
-            return set_attributes_a.fail(cpu.gs_base, INVALID_NAME, 0);
-        };
-        if args.rdx != 0x80 && args.rdx != 0x20 {
-            return set_attributes_a.fail(cpu.gs_base, ERROR_NOT_SUPPORTED, 0);
-        }
-        let objects = set_attributes_a.objects.lock().expect("guest object state");
-        if !objects.files.contains_key(&path)
-            && !objects.hardlinks.contains_key(&path)
-            && !objects.directories.contains(&path)
-        {
-            return set_attributes_a.fail(cpu.gs_base, FILE_NOT_FOUND, 0);
-        }
-        Ok(1)
-    });
 
     // SetFilePointer: the 32-bit distance plus the high word in/out, the
     // pre-Ex form. Its error answer is u32::MAX with NO_ERROR ambiguity the
@@ -2828,88 +2881,6 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
                 .map(|_: u32| 0),
         }
     });
-
-    // GetFileAttributesEx packs the attributes with the times and size.
-    // The drive tracks no times: they answer the Unix epoch, a fixed valid
-    // time rather than an invented one.
-    for (symbol, narrow) in [
-        ("GetFileAttributesExW", false),
-        ("GetFileAttributesExA", true),
-    ] {
-        let attributes_ex = Arc::clone(state);
-        registry.register(KERNEL32, symbol, move |args, cpu, memory| {
-            // Only GetFileExInfoStandard (0) exists.
-            if args.rdx != 0 {
-                return attributes_ex.fail(cpu.gs_base, ERROR_INVALID_PARAMETER, 0);
-            }
-            let reader = if narrow {
-                read_guest_path_a
-            } else {
-                read_guest_path
-            };
-            let Some(raw) = reader(memory, args.rcx).map_err(ExitReason::MemoryFault)? else {
-                return attributes_ex.fail(cpu.gs_base, INVALID_NAME, 0);
-            };
-            let Some(path) = resolve_bare_path(&attributes_ex, &raw) else {
-                return attributes_ex.fail(cpu.gs_base, INVALID_NAME, 0);
-            };
-            if args.r8 == 0 {
-                return attributes_ex.fail(cpu.gs_base, ERROR_NOACCESS, 0);
-            }
-            let objects = attributes_ex.objects.lock().expect("guest object state");
-            let (attributes, size) = if path.is_empty() || objects.directories.contains(&path) {
-                // The empty key is the volume root, which always is a directory.
-                (0x10u32, 0u64)
-            } else if objects.symlinks.contains_key(&path) {
-                // The reparse point answers itself here, exactly as
-                // GetFileAttributesEx reports the link rather than the
-                // target on Windows.
-                (0x80u32 | 0x400, 0u64)
-            } else if let Some(content) = objects.files.get(
-                objects
-                    .hardlinks
-                    .get(&path)
-                    .map_or(path.as_str(), String::as_str),
-            ) {
-                (0x80u32, content.len() as u64)
-            } else {
-                let parent = parent(&path);
-                let error = if parent.is_empty() || objects.directories.contains(parent) {
-                    FILE_NOT_FOUND
-                } else {
-                    PATH_NOT_FOUND
-                };
-                return attributes_ex.fail(cpu.gs_base, error, 0);
-            };
-            memory
-                .write_u32(args.r8, attributes)
-                .map_err(ExitReason::MemoryFault)?;
-            // Three FILETIMEs - creation, access, write - the times the
-            // drive tracks for the file, or the fixed Unix epoch for one it
-            // does not know.
-            let times_key = objects
-                .hardlinks
-                .get(&path)
-                .map_or(path.as_str(), String::as_str);
-            let times = objects
-                .file_times
-                .get(times_key)
-                .copied()
-                .unwrap_or(EPOCH_FILETIME3);
-            for (slot, offset) in [4u64, 12, 20].into_iter().enumerate() {
-                memory
-                    .write_u64(args.r8 + offset, times[slot])
-                    .map_err(ExitReason::MemoryFault)?;
-            }
-            memory
-                .write_u32(args.r8 + 28, (size >> 32) as u32)
-                .map_err(ExitReason::MemoryFault)?;
-            memory
-                .write_u32(args.r8 + 32, size as u32)
-                .map_err(ExitReason::MemoryFault)?;
-            Ok(1)
-        });
-    }
 
     // IsDBCSLeadByteEx: every code page the machine serves - UTF-8 and the
     // documented Western pages 1252/437 - is either single-byte or UTF-8,
