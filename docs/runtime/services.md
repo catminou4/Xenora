@@ -6,14 +6,14 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 
 | Measure | Count |
 | --- | ---: |
-| Services with a declared ABI | 364 |
+| Services with a declared ABI | 370 |
 | Data exports (variables, not functions) | 10 |
-| Generated adapters | 354 |
-| Unique handler implementations | 332 |
-| Implemented | 122 |
+| Generated adapters | 360 |
+| Unique handler implementations | 338 |
+| Implemented | 128 |
 | Partial | 242 |
 | Stub | 0 |
-| Conformance-tested through guest dispatch | 364 |
+| Conformance-tested through guest dispatch | 370 |
 | API-set aliases (not services) | 390 |
 | Independently accepted | 0 |
 
@@ -383,3 +383,9 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 | `msvcp140.dll!_Mtx_unlock` | `(mtx: ptr) -> u64` | implemented | with the object-validation answer malformed storage meets |
 | `msvcp140.dll!_Mtx_current_owns` | `(mtx: ptr) -> u64` | implemented | with the object-validation answer malformed storage meets |
 | `msvcp140.dll!_Mtx_getconcrtcs` | `(mtx: ptr) -> u64` | implemented | with the object-validation answer malformed storage meets |
+| `msvcp140.dll!_Xtime_get_ticks` | `() -> u64` | implemented | never: reading the clock always succeeds |
+| `msvcp140.dll!_Xtime_diff_to_millis` | `(target: ptr) -> u64` | implemented | with the memory fault unmapped timespec storage answers |
+| `msvcp140.dll!_Xtime_diff_to_millis2` | `(target: ptr, now: ptr) -> u64` | implemented | with the memory fault unmapped timespec storage answers |
+| `msvcp140.dll!xtime_get` | `(out: ptr, base: u32) -> u64` | implemented | never of its own: a zero answer for an unsupported base is the documented contract, not a failure |
+| `msvcp140.dll!_Query_perf_counter` | `() -> u64` | implemented | never: reading the performance counter always succeeds |
+| `msvcp140.dll!_Query_perf_frequency` | `() -> u64` | implemented | never: the frequency is a documented constant |

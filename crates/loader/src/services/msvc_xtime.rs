@@ -25,7 +25,7 @@
 
 use super::{Clock, ServicesState};
 use crate::cpu::ExitReason;
-use crate::imports::{ImportRegistry, ServiceStatus};
+use crate::imports::ImportRegistry;
 use crate::memory::{GuestMemory, MemoryError};
 use std::sync::Arc;
 
@@ -158,68 +158,63 @@ fn write_timespec64(
 /// documented contract over the guest clocks: the arithmetic is the exact
 /// public arithmetic, and the time itself is the definition of time in the
 /// emulator, the same wall and performance clocks the Win32 services read.
-pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
-    let s = Arc::clone(state);
-    registry.register_with_status(
-        MODULE,
-        "_Xtime_get_ticks",
-        ServiceStatus::Implemented,
-        move |_, _, _| Ok(xtime_get_ticks(s.clock.as_ref()) as u64),
-    );
+pub(super) fn register(_registry: &mut ImportRegistry, _state: &Arc<ServicesState>) {
+    // Every service in this module lives in the typed runtime-service
+    // catalog: the tick and timespec queries plus the performance counters.
+}
 
-    let s = Arc::clone(state);
-    registry.register_with_status(
-        MODULE,
-        "_Xtime_diff_to_millis",
-        ServiceStatus::Implemented,
-        move |args, _, memory| {
-            let target = Timespec64::read(memory, args.rcx)?;
-            let now = timespec64_get_sys(s.clock.as_ref());
-            // The Microsoft x64 long result sign-extends into RAX, matching
-            // the compiled calling convention the CRT conversion emits.
-            Ok(diff_to_millis2(target, now) as i64 as u64)
-        },
-    );
+// ---- typed implementations, one per catalog handler ----
 
-    registry.register_with_status(
-        MODULE,
-        "_Xtime_diff_to_millis2",
-        ServiceStatus::Implemented,
-        move |args, _, memory| {
-            let target = Timespec64::read(memory, args.rcx)?;
-            let now = Timespec64::read(memory, args.rdx)?;
-            Ok(diff_to_millis2(target, now) as i64 as u64)
-        },
-    );
+/// `_Xtime_get_ticks`: the current time in the documented tick units.
+pub(super) fn xtime_get_ticks_typed(state: &ServicesState) -> Result<u64, ExitReason> {
+    Ok(xtime_get_ticks(state.clock.as_ref()) as u64)
+}
 
-    let s = Arc::clone(state);
-    registry.register_with_status(
-        MODULE,
-        "xtime_get",
-        ServiceStatus::Implemented,
-        move |args, _, memory| {
-            // The kind is a 32-bit int: the upper half of RDX is not part of it.
-            if args.rcx == 0 || args.rdx as u32 != TIME_UTC {
-                return Ok(0);
-            }
-            let now = timespec64_get_sys(s.clock.as_ref());
-            write_timespec64(memory, args.rcx, now)?;
-            Ok(u64::from(TIME_UTC))
-        },
-    );
+/// `_Xtime_diff_to_millis`: milliseconds from now to the target timespec.
+pub(super) fn xtime_diff_to_millis_typed(
+    state: &ServicesState,
+    memory: &mut GuestMemory,
+    target_address: u64,
+) -> Result<u64, ExitReason> {
+    let target = Timespec64::read(memory, target_address)?;
+    let now = timespec64_get_sys(state.clock.as_ref());
+    Ok(diff_to_millis2(target, now) as i64 as u64)
+}
 
-    let s = Arc::clone(state);
-    registry.register_with_status(
-        MODULE,
-        "_Query_perf_counter",
-        ServiceStatus::Implemented,
-        move |_, _, _| Ok(s.clock.performance_count()),
-    );
+/// `_Xtime_diff_to_millis2`: milliseconds between the two timespecs the
+/// caller supplies.
+pub(super) fn xtime_diff_to_millis2_typed(
+    memory: &mut GuestMemory,
+    target_address: u64,
+    now_address: u64,
+) -> Result<u64, ExitReason> {
+    let target = Timespec64::read(memory, target_address)?;
+    let now = Timespec64::read(memory, now_address)?;
+    Ok(diff_to_millis2(target, now) as i64 as u64)
+}
 
-    registry.register_with_status(
-        MODULE,
-        "_Query_perf_frequency",
-        ServiceStatus::Implemented,
-        |_, _, _| Ok(super::PERFORMANCE_FREQUENCY),
-    );
+/// `xtime_get`: write the current timespec, honoring the documented
+/// TIME_UTC-only contract.
+pub(super) fn xtime_get_typed(
+    state: &ServicesState,
+    memory: &mut GuestMemory,
+    out: u64,
+    base: u32,
+) -> Result<u64, ExitReason> {
+    if out == 0 || base != TIME_UTC {
+        return Ok(0);
+    }
+    let now = timespec64_get_sys(state.clock.as_ref());
+    write_timespec64(memory, out, now)?;
+    Ok(u64::from(TIME_UTC))
+}
+
+/// `_Query_perf_counter`: the current performance-counter value.
+pub(super) fn query_perf_counter_typed(state: &ServicesState) -> Result<u64, ExitReason> {
+    Ok(state.clock.performance_count())
+}
+
+/// `_Query_perf_frequency`: the documented performance-counter frequency.
+pub(super) fn query_perf_frequency_typed() -> Result<u64, ExitReason> {
+    Ok(super::PERFORMANCE_FREQUENCY)
 }
