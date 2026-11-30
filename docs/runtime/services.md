@@ -6,14 +6,14 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 
 | Measure | Count |
 | --- | ---: |
-| Services with a declared ABI | 333 |
+| Services with a declared ABI | 366 |
 | Data exports (variables, not functions) | 7 |
-| Generated adapters | 326 |
-| Unique handler implementations | 308 |
+| Generated adapters | 359 |
+| Unique handler implementations | 326 |
 | Implemented | 112 |
-| Partial | 221 |
+| Partial | 254 |
 | Stub | 0 |
-| Conformance-tested through guest dispatch | 333 |
+| Conformance-tested through guest dispatch | 366 |
 | API-set aliases (not services) | 390 |
 | Independently accepted | 0 |
 
@@ -352,3 +352,36 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 | `msvcp140.dll!_Cnd_register_at_thread_exit` | `(cnd: ptr, mtx: ptr, res: ptr) -> u64` | implemented | never: recording the notification always succeeds |
 | `msvcp140.dll!_Cnd_unregister_at_thread_exit` | `(mtx: ptr) -> u64` | implemented | never: dropping the registrations always succeeds |
 | `msvcp140.dll!_Cnd_do_broadcast_at_thread_exit` | `() -> u64` | implemented | never of its own: the drain delivers each registered notification, exactly as the documented thread-exit behavior requires |
+| `msvcp140.dll!??0?$_Yarn@D@std@@QEAA@XZ` | `(object: ptr) -> u64` | partial | with the constructor fault behavior on unwritable object storage |
+| `msvcp140.dll!??0?$_Yarn@D@std@@QEAA@PEBD@Z` | `(object: ptr, source: ptr) -> u64` | partial | with the fault behavior the copy answers on unreadable source storage |
+| `msvcp140.dll!??0?$_Yarn@D@std@@QEAA@AEBV01@@Z` | `(object: ptr, source_object: ptr) -> u64` | partial | with the fault behavior the copy answers on unreadable source storage |
+| `msvcp140.dll!??1?$_Yarn@D@std@@QEAA@XZ` | `(object: ptr) -> u64` | partial | with never of its own: releasing the owned copy always succeeds for valid storage |
+| `msvcp140.dll!??4?$_Yarn@D@std@@QEAAAEAV01@AEBV01@@Z` | `(object: ptr, source_object: ptr) -> u64` | partial | with the fault behavior the copy answers on unreadable source storage |
+| `msvcp140.dll!??4?$_Yarn@D@std@@QEAAAEAV01@PEBD@Z` | `(object: ptr, source: ptr) -> u64` | partial | with the fault behavior the copy answers on unreadable source storage |
+| `msvcp140.dll!?empty@?$_Yarn@D@std@@QEBA_NXZ` | `(object: ptr) -> u64` | partial | with the fault behavior unmapped object storage answers |
+| `msvcp140.dll!?_Empty@?$_Yarn@D@std@@QEBA_NXZ` | `(object: ptr) -> u64` | partial | with the fault behavior unmapped object storage answers |
+| `msvcp140.dll!?c_str@?$_Yarn@D@std@@QEBAPEBDXZ` | `(object: ptr) -> u64` | partial | with the fault behavior unmapped object storage answers |
+| `msvcp140.dll!?_C_str@?$_Yarn@D@std@@QEBAPEBDXZ` | `(object: ptr) -> u64` | partial | with the fault behavior unmapped object storage answers |
+| `msvcp140.dll!?_Tidy@?$_Yarn@D@std@@AEAAXXZ` | `(object: ptr) -> u64` | partial | with never of its own: releasing the owned copy always succeeds for valid storage |
+| `msvcp140.dll!??0?$_Yarn@_W@std@@QEAA@XZ` | `(object: ptr) -> u64` | partial | with the constructor fault behavior on unwritable object storage |
+| `msvcp140.dll!??0?$_Yarn@_W@std@@QEAA@PEB_W@Z` | `(object: ptr, source: ptr) -> u64` | partial | with the fault behavior the copy answers on unreadable source storage |
+| `msvcp140.dll!??0?$_Yarn@_W@std@@QEAA@AEBV01@@Z` | `(object: ptr, source_object: ptr) -> u64` | partial | with the fault behavior the copy answers on unreadable source storage |
+| `msvcp140.dll!??1?$_Yarn@_W@std@@QEAA@XZ` | `(object: ptr) -> u64` | partial | with never of its own: releasing the owned copy always succeeds for valid storage |
+| `msvcp140.dll!??4?$_Yarn@_W@std@@QEAAAEAV01@AEBV01@@Z` | `(object: ptr, source_object: ptr) -> u64` | partial | with the fault behavior the copy answers on unreadable source storage |
+| `msvcp140.dll!??4?$_Yarn@_W@std@@QEAAAEAV01@PEB_W@Z` | `(object: ptr, source: ptr) -> u64` | partial | with the fault behavior the copy answers on unreadable source storage |
+| `msvcp140.dll!?empty@?$_Yarn@_W@std@@QEBA_NXZ` | `(object: ptr) -> u64` | partial | with the fault behavior unmapped object storage answers |
+| `msvcp140.dll!?_Empty@?$_Yarn@_W@std@@QEBA_NXZ` | `(object: ptr) -> u64` | partial | with the fault behavior unmapped object storage answers |
+| `msvcp140.dll!?c_str@?$_Yarn@_W@std@@QEBAPEB_WXZ` | `(object: ptr) -> u64` | partial | with the fault behavior unmapped object storage answers |
+| `msvcp140.dll!?_C_str@?$_Yarn@_W@std@@QEBAPEB_WXZ` | `(object: ptr) -> u64` | partial | with the fault behavior unmapped object storage answers |
+| `msvcp140.dll!?_Tidy@?$_Yarn@_W@std@@AEAAXXZ` | `(object: ptr) -> u64` | partial | with never of its own: releasing the owned copy always succeeds for valid storage |
+| `msvcp140.dll!??0?$_Yarn@G@std@@QEAA@XZ` | `(object: ptr) -> u64` | partial | with the constructor fault behavior on unwritable object storage |
+| `msvcp140.dll!??0?$_Yarn@G@std@@QEAA@PEBG@Z` | `(object: ptr, source: ptr) -> u64` | partial | with the fault behavior the copy answers on unreadable source storage |
+| `msvcp140.dll!??0?$_Yarn@G@std@@QEAA@AEBV01@@Z` | `(object: ptr, source_object: ptr) -> u64` | partial | with the fault behavior the copy answers on unreadable source storage |
+| `msvcp140.dll!??1?$_Yarn@G@std@@QEAA@XZ` | `(object: ptr) -> u64` | partial | with never of its own: releasing the owned copy always succeeds for valid storage |
+| `msvcp140.dll!??4?$_Yarn@G@std@@QEAAAEAV01@AEBV01@@Z` | `(object: ptr, source_object: ptr) -> u64` | partial | with the fault behavior the copy answers on unreadable source storage |
+| `msvcp140.dll!??4?$_Yarn@G@std@@QEAAAEAV01@PEBG@Z` | `(object: ptr, source: ptr) -> u64` | partial | with the fault behavior the copy answers on unreadable source storage |
+| `msvcp140.dll!?empty@?$_Yarn@G@std@@QEBA_NXZ` | `(object: ptr) -> u64` | partial | with the fault behavior unmapped object storage answers |
+| `msvcp140.dll!?_Empty@?$_Yarn@G@std@@QEBA_NXZ` | `(object: ptr) -> u64` | partial | with the fault behavior unmapped object storage answers |
+| `msvcp140.dll!?c_str@?$_Yarn@G@std@@QEBAPEBGXZ` | `(object: ptr) -> u64` | partial | with the fault behavior unmapped object storage answers |
+| `msvcp140.dll!?_C_str@?$_Yarn@G@std@@QEBAPEBGXZ` | `(object: ptr) -> u64` | partial | with the fault behavior unmapped object storage answers |
+| `msvcp140.dll!?_Tidy@?$_Yarn@G@std@@AEAAXXZ` | `(object: ptr) -> u64` | partial | with never of its own: releasing the owned copy always succeeds for valid storage |

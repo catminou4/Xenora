@@ -16166,7 +16166,7 @@
       "family": "other",
       "kind": "name",
       "library": "msvcp140.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "partial",
       "status_explicit": true,
       "symbol": "??0?$_Yarn@D@std@@QEAA@AEBV01@@Z"
@@ -16176,7 +16176,7 @@
       "family": "other",
       "kind": "name",
       "library": "msvcp140.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "partial",
       "status_explicit": true,
       "symbol": "??0?$_Yarn@D@std@@QEAA@PEBD@Z"
@@ -16186,7 +16186,7 @@
       "family": "other",
       "kind": "name",
       "library": "msvcp140.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "partial",
       "status_explicit": true,
       "symbol": "??0?$_Yarn@D@std@@QEAA@XZ"
@@ -16196,7 +16196,7 @@
       "family": "other",
       "kind": "name",
       "library": "msvcp140.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "partial",
       "status_explicit": true,
       "symbol": "??0?$_Yarn@G@std@@QEAA@AEBV01@@Z"
@@ -16206,7 +16206,7 @@
       "family": "other",
       "kind": "name",
       "library": "msvcp140.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "partial",
       "status_explicit": true,
       "symbol": "??0?$_Yarn@G@std@@QEAA@PEBG@Z"
@@ -16216,7 +16216,7 @@
       "family": "other",
       "kind": "name",
       "library": "msvcp140.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "partial",
       "status_explicit": true,
       "symbol": "??0?$_Yarn@G@std@@QEAA@XZ"
@@ -16226,7 +16226,7 @@
       "family": "other",
       "kind": "name",
       "library": "msvcp140.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "partial",
       "status_explicit": true,
       "symbol": "??0?$_Yarn@_W@std@@QEAA@AEBV01@@Z"
@@ -16236,7 +16236,7 @@
       "family": "other",
       "kind": "name",
       "library": "msvcp140.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "partial",
       "status_explicit": true,
       "symbol": "??0?$_Yarn@_W@std@@QEAA@PEB_W@Z"
@@ -16246,7 +16246,7 @@
       "family": "other",
       "kind": "name",
       "library": "msvcp140.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "partial",
       "status_explicit": true,
       "symbol": "??0?$_Yarn@_W@std@@QEAA@XZ"
@@ -16396,7 +16396,7 @@
       "family": "other",
       "kind": "name",
       "library": "msvcp140.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "partial",
       "status_explicit": true,
       "symbol": "??1?$_Yarn@D@std@@QEAA@XZ"
@@ -16406,7 +16406,7 @@
       "family": "other",
       "kind": "name",
       "library": "msvcp140.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "partial",
       "status_explicit": true,
       "symbol": "??1?$_Yarn@G@std@@QEAA@XZ"
@@ -16416,7 +16416,7 @@
       "family": "other",
       "kind": "name",
       "library": "msvcp140.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "partial",
       "status_explicit": true,
       "symbol": "??1?$_Yarn@_W@std@@QEAA@XZ"
@@ -16556,7 +16556,7 @@
       "family": "other",
       "kind": "name",
       "library": "msvcp140.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "partial",
       "status_explicit": true,
       "symbol": "??4?$_Yarn@D@std@@QEAAAEAV01@AEBV01@@Z"
@@ -16566,7 +16566,7 @@
       "family": "other",
       "kind": "name",
       "library": "msvcp140.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "partial",
       "status_explicit": true,
       "symbol": "??4?$_Yarn@D@std@@QEAAAEAV01@PEBD@Z"
@@ -16576,7 +16576,7 @@
       "family": "other",
       "kind": "name",
       "library": "msvcp140.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "partial",
       "status_explicit": true,
       "symbol": "??4?$_Yarn@G@std@@QEAAAEAV01@AEBV01@@Z"
@@ -16586,7 +16586,7 @@
       "family": "other",
       "kind": "name",
       "library": "msvcp140.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "partial",
       "status_explicit": true,
       "symbol": "??4?$_Yarn@G@std@@QEAAAEAV01@PEBG@Z"
@@ -16596,7 +16596,7 @@
       "family": "other",
       "kind": "name",
       "library": "msvcp140.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "partial",
       "status_explicit": true,
       "symbol": "??4?$_Yarn@_W@std@@QEAAAEAV01@AEBV01@@Z"
@@ -16606,7 +16606,7 @@
       "family": "other",
       "kind": "name",
       "library": "msvcp140.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "partial",
       "status_explicit": true,
       "symbol": "??4?$_Yarn@_W@std@@QEAAAEAV01@PEB_W@Z"
@@ -16936,7 +16936,7 @@
       "family": "other",
       "kind": "name",
       "library": "msvcp140.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "partial",
       "status_explicit": true,
       "symbol": "?_C_str@?$_Yarn@D@std@@QEBAPEBDXZ"
@@ -16946,7 +16946,7 @@
       "family": "other",
       "kind": "name",
       "library": "msvcp140.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "partial",
       "status_explicit": true,
       "symbol": "?_C_str@?$_Yarn@G@std@@QEBAPEBGXZ"
@@ -16956,7 +16956,7 @@
       "family": "other",
       "kind": "name",
       "library": "msvcp140.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "partial",
       "status_explicit": true,
       "symbol": "?_C_str@?$_Yarn@_W@std@@QEBAPEB_WXZ"
@@ -16976,7 +16976,7 @@
       "family": "other",
       "kind": "name",
       "library": "msvcp140.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "partial",
       "status_explicit": true,
       "symbol": "?_Empty@?$_Yarn@D@std@@QEBA_NXZ"
@@ -16986,7 +16986,7 @@
       "family": "other",
       "kind": "name",
       "library": "msvcp140.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "partial",
       "status_explicit": true,
       "symbol": "?_Empty@?$_Yarn@G@std@@QEBA_NXZ"
@@ -16996,7 +16996,7 @@
       "family": "other",
       "kind": "name",
       "library": "msvcp140.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "partial",
       "status_explicit": true,
       "symbol": "?_Empty@?$_Yarn@_W@std@@QEBA_NXZ"
@@ -17306,7 +17306,7 @@
       "family": "other",
       "kind": "name",
       "library": "msvcp140.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "partial",
       "status_explicit": true,
       "symbol": "?_Tidy@?$_Yarn@D@std@@AEAAXXZ"
@@ -17316,7 +17316,7 @@
       "family": "other",
       "kind": "name",
       "library": "msvcp140.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "partial",
       "status_explicit": true,
       "symbol": "?_Tidy@?$_Yarn@G@std@@AEAAXXZ"
@@ -17326,7 +17326,7 @@
       "family": "other",
       "kind": "name",
       "library": "msvcp140.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "partial",
       "status_explicit": true,
       "symbol": "?_Tidy@?$_Yarn@_W@std@@AEAAXXZ"
@@ -17366,7 +17366,7 @@
       "family": "other",
       "kind": "name",
       "library": "msvcp140.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "partial",
       "status_explicit": true,
       "symbol": "?c_str@?$_Yarn@D@std@@QEBAPEBDXZ"
@@ -17376,7 +17376,7 @@
       "family": "other",
       "kind": "name",
       "library": "msvcp140.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "partial",
       "status_explicit": true,
       "symbol": "?c_str@?$_Yarn@G@std@@QEBAPEBGXZ"
@@ -17386,7 +17386,7 @@
       "family": "other",
       "kind": "name",
       "library": "msvcp140.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "partial",
       "status_explicit": true,
       "symbol": "?c_str@?$_Yarn@_W@std@@QEBAPEB_WXZ"
@@ -17486,7 +17486,7 @@
       "family": "other",
       "kind": "name",
       "library": "msvcp140.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "partial",
       "status_explicit": true,
       "symbol": "?empty@?$_Yarn@D@std@@QEBA_NXZ"
@@ -17496,7 +17496,7 @@
       "family": "other",
       "kind": "name",
       "library": "msvcp140.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "partial",
       "status_explicit": true,
       "symbol": "?empty@?$_Yarn@G@std@@QEBA_NXZ"
@@ -17506,7 +17506,7 @@
       "family": "other",
       "kind": "name",
       "library": "msvcp140.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "partial",
       "status_explicit": true,
       "symbol": "?empty@?$_Yarn@_W@std@@QEBA_NXZ"
@@ -25341,13 +25341,13 @@
     "implemented": 327,
     "implicit_status_services": 83,
     "libraries": 38,
-    "manual_services": 1031,
+    "manual_services": 998,
     "ordinal_aliases": 35,
     "partial": 1037,
     "structural_consistency_findings": 16,
     "stub": 0,
-    "typed_registry_entries": 333,
-    "typed_services": 333,
+    "typed_registry_entries": 366,
+    "typed_services": 366,
     "wanted_imports": null,
     "wanted_missing": null
   },

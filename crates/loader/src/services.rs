@@ -1802,6 +1802,128 @@ pub(crate) mod handlers {
         )
     }
 
+    /// Yarn default_ctor (narrow elements): default constructor: reset the object storage.
+    pub fn yarn_default_ctor_narrow(context: &mut ServiceContext<'_>, object: u64) -> Outcome<u64> {
+        super::msvc_yarn::yarn_default_ctor_narrow_typed(context.memory, object)
+    }
+
+    /// Yarn pointer_ctor (narrow elements): pointer constructor: reset and copy the string.
+    pub fn yarn_pointer_ctor_narrow(
+        context: &mut ServiceContext<'_>,
+        object: u64,
+        source: u64,
+    ) -> Outcome<u64> {
+        super::msvc_yarn::yarn_pointer_ctor_narrow_typed(context.memory, object, source)
+    }
+
+    /// Yarn copy_ctor (narrow elements): copy constructor: duplicate the source string.
+    pub fn yarn_copy_ctor_narrow(
+        context: &mut ServiceContext<'_>,
+        object: u64,
+        source_object: u64,
+    ) -> Outcome<u64> {
+        super::msvc_yarn::yarn_copy_ctor_narrow_typed(context.memory, object, source_object)
+    }
+
+    /// Yarn dtor (narrow elements): destructor: release the owned copy.
+    pub fn yarn_dtor_narrow(context: &mut ServiceContext<'_>, object: u64) -> Outcome<u64> {
+        super::msvc_yarn::yarn_dtor_narrow_typed(context.memory, object)
+    }
+
+    /// Yarn copy_assign (narrow elements): copy assignment: replace with the source string.
+    pub fn yarn_copy_assign_narrow(
+        context: &mut ServiceContext<'_>,
+        object: u64,
+        source_object: u64,
+    ) -> Outcome<u64> {
+        super::msvc_yarn::yarn_copy_assign_narrow_typed(context.memory, object, source_object)
+    }
+
+    /// Yarn pointer_assign (narrow elements): pointer assignment: replace with the caller string.
+    pub fn yarn_pointer_assign_narrow(
+        context: &mut ServiceContext<'_>,
+        object: u64,
+        source: u64,
+    ) -> Outcome<u64> {
+        super::msvc_yarn::yarn_pointer_assign_narrow_typed(context.memory, object, source)
+    }
+
+    /// Yarn empty (narrow elements): the documented emptiness query.
+    pub fn yarn_empty_narrow(context: &mut ServiceContext<'_>, object: u64) -> Outcome<u64> {
+        super::msvc_yarn::yarn_empty_narrow_typed(context.memory, object)
+    }
+
+    /// Yarn c_str (narrow elements): the owned string pointer or embedded terminator.
+    pub fn yarn_c_str_narrow(context: &mut ServiceContext<'_>, object: u64) -> Outcome<u64> {
+        super::msvc_yarn::yarn_c_str_narrow_typed(context.memory, object)
+    }
+
+    /// Yarn tidy (narrow elements): release the owned copy.
+    pub fn yarn_tidy_narrow(context: &mut ServiceContext<'_>, object: u64) -> Outcome<u64> {
+        super::msvc_yarn::yarn_tidy_narrow_typed(context.memory, object)
+    }
+
+    /// Yarn default_ctor (wide elements): default constructor: reset the object storage.
+    pub fn yarn_default_ctor_wide(context: &mut ServiceContext<'_>, object: u64) -> Outcome<u64> {
+        super::msvc_yarn::yarn_default_ctor_wide_typed(context.memory, object)
+    }
+
+    /// Yarn pointer_ctor (wide elements): pointer constructor: reset and copy the string.
+    pub fn yarn_pointer_ctor_wide(
+        context: &mut ServiceContext<'_>,
+        object: u64,
+        source: u64,
+    ) -> Outcome<u64> {
+        super::msvc_yarn::yarn_pointer_ctor_wide_typed(context.memory, object, source)
+    }
+
+    /// Yarn copy_ctor (wide elements): copy constructor: duplicate the source string.
+    pub fn yarn_copy_ctor_wide(
+        context: &mut ServiceContext<'_>,
+        object: u64,
+        source_object: u64,
+    ) -> Outcome<u64> {
+        super::msvc_yarn::yarn_copy_ctor_wide_typed(context.memory, object, source_object)
+    }
+
+    /// Yarn dtor (wide elements): destructor: release the owned copy.
+    pub fn yarn_dtor_wide(context: &mut ServiceContext<'_>, object: u64) -> Outcome<u64> {
+        super::msvc_yarn::yarn_dtor_wide_typed(context.memory, object)
+    }
+
+    /// Yarn copy_assign (wide elements): copy assignment: replace with the source string.
+    pub fn yarn_copy_assign_wide(
+        context: &mut ServiceContext<'_>,
+        object: u64,
+        source_object: u64,
+    ) -> Outcome<u64> {
+        super::msvc_yarn::yarn_copy_assign_wide_typed(context.memory, object, source_object)
+    }
+
+    /// Yarn pointer_assign (wide elements): pointer assignment: replace with the caller string.
+    pub fn yarn_pointer_assign_wide(
+        context: &mut ServiceContext<'_>,
+        object: u64,
+        source: u64,
+    ) -> Outcome<u64> {
+        super::msvc_yarn::yarn_pointer_assign_wide_typed(context.memory, object, source)
+    }
+
+    /// Yarn empty (wide elements): the documented emptiness query.
+    pub fn yarn_empty_wide(context: &mut ServiceContext<'_>, object: u64) -> Outcome<u64> {
+        super::msvc_yarn::yarn_empty_wide_typed(context.memory, object)
+    }
+
+    /// Yarn c_str (wide elements): the owned string pointer or embedded terminator.
+    pub fn yarn_c_str_wide(context: &mut ServiceContext<'_>, object: u64) -> Outcome<u64> {
+        super::msvc_yarn::yarn_c_str_wide_typed(context.memory, object)
+    }
+
+    /// Yarn tidy (wide elements): release the owned copy.
+    pub fn yarn_tidy_wide(context: &mut ServiceContext<'_>, object: u64) -> Outcome<u64> {
+        super::msvc_yarn::yarn_tidy_wide_typed(context.memory, object)
+    }
+
     // The Itanium C++ ABI guard protocol lives in `services/cxx_abi.rs`.
     pub(crate) use super::cxx_abi::{cxx_guard_abort, cxx_guard_acquire, cxx_guard_release};
 

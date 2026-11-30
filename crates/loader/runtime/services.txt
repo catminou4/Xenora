@@ -2899,3 +2899,238 @@ service msvcp140.dll _Cnd_do_broadcast_at_thread_exit() -> u64
     fails never of its own: the drain delivers each registered notification, exactly as the documented thread-exit behavior requires
     ref xnotify.cpp _Cnd_do_broadcast_at_thread_exit
     test guest_msvc_condition_exit::condition_exit_notifications_follow_the_microsoft_contract
+
+# The MSVCP Yarn string-helper surface, following the public STL contract:
+# the helper copies its source into owned storage so the original can die,
+# across the narrow and wide element families.
+
+service msvcp140.dll ??0?$_Yarn@D@std@@QEAA@XZ(object: ptr) -> u64
+    handler yarn_default_ctor_narrow
+    status partial
+    fails with the constructor fault behavior on unwritable object storage
+    ref xstring _Yarn
+    test msvc_yarn::compiled_guests_exercise_every_yarn_export
+
+service msvcp140.dll ??0?$_Yarn@D@std@@QEAA@PEBD@Z(object: ptr, source: ptr) -> u64
+    handler yarn_pointer_ctor_narrow
+    status partial
+    fails with the fault behavior the copy answers on unreadable source storage
+    ref xstring _Yarn
+    test msvc_yarn::compiled_guests_exercise_every_yarn_export
+
+service msvcp140.dll ??0?$_Yarn@D@std@@QEAA@AEBV01@@Z(object: ptr, source_object: ptr) -> u64
+    handler yarn_copy_ctor_narrow
+    status partial
+    fails with the fault behavior the copy answers on unreadable source storage
+    ref xstring _Yarn
+    test msvc_yarn::compiled_guests_exercise_every_yarn_export
+
+service msvcp140.dll ??1?$_Yarn@D@std@@QEAA@XZ(object: ptr) -> u64
+    handler yarn_dtor_narrow
+    status partial
+    fails with never of its own: releasing the owned copy always succeeds for valid storage
+    ref xstring _Yarn
+    test msvc_yarn::compiled_guests_exercise_every_yarn_export
+
+service msvcp140.dll ??4?$_Yarn@D@std@@QEAAAEAV01@AEBV01@@Z(object: ptr, source_object: ptr) -> u64
+    handler yarn_copy_assign_narrow
+    status partial
+    fails with the fault behavior the copy answers on unreadable source storage
+    ref xstring _Yarn
+    test msvc_yarn::compiled_guests_exercise_every_yarn_export
+
+service msvcp140.dll ??4?$_Yarn@D@std@@QEAAAEAV01@PEBD@Z(object: ptr, source: ptr) -> u64
+    handler yarn_pointer_assign_narrow
+    status partial
+    fails with the fault behavior the copy answers on unreadable source storage
+    ref xstring _Yarn
+    test msvc_yarn::compiled_guests_exercise_every_yarn_export
+
+service msvcp140.dll ?empty@?$_Yarn@D@std@@QEBA_NXZ(object: ptr) -> u64
+    handler yarn_empty_narrow
+    status partial
+    fails with the fault behavior unmapped object storage answers
+    ref xstring _Yarn
+    test msvc_yarn::compiled_guests_exercise_every_yarn_export
+
+service msvcp140.dll ?_Empty@?$_Yarn@D@std@@QEBA_NXZ(object: ptr) -> u64
+    handler yarn_empty_narrow
+    status partial
+    fails with the fault behavior unmapped object storage answers
+    ref xstring _Yarn
+    test msvc_yarn::compiled_guests_exercise_every_yarn_export
+
+service msvcp140.dll ?c_str@?$_Yarn@D@std@@QEBAPEBDXZ(object: ptr) -> u64
+    handler yarn_c_str_narrow
+    status partial
+    fails with the fault behavior unmapped object storage answers
+    ref xstring _Yarn
+    test msvc_yarn::compiled_guests_exercise_every_yarn_export
+
+service msvcp140.dll ?_C_str@?$_Yarn@D@std@@QEBAPEBDXZ(object: ptr) -> u64
+    handler yarn_c_str_narrow
+    status partial
+    fails with the fault behavior unmapped object storage answers
+    ref xstring _Yarn
+    test msvc_yarn::compiled_guests_exercise_every_yarn_export
+
+service msvcp140.dll ?_Tidy@?$_Yarn@D@std@@AEAAXXZ(object: ptr) -> u64
+    handler yarn_tidy_narrow
+    status partial
+    fails with never of its own: releasing the owned copy always succeeds for valid storage
+    ref xstring _Yarn
+    test msvc_yarn::compiled_guests_exercise_every_yarn_export
+
+service msvcp140.dll ??0?$_Yarn@_W@std@@QEAA@XZ(object: ptr) -> u64
+    handler yarn_default_ctor_wide
+    status partial
+    fails with the constructor fault behavior on unwritable object storage
+    ref xstring _Yarn
+    test msvc_yarn::compiled_guests_exercise_every_yarn_export
+
+service msvcp140.dll ??0?$_Yarn@_W@std@@QEAA@PEB_W@Z(object: ptr, source: ptr) -> u64
+    handler yarn_pointer_ctor_wide
+    status partial
+    fails with the fault behavior the copy answers on unreadable source storage
+    ref xstring _Yarn
+    test msvc_yarn::compiled_guests_exercise_every_yarn_export
+
+service msvcp140.dll ??0?$_Yarn@_W@std@@QEAA@AEBV01@@Z(object: ptr, source_object: ptr) -> u64
+    handler yarn_copy_ctor_wide
+    status partial
+    fails with the fault behavior the copy answers on unreadable source storage
+    ref xstring _Yarn
+    test msvc_yarn::compiled_guests_exercise_every_yarn_export
+
+service msvcp140.dll ??1?$_Yarn@_W@std@@QEAA@XZ(object: ptr) -> u64
+    handler yarn_dtor_wide
+    status partial
+    fails with never of its own: releasing the owned copy always succeeds for valid storage
+    ref xstring _Yarn
+    test msvc_yarn::compiled_guests_exercise_every_yarn_export
+
+service msvcp140.dll ??4?$_Yarn@_W@std@@QEAAAEAV01@AEBV01@@Z(object: ptr, source_object: ptr) -> u64
+    handler yarn_copy_assign_wide
+    status partial
+    fails with the fault behavior the copy answers on unreadable source storage
+    ref xstring _Yarn
+    test msvc_yarn::compiled_guests_exercise_every_yarn_export
+
+service msvcp140.dll ??4?$_Yarn@_W@std@@QEAAAEAV01@PEB_W@Z(object: ptr, source: ptr) -> u64
+    handler yarn_pointer_assign_wide
+    status partial
+    fails with the fault behavior the copy answers on unreadable source storage
+    ref xstring _Yarn
+    test msvc_yarn::compiled_guests_exercise_every_yarn_export
+
+service msvcp140.dll ?empty@?$_Yarn@_W@std@@QEBA_NXZ(object: ptr) -> u64
+    handler yarn_empty_wide
+    status partial
+    fails with the fault behavior unmapped object storage answers
+    ref xstring _Yarn
+    test msvc_yarn::compiled_guests_exercise_every_yarn_export
+
+service msvcp140.dll ?_Empty@?$_Yarn@_W@std@@QEBA_NXZ(object: ptr) -> u64
+    handler yarn_empty_wide
+    status partial
+    fails with the fault behavior unmapped object storage answers
+    ref xstring _Yarn
+    test msvc_yarn::compiled_guests_exercise_every_yarn_export
+
+service msvcp140.dll ?c_str@?$_Yarn@_W@std@@QEBAPEB_WXZ(object: ptr) -> u64
+    handler yarn_c_str_wide
+    status partial
+    fails with the fault behavior unmapped object storage answers
+    ref xstring _Yarn
+    test msvc_yarn::compiled_guests_exercise_every_yarn_export
+
+service msvcp140.dll ?_C_str@?$_Yarn@_W@std@@QEBAPEB_WXZ(object: ptr) -> u64
+    handler yarn_c_str_wide
+    status partial
+    fails with the fault behavior unmapped object storage answers
+    ref xstring _Yarn
+    test msvc_yarn::compiled_guests_exercise_every_yarn_export
+
+service msvcp140.dll ?_Tidy@?$_Yarn@_W@std@@AEAAXXZ(object: ptr) -> u64
+    handler yarn_tidy_wide
+    status partial
+    fails with never of its own: releasing the owned copy always succeeds for valid storage
+    ref xstring _Yarn
+    test msvc_yarn::compiled_guests_exercise_every_yarn_export
+
+service msvcp140.dll ??0?$_Yarn@G@std@@QEAA@XZ(object: ptr) -> u64
+    handler yarn_default_ctor_wide
+    status partial
+    fails with the constructor fault behavior on unwritable object storage
+    ref xstring _Yarn
+    test msvc_yarn::compiled_guests_exercise_every_yarn_export
+
+service msvcp140.dll ??0?$_Yarn@G@std@@QEAA@PEBG@Z(object: ptr, source: ptr) -> u64
+    handler yarn_pointer_ctor_wide
+    status partial
+    fails with the fault behavior the copy answers on unreadable source storage
+    ref xstring _Yarn
+    test msvc_yarn::compiled_guests_exercise_every_yarn_export
+
+service msvcp140.dll ??0?$_Yarn@G@std@@QEAA@AEBV01@@Z(object: ptr, source_object: ptr) -> u64
+    handler yarn_copy_ctor_wide
+    status partial
+    fails with the fault behavior the copy answers on unreadable source storage
+    ref xstring _Yarn
+    test msvc_yarn::compiled_guests_exercise_every_yarn_export
+
+service msvcp140.dll ??1?$_Yarn@G@std@@QEAA@XZ(object: ptr) -> u64
+    handler yarn_dtor_wide
+    status partial
+    fails with never of its own: releasing the owned copy always succeeds for valid storage
+    ref xstring _Yarn
+    test msvc_yarn::compiled_guests_exercise_every_yarn_export
+
+service msvcp140.dll ??4?$_Yarn@G@std@@QEAAAEAV01@AEBV01@@Z(object: ptr, source_object: ptr) -> u64
+    handler yarn_copy_assign_wide
+    status partial
+    fails with the fault behavior the copy answers on unreadable source storage
+    ref xstring _Yarn
+    test msvc_yarn::compiled_guests_exercise_every_yarn_export
+
+service msvcp140.dll ??4?$_Yarn@G@std@@QEAAAEAV01@PEBG@Z(object: ptr, source: ptr) -> u64
+    handler yarn_pointer_assign_wide
+    status partial
+    fails with the fault behavior the copy answers on unreadable source storage
+    ref xstring _Yarn
+    test msvc_yarn::compiled_guests_exercise_every_yarn_export
+
+service msvcp140.dll ?empty@?$_Yarn@G@std@@QEBA_NXZ(object: ptr) -> u64
+    handler yarn_empty_wide
+    status partial
+    fails with the fault behavior unmapped object storage answers
+    ref xstring _Yarn
+    test msvc_yarn::compiled_guests_exercise_every_yarn_export
+
+service msvcp140.dll ?_Empty@?$_Yarn@G@std@@QEBA_NXZ(object: ptr) -> u64
+    handler yarn_empty_wide
+    status partial
+    fails with the fault behavior unmapped object storage answers
+    ref xstring _Yarn
+    test msvc_yarn::compiled_guests_exercise_every_yarn_export
+
+service msvcp140.dll ?c_str@?$_Yarn@G@std@@QEBAPEBGXZ(object: ptr) -> u64
+    handler yarn_c_str_wide
+    status partial
+    fails with the fault behavior unmapped object storage answers
+    ref xstring _Yarn
+    test msvc_yarn::compiled_guests_exercise_every_yarn_export
+
+service msvcp140.dll ?_C_str@?$_Yarn@G@std@@QEBAPEBGXZ(object: ptr) -> u64
+    handler yarn_c_str_wide
+    status partial
+    fails with the fault behavior unmapped object storage answers
+    ref xstring _Yarn
+    test msvc_yarn::compiled_guests_exercise_every_yarn_export
+
+service msvcp140.dll ?_Tidy@?$_Yarn@G@std@@AEAAXXZ(object: ptr) -> u64
+    handler yarn_tidy_wide
+    status partial
+    fails with never of its own: releasing the owned copy always succeeds for valid storage
+    ref xstring _Yarn
+    test msvc_yarn::compiled_guests_exercise_every_yarn_export
