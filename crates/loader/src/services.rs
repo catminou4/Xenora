@@ -1330,7 +1330,6 @@ pub fn register_standard_services(registry: &mut ImportRegistry, state: Arc<Serv
     user32::register(registry, &state);
     xinput::register(registry, &state);
     advapi::register(registry, &state);
-    advapi::register_tokens(registry, &state);
     advapi::register_safer(registry, &state);
     advapi::register_security_query(registry, &state);
     // The legacy CRT's printf family, which the variadic calling convention
@@ -2443,6 +2442,115 @@ pub(crate) mod handlers {
         memory: &mut GuestMemory,
     ) -> Result<u64, MemoryError> {
         codecvt_id_data(state, memory, 3)
+    }
+
+    /// OpenProcessToken answers the machine's one fixed identity token.
+    pub fn open_process_token(
+        context: &mut ServiceContext<'_>,
+        process: u64,
+        _access: u64,
+        output: u64,
+    ) -> Outcome<u64> {
+        let teb = context.teb;
+        super::advapi::open_process_token_typed(context.state, context.memory, teb, process, output)
+    }
+
+    /// DuplicateToken answers the machine's one token for the machine's one token.
+    pub fn duplicate_token(
+        context: &mut ServiceContext<'_>,
+        token: u64,
+        _access: u64,
+        output: u64,
+    ) -> Outcome<u64> {
+        let teb = context.teb;
+        super::advapi::duplicate_token_typed(context.state, context.memory, teb, token, output)
+    }
+
+    /// GetTokenInformation answers the fixed TokenUser record.
+    #[allow(clippy::too_many_arguments)]
+    pub fn get_token_information(
+        context: &mut ServiceContext<'_>,
+        token: u64,
+        class: u64,
+        output: u64,
+        length: u64,
+        return_length: u64,
+    ) -> Outcome<u64> {
+        let teb = context.teb;
+        super::advapi::get_token_information_typed(
+            context.state,
+            context.memory,
+            teb,
+            token,
+            class,
+            output,
+            length,
+            return_length,
+        )
+    }
+
+    /// EqualSid compares byte-for-byte.
+    pub fn equal_sid(context: &mut ServiceContext<'_>, left: u64, right: u64) -> Outcome<u64> {
+        super::advapi::equal_sid_typed(context.memory, left, right)
+    }
+
+    /// AccessCheck grants the machine truth through the generic mapping.
+    #[allow(clippy::too_many_arguments)]
+    pub fn access_check(
+        context: &mut ServiceContext<'_>,
+        descriptor: u64,
+        token: u64,
+        desired: u64,
+        mapping: u64,
+        privilege_set: u64,
+        privilege_length: u64,
+        granted_out: u64,
+        status_out: u64,
+    ) -> Outcome<u64> {
+        let teb = context.teb;
+        super::advapi::access_check_typed(
+            context.state,
+            context.memory,
+            teb,
+            descriptor,
+            token,
+            desired,
+            mapping,
+            privilege_set,
+            privilege_length,
+            granted_out,
+            status_out,
+        )
+    }
+
+    /// CheckTokenMembership answers the machine user's membership.
+    pub fn check_token_membership(
+        context: &mut ServiceContext<'_>,
+        token: u64,
+        sid: u64,
+        output: u64,
+    ) -> Outcome<u64> {
+        let teb = context.teb;
+        super::advapi::check_token_membership_typed(
+            context.state,
+            context.memory,
+            teb,
+            token,
+            sid,
+            output,
+        )
+    }
+
+    /// SetTokenInformation is honestly unsupported: nothing here is reprogrammable.
+    pub fn set_token_information(
+        context: &mut ServiceContext<'_>,
+        token: u64,
+        _class: u64,
+        _info: u64,
+        _length: u64,
+    ) -> Outcome<u64> {
+        let teb = context.teb;
+        super::advapi::set_token_information_typed(context.state, teb, token)
     }
 
     // The Itanium C++ ABI guard protocol lives in `services/cxx_abi.rs`.

@@ -11733,7 +11733,7 @@
       "family": "windows-system",
       "kind": "name",
       "library": "advapi32.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "partial",
       "status_explicit": true,
       "symbol": "AccessCheck"
@@ -11743,7 +11743,7 @@
       "family": "windows-system",
       "kind": "name",
       "library": "advapi32.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "partial",
       "status_explicit": true,
       "symbol": "CheckTokenMembership"
@@ -11783,7 +11783,7 @@
       "family": "windows-system",
       "kind": "name",
       "library": "advapi32.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "partial",
       "status_explicit": true,
       "symbol": "DuplicateToken"
@@ -11793,7 +11793,7 @@
       "family": "windows-system",
       "kind": "name",
       "library": "advapi32.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "partial",
       "status_explicit": true,
       "symbol": "EqualSid"
@@ -11813,7 +11813,7 @@
       "family": "windows-system",
       "kind": "name",
       "library": "advapi32.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "partial",
       "status_explicit": true,
       "symbol": "GetTokenInformation"
@@ -11833,7 +11833,7 @@
       "family": "windows-system",
       "kind": "name",
       "library": "advapi32.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "partial",
       "status_explicit": true,
       "symbol": "OpenProcessToken"
@@ -11953,7 +11953,7 @@
       "family": "windows-system",
       "kind": "name",
       "library": "advapi32.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "implemented",
       "status_explicit": true,
       "symbol": "SetTokenInformation"
@@ -25658,13 +25658,13 @@
     "implemented": 322,
     "implicit_status_services": 78,
     "libraries": 35,
-    "manual_services": 968,
+    "manual_services": 961,
     "ordinal_aliases": 35,
     "partial": 1070,
     "structural_consistency_findings": 12,
     "stub": 0,
-    "typed_registry_entries": 424,
-    "typed_services": 424,
+    "typed_registry_entries": 431,
+    "typed_services": 431,
     "wanted_imports": null,
     "wanted_missing": null
   },

@@ -8,7 +8,7 @@ use crate::runtime::{Call, Parameter, Return, ServiceContext, ServiceMetadata};
 use crate::services::{ServicesState, handlers};
 use std::sync::Arc;
 
-pub static SERVICES: [ServiceMetadata; 424] = [
+pub static SERVICES: [ServiceMetadata; 431] = [
     ServiceMetadata {
         library: "kernel32.dll",
         symbol: "SetProcessPriorityBoost",
@@ -4679,6 +4679,83 @@ pub static SERVICES: [ServiceMetadata; 424] = [
         reference: "crt stdio streams",
         tests: &["crt_stream_buffer_pointers::stream_buffer_pointers_writes_the_documented_fields", "crt_stream_buffer_pointers::stream_buffer_pointers_rejects_a_null_file_with_einval"],
     },
+    ServiceMetadata {
+        library: "advapi32.dll",
+        symbol: "OpenProcessToken",
+        parameters: &[Parameter { name: "process", kind: "ptr" }, Parameter { name: "access", kind: "u64" }, Parameter { name: "output", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INVALID_HANDLE for anything but the current-process pseudo-handle, because there is exactly one process",
+        reference: "processthreadsapi.h OpenProcessToken",
+        tests: &["guest_token_user_layout::token_user_reports_a_complete_amd64_header_and_sid"],
+    },
+    ServiceMetadata {
+        library: "advapi32.dll",
+        symbol: "DuplicateToken",
+        parameters: &[Parameter { name: "token", kind: "ptr" }, Parameter { name: "access", kind: "u64" }, Parameter { name: "output", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INVALID_HANDLE for a token other than the machine's one exactly as documented",
+        reference: "securitybaseapi.h DuplicateToken",
+        tests: &["advapi_token_family::duplicate_and_membership_answer_the_one_identity"],
+    },
+    ServiceMetadata {
+        library: "advapi32.dll",
+        symbol: "GetTokenInformation",
+        parameters: &[Parameter { name: "token", kind: "ptr" }, Parameter { name: "class", kind: "u64" }, Parameter { name: "output", kind: "ptr" }, Parameter { name: "length", kind: "u64" }, Parameter { name: "return_length", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INVALID_HANDLE for a foreign token, ERROR_INVALID_PARAMETER for a class other than TokenUser and ERROR_INSUFFICIENT_BUFFER when the capacity is too small, the required size written first exactly as documented",
+        reference: "securitybaseapi.h GetTokenInformation",
+        tests: &["guest_token_user_layout::token_user_reports_a_complete_amd64_header_and_sid"],
+    },
+    ServiceMetadata {
+        library: "advapi32.dll",
+        symbol: "EqualSid",
+        parameters: &[Parameter { name: "left", kind: "ptr" }, Parameter { name: "right", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "never of its own: a malformed SID on either side answers 0 rather than failing",
+        reference: "securitybaseapi.h EqualSid",
+        tests: &["advapi_token_family::equal_sid_compares_byte_for_byte"],
+    },
+    ServiceMetadata {
+        library: "advapi32.dll",
+        symbol: "AccessCheck",
+        parameters: &[Parameter { name: "descriptor", kind: "ptr" }, Parameter { name: "token", kind: "ptr" }, Parameter { name: "desired", kind: "u64" }, Parameter { name: "mapping", kind: "ptr" }, Parameter { name: "privilege_set", kind: "ptr" }, Parameter { name: "privilege_length", kind: "ptr" }, Parameter { name: "granted_out", kind: "ptr" }, Parameter { name: "status_out", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INVALID_PARAMETER for a null structural pointer, ERROR_INVALID_HANDLE for a token other than the machine's one and ERROR_INSUFFICIENT_BUFFER for a short privilege set with the required size written first, exactly as documented",
+        reference: "securitybaseapi.h AccessCheck",
+        tests: &["advapi_token_family::access_check_grants_through_the_generic_mapping"],
+    },
+    ServiceMetadata {
+        library: "advapi32.dll",
+        symbol: "CheckTokenMembership",
+        parameters: &[Parameter { name: "token", kind: "ptr" }, Parameter { name: "sid", kind: "ptr" }, Parameter { name: "output", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INVALID_HANDLE for a token other than null or the machine's one and ERROR_INVALID_PARAMETER for a null SID or output, exactly as documented",
+        reference: "securitybaseapi.h CheckTokenMembership",
+        tests: &["advapi_token_family::duplicate_and_membership_answer_the_one_identity"],
+    },
+    ServiceMetadata {
+        library: "advapi32.dll",
+        symbol: "SetTokenInformation",
+        parameters: &[Parameter { name: "token", kind: "ptr" }, Parameter { name: "class", kind: "u64" }, Parameter { name: "info", kind: "ptr" }, Parameter { name: "length", kind: "u64" }],
+        result: "u64",
+        status: ServiceStatus::Implemented,
+        aliases: &[],
+        failure: "0 with ERROR_INVALID_HANDLE for a foreign token and ERROR_NOT_SUPPORTED always: reprogramming the machine's one fixed identity is honestly refused rather than silently accepted",
+        reference: "securitybaseapi.h SetTokenInformation",
+        tests: &["advapi_token_family::set_token_information_is_honestly_unsupported"],
+    },
 ];
 
 /// Register every generated service and its API-set aliases.
@@ -8295,6 +8372,83 @@ pub fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
         let a3 = call.u64(3)?;
         let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
         let result: u64 = handlers::get_stream_buffer_pointers(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("advapi32.dll", "OpenProcessToken", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::open_process_token(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("advapi32.dll", "DuplicateToken", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::duplicate_token(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("advapi32.dll", "GetTokenInformation", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let a4 = call.u64(4)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::get_token_information(&mut context, a0, a1, a2, a3, a4)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("advapi32.dll", "EqualSid", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::equal_sid(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("advapi32.dll", "AccessCheck", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let a4 = call.u64(4)?;
+        let a5 = call.u64(5)?;
+        let a6 = call.u64(6)?;
+        let a7 = call.u64(7)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::access_check(&mut context, a0, a1, a2, a3, a4, a5, a6, a7)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("advapi32.dll", "CheckTokenMembership", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::check_token_membership(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("advapi32.dll", "SetTokenInformation", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::set_token_information(&mut context, a0, a1, a2, a3)?;
         Ok(result.place(cpu))
     });
     for service in &SERVICES {

@@ -6,14 +6,14 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 
 | Measure | Count |
 | --- | ---: |
-| Services with a declared ABI | 424 |
+| Services with a declared ABI | 431 |
 | Data exports (variables, not functions) | 15 |
-| Generated adapters | 409 |
-| Unique handler implementations | 382 |
-| Implemented | 141 |
-| Partial | 283 |
+| Generated adapters | 416 |
+| Unique handler implementations | 389 |
+| Implemented | 142 |
+| Partial | 289 |
 | Stub | 0 |
-| Conformance-tested through guest dispatch | 424 |
+| Conformance-tested through guest dispatch | 431 |
 | API-set aliases (not services) | 396 |
 | Independently accepted | 0 |
 
@@ -443,3 +443,10 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 | `msvcp140.dll!_Tolower` | `(c: u64, locale: u64) -> u64` | partial | with the limit answer a named locale vector meets, exactly as the documented quirk requires |
 | `msvcp140.dll!_Toupper` | `(c: u64, locale: u64) -> u64` | partial | with the limit answer a named locale vector meets, exactly as the documented quirk requires |
 | `ucrtbase.dll!_get_stream_buffer_pointers` | `(file: ptr, out_a: ptr, out_b: ptr, out_c: ptr) -> u64` | partial | never of its own: the EINVAL answer on a null file is the documented contract |
+| `advapi32.dll!OpenProcessToken` | `(process: ptr, access: u64, output: ptr) -> u64` | partial | 0 with ERROR_INVALID_HANDLE for anything but the current-process pseudo-handle, because there is exactly one process |
+| `advapi32.dll!DuplicateToken` | `(token: ptr, access: u64, output: ptr) -> u64` | partial | 0 with ERROR_INVALID_HANDLE for a token other than the machine's one exactly as documented |
+| `advapi32.dll!GetTokenInformation` | `(token: ptr, class: u64, output: ptr, length: u64, return_length: ptr) -> u64` | partial | 0 with ERROR_INVALID_HANDLE for a foreign token, ERROR_INVALID_PARAMETER for a class other than TokenUser and ERROR_INSUFFICIENT_BUFFER when the capacity is too small, the required size written first exactly as documented |
+| `advapi32.dll!EqualSid` | `(left: ptr, right: ptr) -> u64` | partial | never of its own: a malformed SID on either side answers 0 rather than failing |
+| `advapi32.dll!AccessCheck` | `(descriptor: ptr, token: ptr, desired: u64, mapping: ptr, privilege_set: ptr, privilege_length: ptr, granted_out: ptr, status_out: ptr) -> u64` | partial | 0 with ERROR_INVALID_PARAMETER for a null structural pointer, ERROR_INVALID_HANDLE for a token other than the machine's one and ERROR_INSUFFICIENT_BUFFER for a short privilege set with the required size written first, exactly as documented |
+| `advapi32.dll!CheckTokenMembership` | `(token: ptr, sid: ptr, output: ptr) -> u64` | partial | 0 with ERROR_INVALID_HANDLE for a token other than null or the machine's one and ERROR_INVALID_PARAMETER for a null SID or output, exactly as documented |
+| `advapi32.dll!SetTokenInformation` | `(token: ptr, class: u64, info: ptr, length: u64) -> u64` | implemented | 0 with ERROR_INVALID_HANDLE for a foreign token and ERROR_NOT_SUPPORTED always: reprogramming the machine's one fixed identity is honestly refused rather than silently accepted |

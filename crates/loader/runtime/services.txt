@@ -3589,3 +3589,61 @@ service ucrtbase.dll _get_stream_buffer_pointers(file: ptr, out_a: ptr, out_b: p
     ref crt stdio streams
     test crt_stream_buffer_pointers::stream_buffer_pointers_writes_the_documented_fields
     test crt_stream_buffer_pointers::stream_buffer_pointers_rejects_a_null_file_with_einval
+
+# The security-token surface of advapi32 on a machine with exactly one
+# identity. There is one user, one logon session, one token: every process
+# token is that token, duplication yields the same identity, and the
+# information classes answer its fixed contents. AccessCheck follows the
+# same machine truth: nothing on the machine is restricted, so the one fully
+# trusted identity is never denied. That is not security theater - it is
+# what unrestricted execution on a machine without privilege separation
+# truthfully answers.
+
+service advapi32.dll OpenProcessToken(process: ptr, access: u64, output: ptr) -> u64
+    handler open_process_token
+    status partial
+    fails 0 with ERROR_INVALID_HANDLE for anything but the current-process pseudo-handle, because there is exactly one process
+    ref processthreadsapi.h OpenProcessToken
+    test guest_token_user_layout::token_user_reports_a_complete_amd64_header_and_sid
+
+service advapi32.dll DuplicateToken(token: ptr, access: u64, output: ptr) -> u64
+    handler duplicate_token
+    status partial
+    fails 0 with ERROR_INVALID_HANDLE for a token other than the machine's one exactly as documented
+    ref securitybaseapi.h DuplicateToken
+    test advapi_token_family::duplicate_and_membership_answer_the_one_identity
+
+service advapi32.dll GetTokenInformation(token: ptr, class: u64, output: ptr, length: u64, return_length: ptr) -> u64
+    handler get_token_information
+    status partial
+    fails 0 with ERROR_INVALID_HANDLE for a foreign token, ERROR_INVALID_PARAMETER for a class other than TokenUser and ERROR_INSUFFICIENT_BUFFER when the capacity is too small, the required size written first exactly as documented
+    ref securitybaseapi.h GetTokenInformation
+    test guest_token_user_layout::token_user_reports_a_complete_amd64_header_and_sid
+
+service advapi32.dll EqualSid(left: ptr, right: ptr) -> u64
+    handler equal_sid
+    status partial
+    fails never of its own: a malformed SID on either side answers 0 rather than failing
+    ref securitybaseapi.h EqualSid
+    test advapi_token_family::equal_sid_compares_byte_for_byte
+
+service advapi32.dll AccessCheck(descriptor: ptr, token: ptr, desired: u64, mapping: ptr, privilege_set: ptr, privilege_length: ptr, granted_out: ptr, status_out: ptr) -> u64
+    handler access_check
+    status partial
+    fails 0 with ERROR_INVALID_PARAMETER for a null structural pointer, ERROR_INVALID_HANDLE for a token other than the machine's one and ERROR_INSUFFICIENT_BUFFER for a short privilege set with the required size written first, exactly as documented
+    ref securitybaseapi.h AccessCheck
+    test advapi_token_family::access_check_grants_through_the_generic_mapping
+
+service advapi32.dll CheckTokenMembership(token: ptr, sid: ptr, output: ptr) -> u64
+    handler check_token_membership
+    status partial
+    fails 0 with ERROR_INVALID_HANDLE for a token other than null or the machine's one and ERROR_INVALID_PARAMETER for a null SID or output, exactly as documented
+    ref securitybaseapi.h CheckTokenMembership
+    test advapi_token_family::duplicate_and_membership_answer_the_one_identity
+
+service advapi32.dll SetTokenInformation(token: ptr, class: u64, info: ptr, length: u64) -> u64
+    handler set_token_information
+    status implemented
+    fails 0 with ERROR_INVALID_HANDLE for a foreign token and ERROR_NOT_SUPPORTED always: reprogramming the machine's one fixed identity is honestly refused rather than silently accepted
+    ref securitybaseapi.h SetTokenInformation
+    test advapi_token_family::set_token_information_is_honestly_unsupported
