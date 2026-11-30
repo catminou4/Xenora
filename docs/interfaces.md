@@ -329,8 +329,12 @@ unloading does not exist — and then the initializers run as a bounded
 callback-task sequence on the calling thread: TLS callbacks first, then
 `DllMain(DLL_PROCESS_ATTACH)`, in dependency order. A zero `DllMain` result
 fails the load with `ERROR_DLL_INIT_FAILED` and unwinds the batch completely:
-every module leaves the catalog and its image memory releases, matching the
-failed-attach unwind on Windows.
+modules whose own attach already completed receive their detach sequences in
+reverse initialization order — Windows delivers `DLL_PROCESS_DETACH` for a
+failure-to-load unload — then every module leaves the catalog, its reference
+traces drop and its image memory releases. The refusing module itself never
+initialized, so it is not detached. A later load of the same name maps and
+initializes a fresh copy. Static TLS indexes are never reused.
 `GetProcAddress` answers direct guest addresses for dynamic-module exports.
 `FreeLibrary` unloads a dynamically loaded module when its count reaches
 zero and it is neither pinned nor resident. The module's detach sequence

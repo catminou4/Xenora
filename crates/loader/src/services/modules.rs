@@ -492,6 +492,16 @@ impl Modules {
         dynamic.modules.get(index)?.detach.clone()
     }
 
+    /// Drop every reference-counting trace of one module: its load count and
+    /// any process-resident pin. Used by teardown paths that remove the
+    /// catalog entry — leaving either behind would leak invisible entries
+    /// keyed by a base a later unrelated load can reuse.
+    pub(crate) fn clean_references(&self, base: u64) {
+        let mut references = self.references.lock().expect("module references");
+        references.counts.remove(&base);
+        references.pinned.remove(&base);
+    }
+
     pub(crate) fn remove_dynamic(&self, base: u64) -> Option<String> {
         let mut dynamic = self.dynamic.lock().expect("dynamic module catalog");
         let index = dynamic.by_base.get(&base).copied()?;
@@ -908,6 +918,9 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
                             state: Arc::clone(&load_state),
                             catalog: catalog_handle,
                             bases,
+                            initialized: Vec::new(),
+                            in_flight: first.args[0],
+                            unwinding: false,
                         };
                         Ok(CallbackStart::Call {
                             task: Box::new(task),
@@ -1948,6 +1961,36 @@ mod tests {
                 })
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn clean_references_drops_count_and_pin() {
+        let mut registry = ImportRegistry::new();
+        registry.register(UCRT, "SyntheticOrdinalExport", |_, _, _| Ok(42));
+        register_standard_services(
+            &mut registry,
+            Arc::new(ServicesState::new(Arc::new(MockClock::new(0)))),
+        );
+        let modules = registry.module_catalog.clone();
+        let base = 0x180_0000_0000u64;
+        modules
+            .register_dynamic_module(crate::services::modules::DynamicModuleRegistration {
+                name: "synthetic_clean.dll".to_owned(),
+                base,
+                size: 0x1000,
+                exports: None,
+                detach: None,
+            })
+            .expect("fresh registration");
+        let catalog = modules.get().expect("built-in module catalog");
+        {
+            let references = catalog.references.lock().expect("module references");
+            assert!(references.counts.contains_key(&base));
+        }
+        catalog.clean_references(base);
+        let references = catalog.references.lock().expect("module references");
+        assert!(!references.counts.contains_key(&base));
+        assert!(!references.pinned.contains(&base));
     }
 
     #[test]
