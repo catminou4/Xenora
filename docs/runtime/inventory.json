@@ -18421,7 +18421,7 @@
       "family": "other",
       "kind": "name",
       "library": "msvcp140.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "partial",
       "status_explicit": true,
       "symbol": "_Getctype"
@@ -18711,7 +18711,7 @@
       "family": "other",
       "kind": "name",
       "library": "msvcp140.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "partial",
       "status_explicit": true,
       "symbol": "_Tolower"
@@ -18721,7 +18721,7 @@
       "family": "other",
       "kind": "name",
       "library": "msvcp140.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "partial",
       "status_explicit": true,
       "symbol": "_Toupper"
@@ -25646,13 +25646,13 @@
     "implemented": 322,
     "implicit_status_services": 78,
     "libraries": 38,
-    "manual_services": 1029,
+    "manual_services": 1026,
     "ordinal_aliases": 35,
     "partial": 1071,
     "structural_consistency_findings": 16,
     "stub": 0,
-    "typed_registry_entries": 364,
-    "typed_services": 364,
+    "typed_registry_entries": 367,
+    "typed_services": 367,
     "wanted_imports": null,
     "wanted_missing": null
   },

@@ -16,6 +16,7 @@ exact revision and known limitations.
 
 
 ### Added
+- The MSVCP classic ctype surface moved into the typed runtime-service catalog as three partial-status entries: the _Getctype structure answer with its freshly allocated table and canonical fallback, plus the _Tolower/_Toupper ASCII conversions with the locale-vector rejection quirk — with new integration conformance covering the table classification, conversion semantics and vector rejection.
 
 - Exact static imports for the five existing bounded Universal CRT string
   handlers now resolve through `api-ms-win-crt-string-l1-1-0.dll`, and

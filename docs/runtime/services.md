@@ -6,14 +6,14 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 
 | Measure | Count |
 | --- | ---: |
-| Services with a declared ABI | 364 |
+| Services with a declared ABI | 367 |
 | Data exports (variables, not functions) | 10 |
-| Generated adapters | 354 |
-| Unique handler implementations | 332 |
+| Generated adapters | 357 |
+| Unique handler implementations | 335 |
 | Implemented | 122 |
-| Partial | 242 |
+| Partial | 245 |
 | Stub | 0 |
-| Conformance-tested through guest dispatch | 364 |
+| Conformance-tested through guest dispatch | 367 |
 | API-set aliases (not services) | 390 |
 | Independently accepted | 0 |
 
@@ -383,3 +383,6 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 | `msvcp140.dll!_Mtx_unlock` | `(mtx: ptr) -> u64` | implemented | with the object-validation answer malformed storage meets |
 | `msvcp140.dll!_Mtx_current_owns` | `(mtx: ptr) -> u64` | implemented | with the object-validation answer malformed storage meets |
 | `msvcp140.dll!_Mtx_getconcrtcs` | `(mtx: ptr) -> u64` | implemented | with the object-validation answer malformed storage meets |
+| `msvcp140.dll!_Getctype` | `(result: ptr) -> u64` | partial | with the limit answer a null result pointer meets, exactly as the handwritten body did |
+| `msvcp140.dll!_Tolower` | `(c: u64, locale: u64) -> u64` | partial | with the limit answer a named locale vector meets, exactly as the documented quirk requires |
+| `msvcp140.dll!_Toupper` | `(c: u64, locale: u64) -> u64` | partial | with the limit answer a named locale vector meets, exactly as the documented quirk requires |
