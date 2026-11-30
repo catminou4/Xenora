@@ -4,6 +4,9 @@
 compile_error!("Xenora's Metal backend requires ARM64 macOS");
 
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+pub mod archive;
+
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 mod compute;
 
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
@@ -11,6 +14,9 @@ pub mod sampler;
 
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 pub mod texture_pipeline;
+
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+pub use archive::{BinaryArchiveStats, MAX_ARCHIVE_BYTES, PipelineBinaryArchive};
 
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 pub use compute::{
