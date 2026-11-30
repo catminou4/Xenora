@@ -64,6 +64,21 @@ data msvcrt.dll __argc
         self.assertEqual(services[0].provider, "argc_data")
         self.assertEqual(services[0].status, "partial")
 
+    def test_data_export_shape_is_enforced(self):
+        data = """
+data msvcrt.dll __argc
+    provider argc_data
+    status partial
+    ref stdlib.h __argc
+    test legacy_data_imports_bind_the_crt_variable_cells
+"""
+        with self.assertRaisesRegex(ValueError, "no handler"):
+            parse_services_text(data + "    handler argc_handler\n")
+        with self.assertRaisesRegex(ValueError, "only a data export"):
+            parse_services_text(SAMPLE + "    provider argc_data\n")
+        with self.assertRaisesRegex(ValueError, "incomplete service"):
+            parse_services_text(data.replace("    provider argc_data\n", ""))
+
     def test_parse_still_rejects_unknown_fields(self):
         with self.assertRaisesRegex(ValueError, "unknown field 'after'"):
             parse_services_text(SAMPLE + "    after unknown_hook(fd)\n")

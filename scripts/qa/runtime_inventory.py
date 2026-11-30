@@ -139,8 +139,12 @@ def parse_services_text(text: str) -> list[ServiceRecord]:
                 raise ValueError(f"duplicate field {key!r}")
             seen_fields.add(key)
         if key == "handler":
+            if current.signature == "variable":
+                raise ValueError("a data export has no handler")
             current.handler = value
         elif key == "provider":
+            if current.signature != "variable":
+                raise ValueError("only a data export may declare a provider")
             current.provider = value
         elif key == "before":
             _validate_before(value, current.signature)
@@ -162,7 +166,10 @@ def parse_services_text(text: str) -> list[ServiceRecord]:
         else:
             raise ValueError(f"unknown field {key!r}")
     for svc in services:
-        if not (svc.handler or svc.provider) or not svc.status:
+        if svc.signature == "variable":
+            if not svc.provider or not svc.status:
+                raise ValueError(f"incomplete service {svc.key}")
+        elif not svc.handler or not svc.status:
             raise ValueError(f"incomplete service {svc.key}")
     return services
 
