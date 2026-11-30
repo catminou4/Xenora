@@ -144,3 +144,27 @@ fn full_mask_overlap_control() {
     );
     readback([(single, PIXELS[14]), (chained, [211, 213, 219, 223])]);
 }
+
+#[test]
+#[ignore = "requires a native Metal device with validation"]
+fn high_overlap_packed_masks_preserve_pixel_channels() {
+    // Coordinates use v254/v255 and every packed destination ends at v255.
+    readback((1u8..=15).map(|mask| {
+        let selected = mask.count_ones() as usize;
+        let first = 256 - selected;
+        let mut pixel = pixel_shader(mask);
+        pixel[SAMPLE + 4] = 254;
+        pixel[SAMPLE + 5] = first as u8;
+        for j in 0..selected {
+            pixel[SAMPLE + 12 + j] = (first + j) as u8;
+        }
+        // Move the original coordinates into their high registers before sampling.
+        pixel.splice(
+            SAMPLE..SAMPLE,
+            [0x7ffc0302u32, 0x7ffe0303u32]
+                .into_iter()
+                .flat_map(u32::to_le_bytes),
+        );
+        (pixel, PIXELS[usize::from(mask - 1)])
+    }));
+}

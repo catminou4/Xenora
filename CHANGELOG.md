@@ -6,6 +6,11 @@ exact revision and known limitations.
 
 ## [Unreleased]
 
+### Added
+
+- Added native Metal framebuffer checks for all 15 texture component masks
+  with packed outputs that overlap the coordinates at v255 (#2151).
+
 ### Changed
 
 - Documented repository-local noreply email setup and checks for public commit identities and DCO sign-offs. Existing history requires separate cleanup; configuration and `.mailmap` do not remove stored addresses (#2061).
