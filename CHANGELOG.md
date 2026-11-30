@@ -18,6 +18,11 @@ exact revision and known limitations.
 
 
 ### Added
+
+- Public XTRE startup has regression coverage for provisioned DLLs. Original
+  guests verify export calls, attach and detach ordering, cleanup after a
+  nested attach refusal, fresh replay and final-reference unload (#2080).
+
 - The MSVCP codecvt locale::id data exports moved into the typed runtime-service catalog as partial-status entries: the four zero-initialized specialization cells, lazily allocated on first binding, with their lazy-slot state moving into the shared services state.
 
 - The MSVCP ios_base sparse-storage surface moved into the typed runtime-service catalog as five partial-status entries: the xalloc index allocation, the iword/pword slot references, the _Findarr node resolution with its bounded chain walk, and the _Index counter data export — the sparse storage state moving into the shared services state.
