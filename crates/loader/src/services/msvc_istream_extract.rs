@@ -8,7 +8,6 @@ use crate::cpu::ExitReason;
 use crate::memory::{GuestMemory, MemoryError};
 use crate::services::msvc_ios_lifecycle::{BASIC_IOS_LAST_FIELD, field};
 
-const MSVCP140: &str = "msvcp140.dll";
 const ISTREAM_IOS: u64 = 24;
 
 // ios_base offsets (x64)
@@ -33,45 +32,6 @@ const BASEFIELD: u32 = DEC | OCT | HEX;
 // In msvc_streambuf.rs: _Gfirst = 24, _Gnext = 40, _Gcount = 56 (i32)
 const STREAMBUF_GNEXT_PTR: u64 = 40;
 const STREAMBUF_GCOUNT_PTR: u64 = 56;
-
-const EXPORTS: &[(&str, IntKind)] = &[
-    (
-        "??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@AEAF@Z",
-        IntKind::I16,
-    ),
-    (
-        "??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@AEAG@Z",
-        IntKind::U16,
-    ),
-    (
-        "??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@AEAH@Z",
-        IntKind::I32,
-    ),
-    (
-        "??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@AEAI@Z",
-        IntKind::U32,
-    ),
-    (
-        "??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@AEAJ@Z",
-        IntKind::I32,
-    ),
-    (
-        "??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@AEAK@Z",
-        IntKind::U32,
-    ),
-    (
-        "??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@AEA_J@Z",
-        IntKind::I64,
-    ),
-    (
-        "??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@AEA_K@Z",
-        IntKind::U64,
-    ),
-    (
-        "??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@AEA_N@Z",
-        IntKind::Bool,
-    ),
-];
 
 #[derive(Clone, Copy)]
 enum IntKind {
@@ -434,9 +394,7 @@ fn unsigned_clamp(acc: u64, negative: bool, overflow: bool, max: u64) -> (u64, b
 
 // ---- typed implementations, one per catalog handler ----
 
-/// The extraction operators share one body parameterized by the integer
-/// kind; each typed wrapper fixes the kind exactly as the handwritten
-/// loop's per-export closures did.
+// Each wrapper fixes the extraction kind.
 
 /// Extraction into the I16 output cell.
 pub(super) fn extract_i16_typed(
@@ -502,6 +460,17 @@ pub(super) fn extract_u64_typed(
 ) -> Result<u64, ExitReason> {
     let _ = state;
     extract_int(memory, istream, out, IntKind::U64)
+}
+
+/// Extraction into the bool output cell.
+pub(super) fn extract_bool_typed(
+    state: &ServicesState,
+    memory: &mut GuestMemory,
+    istream: u64,
+    out: u64,
+) -> Result<u64, ExitReason> {
+    let _ = state;
+    extract_int(memory, istream, out, IntKind::Bool)
 }
 
 #[cfg(test)]

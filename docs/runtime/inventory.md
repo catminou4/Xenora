@@ -12,18 +12,18 @@ independent acceptance or compatibility claims.
 
 | Measure | Count |
 | --- | --- |
-| Canonical services | 1373 |
-| Typed registry services | 362 |
-| Manual code registrations | 1011 |
+| Canonical services | 1394 |
+| Typed registry services | 382 |
+| Manual code registrations | 1012 |
 | Canonical libraries | 38 |
-| Implemented | 326 |
-| Partial | 1047 |
+| Implemented | 322 |
+| Partial | 1072 |
 | Stub | 0 |
-| Data-import services | 17 |
-| Aliases of every kind | 1098 |
-| API-set aliases | 883 |
+| Data-import services | 20 |
+| Aliases of every kind | 1104 |
+| API-set aliases | 889 |
 | Ordinal aliases | 35 |
-| Statuses never explicitly set | 83 |
+| Statuses never explicitly set | 78 |
 | Duplicate canonical registrations | 0 |
 | Structural consistency findings | 16 |
 
@@ -47,13 +47,13 @@ independent acceptance or compatibility claims.
 | <code>libgcc_s_seh-1.dll</code> | <code>c++-support</code> | 1 | 0 | 1 | 0 | 1 | 0 | 0 | 0 |
 | <code>libstdc++-6.dll</code> | <code>c++-support</code> | 18 | 3 | 15 | 0 | 15 | 3 | 0 | 0 |
 | <code>libwinpthread-1.dll</code> | <code>c++-support</code> | 8 | 0 | 8 | 0 | 4 | 4 | 0 | 0 |
-| <code>msvcp140.dll</code> | <code>other</code> | 244 | 40 | 204 | 6 | 50 | 194 | 0 | 0 |
+| <code>msvcp140.dll</code> | <code>other</code> | 261 | 58 | 203 | 9 | 51 | 210 | 0 | 0 |
 | <code>msvcp140_2.dll</code> | <code>other</code> | 12 | 0 | 12 | 0 | 2 | 10 | 0 | 0 |
 | <code>msvcp140_atomic_wait.dll</code> | <code>other</code> | 2 | 0 | 2 | 0 | 0 | 2 | 0 | 0 |
 | <code>msvcp140_codecvt_ids.dll</code> | <code>other</code> | 4 | 0 | 4 | 4 | 0 | 4 | 0 | 0 |
 | <code>msvcrt.dll</code> | <code>c-runtime</code> | 41 | 20 | 21 | 7 | 14 | 27 | 0 | 14 |
 | <code>psapi.dll</code> | <code>windows-system</code> | 1 | 0 | 1 | 0 | 0 | 1 | 0 | 0 |
-| <code>ucrtbase.dll</code> | <code>c-runtime</code> | 349 | 213 | 136 | 0 | 125 | 224 | 0 | 11 |
+| <code>ucrtbase.dll</code> | <code>c-runtime</code> | 350 | 215 | 135 | 0 | 120 | 230 | 0 | 6 |
 | <code>user32.dll</code> | <code>other</code> | 16 | 0 | 16 | 0 | 0 | 16 | 0 | 0 |
 | <code>vcruntime140.dll</code> | <code>other</code> | 5 | 0 | 5 | 0 | 0 | 5 | 0 | 0 |
 | <code>winhttp.dll</code> | <code>other</code> | 19 | 0 | 19 | 0 | 0 | 19 | 0 | 0 |
@@ -61,7 +61,7 @@ independent acceptance or compatibility claims.
 | <code>xaudio2_9.dll</code> | <code>other</code> | 2 | 2 | 0 | 0 | 0 | 2 | 0 | 0 |
 | <code>xenora_fixture.dll</code> | <code>xenora-fixture</code> | 22 | 0 | 22 | 0 | 22 | 0 | 0 | 20 |
 | <code>xenora_graphics.dll</code> | <code>xenora-fixture</code> | 34 | 0 | 34 | 0 | 34 | 0 | 0 | 0 |
-| <code>xenora_msvcp140_vtables.dll</code> | <code>xenora-fixture</code> | 6 | 0 | 6 | 0 | 0 | 6 | 0 | 0 |
+| <code>xenora_msvcp140_vtables.dll</code> | <code>xenora-fixture</code> | 9 | 0 | 9 | 0 | 0 | 9 | 0 | 0 |
 | <code>xenora_xaudio2.dll</code> | <code>xenora-fixture</code> | 43 | 0 | 43 | 0 | 0 | 43 | 0 | 0 |
 | <code>xgameruntime.dll</code> | <code>xbox-gaming</code> | 22 | 0 | 22 | 0 | 6 | 16 | 0 | 0 |
 | <code>xinput1_3.dll</code> | <code>other</code> | 8 | 0 | 8 | 0 | 0 | 8 | 0 | 0 |
@@ -77,7 +77,7 @@ metadata, are in `inventory.json`.
 
 | Alias kind | Count |
 | --- | --- |
-| API-set | 883 |
+| API-set | 889 |
 | Ordinal | 35 |
 | Other module | 180 |
 
@@ -143,13 +143,8 @@ before analysis; structurally valid discrepancies remain visible here.
 | <code>ucrtbase.dll!_chdir (name)</code> | implemented | manual |
 | <code>ucrtbase.dll!_getcwd (name)</code> | implemented | manual |
 | <code>ucrtbase.dll!_onexit (name)</code> | implemented | manual |
-| <code>ucrtbase.dll!_stricmp (name)</code> | implemented | manual |
-| <code>ucrtbase.dll!_strnicmp (name)</code> | implemented | manual |
-| <code>ucrtbase.dll!strcspn (name)</code> | implemented | manual |
-| <code>ucrtbase.dll!strpbrk (name)</code> | implemented | manual |
 | <code>ucrtbase.dll!strspn (name)</code> | implemented | manual |
 | <code>ucrtbase.dll!strstr (name)</code> | implemented | manual |
-| <code>ucrtbase.dll!strtok (name)</code> | implemented | manual |
 | <code>ws2_32.dll!WSAGetLastError (name)</code> | implemented | manual |
 | <code>ws2_32.dll!WSASetLastError (name)</code> | implemented | manual |
 | <code>ws2_32.dll!htonl (name)</code> | implemented | manual |

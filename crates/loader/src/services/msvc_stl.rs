@@ -14,12 +14,6 @@ use crate::memory::{GuestMemory, MemoryError, PROCESS_HEAP};
 use std::sync::{Arc, Mutex};
 
 const MODULE: &str = "msvcp140.dll";
-const COUNT_DATA: &str = "?_Init_cnt@Init@ios_base@std@@0HA";
-const COUNT: &str = "?_Init_cnt_func@Init@ios_base@std@@CAAEAHXZ";
-const CTOR: &str = "?_Init_ctor@Init@ios_base@std@@CAXPEAV123@@Z";
-const DTOR: &str = "?_Init_dtor@Init@ios_base@std@@CAXPEAV123@@Z";
-const PUBLIC_CTOR: &str = "??0Init@ios_base@std@@QEAA@XZ";
-const PUBLIC_DTOR: &str = "??1Init@ios_base@std@@QEAA@XZ";
 const COUT: &str = "?cout@std@@3V?$basic_ostream@DU?$char_traits@D@std@@@1@A";
 const CLOG: &str = "?clog@std@@3V?$basic_ostream@DU?$char_traits@D@std@@@1@A";
 const STANDARD_OSTREAMS: [(u32, &str); 2] = [(1, COUT), (2, CLOG)];
@@ -1119,36 +1113,32 @@ fn register_ostream_write(
 
 /// Expose the standard UCRT streams' live, unbuffered pointer fields. Opened
 /// file streams still use a different representation and stop explicitly.
-pub(super) fn register_stream_buffer_pointers(
-    registry: &mut ImportRegistry,
-    state: &Arc<super::ServicesState>,
-) {
-    let state = Arc::clone(state);
-    registry.register_with_status(
-        "ucrtbase.dll",
-        "_get_stream_buffer_pointers",
-        ServiceStatus::Partial,
-        move |args, cpu, memory| {
-            if args.rcx == 0 {
-                super::crt::set_errno(memory, cpu.gs_base, super::crt::EINVAL)?;
-                return Ok(u64::from(super::crt::EINVAL));
-            }
-            let fields = state.crt_streams().standard_buffer_fields(args.rcx)?;
-            for (out, value) in [args.rdx, args.r8, args.r9].into_iter().zip(fields) {
-                if out != 0 {
-                    memory
-                        .write_u64(out, value)
-                        .map_err(ExitReason::MemoryFault)?;
-                }
-            }
-            Ok(0)
-        },
-    );
-    registry.alias(
-        "api-ms-win-crt-stdio-l1-1-0.dll",
-        "ucrtbase.dll",
-        "_get_stream_buffer_pointers",
-    );
+///
+/// `_get_stream_buffer_pointers`: the documented out-pointer triple for a
+/// standard stream, with the null-file errno answer exactly as the
+/// handwritten body did.
+pub(super) fn get_stream_buffer_pointers_typed(
+    state: &ServicesState,
+    memory: &mut GuestMemory,
+    teb: u64,
+    file: u64,
+    out_a: u64,
+    out_b: u64,
+    out_c: u64,
+) -> Result<u64, ExitReason> {
+    if file == 0 {
+        super::crt::set_errno(memory, teb, super::crt::EINVAL)?;
+        return Ok(u64::from(super::crt::EINVAL));
+    }
+    let fields = state.crt_streams().standard_buffer_fields(file)?;
+    for (out, value) in [out_a, out_b, out_c].into_iter().zip(fields) {
+        if out != 0 {
+            memory
+                .write_u64(out, value)
+                .map_err(ExitReason::MemoryFault)?;
+        }
+    }
+    Ok(0)
 }
 
 // ---- typed implementations, one per catalog handler ----

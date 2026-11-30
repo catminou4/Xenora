@@ -149,3 +149,18 @@ fn extraction_sets_failbit_on_overflow_and_empty_input() {
     assert_eq!(invoke(&mut empty, EXTRACT_I32), empty.istream);
     assert_eq!(state(&empty), FAILBIT | EOFBIT);
 }
+
+#[test]
+fn boolean_extraction_keeps_the_existing_registered_behavior() {
+    let symbol = "??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@AEA_N@Z";
+    for (input, expected, flags) in [
+        (&b"0"[..], 0, EOFBIT),
+        (&b"1"[..], 1, EOFBIT),
+        (&b"2"[..], 1, EOFBIT | FAILBIT),
+    ] {
+        let mut extraction = setup(input, SKIPWS | DEC);
+        assert_eq!(invoke(&mut extraction, symbol), extraction.istream);
+        assert_eq!(extraction.memory.read_u8(extraction.out).unwrap(), expected);
+        assert_eq!(state(&extraction), flags);
+    }
+}
