@@ -6,15 +6,15 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 
 | Measure | Count |
 | --- | ---: |
-| Services with a declared ABI | 424 |
+| Services with a declared ABI | 429 |
 | Data exports (variables, not functions) | 15 |
-| Generated adapters | 409 |
-| Unique handler implementations | 382 |
+| Generated adapters | 414 |
+| Unique handler implementations | 387 |
 | Implemented | 141 |
-| Partial | 283 |
+| Partial | 288 |
 | Stub | 0 |
-| Conformance-tested through guest dispatch | 424 |
-| API-set aliases (not services) | 396 |
+| Conformance-tested through guest dispatch | 429 |
+| API-set aliases (not services) | 402 |
 | Independently accepted | 0 |
 
 | Service | Signature | Status | Failure |
@@ -409,6 +409,11 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 | `msvcp140.dll!_Mtx_unlock` | `(mtx: ptr) -> u64` | implemented | with the object-validation answer malformed storage meets |
 | `msvcp140.dll!_Mtx_current_owns` | `(mtx: ptr) -> u64` | implemented | with the object-validation answer malformed storage meets |
 | `msvcp140.dll!_Mtx_getconcrtcs` | `(mtx: ptr) -> u64` | implemented | with the object-validation answer malformed storage meets |
+| `kernel32.dll!WaitForSingleObject` | `(handle: u64, timeout: u32) -> u32` | partial | WAIT_FAILED for a handle the object table does not carry, exactly as the wait machinery validates it |
+| `kernel32.dll!WaitForSingleObjectEx` | `(handle: u64, timeout: u32, alertable: u32) -> u32` | partial | WAIT_FAILED with ERROR_NOT_SUPPORTED for a nonzero alertable, which the cooperative surface does not carry |
+| `kernel32.dll!SignalObjectAndWait` | `(signal: u64, wait: u64, timeout: u32, alertable: u32) -> u32` | partial | WAIT_FAILED with ERROR_NOT_SUPPORTED for a nonzero alertable, and WAIT_FAILED for a handle the object table does not carry |
+| `kernel32.dll!WaitForMultipleObjects` | `(count: u32, address: ptr, all: u32, timeout: u32) -> u32` | partial | WAIT_FAILED with ERROR_INVALID_PARAMETER for a count outside 1 through 64 or a null array, and WAIT_FAILED for a handle the object table does not carry |
+| `kernel32.dll!WaitForMultipleObjectsEx` | `(count: u32, address: ptr, all: u32, timeout: u32, alertable: u32) -> u32` | partial | WAIT_FAILED with ERROR_NOT_SUPPORTED for a nonzero alertable, and WAIT_FAILED with ERROR_INVALID_PARAMETER for a count outside 1 through 64 or a null array |
 | `kernel32.dll!LocaleNameToLCID` | `(name: ptr, flags: u32) -> u32` | partial | returns zero for an unmodeled locale; last error is not set |
 | `kernel32.dll!GetUserDefaultGeoName` | `(buffer: ptr, count: i32) -> i32` | partial | returns zero when count is less than three; last error is not set |
 | `msvcp140.dll!_Mtxinit` | `(object: ptr) -> u64` | partial | unsupported for storage the critical-section machinery rejects |

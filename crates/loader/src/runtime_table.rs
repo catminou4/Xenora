@@ -8,7 +8,7 @@ use crate::runtime::{Call, Parameter, Return, ServiceContext, ServiceMetadata};
 use crate::services::{ServicesState, handlers};
 use std::sync::Arc;
 
-pub static SERVICES: [ServiceMetadata; 424] = [
+pub static SERVICES: [ServiceMetadata; 429] = [
     ServiceMetadata {
         library: "kernel32.dll",
         symbol: "SetProcessPriorityBoost",
@@ -4305,6 +4305,61 @@ pub static SERVICES: [ServiceMetadata; 424] = [
     },
     ServiceMetadata {
         library: "kernel32.dll",
+        symbol: "WaitForSingleObject",
+        parameters: &[Parameter { name: "handle", kind: "u64" }, Parameter { name: "timeout", kind: "u32" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-core-synch-l1-1-0.dll"],
+        failure: "WAIT_FAILED for a handle the object table does not carry, exactly as the wait machinery validates it",
+        reference: "synchronization.h WaitForSingleObject",
+        tests: &["runtime_threads::a_blocked_thread_resumes_when_it_is_signaled"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "WaitForSingleObjectEx",
+        parameters: &[Parameter { name: "handle", kind: "u64" }, Parameter { name: "timeout", kind: "u32" }, Parameter { name: "alertable", kind: "u32" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-core-synch-l1-1-0.dll"],
+        failure: "WAIT_FAILED with ERROR_NOT_SUPPORTED for a nonzero alertable, which the cooperative surface does not carry",
+        reference: "synchronization.h WaitForSingleObjectEx",
+        tests: &["runtime_threads::a_blocked_thread_resumes_when_it_is_signaled"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "SignalObjectAndWait",
+        parameters: &[Parameter { name: "signal", kind: "u64" }, Parameter { name: "wait", kind: "u64" }, Parameter { name: "timeout", kind: "u32" }, Parameter { name: "alertable", kind: "u32" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "WAIT_FAILED with ERROR_NOT_SUPPORTED for a nonzero alertable, and WAIT_FAILED for a handle the object table does not carry",
+        reference: "synchronization.h SignalObjectAndWait",
+        tests: &["runtime_signal_wait::a_zero_timeout_still_signals_the_first_object"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "WaitForMultipleObjects",
+        parameters: &[Parameter { name: "count", kind: "u32" }, Parameter { name: "address", kind: "ptr" }, Parameter { name: "all", kind: "u32" }, Parameter { name: "timeout", kind: "u32" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-core-synch-l1-1-0.dll", "api-ms-win-core-synch-l1-2-1.dll"],
+        failure: "WAIT_FAILED with ERROR_INVALID_PARAMETER for a count outside 1 through 64 or a null array, and WAIT_FAILED for a handle the object table does not carry",
+        reference: "synchronization.h WaitForMultipleObjects",
+        tests: &["runtime_x15::test_guest_waits_for_multiple_events_through_iat"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "WaitForMultipleObjectsEx",
+        parameters: &[Parameter { name: "count", kind: "u32" }, Parameter { name: "address", kind: "ptr" }, Parameter { name: "all", kind: "u32" }, Parameter { name: "timeout", kind: "u32" }, Parameter { name: "alertable", kind: "u32" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-core-synch-l1-1-0.dll", "api-ms-win-core-synch-l1-2-1.dll"],
+        failure: "WAIT_FAILED with ERROR_NOT_SUPPORTED for a nonzero alertable, and WAIT_FAILED with ERROR_INVALID_PARAMETER for a count outside 1 through 64 or a null array",
+        reference: "synchronization.h WaitForMultipleObjectsEx",
+        tests: &["runtime_x15::test_guest_waits_for_multiple_events_through_iat"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
         symbol: "LocaleNameToLCID",
         parameters: &[Parameter { name: "name", kind: "ptr" }, Parameter { name: "flags", kind: "u32" }],
         result: "u32",
@@ -8014,6 +8069,59 @@ pub fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
         let a0 = call.u64(0)?;
         let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
         let result: u64 = handlers::mtx_getconcrtcs(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "WaitForSingleObject", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u32(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::wait_for_single_object(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "WaitForSingleObjectEx", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u32(1)?;
+        let a2 = call.u32(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::wait_for_single_object_ex(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "SignalObjectAndWait", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let a3 = call.u32(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::signal_and_wait(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "WaitForMultipleObjects", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u32(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let a3 = call.u32(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::wait_for_multiple_objects(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "WaitForMultipleObjectsEx", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u32(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let a3 = call.u32(3)?;
+        let a4 = call.u32(4)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::wait_for_multiple_objects_ex(&mut context, a0, a1, a2, a3, a4)?;
         Ok(result.place(cpu))
     });
     let s = state.clone();
