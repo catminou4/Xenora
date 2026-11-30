@@ -24,8 +24,6 @@ use crate::imports::ImportRegistry;
 use crate::memory::{GuestMemory, MemoryError};
 use std::sync::Arc;
 
-const MODULE: &str = "msvcp140.dll";
-
 const THRD_SUCCESS: u64 = 0;
 const THRD_ERROR: u64 = 4;
 
