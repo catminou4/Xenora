@@ -6,14 +6,14 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 
 | Measure | Count |
 | --- | ---: |
-| Services with a declared ABI | 333 |
+| Services with a declared ABI | 346 |
 | Data exports (variables, not functions) | 7 |
-| Generated adapters | 326 |
-| Unique handler implementations | 308 |
+| Generated adapters | 339 |
+| Unique handler implementations | 319 |
 | Implemented | 112 |
-| Partial | 221 |
+| Partial | 234 |
 | Stub | 0 |
-| Conformance-tested through guest dispatch | 333 |
+| Conformance-tested through guest dispatch | 346 |
 | API-set aliases (not services) | 390 |
 | Independently accepted | 0 |
 
@@ -352,3 +352,16 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 | `msvcp140.dll!_Cnd_register_at_thread_exit` | `(cnd: ptr, mtx: ptr, res: ptr) -> u64` | implemented | never: recording the notification always succeeds |
 | `msvcp140.dll!_Cnd_unregister_at_thread_exit` | `(mtx: ptr) -> u64` | implemented | never: dropping the registrations always succeeds |
 | `msvcp140.dll!_Cnd_do_broadcast_at_thread_exit` | `() -> u64` | implemented | never of its own: the drain delivers each registered notification, exactly as the documented thread-exit behavior requires |
+| `msvcp140.dll!?rdstate@ios_base@std@@QEBAHXZ` | `(ios: ptr) -> u64` | partial | with the memory fault unmapped or overflowing object storage answers |
+| `msvcp140.dll!?good@ios_base@std@@QEBA_NXZ` | `(ios: ptr) -> u64` | partial | with the memory fault unmapped or overflowing object storage answers |
+| `msvcp140.dll!?eof@ios_base@std@@QEBA_NXZ` | `(ios: ptr) -> u64` | partial | with the memory fault unmapped or overflowing object storage answers |
+| `msvcp140.dll!?fail@ios_base@std@@QEBA_NXZ` | `(ios: ptr) -> u64` | partial | with the memory fault unmapped or overflowing object storage answers |
+| `msvcp140.dll!?bad@ios_base@std@@QEBA_NXZ` | `(ios: ptr) -> u64` | partial | with the memory fault unmapped or overflowing object storage answers |
+| `msvcp140.dll!?clear@ios_base@std@@QEAAXH@Z` | `(ios: ptr, bits: u32) -> u64` | partial | with the memory fault unmapped or overflowing object storage answers |
+| `msvcp140.dll!?clear@ios_base@std@@QEAAXH_N@Z` | `(ios: ptr, bits: u32) -> u64` | partial | with the memory fault unmapped or overflowing object storage answers |
+| `msvcp140.dll!?setstate@ios_base@std@@QEAAXH@Z` | `(ios: ptr, bits: u32) -> u64` | partial | with the memory fault unmapped or overflowing object storage answers |
+| `msvcp140.dll!?setstate@ios_base@std@@QEAAXH_N@Z` | `(ios: ptr, bits: u32) -> u64` | partial | with the memory fault unmapped or overflowing object storage answers |
+| `msvcp140.dll!?clear@?$basic_ios@DU?$char_traits@D@std@@@std@@QEAAXH_N@Z` | `(ios: ptr, bits: u32) -> u64` | partial | with the memory fault unmapped or overflowing object storage answers |
+| `msvcp140.dll!?setstate@?$basic_ios@DU?$char_traits@D@std@@@std@@QEAAXH_N@Z` | `(ios: ptr, bits: u32) -> u64` | partial | with the memory fault unmapped or overflowing object storage answers |
+| `msvcp140.dll!?exceptions@ios_base@std@@QEBAHXZ` | `(ios: ptr) -> u64` | partial | with the memory fault unmapped or overflowing object storage answers |
+| `msvcp140.dll!?exceptions@ios_base@std@@QEAAXH@Z` | `(ios: ptr, mask: u32) -> u64` | partial | with the memory fault unmapped or overflowing object storage answers |

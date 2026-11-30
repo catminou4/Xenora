@@ -8,7 +8,7 @@ use crate::runtime::{Call, Parameter, Return, ServiceContext, ServiceMetadata};
 use crate::services::{ServicesState, handlers};
 use std::sync::Arc;
 
-pub static SERVICES: [ServiceMetadata; 333] = [
+pub static SERVICES: [ServiceMetadata; 346] = [
     ServiceMetadata {
         library: "kernel32.dll",
         symbol: "SetProcessPriorityBoost",
@@ -3675,6 +3675,149 @@ pub static SERVICES: [ServiceMetadata; 333] = [
         reference: "xnotify.cpp _Cnd_do_broadcast_at_thread_exit",
         tests: &["guest_msvc_condition_exit::condition_exit_notifications_follow_the_microsoft_contract"],
     },
+    ServiceMetadata {
+        library: "msvcp140.dll",
+        symbol: "?rdstate@ios_base@std@@QEBAHXZ",
+        parameters: &[Parameter { name: "ios", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "with the memory fault unmapped or overflowing object storage answers",
+        reference: "ios ctor-dtor state",
+        tests: &["guest_msvc_ios_state::ios_state_accessors_report_the_guest_bits"],
+    },
+    ServiceMetadata {
+        library: "msvcp140.dll",
+        symbol: "?good@ios_base@std@@QEBA_NXZ",
+        parameters: &[Parameter { name: "ios", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "with the memory fault unmapped or overflowing object storage answers",
+        reference: "ios ctor-dtor state",
+        tests: &["guest_msvc_ios_state::ios_state_accessors_report_the_guest_bits"],
+    },
+    ServiceMetadata {
+        library: "msvcp140.dll",
+        symbol: "?eof@ios_base@std@@QEBA_NXZ",
+        parameters: &[Parameter { name: "ios", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "with the memory fault unmapped or overflowing object storage answers",
+        reference: "ios ctor-dtor state",
+        tests: &["guest_msvc_ios_state::ios_state_accessors_report_the_guest_bits"],
+    },
+    ServiceMetadata {
+        library: "msvcp140.dll",
+        symbol: "?fail@ios_base@std@@QEBA_NXZ",
+        parameters: &[Parameter { name: "ios", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "with the memory fault unmapped or overflowing object storage answers",
+        reference: "ios ctor-dtor state",
+        tests: &["guest_msvc_ios_state::ios_state_accessors_report_the_guest_bits"],
+    },
+    ServiceMetadata {
+        library: "msvcp140.dll",
+        symbol: "?bad@ios_base@std@@QEBA_NXZ",
+        parameters: &[Parameter { name: "ios", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "with the memory fault unmapped or overflowing object storage answers",
+        reference: "ios ctor-dtor state",
+        tests: &["guest_msvc_ios_state::ios_state_accessors_report_the_guest_bits"],
+    },
+    ServiceMetadata {
+        library: "msvcp140.dll",
+        symbol: "?clear@ios_base@std@@QEAAXH@Z",
+        parameters: &[Parameter { name: "ios", kind: "ptr" }, Parameter { name: "bits", kind: "u32" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "with the memory fault unmapped or overflowing object storage answers",
+        reference: "ios ctor-dtor state",
+        tests: &["guest_msvc_ios_state::ios_state_accessors_report_the_guest_bits"],
+    },
+    ServiceMetadata {
+        library: "msvcp140.dll",
+        symbol: "?clear@ios_base@std@@QEAAXH_N@Z",
+        parameters: &[Parameter { name: "ios", kind: "ptr" }, Parameter { name: "bits", kind: "u32" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "with the memory fault unmapped or overflowing object storage answers",
+        reference: "ios ctor-dtor state",
+        tests: &["guest_msvc_ios_state::ios_state_accessors_report_the_guest_bits"],
+    },
+    ServiceMetadata {
+        library: "msvcp140.dll",
+        symbol: "?setstate@ios_base@std@@QEAAXH@Z",
+        parameters: &[Parameter { name: "ios", kind: "ptr" }, Parameter { name: "bits", kind: "u32" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "with the memory fault unmapped or overflowing object storage answers",
+        reference: "ios ctor-dtor state",
+        tests: &["guest_msvc_ios_state::ios_state_accessors_report_the_guest_bits"],
+    },
+    ServiceMetadata {
+        library: "msvcp140.dll",
+        symbol: "?setstate@ios_base@std@@QEAAXH_N@Z",
+        parameters: &[Parameter { name: "ios", kind: "ptr" }, Parameter { name: "bits", kind: "u32" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "with the memory fault unmapped or overflowing object storage answers",
+        reference: "ios ctor-dtor state",
+        tests: &["guest_msvc_ios_state::ios_state_accessors_report_the_guest_bits"],
+    },
+    ServiceMetadata {
+        library: "msvcp140.dll",
+        symbol: "?clear@?$basic_ios@DU?$char_traits@D@std@@@std@@QEAAXH_N@Z",
+        parameters: &[Parameter { name: "ios", kind: "ptr" }, Parameter { name: "bits", kind: "u32" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "with the memory fault unmapped or overflowing object storage answers",
+        reference: "ios ctor-dtor state",
+        tests: &["guest_msvc_ios_state::ios_state_accessors_report_the_guest_bits"],
+    },
+    ServiceMetadata {
+        library: "msvcp140.dll",
+        symbol: "?setstate@?$basic_ios@DU?$char_traits@D@std@@@std@@QEAAXH_N@Z",
+        parameters: &[Parameter { name: "ios", kind: "ptr" }, Parameter { name: "bits", kind: "u32" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "with the memory fault unmapped or overflowing object storage answers",
+        reference: "ios ctor-dtor state",
+        tests: &["guest_msvc_ios_state::ios_state_accessors_report_the_guest_bits"],
+    },
+    ServiceMetadata {
+        library: "msvcp140.dll",
+        symbol: "?exceptions@ios_base@std@@QEBAHXZ",
+        parameters: &[Parameter { name: "ios", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "with the memory fault unmapped or overflowing object storage answers",
+        reference: "ios ctor-dtor state",
+        tests: &["guest_msvc_ios_state::ios_state_accessors_report_the_guest_bits"],
+    },
+    ServiceMetadata {
+        library: "msvcp140.dll",
+        symbol: "?exceptions@ios_base@std@@QEAAXH@Z",
+        parameters: &[Parameter { name: "ios", kind: "ptr" }, Parameter { name: "mask", kind: "u32" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "with the memory fault unmapped or overflowing object storage answers",
+        reference: "ios ctor-dtor state",
+        tests: &["guest_msvc_ios_state::ios_state_accessors_report_the_guest_bits"],
+    },
 ];
 
 /// Register every generated service and its API-set aliases.
@@ -6568,6 +6711,117 @@ pub fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
         let _ = args;
         let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
         let result: u64 = handlers::cnd_do_broadcast_at_thread_exit(&mut context)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msvcp140.dll", "?rdstate@ios_base@std@@QEBAHXZ", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::ios_rdstate(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msvcp140.dll", "?good@ios_base@std@@QEBA_NXZ", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::ios_good(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msvcp140.dll", "?eof@ios_base@std@@QEBA_NXZ", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::ios_eof(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msvcp140.dll", "?fail@ios_base@std@@QEBA_NXZ", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::ios_fail(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msvcp140.dll", "?bad@ios_base@std@@QEBA_NXZ", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::ios_bad(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msvcp140.dll", "?clear@ios_base@std@@QEAAXH@Z", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u32(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::ios_base_clear(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msvcp140.dll", "?clear@ios_base@std@@QEAAXH_N@Z", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u32(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::ios_base_clear(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msvcp140.dll", "?setstate@ios_base@std@@QEAAXH@Z", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u32(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::ios_base_setstate(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msvcp140.dll", "?setstate@ios_base@std@@QEAAXH_N@Z", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u32(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::ios_base_setstate(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msvcp140.dll", "?clear@?$basic_ios@DU?$char_traits@D@std@@@std@@QEAAXH_N@Z", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u32(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::basic_ios_clear(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msvcp140.dll", "?setstate@?$basic_ios@DU?$char_traits@D@std@@@std@@QEAAXH_N@Z", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u32(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::basic_ios_setstate(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msvcp140.dll", "?exceptions@ios_base@std@@QEBAHXZ", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::ios_exceptions_get(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msvcp140.dll", "?exceptions@ios_base@std@@QEAAXH@Z", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u32(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::ios_exceptions_set(&mut context, a0, a1)?;
         Ok(result.place(cpu))
     });
     for service in &SERVICES {

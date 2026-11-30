@@ -1802,6 +1802,73 @@ pub(crate) mod handlers {
         )
     }
 
+    /// the raw state bits.
+    pub fn ios_rdstate(context: &mut ServiceContext<'_>, ios: u64) -> Outcome<u64> {
+        super::msvc_stl::ios_rdstate_typed(context.memory, ios)
+    }
+
+    /// the no-bits-set query.
+    pub fn ios_good(context: &mut ServiceContext<'_>, ios: u64) -> Outcome<u64> {
+        super::msvc_stl::ios_good_typed(context.memory, ios)
+    }
+
+    /// the end-of-file bit query.
+    pub fn ios_eof(context: &mut ServiceContext<'_>, ios: u64) -> Outcome<u64> {
+        super::msvc_stl::ios_eof_typed(context.memory, ios)
+    }
+
+    /// the failure-bits query.
+    pub fn ios_fail(context: &mut ServiceContext<'_>, ios: u64) -> Outcome<u64> {
+        super::msvc_stl::ios_fail_typed(context.memory, ios)
+    }
+
+    /// the bad-bit query.
+    pub fn ios_bad(context: &mut ServiceContext<'_>, ios: u64) -> Outcome<u64> {
+        super::msvc_stl::ios_bad_typed(context.memory, ios)
+    }
+
+    /// replace the state bits.
+    pub fn ios_base_clear(context: &mut ServiceContext<'_>, ios: u64, bits: u32) -> Outcome<u64> {
+        super::msvc_stl::ios_base_clear_typed(context.memory, ios, bits)
+    }
+
+    /// merge into the state bits.
+    pub fn ios_base_setstate(
+        context: &mut ServiceContext<'_>,
+        ios: u64,
+        bits: u32,
+    ) -> Outcome<u64> {
+        super::msvc_stl::ios_base_setstate_typed(context.memory, ios, bits)
+    }
+
+    /// replace the state, mirroring the buffer.
+    pub fn basic_ios_clear(context: &mut ServiceContext<'_>, ios: u64, bits: u32) -> Outcome<u64> {
+        super::msvc_stl::basic_ios_clear_typed(context.memory, ios, bits)
+    }
+
+    /// merge into the state, mirroring the buffer.
+    pub fn basic_ios_setstate(
+        context: &mut ServiceContext<'_>,
+        ios: u64,
+        bits: u32,
+    ) -> Outcome<u64> {
+        super::msvc_stl::basic_ios_setstate_typed(context.memory, ios, bits)
+    }
+
+    /// the exception-mask query.
+    pub fn ios_exceptions_get(context: &mut ServiceContext<'_>, ios: u64) -> Outcome<u64> {
+        super::msvc_stl::ios_exceptions_get_typed(context.memory, ios)
+    }
+
+    /// replace the exception mask and re-evaluate.
+    pub fn ios_exceptions_set(
+        context: &mut ServiceContext<'_>,
+        ios: u64,
+        mask: u32,
+    ) -> Outcome<u64> {
+        super::msvc_stl::ios_exceptions_set_typed(context.memory, ios, mask)
+    }
+
     // The Itanium C++ ABI guard protocol lives in `services/cxx_abi.rs`.
     pub(crate) use super::cxx_abi::{cxx_guard_abort, cxx_guard_acquire, cxx_guard_release};
 
