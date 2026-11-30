@@ -8,6 +8,9 @@ exact revision and known limitations.
 
 ### Changed
 
+- The kernel32 process-query services `OpenProcess`, `ReadProcessMemory`, `IsWow64Process` and `GetProcessTimes` now generate from the runtime catalog alongside the other process services, preserving the documented contracts exactly: opening the one process or a spawned child behind a fresh handle, the exact bounded copy of the guest memory itself, the zero answer of a machine that is x64 throughout, and the clock's now for creation, kernel and user with no exit time while the process lives. Verified locally against the synthetic fixtures of `runtime_snapshot`.
+
+
 - Documented repository-local noreply email setup and checks for public commit identities and DCO sign-offs. Existing history requires separate cleanup; configuration and `.mailmap` do not remove stored addresses (#2061).
 
 - `docs/interfaces.md` now documents the verified loader-reentrancy

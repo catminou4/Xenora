@@ -3589,3 +3589,38 @@ service ucrtbase.dll _get_stream_buffer_pointers(file: ptr, out_a: ptr, out_b: p
     ref crt stdio streams
     test crt_stream_buffer_pointers::stream_buffer_pointers_writes_the_documented_fields
     test crt_stream_buffer_pointers::stream_buffer_pointers_rejects_a_null_file_with_einval
+
+# The process-query services of kernel32. The machine's processes are its
+# one process and its spawned children: opening one is a rights-checked
+# handle, reading its memory is the guest memory itself, nothing runs under
+# WOW64, and its times are the clock's now with no exit time while it lives.
+
+service kernel32.dll OpenProcess(access: u64, inherit: u64, pid: u64) -> u64
+    handler open_process
+    status partial
+    fails 0 with ERROR_NOT_ENOUGH_MEMORY when no handle remains and ERROR_INVALID_PARAMETER for a process id that is neither the one process nor a spawned child, exactly as documented
+    ref processthreadsapi.h OpenProcess
+    alias api-ms-win-core-processthreads-l1-1-0.dll
+    test runtime_snapshot::open_process_and_read_process_memory_see_the_one_process
+
+service kernel32.dll ReadProcessMemory(handle: ptr, source: ptr, dest: ptr, count: u64, read_out: ptr) -> u64
+    handler read_process_memory
+    status partial
+    fails 0 with ERROR_INVALID_HANDLE for a handle that is not the one process and ERROR_NOACCESS for a null destination, with unreadable source bytes stopping the copy in a memory fault, exactly as documented
+    ref memoryapi.h ReadProcessMemory
+    alias api-ms-win-core-processthreads-l1-1-0.dll
+    test runtime_snapshot::open_process_and_read_process_memory_see_the_one_process
+
+service kernel32.dll IsWow64Process(handle: ptr, output: ptr) -> u64
+    handler is_wow64_process
+    status partial
+    fails 0 with ERROR_NOACCESS for a null or unwritable output, exactly as documented; the answer is zero because the machine is x64 throughout
+    ref processthreadsapi.h IsWow64Process
+    test runtime_snapshot::nothing_runs_under_wow64
+
+service kernel32.dll GetProcessTimes(handle: ptr, creation_out: ptr, exit_out: ptr, kernel_out: ptr, user_out: ptr) -> u64
+    handler get_process_times
+    status partial
+    fails 0 with ERROR_INVALID_HANDLE for a handle that is not the current process pseudo-handle and ERROR_NOACCESS for any null output, exactly as documented
+    ref processthreadsapi.h GetProcessTimes
+    test runtime_snapshot::the_process_times_of_the_one_process
