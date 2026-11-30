@@ -456,9 +456,9 @@ pub(crate) fn prepare_runtime_module_load(
             Some(&tls),
         )
         .map_err(RuntimeLoadError::InitializationPlan)?;
-        Ok((reservations, tls, init_plan))
+        Ok(init_plan)
     })();
-    let (reservations, tls, init_plan) = match prepared {
+    let init_plan = match prepared {
         Ok(done) => done,
         Err(error) => {
             *memory = before;
