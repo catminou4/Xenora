@@ -2,7 +2,9 @@
 use xenora_metal::{
     MetalRgba8Texture, MetalRgba8TextureDesc, MetalSampler, NativeCompute, Rgba8MipLevel,
 };
-use xenora_shader::{Architecture, PIXEL_ENTRY_POINT, VERTEX_ENTRY_POINT, compile_graphics};
+use xenora_shader::{
+    Architecture, CompileError, PIXEL_ENTRY_POINT, VERTEX_ENTRY_POINT, compile_graphics,
+};
 use xenora_texture::SamplerDesc;
 
 const VS: &[u8] = include_bytes!("../../../fixtures/rdna2/x9-varying-vs.bin");
@@ -26,6 +28,42 @@ fn pixel_shader(mask: u8) -> Vec<u8> {
     .into_iter()
     .flat_map(u32::to_le_bytes)
     .collect()
+}
+
+const SAMPLE: usize = 24;
+
+#[test]
+fn malformed_masks_and_register_spans_fail_at_the_sample() {
+    for (label, mask, byte, value) in [
+        ("empty mask", 0, SAMPLE + 1, 0),
+        ("two destinations starting at v255", 5, SAMPLE + 5, 255),
+        ("three destinations starting at v254", 13, SAMPLE + 5, 254),
+        ("four destinations starting at v253", 15, SAMPLE + 5, 253),
+        ("coordinate pair starting at v255", 5, SAMPLE + 4, 255),
+        ("16-bit sample data", 5, SAMPLE + 7, 0x80),
+    ] {
+        let mut pixel = pixel_shader(mask);
+        pixel[byte] = value;
+        let error = compile_graphics(Architecture::Gfx1030, VS, &pixel).unwrap_err();
+        assert!(
+            matches!(error, CompileError::GraphicsStage {stage: "pixel", ref error}
+            if matches!(**error, CompileError::Decode(ref e) if e.offset == SAMPLE)),
+            "{label}: {error:?}"
+        );
+    }
+}
+
+#[test]
+fn packed_destinations_can_end_at_v255() {
+    // Replicate the last selected component into MRT0. Reading v255 also
+    // checks that the last packed destination was actually initialized.
+    for (mask, first) in [(8, 255), (5, 254), (13, 253), (15, 252)] {
+        let mut pixel = pixel_shader(mask);
+        pixel[SAMPLE + 5] = first;
+        pixel[SAMPLE + 12..SAMPLE + 16].fill(255);
+        compile_graphics(Architecture::Gfx1030, VS, &pixel)
+            .unwrap_or_else(|error| panic!("mask {mask:#x}, first v{first}: {error:?}"));
+    }
 }
 
 // The triangle samples the right-hand texel at (1,1). Before the sample,
@@ -57,7 +95,7 @@ fn each_mask_emits_one_texture_sample() {
     }
 }
 
-fn readback(masks: impl Iterator<Item = u8>) {
+fn readback(programs: impl IntoIterator<Item = (Vec<u8>, [u8; 4])>) {
     assert_eq!(std::env::var("MTL_DEBUG_LAYER").as_deref(), Ok("1"));
     assert_eq!(std::env::var("MTL_SHADER_VALIDATION").as_deref(), Ok("1"));
     let gpu = NativeCompute::new().unwrap();
@@ -70,8 +108,8 @@ fn readback(masks: impl Iterator<Item = u8>) {
     .unwrap();
     let sampler = MetalSampler::new(gpu.device(), SamplerDesc::nearest_clamp()).unwrap();
     let positions = [[-1., -1., 0., 1.], [3., -1., 0., 1.], [-1., 3., 0., 1.]];
-    for mask in masks {
-        let shader = compile_graphics(Architecture::Gfx1030, VS, &pixel_shader(mask)).unwrap();
+    for (pixel, expected) in programs {
+        let shader = compile_graphics(Architecture::Gfx1030, VS, &pixel).unwrap();
         let frame = gpu
             .render_rgba8_sampled(
                 &shader.msl,
@@ -83,18 +121,26 @@ fn readback(masks: impl Iterator<Item = u8>) {
                 Some((&texture, &sampler)),
             )
             .unwrap();
-        assert_eq!(frame, PIXELS[usize::from(mask - 1)], "DMASK {mask:#x}");
+        assert_eq!(frame, expected, "shader bytes: {pixel:02x?}");
     }
 }
 
 #[test]
 #[ignore = "requires a native Metal device with validation"]
 fn all_masks_preserve_and_pack_pixel_channels() {
-    readback(1..=15);
+    readback((1..=15).map(|mask| (pixel_shader(mask), PIXELS[usize::from(mask - 1)])));
 }
 
 #[test]
 #[ignore = "requires a native Metal device with validation"]
 fn full_mask_overlap_control() {
-    readback(std::iter::once(15));
+    let single = pixel_shader(15);
+    let mut chained = single.clone();
+    // Sample again using the first sample's (R, G) as coordinates. The
+    // first draw reads the right texel at (1, 1); 17/255 now selects left.
+    chained.splice(
+        SAMPLE + 8..SAMPLE + 8,
+        single[SAMPLE..SAMPLE + 8].iter().copied(),
+    );
+    readback([(single, PIXELS[14]), (chained, [211, 213, 219, 223])]);
 }
