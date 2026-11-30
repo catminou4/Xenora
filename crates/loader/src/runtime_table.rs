@@ -8,7 +8,7 @@ use crate::runtime::{Call, Parameter, Return, ServiceContext, ServiceMetadata};
 use crate::services::{ServicesState, handlers};
 use std::sync::Arc;
 
-pub static SERVICES: [ServiceMetadata; 424] = [
+pub static SERVICES: [ServiceMetadata; 430] = [
     ServiceMetadata {
         library: "kernel32.dll",
         symbol: "SetProcessPriorityBoost",
@@ -4305,6 +4305,72 @@ pub static SERVICES: [ServiceMetadata; 424] = [
     },
     ServiceMetadata {
         library: "kernel32.dll",
+        symbol: "CreateEventA",
+        parameters: &[Parameter { name: "attributes", kind: "ptr" }, Parameter { name: "manual_reset", kind: "u32" }, Parameter { name: "signaled", kind: "u32" }, Parameter { name: "name", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-core-synch-l1-1-0.dll"],
+        failure: "0 with ERROR_NOT_SUPPORTED for security attributes or a name, which the bounded surface does not carry",
+        reference: "synchronization.h CreateEventA",
+        tests: &["event_rights::rejected_event_creation_leaves_the_live_handle_table_unchanged", "event_rights::original_event_rights_guest_runs_under_the_cooperative_scheduler"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "CreateEventW",
+        parameters: &[Parameter { name: "attributes", kind: "ptr" }, Parameter { name: "manual_reset", kind: "u32" }, Parameter { name: "signaled", kind: "u32" }, Parameter { name: "name", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-core-synch-l1-1-0.dll"],
+        failure: "0 with ERROR_NOT_SUPPORTED for security attributes or a name, which the bounded surface does not carry",
+        reference: "synchronization.h CreateEventW",
+        tests: &["event_rights::rejected_event_creation_leaves_the_live_handle_table_unchanged", "event_rights::original_event_rights_guest_runs_under_the_cooperative_scheduler"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "CreateEventExA",
+        parameters: &[Parameter { name: "attributes", kind: "ptr" }, Parameter { name: "name", kind: "ptr" }, Parameter { name: "flags", kind: "u32" }, Parameter { name: "access", kind: "u32" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-core-synch-l1-1-0.dll", "api-ms-win-core-synch-l1-2-0.dll", "api-ms-win-core-synch-l1-2-1.dll"],
+        failure: "0 with ERROR_NOT_SUPPORTED for security attributes, a name or excess access, and 0 with ERROR_INVALID_PARAMETER for unknown flags",
+        reference: "synchronization.h CreateEventExA",
+        tests: &["event_rights::extended_event_api_sets_resolve_to_the_canonical_partial_services"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "CreateEventExW",
+        parameters: &[Parameter { name: "attributes", kind: "ptr" }, Parameter { name: "name", kind: "ptr" }, Parameter { name: "flags", kind: "u32" }, Parameter { name: "access", kind: "u32" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-core-synch-l1-1-0.dll", "api-ms-win-core-synch-l1-2-0.dll", "api-ms-win-core-synch-l1-2-1.dll"],
+        failure: "0 with ERROR_NOT_SUPPORTED for security attributes, a name or excess access, and 0 with ERROR_INVALID_PARAMETER for unknown flags",
+        reference: "synchronization.h CreateEventExW",
+        tests: &["event_rights::extended_event_api_sets_resolve_to_the_canonical_partial_services"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "SetEvent",
+        parameters: &[Parameter { name: "handle", kind: "u64" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-core-synch-l1-1-0.dll"],
+        failure: "0 with ERROR_INVALID_HANDLE for a non-event handle, and 0 with ERROR_ACCESS_DENIED when the handle lacks the modify-state right",
+        reference: "synchronization.h SetEvent",
+        tests: &["event_rights::original_event_rights_guest_runs_under_the_cooperative_scheduler"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "ResetEvent",
+        parameters: &[Parameter { name: "handle", kind: "u64" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-core-synch-l1-1-0.dll"],
+        failure: "0 with ERROR_INVALID_HANDLE for a non-event handle, and 0 with ERROR_ACCESS_DENIED when the handle lacks the modify-state right",
+        reference: "synchronization.h ResetEvent",
+        tests: &["event_rights::original_event_rights_guest_runs_under_the_cooperative_scheduler"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
         symbol: "LocaleNameToLCID",
         parameters: &[Parameter { name: "name", kind: "ptr" }, Parameter { name: "flags", kind: "u32" }],
         result: "u32",
@@ -8014,6 +8080,66 @@ pub fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
         let a0 = call.u64(0)?;
         let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
         let result: u64 = handlers::mtx_getconcrtcs(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "CreateEventA", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u32(1)?;
+        let a2 = call.u32(2)?;
+        let a3 = call.u64(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::create_event(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "CreateEventW", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u32(1)?;
+        let a2 = call.u32(2)?;
+        let a3 = call.u64(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::create_event(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "CreateEventExA", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let a3 = call.u32(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::create_event_ex(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "CreateEventExW", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let a3 = call.u32(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::create_event_ex(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "SetEvent", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::set_event(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "ResetEvent", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::reset_event(&mut context, a0)?;
         Ok(result.place(cpu))
     });
     let s = state.clone();

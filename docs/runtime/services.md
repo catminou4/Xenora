@@ -6,15 +6,15 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 
 | Measure | Count |
 | --- | ---: |
-| Services with a declared ABI | 424 |
+| Services with a declared ABI | 430 |
 | Data exports (variables, not functions) | 15 |
-| Generated adapters | 409 |
-| Unique handler implementations | 382 |
+| Generated adapters | 415 |
+| Unique handler implementations | 386 |
 | Implemented | 141 |
-| Partial | 283 |
+| Partial | 289 |
 | Stub | 0 |
-| Conformance-tested through guest dispatch | 424 |
-| API-set aliases (not services) | 396 |
+| Conformance-tested through guest dispatch | 430 |
+| API-set aliases (not services) | 406 |
 | Independently accepted | 0 |
 
 | Service | Signature | Status | Failure |
@@ -409,6 +409,12 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 | `msvcp140.dll!_Mtx_unlock` | `(mtx: ptr) -> u64` | implemented | with the object-validation answer malformed storage meets |
 | `msvcp140.dll!_Mtx_current_owns` | `(mtx: ptr) -> u64` | implemented | with the object-validation answer malformed storage meets |
 | `msvcp140.dll!_Mtx_getconcrtcs` | `(mtx: ptr) -> u64` | implemented | with the object-validation answer malformed storage meets |
+| `kernel32.dll!CreateEventA` | `(attributes: ptr, manual_reset: u32, signaled: u32, name: ptr) -> u64` | partial | 0 with ERROR_NOT_SUPPORTED for security attributes or a name, which the bounded surface does not carry |
+| `kernel32.dll!CreateEventW` | `(attributes: ptr, manual_reset: u32, signaled: u32, name: ptr) -> u64` | partial | 0 with ERROR_NOT_SUPPORTED for security attributes or a name, which the bounded surface does not carry |
+| `kernel32.dll!CreateEventExA` | `(attributes: ptr, name: ptr, flags: u32, access: u32) -> u64` | partial | 0 with ERROR_NOT_SUPPORTED for security attributes, a name or excess access, and 0 with ERROR_INVALID_PARAMETER for unknown flags |
+| `kernel32.dll!CreateEventExW` | `(attributes: ptr, name: ptr, flags: u32, access: u32) -> u64` | partial | 0 with ERROR_NOT_SUPPORTED for security attributes, a name or excess access, and 0 with ERROR_INVALID_PARAMETER for unknown flags |
+| `kernel32.dll!SetEvent` | `(handle: u64) -> u32` | partial | 0 with ERROR_INVALID_HANDLE for a non-event handle, and 0 with ERROR_ACCESS_DENIED when the handle lacks the modify-state right |
+| `kernel32.dll!ResetEvent` | `(handle: u64) -> u32` | partial | 0 with ERROR_INVALID_HANDLE for a non-event handle, and 0 with ERROR_ACCESS_DENIED when the handle lacks the modify-state right |
 | `kernel32.dll!LocaleNameToLCID` | `(name: ptr, flags: u32) -> u32` | partial | returns zero for an unmodeled locale; last error is not set |
 | `kernel32.dll!GetUserDefaultGeoName` | `(buffer: ptr, count: i32) -> i32` | partial | returns zero when count is less than three; last error is not set |
 | `msvcp140.dll!_Mtxinit` | `(object: ptr) -> u64` | partial | unsupported for storage the critical-section machinery rejects |

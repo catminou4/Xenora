@@ -3315,6 +3315,64 @@ service msvcp140.dll _Mtx_getconcrtcs(mtx: ptr) -> u64
     ref mutex.cpp _Mtx_getconcrtcs
     test guest_msvc_mutex::mutex_lifetime_layout_and_contention_follow_the_microsoft_contract
 
+# Events documented in synchronization.h: manual or auto reset, the
+# modify-state access right checked precisely on every drive.
+
+service kernel32.dll CreateEventA(attributes: ptr, manual_reset: u32, signaled: u32, name: ptr) -> u64
+    handler create_event
+    status partial
+    alias api-ms-win-core-synch-l1-1-0.dll
+    fails 0 with ERROR_NOT_SUPPORTED for security attributes or a name, which the bounded surface does not carry
+    ref synchronization.h CreateEventA
+    test event_rights::rejected_event_creation_leaves_the_live_handle_table_unchanged
+    test event_rights::original_event_rights_guest_runs_under_the_cooperative_scheduler
+
+service kernel32.dll CreateEventW(attributes: ptr, manual_reset: u32, signaled: u32, name: ptr) -> u64
+    handler create_event
+    status partial
+    alias api-ms-win-core-synch-l1-1-0.dll
+    fails 0 with ERROR_NOT_SUPPORTED for security attributes or a name, which the bounded surface does not carry
+    ref synchronization.h CreateEventW
+    test event_rights::rejected_event_creation_leaves_the_live_handle_table_unchanged
+    test event_rights::original_event_rights_guest_runs_under_the_cooperative_scheduler
+
+service kernel32.dll CreateEventExA(attributes: ptr, name: ptr, flags: u32, access: u32) -> u64
+    handler create_event_ex
+    status partial
+    alias api-ms-win-core-synch-l1-1-0.dll
+    alias api-ms-win-core-synch-l1-2-0.dll
+    alias api-ms-win-core-synch-l1-2-1.dll
+    fails 0 with ERROR_NOT_SUPPORTED for security attributes, a name or excess access, and 0 with ERROR_INVALID_PARAMETER for unknown flags
+    ref synchronization.h CreateEventExA
+    test event_rights::extended_event_api_sets_resolve_to_the_canonical_partial_services
+
+service kernel32.dll CreateEventExW(attributes: ptr, name: ptr, flags: u32, access: u32) -> u64
+    handler create_event_ex
+    status partial
+    alias api-ms-win-core-synch-l1-1-0.dll
+    alias api-ms-win-core-synch-l1-2-0.dll
+    alias api-ms-win-core-synch-l1-2-1.dll
+    fails 0 with ERROR_NOT_SUPPORTED for security attributes, a name or excess access, and 0 with ERROR_INVALID_PARAMETER for unknown flags
+    ref synchronization.h CreateEventExW
+    test event_rights::extended_event_api_sets_resolve_to_the_canonical_partial_services
+
+service kernel32.dll SetEvent(handle: u64) -> u32
+    handler set_event
+    status partial
+    alias api-ms-win-core-synch-l1-1-0.dll
+    fails 0 with ERROR_INVALID_HANDLE for a non-event handle, and 0 with ERROR_ACCESS_DENIED when the handle lacks the modify-state right
+    ref synchronization.h SetEvent
+    test event_rights::original_event_rights_guest_runs_under_the_cooperative_scheduler
+
+service kernel32.dll ResetEvent(handle: u64) -> u32
+    handler reset_event
+    status partial
+    alias api-ms-win-core-synch-l1-1-0.dll
+    fails 0 with ERROR_INVALID_HANDLE for a non-event handle, and 0 with ERROR_ACCESS_DENIED when the handle lacks the modify-state right
+    ref synchronization.h ResetEvent
+    test event_rights::original_event_rights_guest_runs_under_the_cooperative_scheduler
+
+
 # Locale and geo probes documented in winnls.h: only the en-US locale and the
 # US region are modeled, as the module documentation bounds the contract.
 

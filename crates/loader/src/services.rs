@@ -2017,6 +2017,47 @@ pub(crate) mod handlers {
         super::msvc_mutex::mtx_getconcrtcs_typed(context.memory, mtx)
     }
 
+    /// CreateEventA/CreateEventW: insert an anonymous event in the caller's
+    /// reset mode and initial state.
+    pub fn create_event(
+        context: &mut ServiceContext<'_>,
+        attributes: u64,
+        manual_reset: u32,
+        signaled: u32,
+        name: u64,
+    ) -> Outcome<u64> {
+        super::events::create_event(
+            context.state,
+            context.teb,
+            attributes,
+            manual_reset,
+            signaled,
+            name,
+        )
+    }
+
+    /// CreateEventExA/CreateEventExW: the flags-and-access form of the same
+    /// creation.
+    pub fn create_event_ex(
+        context: &mut ServiceContext<'_>,
+        attributes: u64,
+        name: u64,
+        flags: u32,
+        access: u32,
+    ) -> Outcome<u64> {
+        super::events::create_event_ex(context.state, context.teb, attributes, name, flags, access)
+    }
+
+    /// SetEvent: drive the event signaled, waking waiters.
+    pub fn set_event(context: &mut ServiceContext<'_>, handle: u64) -> Outcome<u32> {
+        super::events::set_event_state(context.state, context.teb, handle, true)
+    }
+
+    /// ResetEvent: drive the event unsignaled.
+    pub fn reset_event(context: &mut ServiceContext<'_>, handle: u64) -> Outcome<u32> {
+        super::events::set_event_state(context.state, context.teb, handle, false)
+    }
+
     /// istream extraction operator, Ptr output form.
     pub fn istream_extract_ptr_fp(
         context: &mut ServiceContext<'_>,
