@@ -6,15 +6,15 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 
 | Measure | Count |
 | --- | ---: |
-| Services with a declared ABI | 424 |
+| Services with a declared ABI | 432 |
 | Data exports (variables, not functions) | 15 |
-| Generated adapters | 409 |
-| Unique handler implementations | 382 |
+| Generated adapters | 417 |
+| Unique handler implementations | 390 |
 | Implemented | 141 |
-| Partial | 283 |
+| Partial | 291 |
 | Stub | 0 |
-| Conformance-tested through guest dispatch | 424 |
-| API-set aliases (not services) | 396 |
+| Conformance-tested through guest dispatch | 432 |
+| API-set aliases (not services) | 404 |
 | Independently accepted | 0 |
 
 | Service | Signature | Status | Failure |
@@ -409,6 +409,14 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 | `msvcp140.dll!_Mtx_unlock` | `(mtx: ptr) -> u64` | implemented | with the object-validation answer malformed storage meets |
 | `msvcp140.dll!_Mtx_current_owns` | `(mtx: ptr) -> u64` | implemented | with the object-validation answer malformed storage meets |
 | `msvcp140.dll!_Mtx_getconcrtcs` | `(mtx: ptr) -> u64` | implemented | with the object-validation answer malformed storage meets |
+| `kernel32.dll!InitializeCriticalSection` | `(section: ptr) -> void` | partial | never for a fresh cell; reinitializing live state is the documented unsupported case |
+| `kernel32.dll!InitializeCriticalSectionAndSpinCount` | `(section: ptr, spin: u32) -> u32` | partial | 0 with ERROR_NOT_ENOUGH_MEMORY when the initialization cannot complete |
+| `kernel32.dll!InitializeCriticalSectionEx` | `(section: ptr, spin: u32, flags: u32) -> u32` | partial | 0 with ERROR_INVALID_PARAMETER for unknown flags, and 0 with ERROR_NOT_ENOUGH_MEMORY when the initialization cannot complete |
+| `kernel32.dll!EnterCriticalSection` | `(section: ptr) -> void` | partial | never: contention blocks inside the guest wait machinery rather than failing |
+| `kernel32.dll!TryEnterCriticalSection` | `(section: ptr) -> u32` | partial | never: contention is the documented zero answer, not an error |
+| `kernel32.dll!LeaveCriticalSection` | `(section: ptr) -> void` | partial | never for a section the caller owns; leaving unowned state is the documented unsupported case |
+| `kernel32.dll!DeleteCriticalSection` | `(section: ptr) -> void` | partial | never for an initialized section; deleting one never initialized is the documented unsupported case |
+| `kernel32.dll!SetCriticalSectionSpinCount` | `(section: ptr, spin: u32) -> u32` | partial | never for an initialized section |
 | `kernel32.dll!LocaleNameToLCID` | `(name: ptr, flags: u32) -> u32` | partial | returns zero for an unmodeled locale; last error is not set |
 | `kernel32.dll!GetUserDefaultGeoName` | `(buffer: ptr, count: i32) -> i32` | partial | returns zero when count is less than three; last error is not set |
 | `msvcp140.dll!_Mtxinit` | `(object: ptr) -> u64` | partial | unsupported for storage the critical-section machinery rejects |

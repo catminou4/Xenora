@@ -2017,6 +2017,85 @@ pub(crate) mod handlers {
         super::msvc_mutex::mtx_getconcrtcs_typed(context.memory, mtx)
     }
 
+    /// InitializeCriticalSection: initialize the caller's cell with no spin.
+    pub fn initialize_critical_section(
+        context: &mut ServiceContext<'_>,
+        section: u64,
+    ) -> Outcome<()> {
+        super::synch::initialize_critical_section(context.state, context.memory, section)
+    }
+
+    /// InitializeCriticalSectionAndSpinCount: the spin-carrying form,
+    /// Boolean-success as documented.
+    pub fn initialize_critical_section_and_spin_count(
+        context: &mut ServiceContext<'_>,
+        section: u64,
+        spin: u32,
+    ) -> Outcome<u32> {
+        super::synch::initialize_critical_section_and_spin_count(
+            context.state,
+            context.memory,
+            context.teb,
+            section,
+            spin,
+        )
+    }
+
+    /// InitializeCriticalSectionEx: the flags-validating form.
+    pub fn initialize_critical_section_ex(
+        context: &mut ServiceContext<'_>,
+        section: u64,
+        spin: u32,
+        flags: u32,
+    ) -> Outcome<u32> {
+        super::synch::initialize_critical_section_ex(
+            context.state,
+            context.memory,
+            context.teb,
+            section,
+            spin,
+            flags,
+        )
+    }
+
+    /// EnterCriticalSection: enter, or park the caller in the wait machinery.
+    pub fn enter_critical_section(context: &mut ServiceContext<'_>, section: u64) -> Outcome<()> {
+        super::synch::enter_critical_section(context.state, context.memory, context.teb, section)
+    }
+
+    /// TryEnterCriticalSection: the non-blocking Boolean twin.
+    pub fn try_enter_critical_section(
+        context: &mut ServiceContext<'_>,
+        section: u64,
+    ) -> Outcome<u32> {
+        super::synch::try_enter_critical_section(
+            context.state,
+            context.memory,
+            context.teb,
+            section,
+        )
+    }
+
+    /// LeaveCriticalSection: release one entry of the caller's ownership.
+    pub fn leave_critical_section(context: &mut ServiceContext<'_>, section: u64) -> Outcome<()> {
+        super::synch::leave_critical_section(context.state, context.memory, context.teb, section)
+    }
+
+    /// DeleteCriticalSection: drop the section state.
+    pub fn delete_critical_section(context: &mut ServiceContext<'_>, section: u64) -> Outcome<()> {
+        super::synch::delete_critical_section(context.state, section)
+    }
+
+    /// SetCriticalSectionSpinCount: replace the spin count, answering the
+    /// previous one.
+    pub fn set_critical_section_spin_count(
+        context: &mut ServiceContext<'_>,
+        section: u64,
+        spin: u32,
+    ) -> Outcome<u32> {
+        super::synch::set_critical_section_spin_count(context.state, context.memory, section, spin)
+    }
+
     /// istream extraction operator, Ptr output form.
     pub fn istream_extract_ptr_fp(
         context: &mut ServiceContext<'_>,
