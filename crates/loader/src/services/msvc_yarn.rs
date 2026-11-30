@@ -34,6 +34,7 @@ use crate::cpu::ExitReason;
 use crate::imports::ImportRegistry;
 use crate::memory::{GuestMemory, MemoryError, PROCESS_HEAP};
 
+#[cfg(test)]
 const MODULE: &str = "msvcp140.dll";
 /// Offset of `_Myptr`.
 const MYPTR: u64 = 0;
