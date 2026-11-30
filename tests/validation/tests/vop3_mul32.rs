@@ -22,6 +22,65 @@ const LANE_COUNT: usize = 35;
 const OLD_DEST: u32 = 0xabad_1dea;
 const PRODUCT_OFFSET: usize = 9 * 4;
 
+// Dynamic runtime-input cases: §12.12 VOP3 full-width multiply, 32-bit lanes.
+// 3 forms × 4 salts × 3 EXEC masks × 3 destinations = 108 cases, 7884 lanes.
+const DYNAMIC_SALTS: [u32; 4] = [0, 0xffff_ffff, 0x8000_0000, 0x9e37_79b9];
+const DYNAMIC_EXEC_MASKS: [u32; 3] = [u32::MAX, 0x8000_0001, 0xa5a5_a5a5];
+const DYNAMIC_DSTS: [u32; 3] = [1, 255, 4];
+const DYNAMIC_LANE_COUNT: usize = 73;
+// 9 distinct edge inputs covering sign boundaries/count extremes and low-half
+// carry-producing values, followed by 32 one-hot and 32 one-cold values.
+const DYNAMIC_EDGES: [u32; 9] = [
+    0x0000_0000,
+    0x0000_0001,
+    0xffff_ffff,
+    0x8000_0000,
+    0x7fff_ffff,
+    0x8000_0001,
+    0x0000_ffff,
+    0xffff_0001,
+    0x7fff_8000,
+];
+// Independently assembled v_xor_b32_e32 v255, v1, v255.
+const DYNAMIC_XOR_V255_V1_V255: u32 = 0x3bff_ff01;
+// Insert after the initial v255 literal and before v4/EXEC in program().
+const DYNAMIC_XOR_OFFSET: usize = 20;
+
+fn dynamic_input() -> Vec<u32> {
+    let mut input = Vec::with_capacity(DYNAMIC_LANE_COUNT);
+    input.extend_from_slice(&DYNAMIC_EDGES);
+    for bit in 0..32u32 {
+        input.push(1u32 << bit);
+    }
+    for bit in 0..32u32 {
+        input.push(!(1u32 << bit));
+    }
+    debug_assert_eq!(input.len(), DYNAMIC_LANE_COUNT);
+    input
+}
+
+fn dynamic_program(opcode: u32, dst: u32, salt: u32, exec: u32) -> Vec<u8> {
+    let mut code = program(opcode, dst, salt, exec);
+    let xor = DYNAMIC_XOR_V255_V1_V255.to_le_bytes();
+    code.splice(DYNAMIC_XOR_OFFSET..DYNAMIC_XOR_OFFSET, xor);
+    code
+}
+
+fn dynamic_expected_word(lhs: u32, rhs: u32, column: usize) -> u32 {
+    let up = (lhs as u128) * (rhs as u128);
+    let modulus = 1u128 << 32;
+    let ulo = (up % modulus) as u32;
+    let uhi = (up / modulus) as u32;
+    let sp = (lhs as i32 as i128) * (rhs as i32 as i128);
+    let shi = (sp >> 32) as u32;
+    match column {
+        0 => ulo,
+        1 => uhi,
+        2 => shi,
+        _ => unreachable!("full-width multiply column"),
+    }
+}
+
 // (left, right, [unsigned low, unsigned high, signed high])
 const ANCHORS: [(u32, u32, [u32; 3]); 7] = [
     (
@@ -112,16 +171,58 @@ fn cases() -> Vec<Case> {
             }
         }
     }
+
+    let dynamic_input = dynamic_input();
+    let dynamic_count_start = cases.len();
+    for (column, (opcode, form)) in FORMS.into_iter().enumerate() {
+        for salt in DYNAMIC_SALTS {
+            for exec in DYNAMIC_EXEC_MASKS {
+                for dst in DYNAMIC_DSTS {
+                    let expected = dynamic_input
+                        .iter()
+                        .enumerate()
+                        .map(|(lane, &lhs)| {
+                            let rhs = lhs ^ salt;
+                            if exec & (1u32 << (lane % 32)) != 0 {
+                                dynamic_expected_word(lhs, rhs, column)
+                            } else if dst == 1 {
+                                lhs
+                            } else if dst == 255 {
+                                rhs
+                            } else {
+                                debug_assert_eq!(dst, 4);
+                                OLD_DEST
+                            }
+                        })
+                        .collect();
+                    cases.push(Case {
+                        form,
+                        family: "VOP3 full-width multiplication dynamic runtime",
+                        label: format!(
+                            "{form} dynamic: salt={salt:#010x}, EXEC={exec:#010x}, v{dst}"
+                        ),
+                        code: dynamic_program(opcode, dst, salt, exec),
+                        input: dynamic_input.clone(),
+                        expected,
+                    });
+                }
+            }
+        }
+    }
+    debug_assert_eq!(cases.len() - dynamic_count_start, 108);
+    debug_assert_eq!(dynamic_input.len(), DYNAMIC_LANE_COUNT);
+
     cases
 }
 
 #[test]
 fn full_width_products_match_the_guide_on_both_cpu_interpreters() {
     let cases = cases();
-    assert_eq!(
-        cases.len(),
-        FORMS.len() * ANCHORS.len() * EXEC_MASKS.len() * 2
-    );
+    let anchor_count = FORMS.len() * ANCHORS.len() * EXEC_MASKS.len() * 2;
+    let dynamic_count =
+        FORMS.len() * DYNAMIC_SALTS.len() * DYNAMIC_EXEC_MASKS.len() * DYNAMIC_DSTS.len();
+    assert_eq!(dynamic_count, 108);
+    assert_eq!(cases.len(), anchor_count + dynamic_count);
     harness::check_reference(&cases).assert_none("compiler and reference full-width products");
     for case in &cases {
         let actual = independent_ref::execute(&case.code, &case.input)
@@ -129,8 +230,11 @@ fn full_width_products_match_the_guide_on_both_cpu_interpreters() {
         assert_eq!(actual, case.expected, "{}", case.label);
     }
     eprintln!(
-        "{} full-width product cases per CPU interpreter",
-        cases.len()
+        "{} full-width product cases per CPU interpreter ({} anchor, {} dynamic, {} dynamic lanes)",
+        cases.len(),
+        anchor_count,
+        dynamic_count,
+        dynamic_count * DYNAMIC_LANE_COUNT
     );
 }
 

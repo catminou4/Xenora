@@ -18,6 +18,8 @@ exact revision and known limitations.
 
 
 ### Added
+- Added 7,884 Wave32 multiplication lane checks with two runtime operands, destination aliases and partial execution masks. Both CPU interpreters and local Metal readback passed (#2100).
+
 - Added Wave32 VOP3A full-width 32-bit multiplication (`v_mul_lo_u32`, `v_mul_hi_u32`, `v_mul_hi_i32`) across `xenora-isa`, `xenora-decoder`, `xenora-shader`, `xenora-ref`, the independent CPU interpreter, LLVM three-way checks, and native Metal validation (#2100).
 
 - The MSVCP codecvt locale::id data exports moved into the typed runtime-service catalog as partial-status entries: the four zero-initialized specialization cells, lazily allocated on first binding, with their lazy-slot state moving into the shared services state.
