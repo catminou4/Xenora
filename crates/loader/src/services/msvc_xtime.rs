@@ -25,11 +25,7 @@
 
 use super::{Clock, ServicesState};
 use crate::cpu::ExitReason;
-use crate::imports::ImportRegistry;
 use crate::memory::{GuestMemory, MemoryError};
-use std::sync::Arc;
-
-const MODULE: &str = "msvcp140.dll";
 
 /// 100-nanosecond intervals between the Windows file-time epoch of
 /// January 1, 1601 and the Unix epoch of January 1, 1970: the `_Epoch`
@@ -152,15 +148,6 @@ fn write_timespec64(
         .write_u32(nsec_address, value.nsec as u32)
         .map_err(ExitReason::MemoryFault)?;
     Ok(())
-}
-
-/// Register the six release clock exports. Every one is the complete
-/// documented contract over the guest clocks: the arithmetic is the exact
-/// public arithmetic, and the time itself is the definition of time in the
-/// emulator, the same wall and performance clocks the Win32 services read.
-pub(super) fn register(_registry: &mut ImportRegistry, _state: &Arc<ServicesState>) {
-    // Every service in this module lives in the typed runtime-service
-    // catalog: the tick and timespec queries plus the performance counters.
 }
 
 // ---- typed implementations, one per catalog handler ----
