@@ -102,12 +102,13 @@ fn store_program(first: u32) -> Vec<u8> {
 fn positive_cases() -> Vec<Case> {
     let mut cases = Vec::new();
     for (first, name, extend) in LOADS {
-        for seed in [0, 0x12, 0x80, 0xa5] {
-            let data = input(seed);
+        for (seed, len) in [(0, 64), (0x12, 64), (0x80, 64), (0xa5, 64), (0, 7), (0, 35)] {
+            let mut data = input(seed);
+            data.truncate(len);
             cases.push(Case {
                 form: name,
                 family: "load",
-                label: format!("{name} seed {seed:#x}"),
+                label: format!("{name} seed {seed:#x} len {len}"),
                 code: load_program(first),
                 expected: data.iter().copied().map(extend).collect(),
                 input: data,
@@ -115,12 +116,13 @@ fn positive_cases() -> Vec<Case> {
         }
     }
     for (first, name, merge) in STORES {
-        for seed in [0, 0x80, 0xa5] {
-            let data = input(seed);
+        for (seed, len) in [(0, 64), (0x80, 64), (0xa5, 64), (0, 7), (0, 35)] {
+            let mut data = input(seed);
+            data.truncate(len);
             cases.push(Case {
                 form: name,
                 family: "store",
-                label: format!("{name} seed {seed:#x}"),
+                label: format!("{name} seed {seed:#x} len {len}"),
                 code: store_program(first),
                 expected: data.iter().copied().map(|x| merge(POISON, x)).collect(),
                 input: data,
@@ -170,7 +172,11 @@ fn positive_cases() -> Vec<Case> {
 #[test]
 fn mubuf_subdword_matches_the_guide() {
     let cases = positive_cases();
-    assert_eq!(cases.len(), 5 * 4 + 3 * 3 + 4);
+    assert_eq!(cases.len(), 49);
+    let len_7 = cases.iter().filter(|case| case.input.len() == 7).count();
+    let len_35 = cases.iter().filter(|case| case.input.len() == 35).count();
+    assert_eq!(len_7, 8);
+    assert_eq!(len_35, 8);
     for case in &cases {
         compile(Architecture::Gfx1030, &case.code)
             .unwrap_or_else(|error| panic!("compiler rejected {}: {error:?}", case.label));

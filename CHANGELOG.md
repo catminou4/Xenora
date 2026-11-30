@@ -18,6 +18,8 @@ exact revision and known limitations.
 
 
 ### Added
+- Added 16 Wave32 memory regression cases for 7-word and 35-word dispatches, covering byte and halfword extension and preservation of untouched output bytes. Both CPU interpreters and local Metal readback passed with API and shader validation enabled (#1898).
+
 - Added a Wave32 VOP3 regression shader that reads the results of two unsigned halfword comparisons from separate scalar registers (#1872). Both CPU interpreters and local Metal readback passed, including a partial final wave on Apple M1 Max with validation enabled.
 
 - Added Wave32 VOP3 regression shaders for dependent integer instructions under changing EXEC masks and consecutive binary32 comparisons with separate scalar masks. Both additions passed the CPU interpreters and local Apple M1 Max Metal readback with API and shader validation enabled (#1892, #1862).
