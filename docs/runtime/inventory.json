@@ -16616,7 +16616,7 @@
       "family": "other",
       "kind": "name",
       "library": "msvcp140.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "implemented",
       "status_explicit": true,
       "symbol": "??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@AEAF@Z"
@@ -16626,7 +16626,7 @@
       "family": "other",
       "kind": "name",
       "library": "msvcp140.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "implemented",
       "status_explicit": true,
       "symbol": "??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@AEAG@Z"
@@ -16636,7 +16636,7 @@
       "family": "other",
       "kind": "name",
       "library": "msvcp140.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "implemented",
       "status_explicit": true,
       "symbol": "??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@AEAH@Z"
@@ -16646,7 +16646,7 @@
       "family": "other",
       "kind": "name",
       "library": "msvcp140.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "implemented",
       "status_explicit": true,
       "symbol": "??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@AEAI@Z"
@@ -16656,7 +16656,7 @@
       "family": "other",
       "kind": "name",
       "library": "msvcp140.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "implemented",
       "status_explicit": true,
       "symbol": "??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@AEAJ@Z"
@@ -16666,7 +16666,7 @@
       "family": "other",
       "kind": "name",
       "library": "msvcp140.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "implemented",
       "status_explicit": true,
       "symbol": "??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@AEAK@Z"
@@ -16716,7 +16716,7 @@
       "family": "other",
       "kind": "name",
       "library": "msvcp140.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "implemented",
       "status_explicit": true,
       "symbol": "??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@AEA_J@Z"
@@ -16726,20 +16726,10 @@
       "family": "other",
       "kind": "name",
       "library": "msvcp140.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "implemented",
       "status_explicit": true,
       "symbol": "??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@AEA_K@Z"
-    },
-    {
-      "data_import": false,
-      "family": "other",
-      "kind": "name",
-      "library": "msvcp140.dll",
-      "source": "manual",
-      "status": "implemented",
-      "status_explicit": true,
-      "symbol": "??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@AEA_N@Z"
     },
     {
       "data_import": false,
@@ -25435,19 +25425,19 @@
   "summary": {
     "aliases": 1098,
     "api_set_aliases": 883,
-    "canonical_services": 1374,
+    "canonical_services": 1373,
     "data_import_services": 17,
     "duplicate_registrations": 0,
-    "implemented": 327,
+    "implemented": 326,
     "implicit_status_services": 83,
     "libraries": 38,
-    "manual_services": 1020,
+    "manual_services": 1011,
     "ordinal_aliases": 35,
     "partial": 1047,
     "structural_consistency_findings": 16,
     "stub": 0,
-    "typed_registry_entries": 354,
-    "typed_services": 354,
+    "typed_registry_entries": 362,
+    "typed_services": 362,
     "wanted_imports": null,
     "wanted_missing": null
   },

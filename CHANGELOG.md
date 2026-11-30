@@ -7,6 +7,7 @@ exact revision and known limitations.
 ## [Unreleased]
 
 ### Added
+- The MSVCP istream integer extraction operators moved into the typed runtime-service catalog as eight implemented-status entries — the signed and unsigned forms across the documented widths — with new integration conformance covering whitespace skipping, base detection, the auto-base zero corner, and the saturation-plus-failbit contract on overflow and empty input.
 
 - Circular-import fixture evidence: `fixtures/pe/cycle` links two modules
   into a true import cycle and locks the designed honest refusal — the

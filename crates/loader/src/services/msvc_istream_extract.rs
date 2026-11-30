@@ -3,8 +3,8 @@
 //! Microsoft x64 `basic_istream<char, char_traits<char>>` formatted extraction
 //! (`operator>>`) for integer and boolean types.
 
+use super::ServicesState;
 use crate::cpu::ExitReason;
-use crate::imports::{ImportRegistry, ServiceStatus};
 use crate::memory::{GuestMemory, MemoryError};
 use crate::services::msvc_ios_lifecycle::{BASIC_IOS_LAST_FIELD, field};
 
@@ -432,15 +432,76 @@ fn unsigned_clamp(acc: u64, negative: bool, overflow: bool, max: u64) -> (u64, b
     }
 }
 
-pub(super) fn register(registry: &mut ImportRegistry) {
-    for &(symbol, kind) in EXPORTS {
-        registry.register_with_status(
-            MSVCP140,
-            symbol,
-            ServiceStatus::Implemented,
-            move |args, _, memory| extract_int(memory, args.rcx, args.rdx, kind),
-        );
-    }
+// ---- typed implementations, one per catalog handler ----
+
+/// The extraction operators share one body parameterized by the integer
+/// kind; each typed wrapper fixes the kind exactly as the handwritten
+/// loop's per-export closures did.
+
+/// Extraction into the I16 output cell.
+pub(super) fn extract_i16_typed(
+    state: &ServicesState,
+    memory: &mut GuestMemory,
+    istream: u64,
+    out: u64,
+) -> Result<u64, ExitReason> {
+    let _ = state;
+    extract_int(memory, istream, out, IntKind::I16)
+}
+
+/// Extraction into the I32 output cell.
+pub(super) fn extract_i32_typed(
+    state: &ServicesState,
+    memory: &mut GuestMemory,
+    istream: u64,
+    out: u64,
+) -> Result<u64, ExitReason> {
+    let _ = state;
+    extract_int(memory, istream, out, IntKind::I32)
+}
+
+/// Extraction into the I64 output cell.
+pub(super) fn extract_i64_typed(
+    state: &ServicesState,
+    memory: &mut GuestMemory,
+    istream: u64,
+    out: u64,
+) -> Result<u64, ExitReason> {
+    let _ = state;
+    extract_int(memory, istream, out, IntKind::I64)
+}
+
+/// Extraction into the U16 output cell.
+pub(super) fn extract_u16_typed(
+    state: &ServicesState,
+    memory: &mut GuestMemory,
+    istream: u64,
+    out: u64,
+) -> Result<u64, ExitReason> {
+    let _ = state;
+    extract_int(memory, istream, out, IntKind::U16)
+}
+
+/// Extraction into the U32 output cell.
+pub(super) fn extract_u32_typed(
+    state: &ServicesState,
+    memory: &mut GuestMemory,
+    istream: u64,
+    out: u64,
+) -> Result<u64, ExitReason> {
+    let _ = state;
+    extract_int(memory, istream, out, IntKind::U32)
+}
+
+/// Extraction into the U64 output cell.
+pub(super) fn extract_u64_typed(
+    state: &ServicesState,
+    memory: &mut GuestMemory,
+    istream: u64,
+    out: u64,
+) -> Result<u64, ExitReason> {
+    let _ = state;
+    extract_int(memory, istream, out, IntKind::U64)
 }
 
 #[cfg(test)]

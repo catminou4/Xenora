@@ -8,7 +8,7 @@ use crate::runtime::{Call, Parameter, Return, ServiceContext, ServiceMetadata};
 use crate::services::{ServicesState, handlers};
 use std::sync::Arc;
 
-pub static SERVICES: [ServiceMetadata; 354] = [
+pub static SERVICES: [ServiceMetadata; 362] = [
     ServiceMetadata {
         library: "kernel32.dll",
         symbol: "SetProcessPriorityBoost",
@@ -3906,6 +3906,94 @@ pub static SERVICES: [ServiceMetadata; 354] = [
         reference: "iostream ios_base Init",
         tests: &["guest_msvc_ios_init::nested_initializers_track_lifetimes_and_final_flush_returns"],
     },
+    ServiceMetadata {
+        library: "msvcp140.dll",
+        symbol: "??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@AEAF@Z",
+        parameters: &[Parameter { name: "istream", kind: "ptr" }, Parameter { name: "out", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Implemented,
+        aliases: &[],
+        failure: "never of its own: extraction saturation and failbit arithmetic is the whole documented contract",
+        reference: "iostream istream extraction",
+        tests: &["msvc_istream_extract::extraction_sets_failbit_on_overflow_and_empty_input"],
+    },
+    ServiceMetadata {
+        library: "msvcp140.dll",
+        symbol: "??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@AEAG@Z",
+        parameters: &[Parameter { name: "istream", kind: "ptr" }, Parameter { name: "out", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Implemented,
+        aliases: &[],
+        failure: "never of its own: extraction saturation and failbit arithmetic is the whole documented contract",
+        reference: "iostream istream extraction",
+        tests: &["msvc_istream_extract::extraction_sets_failbit_on_overflow_and_empty_input"],
+    },
+    ServiceMetadata {
+        library: "msvcp140.dll",
+        symbol: "??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@AEAH@Z",
+        parameters: &[Parameter { name: "istream", kind: "ptr" }, Parameter { name: "out", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Implemented,
+        aliases: &[],
+        failure: "never of its own: extraction saturation and failbit arithmetic is the whole documented contract",
+        reference: "iostream istream extraction",
+        tests: &["msvc_istream_extract::extraction_skips_whitespace_and_honors_base_flags"],
+    },
+    ServiceMetadata {
+        library: "msvcp140.dll",
+        symbol: "??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@AEAI@Z",
+        parameters: &[Parameter { name: "istream", kind: "ptr" }, Parameter { name: "out", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Implemented,
+        aliases: &[],
+        failure: "never of its own: extraction saturation and failbit arithmetic is the whole documented contract",
+        reference: "iostream istream extraction",
+        tests: &["msvc_istream_extract::extraction_reads_auto_base_zero_as_a_complete_integer"],
+    },
+    ServiceMetadata {
+        library: "msvcp140.dll",
+        symbol: "??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@AEAJ@Z",
+        parameters: &[Parameter { name: "istream", kind: "ptr" }, Parameter { name: "out", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Implemented,
+        aliases: &[],
+        failure: "never of its own: extraction saturation and failbit arithmetic is the whole documented contract",
+        reference: "iostream istream extraction",
+        tests: &["msvc_istream_extract::extraction_skips_whitespace_and_honors_base_flags"],
+    },
+    ServiceMetadata {
+        library: "msvcp140.dll",
+        symbol: "??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@AEAK@Z",
+        parameters: &[Parameter { name: "istream", kind: "ptr" }, Parameter { name: "out", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Implemented,
+        aliases: &[],
+        failure: "never of its own: extraction saturation and failbit arithmetic is the whole documented contract",
+        reference: "iostream istream extraction",
+        tests: &["msvc_istream_extract::extraction_reads_auto_base_zero_as_a_complete_integer"],
+    },
+    ServiceMetadata {
+        library: "msvcp140.dll",
+        symbol: "??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@AEA_J@Z",
+        parameters: &[Parameter { name: "istream", kind: "ptr" }, Parameter { name: "out", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Implemented,
+        aliases: &[],
+        failure: "never of its own: extraction saturation and failbit arithmetic is the whole documented contract",
+        reference: "iostream istream extraction",
+        tests: &["msvc_istream_extract::extraction_sets_failbit_on_overflow_and_empty_input"],
+    },
+    ServiceMetadata {
+        library: "msvcp140.dll",
+        symbol: "??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@AEA_K@Z",
+        parameters: &[Parameter { name: "istream", kind: "ptr" }, Parameter { name: "out", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Implemented,
+        aliases: &[],
+        failure: "never of its own: extraction saturation and failbit arithmetic is the whole documented contract",
+        reference: "iostream istream extraction",
+        tests: &["msvc_istream_extract::extraction_sets_failbit_on_overflow_and_empty_input"],
+    },
 ];
 
 /// Register every generated service and its API-set aliases.
@@ -6961,6 +7049,78 @@ pub fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
         let a0 = call.u64(0)?;
         let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
         let result: u64 = handlers::init_dtor(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msvcp140.dll", "??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@AEAF@Z", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::istream_extract_i16(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msvcp140.dll", "??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@AEAG@Z", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::istream_extract_u16(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msvcp140.dll", "??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@AEAH@Z", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::istream_extract_i32(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msvcp140.dll", "??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@AEAI@Z", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::istream_extract_u32(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msvcp140.dll", "??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@AEAJ@Z", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::istream_extract_i32(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msvcp140.dll", "??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@AEAK@Z", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::istream_extract_u32(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msvcp140.dll", "??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@AEA_J@Z", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::istream_extract_i64(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msvcp140.dll", "??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@AEA_K@Z", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::istream_extract_u64(&mut context, a0, a1)?;
         Ok(result.place(cpu))
     });
     for service in &SERVICES {

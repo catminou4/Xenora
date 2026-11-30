@@ -6,14 +6,14 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 
 | Measure | Count |
 | --- | ---: |
-| Services with a declared ABI | 354 |
+| Services with a declared ABI | 362 |
 | Data exports (variables, not functions) | 10 |
-| Generated adapters | 344 |
-| Unique handler implementations | 322 |
-| Implemented | 112 |
+| Generated adapters | 352 |
+| Unique handler implementations | 328 |
+| Implemented | 120 |
 | Partial | 242 |
 | Stub | 0 |
-| Conformance-tested through guest dispatch | 354 |
+| Conformance-tested through guest dispatch | 362 |
 | API-set aliases (not services) | 390 |
 | Independently accepted | 0 |
 
@@ -373,3 +373,11 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 | `msvcp140.dll!??0Init@ios_base@std@@QEAA@XZ` | `(object: ptr) -> u64` | partial | with the limit answer a count overflow meets |
 | `msvcp140.dll!?_Init_dtor@Init@ios_base@std@@CAXPEAV123@@Z` | `(object: ptr) -> u64` | partial | with the limit answer a count underflow meets |
 | `msvcp140.dll!??1Init@ios_base@std@@QEAA@XZ` | `(object: ptr) -> u64` | partial | with the limit answer a count underflow meets |
+| `msvcp140.dll!??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@AEAF@Z` | `(istream: ptr, out: ptr) -> u64` | implemented | never of its own: extraction saturation and failbit arithmetic is the whole documented contract |
+| `msvcp140.dll!??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@AEAG@Z` | `(istream: ptr, out: ptr) -> u64` | implemented | never of its own: extraction saturation and failbit arithmetic is the whole documented contract |
+| `msvcp140.dll!??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@AEAH@Z` | `(istream: ptr, out: ptr) -> u64` | implemented | never of its own: extraction saturation and failbit arithmetic is the whole documented contract |
+| `msvcp140.dll!??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@AEAI@Z` | `(istream: ptr, out: ptr) -> u64` | implemented | never of its own: extraction saturation and failbit arithmetic is the whole documented contract |
+| `msvcp140.dll!??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@AEAJ@Z` | `(istream: ptr, out: ptr) -> u64` | implemented | never of its own: extraction saturation and failbit arithmetic is the whole documented contract |
+| `msvcp140.dll!??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@AEAK@Z` | `(istream: ptr, out: ptr) -> u64` | implemented | never of its own: extraction saturation and failbit arithmetic is the whole documented contract |
+| `msvcp140.dll!??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@AEA_J@Z` | `(istream: ptr, out: ptr) -> u64` | implemented | never of its own: extraction saturation and failbit arithmetic is the whole documented contract |
+| `msvcp140.dll!??5?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAAEAV01@AEA_K@Z` | `(istream: ptr, out: ptr) -> u64` | implemented | never of its own: extraction saturation and failbit arithmetic is the whole documented contract |
