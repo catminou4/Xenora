@@ -6,15 +6,15 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 
 | Measure | Count |
 | --- | ---: |
-| Services with a declared ABI | 364 |
+| Services with a declared ABI | 382 |
 | Data exports (variables, not functions) | 10 |
-| Generated adapters | 354 |
-| Unique handler implementations | 332 |
+| Generated adapters | 372 |
+| Unique handler implementations | 348 |
 | Implemented | 122 |
-| Partial | 242 |
+| Partial | 260 |
 | Stub | 0 |
-| Conformance-tested through guest dispatch | 364 |
-| API-set aliases (not services) | 390 |
+| Conformance-tested through guest dispatch | 382 |
+| API-set aliases (not services) | 392 |
 | Independently accepted | 0 |
 
 | Service | Signature | Status | Failure |
@@ -383,3 +383,21 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 | `msvcp140.dll!_Mtx_unlock` | `(mtx: ptr) -> u64` | implemented | with the object-validation answer malformed storage meets |
 | `msvcp140.dll!_Mtx_current_owns` | `(mtx: ptr) -> u64` | implemented | with the object-validation answer malformed storage meets |
 | `msvcp140.dll!_Mtx_getconcrtcs` | `(mtx: ptr) -> u64` | implemented | with the object-validation answer malformed storage meets |
+| `msvcp140.dll!_Mtxinit` | `(object: ptr) -> u64` | partial | unsupported for storage the critical-section machinery rejects |
+| `msvcp140.dll!_Mtxdst` | `(object: ptr) -> u64` | partial | with the critical-section machinery's answer for storage it does not carry |
+| `msvcp140.dll!_Mtxlock` | `(object: ptr) -> u64` | partial | never of its own: contention parks the caller through the cooperative machinery, exactly as the documented blocking behavior requires |
+| `msvcp140.dll!_Mtxunlock` | `(object: ptr) -> u64` | partial | with the critical-section machinery's answer for an unowned release |
+| `msvcp140.dll!_lock_locales` | `() -> u64` | partial | never of its own: contention parks the caller through the cooperative machinery |
+| `msvcp140.dll!_unlock_locales` | `() -> u64` | partial | never of its own beyond what the slot machinery reports |
+| `ucrtbase.dll!_lock_locales` | `() -> u64` | partial | never of its own: contention parks the caller through the cooperative machinery |
+| `ucrtbase.dll!_unlock_locales` | `() -> u64` | partial | never of its own beyond what the slot machinery reports |
+| `msvcp140.dll!??0_Lockit@std@@QEAA@XZ` | `(object: ptr) -> u64` | partial | unsupported for the negative-kind shape the native runtime leaves undefined, exactly as the handwritten service reported it |
+| `msvcp140.dll!??0_Lockit@std@@QEAA@H@Z` | `(object: ptr, kind: u32) -> u64` | partial | unsupported for the negative-kind shape the native runtime leaves undefined |
+| `msvcp140.dll!??1_Lockit@std@@QEAA@XZ` | `(object: ptr) -> u64` | partial | unsupported for a negative kind read back from the guard |
+| `msvcp140.dll!?_Lockit_ctor@_Lockit@std@@SAXH@Z` | `(kind: u32) -> u64` | partial | unsupported for the negative-kind shape the native runtime leaves undefined |
+| `msvcp140.dll!?_Lockit_dtor@_Lockit@std@@SAXH@Z` | `(kind: u32) -> u64` | partial | unsupported for the negative-kind shape the native runtime leaves undefined |
+| `msvcp140.dll!?_Lockit_ctor@_Lockit@std@@SAXPEAV12@@Z` | `() -> u64` | partial | never of its own: contention parks the caller through the cooperative machinery |
+| `msvcp140.dll!?_Lockit_ctor@_Lockit@std@@SAXPEAV12@H@Z` | `(object: ptr, kind: u32) -> u64` | partial | with the memory fault a null object answers, exactly as the handwritten service answered it |
+| `msvcp140.dll!?_Lockit_dtor@_Lockit@std@@SAXPEAV12@@Z` | `(object: ptr) -> u64` | partial | unsupported for a slot index outside the documented array |
+| `msvcp140.dll!??0_Locinfo@std@@QEAA@HPEBD@Z` | `(this: ptr, category: u32, name: ptr) -> u64` | partial | unsupported for a non-C locale name, which the synthetic-C surface does not carry |
+| `msvcp140.dll!??1_Locinfo@std@@QEAA@XZ` | `(this: ptr) -> u64` | partial | never of its own: the destructor releases what the constructor owned |

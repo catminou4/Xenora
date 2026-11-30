@@ -430,6 +430,11 @@ pub(crate) struct PendingChild {
 }
 
 pub struct ServicesState {
+    /// The lazily-allocated guest-memory critical-section array backing the
+    /// MSVCP `_Lockit` and `_lock_locales` machinery: one base address for
+    /// the process, allocated on first use exactly as the per-registration
+    /// hidden cell cached it before.
+    pub(crate) msvc_lockit_slots: Mutex<Option<u64>>,
     pub clock: Arc<dyn Clock>,
     clock_origin: u64,
     pub process_id: u32,
@@ -625,6 +630,7 @@ impl ServicesState {
             error_mode: Mutex::new(0),
             file_apis_ansi: AtomicBool::new(true),
             crt_arguments: Mutex::default(),
+            msvc_lockit_slots: Mutex::new(None),
             startup: Mutex::default(),
             synch: Mutex::default(),
             crt_streams: Mutex::default(),
@@ -2008,6 +2014,139 @@ pub(crate) mod handlers {
     /// _Mtx_getconcrtcs: the critical-section storage address inside the object.
     pub fn mtx_getconcrtcs(context: &mut ServiceContext<'_>, mtx: u64) -> Outcome<u64> {
         super::msvc_mutex::mtx_getconcrtcs_typed(context.memory, mtx)
+    }
+
+    /// _Mtxinit: initialize the guest-owned critical-section storage.
+    pub fn mtx_legacy_init(context: &mut ServiceContext<'_>, object: u64) -> Outcome<u64> {
+        super::msvc_lockit::mtx_init_typed(context.state, context.memory, object)
+    }
+
+    /// _Mtxdst: delete the guest-owned critical-section storage.
+    pub fn mtx_dst(context: &mut ServiceContext<'_>, object: u64) -> Outcome<u64> {
+        super::msvc_lockit::mtx_dst_typed(context.state, object)
+    }
+
+    /// _Mtxlock: enter the section, parking through the cooperative machinery
+    /// when it is contended.
+    pub fn mtx_legacy_lock(context: &mut ServiceContext<'_>, object: u64) -> Outcome<u64> {
+        super::msvc_lockit::mtx_lock_typed(context.state, context.memory, context.teb, object)
+    }
+
+    /// _Mtxunlock: leave the section.
+    pub fn mtx_legacy_unlock(context: &mut ServiceContext<'_>, object: u64) -> Outcome<u64> {
+        super::msvc_lockit::mtx_unlock_typed(context.state, context.memory, context.teb, object)
+    }
+
+    /// _lock_locales: the shared CRT locale lock.
+    pub fn lock_locales(context: &mut ServiceContext<'_>) -> Outcome<u64> {
+        super::msvc_lockit::lock_locales_typed(context.state, context.memory, context.teb)
+    }
+
+    /// _unlock_locales: release the shared CRT locale lock.
+    pub fn unlock_locales(context: &mut ServiceContext<'_>) -> Outcome<u64> {
+        super::msvc_lockit::unlock_locales_typed(context.state, context.memory, context.teb)
+    }
+
+    /// ??0_Lockit@std@@QEAA@XZ: the default guard constructor.
+    pub fn lockit_ctor_default(context: &mut ServiceContext<'_>, object: u64) -> Outcome<u64> {
+        super::msvc_lockit::lockit_ctor_default_typed(
+            context.state,
+            context.memory,
+            context.teb,
+            object,
+        )
+    }
+
+    /// ??0_Lockit@std@@QEAA@H@Z: the kind constructor.
+    pub fn lockit_ctor_kind(
+        context: &mut ServiceContext<'_>,
+        object: u64,
+        kind: u32,
+    ) -> Outcome<u64> {
+        super::msvc_lockit::lockit_ctor_kind_typed(
+            context.state,
+            context.memory,
+            context.teb,
+            object,
+            kind,
+        )
+    }
+
+    /// ??1_Lockit@std@@QEAA@XZ: the guard destructor.
+    pub fn lockit_dtor(context: &mut ServiceContext<'_>, object: u64) -> Outcome<u64> {
+        super::msvc_lockit::lockit_dtor_typed(context.state, context.memory, context.teb, object)
+    }
+
+    /// ?_Lockit_ctor@_Lockit@std@@SAXH@Z: the legacy static lock by kind.
+    pub fn lockit_legacy_ctor_kind(context: &mut ServiceContext<'_>, kind: u32) -> Outcome<u64> {
+        super::msvc_lockit::lockit_legacy_ctor_kind_typed(
+            context.state,
+            context.memory,
+            context.teb,
+            kind,
+        )
+    }
+
+    /// ?_Lockit_dtor@_Lockit@std@@SAXH@Z: the legacy static unlock by kind.
+    pub fn lockit_legacy_dtor_kind(context: &mut ServiceContext<'_>, kind: u32) -> Outcome<u64> {
+        super::msvc_lockit::lockit_legacy_dtor_kind_typed(
+            context.state,
+            context.memory,
+            context.teb,
+            kind,
+        )
+    }
+
+    /// ?_Lockit_ctor@_Lockit@std@@SAXPEAV12@@Z: the object form, slot zero.
+    pub fn lockit_static_ctor_object(context: &mut ServiceContext<'_>) -> Outcome<u64> {
+        super::msvc_lockit::lockit_static_ctor_object_typed(
+            context.state,
+            context.memory,
+            context.teb,
+        )
+    }
+
+    /// ?_Lockit_ctor@_Lockit@std@@SAXPEAV12@H@Z: the object-and-kind form.
+    pub fn lockit_static_ctor_object_kind(
+        context: &mut ServiceContext<'_>,
+        object: u64,
+        kind: u32,
+    ) -> Outcome<u64> {
+        super::msvc_lockit::lockit_static_ctor_object_kind_typed(
+            context.state,
+            context.memory,
+            context.teb,
+            object,
+            kind,
+        )
+    }
+
+    /// ?_Lockit_dtor@_Lockit@std@@SAXPEAV12@@Z: the object form destructor.
+    pub fn lockit_static_dtor_object(
+        context: &mut ServiceContext<'_>,
+        object: u64,
+    ) -> Outcome<u64> {
+        super::msvc_lockit::lockit_static_dtor_object_typed(
+            context.state,
+            context.memory,
+            context.teb,
+            object,
+        )
+    }
+
+    /// ??0_Locinfo@std@@QEAA@HPEBD@Z: the locale object constructor.
+    pub fn locinfo_ctor(
+        context: &mut ServiceContext<'_>,
+        this: u64,
+        category: u32,
+        name: u64,
+    ) -> Outcome<u64> {
+        super::msvc_lockit::locinfo_ctor_typed(context.memory, this, category, name)
+    }
+
+    /// ??1_Locinfo@std@@QEAA@XZ: the locale object destructor.
+    pub fn locinfo_dtor(context: &mut ServiceContext<'_>, this: u64) -> Outcome<u64> {
+        super::msvc_lockit::locinfo_dtor_typed(context.memory, this)
     }
 
     // The Itanium C++ ABI guard protocol lives in `services/cxx_abi.rs`.
