@@ -18,6 +18,19 @@ exact revision and known limitations.
 
 
 ### Added
+
+- Native ARM64 macOS now has an original bounded cross-queue timeline scheduler
+  in `xenora-metal`. Independent compute, render and copy/upload queues use one
+  `MTLSharedEvent` timeline per queue, monotonic dependency values, at most
+  eight waits per command buffer and at most sixteen incomplete submissions.
+  Normal retained-reference command buffers preserve resource lifetime, host
+  waits have explicit retryable timeouts, collected completions expose
+  correctness-gated host and optional GPU timing hooks, and abandoned work is
+  retired after terminal GPU status. Native validation tests cover exact
+  compute-copy-render-compute readback, resource lifetime, failure cases,
+  concurrent cross-queue stress and bounded retirement; this is a low-level
+  scheduling primitive, not guest graphics or a benchmark result (#2182).
+
 - The MSVCP codecvt locale::id data exports moved into the typed runtime-service catalog as partial-status entries: the four zero-initialized specialization cells, lazily allocated on first binding, with their lazy-slot state moving into the shared services state.
 
 - The MSVCP ios_base sparse-storage surface moved into the typed runtime-service catalog as five partial-status entries: the xalloc index allocation, the iword/pword slot references, the _Findarr node resolution with its bounded chain walk, and the _Index counter data export — the sparse storage state moving into the shared services state.

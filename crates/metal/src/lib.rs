@@ -13,6 +13,9 @@ pub mod sampler;
 pub mod texture_pipeline;
 
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+pub mod timeline;
+
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 pub use compute::{
     BlendDraw, BlendFactor, BlendOperation, BlendPass, BlendState, ColorWriteMask, DepthCompare,
     DepthDraw, DepthFill, DepthOutput, DepthPass, DepthState, GuestBuffer, GuestBufferView,
@@ -22,6 +25,12 @@ pub use compute::{
 
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 pub use sampler::MetalSampler;
+
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+pub use timeline::{
+    MAX_TIMELINE_DEPENDENCIES, MAX_TIMELINE_IN_FLIGHT, MetalTimeline, MetalTimelineCompletion,
+    MetalTimelineDependency, MetalTimelineQueue, MetalTimelineSubmission,
+};
 
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 pub use texture_pipeline::{
