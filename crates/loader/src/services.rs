@@ -1332,7 +1332,6 @@ pub fn register_standard_services(registry: &mut ImportRegistry, state: Arc<Serv
     advapi::register(registry, &state);
     advapi::register_tokens(registry, &state);
     advapi::register_safer(registry, &state);
-    advapi::register_security_query(registry, &state);
     // The legacy CRT's printf family, which the variadic calling convention
     // keeps out of the typed table (#459).
     crt_streams::register_legacy(registry, &state);
@@ -2443,6 +2442,34 @@ pub(crate) mod handlers {
         memory: &mut GuestMemory,
     ) -> Result<u64, MemoryError> {
         codecvt_id_data(state, memory, 3)
+    }
+
+    /// GetSecurityInfo answers the machine's one identity for owner and group.
+    #[allow(clippy::too_many_arguments)]
+    pub fn get_security_info(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        _object_type: u64,
+        requested: u64,
+        owner_out: u64,
+        group_out: u64,
+        dacl_out: u64,
+        sacl_out: u64,
+        descriptor_out: u64,
+    ) -> Outcome<u64> {
+        let teb = context.teb;
+        super::advapi::get_security_info_typed(
+            context.state,
+            context.memory,
+            teb,
+            handle,
+            requested,
+            owner_out,
+            group_out,
+            dacl_out,
+            sacl_out,
+            descriptor_out,
+        )
     }
 
     // The Itanium C++ ABI guard protocol lives in `services/cxx_abi.rs`.

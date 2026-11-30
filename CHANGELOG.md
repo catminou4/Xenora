@@ -18,6 +18,9 @@ exact revision and known limitations.
 
 
 ### Added
+
+- `advapi32.dll` now generates `GetSecurityInfo` from the typed runtime-service catalog, completing the library's handwritten registration surface: the owner and group answers allocate the fixed machine SID from the process heap exactly as documented, the ACL and full-descriptor shapes keep their honest refusal, and the service keeps answering the error code itself rather than zero on failure. **New witness coverage written first**: `advapi_security_info.rs` pins the invalid-parameter, refusal and allocation contracts the compiled guests never exercised. Local Apple Silicon verification only: no Windows, Xbox, game-execution or independent-acceptance claim is made.
+
 - The MSVCP codecvt locale::id data exports moved into the typed runtime-service catalog as partial-status entries: the four zero-initialized specialization cells, lazily allocated on first binding, with their lazy-slot state moving into the shared services state.
 
 - The MSVCP ios_base sparse-storage surface moved into the typed runtime-service catalog as five partial-status entries: the xalloc index allocation, the iword/pword slot references, the _Findarr node resolution with its bounded chain walk, and the _Index counter data export — the sparse storage state moving into the shared services state.

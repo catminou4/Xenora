@@ -3589,3 +3589,17 @@ service ucrtbase.dll _get_stream_buffer_pointers(file: ptr, out_a: ptr, out_b: p
     ref crt stdio streams
     test crt_stream_buffer_pointers::stream_buffer_pointers_writes_the_documented_fields
     test crt_stream_buffer_pointers::stream_buffer_pointers_rejects_a_null_file_with_einval
+
+# The security-descriptor query of advapi32. The machine carries one
+# identity, so the owner and group of every object are honestly the
+# machine's user, heap-allocated for the caller exactly as documented.
+# Access control lists are a different matter: nothing in the machine models
+# them, so the DACL, SACL and full-descriptor shapes get the honest refusal
+# rather than an invented empty list.
+
+service advapi32.dll GetSecurityInfo(handle: ptr, object_type: u64, requested: u64, owner_out: ptr, group_out: ptr, dacl_out: ptr, sacl_out: ptr, descriptor_out: ptr) -> u64
+    handler get_security_info
+    status partial
+    fails with the error code itself rather than zero: ERROR_INVALID_PARAMETER for a null handle, unknown information bits or a missing output, ERROR_NOT_SUPPORTED for the ACL and full-descriptor shapes, and ERROR_NOT_ENOUGH_MEMORY when the process heap cannot hold the SID copy, exactly as documented
+    ref securitybaseapi.h GetSecurityInfo
+    test advapi_security_info::the_query_answers_the_one_identity_and_refuses_acls
