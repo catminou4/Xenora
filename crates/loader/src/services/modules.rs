@@ -2189,6 +2189,7 @@ mod tests {
                     size: 0x1000,
                     exports: None,
                     detach: None,
+                    batch_members: Vec::new(),
                 })
                 .is_ok()
         );
@@ -2211,6 +2212,7 @@ mod tests {
                 size: 0x1000,
                 exports: None,
                 detach: None,
+                batch_members: Vec::new(),
             })
             .expect("fresh registration");
         let catalog = modules.get().expect("built-in module catalog");

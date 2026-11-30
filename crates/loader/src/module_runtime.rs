@@ -439,8 +439,10 @@ pub(crate) fn prepare_runtime_module_load(
                 size: parsed[index].size_of_image,
                 exports: node.exports.clone(),
                 // Validation-only metadata: the registration closure captures
-                // the real detach initializers from the attach sequence.
+                // the real detach initializers from the attach sequence, and
+                // the service layer computes the batch membership.
                 detach: None,
+                batch_members: Vec::new(),
             },
         )
         .collect();
@@ -862,6 +864,7 @@ mod tests {
             calls: VecDeque::new(),
             base: root,
             catalog: catalog.clone(),
+            tls_templates: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             cascade: vec![dep],
         };
         // The root teardown runs first inside the task; the dependency's
@@ -886,6 +889,7 @@ mod tests {
             calls: VecDeque::new(),
             base: root,
             catalog: catalog.clone(),
+            tls_templates: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             cascade: vec![dep],
         };
         assert_eq!(drive_unload(&mut task, &mut memory), 1);
@@ -975,6 +979,7 @@ mod tests {
                         tls_callbacks: vec![base + 0x100],
                         dll_main: base + 0x200,
                     }),
+                    batch_members: Vec::new(),
                 })
                 .expect("registration");
         }
@@ -991,6 +996,7 @@ mod tests {
             initialized: vec![dep, mid],
             in_flight: root,
             unwinding: false,
+            tls_templates: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
         };
         // The refusal rebuilds the sequence: mid detaches before dep —
         // reverse initialization order — each TLS callback before its
