@@ -8,6 +8,15 @@ exact revision and known limitations.
 
 ### Added
 
+- The translated graphics stages now accept `V_LDEXP_F16` (315) in both
+  vertex and pixel stages, routing it through the shared binary16 expression
+  and emitting the dedicated ldexp helper block only when the operation is
+  present. The pixel helper block now starts before the output declaration so
+  Metal accepts its floating-point pragmas. A new pixel fixture scales an
+  interpolated 0.25 by `2^1` and checks 128/128/128/255 pixels; all 24
+  translated graphics tests pass on the local Apple M1 Max with API and shader
+  validation (#2239).
+
 - `V_LDEXP_F16` (315) now works end to end: SRC0 scales by `2^S1` with SRC1's
   low half read as a signed 16-bit exponent, normalising exactly, overflowing
   to infinity and rounding to nearest-even only on subnormal underflow. The
