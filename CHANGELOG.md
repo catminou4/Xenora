@@ -488,6 +488,10 @@ exact revision and known limitations.
 
 ### Fixed
 
+- The VOP3 registry dispatch test now checks binary16 arithmetic, ternary,
+  exponent scaling and packing alongside the forms it already covers.
+  Each declared form is checked for a unique selector (#2100).
+
 - The `lstrcmpW` catalog entry again carries its documented `api-ms-win-core-string-obsolete-l1-1-0.dll` alias beside the supported string set, repairing the resolution the migration to the catalog dropped — the witness `candidate_string_api_set_imports_resolve_to_existing_handlers` of `runtime_services` passes again, and the suite is fully green at 172 tests. The obsolete string API set joins the validated list as the documented carrier of the legacy lstr family.
 
 - The QA runtime-inventory parser now accepts typed-catalog data-export records and preserves their provider separately from function handlers, restoring the QA/release tooling tests on current `main` (#2148).
