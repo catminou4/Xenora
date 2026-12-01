@@ -314,3 +314,123 @@ wave = "wave32"
 operands = "vop1_vgpr"
 spec = [{ document = "guide", section = "12.8", page = 139 }]
 verify = ["reference", "independent", "metal", "llvm_encoding"]
+
+# ---- Half-precision conversions (guide 12.8, printed pages 138-139) ----
+#
+# The 16-bit destination forms write the binary16 result into the low 16 bits
+# and zero-extend it into the 32-bit VGPR, an explicit translator contract
+# because the guide does not state the upper-half behavior. The source domains
+# are narrowed as for the binary32 forms: VGPR, normal SGPR, vcc_lo or one
+# literal, with the inline and special constants refused.
+
+[operand_rules.vop1_half_to_f32]
+family = "VOP1"
+dst = { field = "VDST", class = "vgpr", min = 0, max = 255 }
+src = [{ field = "SRC0", class = "vector_source" }]
+max_literals = 1
+unsupported = [
+  "src_vcc_hi", "src_exec", "src_m0", "src_ttmp", "src_null", "src_inline",
+  "src_float_inline", "src_special", "src_nan",
+]
+
+[operand_rules.vop1_half_from_f32]
+family = "VOP1"
+dst = { field = "VDST", class = "vgpr", min = 0, max = 255 }
+src = [{ field = "SRC0", class = "vector_source" }]
+max_literals = 1
+unsupported = [
+  "src_vcc_hi", "src_exec", "src_m0", "src_ttmp", "src_null", "src_inline",
+  "src_float_inline", "src_special", "src_nan",
+]
+
+[operand_rules.vop1_half_from_int]
+family = "VOP1"
+dst = { field = "VDST", class = "vgpr", min = 0, max = 255 }
+src = [{ field = "SRC0", class = "vector_source" }]
+max_literals = 1
+unsupported = [
+  "src_vcc_hi", "src_exec", "src_m0", "src_ttmp", "src_null", "src_float_inline",
+  "src_special",
+]
+
+[[form]]
+name = "V_CVT_F32_F16"
+family = "VOP1"
+opcode = 11
+variant = "ConvertF16ToF32"
+operation = "cvt_f32_f16"
+signedness = "float"
+carry_in = "none"
+width = 32
+source_bits = 16
+scc = "unchanged"
+vcc = "unchanged"
+exec = "unchanged"
+wave = "wave32"
+operands = "vop1_half_to_f32"
+spec = [
+  { document = "guide", section = "12.8", page = 138 },
+  { document = "guide", section = "6.4", page = 47 },
+]
+verify = ["reference", "independent", "metal", "llvm_encoding"]
+
+[[form]]
+name = "V_CVT_F16_F32"
+family = "VOP1"
+opcode = 10
+variant = "ConvertF32ToF16"
+operation = "cvt_f16_f32"
+signedness = "float"
+carry_in = "none"
+width = 16
+source_bits = 32
+scc = "unchanged"
+vcc = "unchanged"
+exec = "unchanged"
+wave = "wave32"
+operands = "vop1_half_from_f32"
+spec = [
+  { document = "guide", section = "12.8", page = 138 },
+  { document = "guide", section = "6.4", page = 47 },
+]
+verify = ["reference", "independent", "metal", "llvm_encoding"]
+
+[[form]]
+name = "V_CVT_F16_U16"
+family = "VOP1"
+opcode = 80
+variant = "ConvertU16ToF16"
+operation = "cvt_f16_u16"
+signedness = "unsigned"
+carry_in = "none"
+width = 16
+scc = "unchanged"
+vcc = "unchanged"
+exec = "unchanged"
+wave = "wave32"
+operands = "vop1_half_from_int"
+spec = [
+  { document = "guide", section = "12.8", page = 138 },
+  { document = "guide", section = "6.4", page = 47 },
+]
+verify = ["reference", "independent", "metal", "llvm_encoding"]
+
+[[form]]
+name = "V_CVT_F16_I16"
+family = "VOP1"
+opcode = 81
+variant = "ConvertI16ToF16"
+operation = "cvt_f16_i16"
+signedness = "signed"
+carry_in = "none"
+width = 16
+scc = "unchanged"
+vcc = "unchanged"
+exec = "unchanged"
+wave = "wave32"
+operands = "vop1_half_from_int"
+spec = [
+  { document = "guide", section = "12.8", page = 138 },
+  { document = "guide", section = "6.4", page = 47 },
+]
+verify = ["reference", "independent", "metal", "llvm_encoding"]

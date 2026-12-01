@@ -1413,6 +1413,15 @@ pub enum VectorUnary {
     ConvertU32ToF32,
     /// 17-20: D.f = (float)S0.u[8n+7:8n] for byte n.
     ConvertUbyteToF32(u8),
+    /// 11: D.f = (float)S0.f16 (exact, denormal inputs accepted).
+    ConvertF16ToF32,
+    /// 10: D.f16 = flt32_to_flt16(S0.f) with round-to-nearest-even and
+    /// denormals created when appropriate.
+    ConvertF32ToF16,
+    /// 80: D.f16 = (half)S0.u16 with round-to-nearest-even.
+    ConvertU16ToF16,
+    /// 81: D.f16 = (half)S0.i16 with round-to-nearest-even.
+    ConvertI16ToF16,
 }
 
 impl VectorUnary {
@@ -1431,24 +1440,44 @@ impl VectorUnary {
             5 => Self::ConvertI32ToF32,
             6 => Self::ConvertU32ToF32,
             17..=20 => Self::ConvertUbyteToF32(opcode - 17),
+            10 => Self::ConvertF32ToF16,
+            11 => Self::ConvertF16ToF32,
+            80 => Self::ConvertU16ToF16,
+            81 => Self::ConvertI16ToF16,
             _ => return None,
         })
     }
 
-    /// The binary32 rounding forms, which refuse integer inline constants.
+    /// The forms with a narrowed float or half source domain, which refuse
+    /// integer inline constants.
     fn is_float(self) -> bool {
         matches!(
             self,
-            Self::Truncate | Self::Ceiling | Self::RoundNearestEven | Self::Floor
+            Self::Truncate
+                | Self::Ceiling
+                | Self::RoundNearestEven
+                | Self::Floor
+                | Self::ConvertF16ToF32
+                | Self::ConvertF32ToF16
         )
     }
 
     /// D for S0, or `None` for an input outside the modeled domain.
     fn apply(self, s0: u32) -> Option<u32> {
-        if self.is_float() {
-            return round_f32(self, s0);
+        match self {
+            Self::ConvertF16ToF32 => {
+                let half = (s0 & 0xffff) as u16;
+                if half & 0x7c00 == 0x7c00 && half & 0x03ff != 0 {
+                    return None;
+                }
+                Some(f16_to_f32_bits(half))
+            }
+            Self::ConvertF32ToF16 => f32_to_f16_bits(s0).map(u32::from),
+            Self::ConvertU16ToF16 => Some(u32::from(u16_to_f16_bits((s0 & 0xffff) as u16))),
+            Self::ConvertI16ToF16 => Some(u32::from(i16_to_f16_bits((s0 & 0xffff) as i16))),
+            _ if self.is_float() => round_f32(self, s0),
+            _ => Some(self.apply_integer(s0)),
         }
-        Some(self.apply_integer(s0))
     }
 
     fn apply_integer(self, s0: u32) -> u32 {
@@ -1474,6 +1503,100 @@ impl VectorUnary {
             _ => unreachable!("binary32 rounding is handled by round_f32"),
         }
     }
+}
+
+/// Exact binary16 to binary32 conversion of the low 16 bits (guide 12.8).
+fn f16_to_f32_bits(half: u16) -> u32 {
+    let sign = u32::from(half & 0x8000) << 16;
+    let raw_exp = u32::from((half >> 10) & 0x1f);
+    let fraction = u32::from(half & 0x3ff);
+    if raw_exp == 0 {
+        if fraction == 0 {
+            return sign;
+        }
+        // Normalize the subnormal significand into a binary32 fraction.
+        let mut fraction = fraction;
+        let mut exponent: i32 = -14;
+        while fraction & 0x400 == 0 {
+            fraction <<= 1;
+            exponent -= 1;
+        }
+        return sign | (((exponent + 127) as u32) << 23) | ((fraction & 0x3ff) << 13);
+    }
+    if raw_exp == 31 {
+        return sign | 0x7f80_0000 | (fraction << 13);
+    }
+    sign | ((raw_exp + 127 - 15) << 23) | (fraction << 13)
+}
+
+/// Round binary32 bits to binary16 with round-to-nearest-even on the pinned
+/// allow-denormals mode, or `None` for a NaN input (outside the domain).
+fn f32_to_f16_bits(bits: u32) -> Option<u16> {
+    let sign = ((bits >> 16) & 0x8000) as u16;
+    let raw_exp = (bits >> 23) & 0xff;
+    let fraction = bits & 0x7f_ffff;
+    if raw_exp == 0xff {
+        return if fraction != 0 {
+            None
+        } else {
+            Some(sign | 0x7c00)
+        };
+    }
+    if raw_exp == 0 {
+        return Some(sign);
+    }
+    let exponent = raw_exp as i32 - 127;
+    let significand = fraction | 0x80_0000;
+    if exponent > 15 {
+        return Some(sign | 0x7c00);
+    }
+    if exponent >= -14 {
+        let mut e16 = (exponent + 15) as u32;
+        let mut mant = (significand >> 13) & 0x3ff;
+        let round = significand & 0x1fff;
+        if round > 0x1000 || (round == 0x1000 && mant & 1 == 1) {
+            mant += 1;
+        }
+        if mant == 0x400 {
+            mant = 0;
+            e16 += 1;
+        }
+        if e16 >= 31 {
+            return Some(sign | 0x7c00);
+        }
+        return Some(sign | ((e16 as u16) << 10) | (mant as u16));
+    }
+    let shift = -exponent - 1;
+    let mut value = if shift >= 32 {
+        0
+    } else {
+        significand >> (shift as u32)
+    };
+    let (guard, sticky) = if shift >= 32 {
+        (false, significand != 0)
+    } else {
+        let sh = shift as u32;
+        if sh == 0 {
+            (false, false)
+        } else {
+            (
+                (significand >> (sh - 1)) & 1 == 1,
+                significand & ((1u32 << (sh - 1)) - 1) != 0,
+            )
+        }
+    };
+    if guard && (sticky || value & 1 == 1) {
+        value += 1;
+    }
+    Some(sign | (value & 0xffff) as u16)
+}
+
+fn u16_to_f16_bits(value: u16) -> u16 {
+    f32_to_f16_bits(f32::from(value).to_bits()).expect("a 16-bit integer is not NaN")
+}
+
+fn i16_to_f16_bits(value: i16) -> u16 {
+    f32_to_f16_bits(f32::from(value).to_bits()).expect("a 16-bit integer is not NaN")
 }
 
 /// Guide 12.8 binary32 rounding of S0 to an integral value.

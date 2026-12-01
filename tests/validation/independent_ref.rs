@@ -24,7 +24,10 @@
 //! widened input; NaN inputs and integer inline constants are refused), the
 //! integer to binary32 conversions CVT_F32_I32, CVT_F32_U32 and
 //! CVT_F32_UBYTE0-3 (a power-of-two search and integer division with
-//! round-to-nearest-even on the remainder) and SWAP_B32 (VGPR SRC0),
+//! round-to-nearest-even on the remainder), the VOP1 half-precision
+//! conversions CVT_F32_F16, CVT_F16_F32, CVT_F16_U16 and CVT_F16_I16 (exact
+//! integer exponent/significand paths with one guard/sticky rounding step;
+//! NaN sources are refused) and SWAP_B32 (VGPR SRC0),
 //! VOP2 bitwise, shift and arithmetic-shift, the VOP2 binary32 forms
 //! ADD/SUB/SUBREV/MUL/MUL_LEGACY/MIN/MAX_F32 (host binary32 arithmetic; subnormal and
 //! NaN inputs, signalling NaNs to MIN/MAX, NaN results and results below
@@ -1571,6 +1574,25 @@ fn lane_step(
                 vector_round(opcode, a, offset)?
             } else if matches!(opcode, 5 | 6 | 17..=20) {
                 vector_convert(opcode, a)
+            } else if opcode == 11 {
+                f16_to_f32_independent((a & 0xffff) as u16).ok_or_else(|| {
+                    format!("{offset:#x}: NaN conversion input is outside the domain")
+                })?
+            } else if opcode == 10 {
+                u32::from(f32_to_f16_independent(a).ok_or_else(|| {
+                    format!("{offset:#x}: NaN conversion input is outside the domain")
+                })?)
+            } else if opcode == 80 {
+                u32::from(f16_round_independent(false, u128::from(a & 0xffff), 0))
+            } else if opcode == 81 {
+                let bits = (a & 0xffff) as u16;
+                let negative = bits & 0x8000 != 0;
+                let magnitude = u128::from(if negative {
+                    (!bits).wrapping_add(1)
+                } else {
+                    bits
+                });
+                u32::from(f16_round_independent(negative, magnitude, 0))
             } else {
                 vector_unary(opcode, a)
             };
@@ -1596,6 +1618,119 @@ fn lane_step(
 /// (MODE.FP_ROUND[1:0] = 0, the pinned mode). No host float conversion: the
 /// magnitude is written as q * 2^s + r with 2^23 <= q < 2^24 by repeated
 /// division, and r is compared with half of 2^s.
+/// Exact binary16 to binary32 conversion (guide 12.8), without host floats:
+/// zero, subnormal, normal and infinity keep their exact value; NaN is
+/// outside the verified domain.
+fn f16_to_f32_independent(half: u16) -> Option<u32> {
+    let negative = half & 0x8000 != 0;
+    let raw_exp = (half >> 10) & 0x1f;
+    let fraction = u32::from(half & 0x3ff);
+    let sign = u32::from(negative) << 31;
+    if raw_exp == 0x1f {
+        if fraction != 0 {
+            return None;
+        }
+        return Some(sign | 0x7f80_0000);
+    }
+    if raw_exp == 0 && fraction == 0 {
+        return Some(sign);
+    }
+    // Normalize through the value's highest set bit, using integer division by
+    // powers of two rather than host floating-point conversions.
+    let (significand, exponent) = if raw_exp == 0 {
+        let mut value = fraction;
+        let mut exponent = -24;
+        while value % 2 == 0 {
+            value /= 2;
+            exponent += 1;
+        }
+        (value, exponent)
+    } else {
+        (fraction + 1024, i32::from(raw_exp) - 25)
+    };
+    let top = 31 - significand.leading_zeros();
+    let unbiased = exponent + top as i32;
+    let mantissa = (significand << (23 - top)) & 0x7f_ffff;
+    Some(sign | (((unbiased + 127) as u32) << 23) | mantissa)
+}
+
+/// Round `sign * magnitude * 2^exponent` to binary16 with round-to-nearest-even
+/// and the guide's denormal mode, using integer division and remainders.
+fn f16_round_independent(negative: bool, magnitude: u128, exponent: i32) -> u16 {
+    let sign = if negative { 0x8000u16 } else { 0 };
+    if magnitude == 0 {
+        return sign;
+    }
+    let top = 127 - magnitude.leading_zeros() as i32;
+    let value_exp = exponent + top;
+    if value_exp > 15 {
+        return sign | 0x7c00;
+    }
+    let (mut mantissa, mut value_exp) = if value_exp >= -14 {
+        let drop = top - 10;
+        if drop > 0 {
+            let divisor = 1u128 << drop as u32;
+            let quotient = magnitude / divisor;
+            let remainder = magnitude % divisor;
+            let twice = remainder * 2;
+            let rounded =
+                quotient + u128::from(twice > divisor || (twice == divisor && quotient % 2 == 1));
+            (rounded, value_exp)
+        } else {
+            (magnitude << (-drop) as u32, value_exp)
+        }
+    } else {
+        // Subnormal result: round the exact value to a multiple of 2^-24.
+        let shift = exponent + 24;
+        let (quotient, remainder, divisor) = if shift >= 0 {
+            (magnitude << shift as u32, 0u128, 1u128)
+        } else {
+            let divisor = 1u128 << (-shift) as u32;
+            (magnitude / divisor, magnitude % divisor, divisor)
+        };
+        let twice = remainder * 2;
+        let rounded = quotient
+            + u128::from(shift < 0 && (twice > divisor || (twice == divisor && quotient % 2 == 1)));
+        return if rounded > 1023 {
+            sign | 0x0400
+        } else {
+            sign | rounded as u16
+        };
+    };
+    if mantissa == 0x800 {
+        mantissa = 0x400;
+        value_exp += 1;
+    }
+    if value_exp > 15 {
+        return sign | 0x7c00;
+    }
+    sign | (((value_exp + 15) as u16) << 10) | ((mantissa & 0x3ff) as u16)
+}
+
+/// Exact binary32 to binary16 conversion (guide 12.8) on the pinned
+/// round-to-nearest-even and allow-denormals mode. NaN is outside the domain.
+fn f32_to_f16_independent(bits: u32) -> Option<u16> {
+    let negative = bits & 0x8000_0000 != 0;
+    let raw_exp = (bits >> 23) & 0xff;
+    let fraction = bits & 0x7f_ffff;
+    if raw_exp == 0xff {
+        return if fraction != 0 {
+            None
+        } else {
+            Some(if negative { 0xfc00 } else { 0x7c00 })
+        };
+    }
+    if raw_exp == 0 {
+        // Every binary32 subnormal is far below the binary16 range.
+        return Some(if negative { 0x8000 } else { 0 });
+    }
+    Some(f16_round_independent(
+        negative,
+        u128::from(fraction | 0x80_0000),
+        raw_exp as i32 - 127 - 23,
+    ))
+}
+
 fn vector_convert(opcode: u32, value: u32) -> u32 {
     let (negative, magnitude) = match opcode {
         5 if value >= 0x8000_0000 => (true, (1_u64 << 32) - u64::from(value)),
@@ -2386,9 +2521,10 @@ fn decode_one(code: &[u8], offset: usize) -> Result<(Insn, usize), String> {
     if first >> 25 == 0b011_1111 {
         let dst = (first >> 17) as u8;
         match (first >> 9) & 0xff {
-            opcode @ (5 | 6 | 17..=20 | 33..=36 | 55..=59) => {
-                if (33..=36).contains(&opcode) && (128..=208).contains(&(first & 0x1ff)) {
-                    return Err(fail("integer inline constant as a binary32 source"));
+            opcode @ (5 | 6 | 10 | 11 | 17..=20 | 33..=36 | 55..=59 | 80 | 81) => {
+                let float_source = (33..=36).contains(&opcode) || matches!(opcode, 10 | 11);
+                if float_source && (128..=208).contains(&(first & 0x1ff)) {
+                    return Err(fail("integer inline constant as a floating-point source"));
                 }
                 let (src0, len) = vector_src0(code, offset, first, "VOP1")?;
                 return Ok((Insn::VUnary(opcode, dst, src0), len));

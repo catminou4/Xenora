@@ -94,6 +94,11 @@ OPERATIONS = {
     "image_sample_l": "ImageSampleL",
     # VOP1 integer to binary32 conversions (#785, coordination note on #215).
     **CONVERSIONS,
+    # VOP1 half-precision conversions (#2201).
+    "cvt_f32_f16": "ConvertF16ToF32",
+    "cvt_f16_f32": "ConvertF32ToF16",
+    "cvt_f16_u16": "ConvertU16ToF16",
+    "cvt_f16_i16": "ConvertI16ToF16",
 }
 # MIMG image operations. Their operand rule has kind "image"; behaviour comes
 # from the MIMG contract (docs/shaders/mimg.md), not from a primitive function.
@@ -103,6 +108,7 @@ UNARY = {
     "not", "brev", "bcnt0", "bcnt1", "ff0", "ff1", "flbit", "sext", "abs",
     "trunc", "ceil", "rndne", "floor",
     *CONVERSIONS,
+    "cvt_f32_f16", "cvt_f16_f32", "cvt_f16_u16", "cvt_f16_i16",
 }
 # Binary32 rounding to an integral value (guide 12.8). They take float operands only.
 FLOAT_ROUNDING = {"trunc", "ceil", "rndne", "floor"}
@@ -151,7 +157,9 @@ VOPC_F32_RULE = "vopc_vcc_f32"
 # an integer add shares the operation name `add` with the binary32 one, and
 # only the `vop2_f32` rule takes it.
 FLOAT_RULE_OPERATIONS = {
-    "vop1_f32": FLOAT_ROUNDING,
+    "vop1_f32": FLOAT_ROUNDING | {"cvt_f16_f32"},
+    "vop1_half_to_f32": {"cvt_f32_f16"},
+    "vop1_half_from_f32": {"cvt_f16_f32"},
     "vop2_f32": VOP2_FLOAT_ARITHMETIC,
     "vop2_f32_legacy": {"mul_legacy"},
     "vop3_f32_legacy": {"mul_legacy"},
@@ -200,6 +208,13 @@ SOURCE_FORMATS = {
     "unsigned": {"FMT_NUM_U32"},
     "bitwise": {"FMT_NUM_U32", "FMT_NUM_B32"},
     "float": {"FMT_NUM_F32"},
+}
+# Source number formats for the conversion forms whose source width differs
+# from the destination width or from the form signedness (guide 12.8).
+SOURCE_FORMATS_BY_OPERATION = {
+    "cvt_f32_f16": {"FMT_NUM_F16"},
+    "cvt_f16_u16": {"FMT_NUM_U16"},
+    "cvt_f16_i16": {"FMT_NUM_I16"},
 }
 # Optional keys: required exactly when the condition holds.
 SHIFT_KEY = "shift_count_bits"
@@ -451,6 +466,11 @@ VECTOR_UNARY_PRIMITIVES = {
     ("cvt_f32_ubyte1", "unsigned"): "ConvertUbyte1ToF32",
     ("cvt_f32_ubyte2", "unsigned"): "ConvertUbyte2ToF32",
     ("cvt_f32_ubyte3", "unsigned"): "ConvertUbyte3ToF32",
+    # Half-precision conversions (#2201).
+    ("cvt_f32_f16", "float"): "ConvertF16ToF32",
+    ("cvt_f16_f32", "float"): "ConvertF32ToF16",
+    ("cvt_f16_u16", "unsigned"): "ConvertU16ToF16",
+    ("cvt_f16_i16", "signed"): "ConvertI16ToF16",
 }
 
 OPERAND_RULES = {
@@ -507,6 +527,56 @@ OPERAND_RULES = {
             "src_float_inline", "src_special", "src_nan",
         },
         "kind": "vector_unary",
+    },
+    # Half-precision conversions: the destination width is 16 for the
+    # half-destination forms and 32 for V_CVT_F32_F16. SRC0 uses the same
+    # narrowed source domain as the binary32 forms.
+    "vop1_half_to_f32": {
+        "rust": "Vop1HalfToF32",
+        "enum": "VectorUnaryOp",
+        "shape": {
+            "family": "VOP1",
+            "dst": {"field": "VDST", "class": "vgpr", "min": 0, "max": 255},
+            "src": [{"field": "SRC0", "class": "vector_source"}],
+            "max_literals": 1,
+        },
+        "unsupported": {
+            "src_vcc_hi", "src_exec", "src_m0", "src_ttmp", "src_null", "src_inline",
+            "src_float_inline", "src_special", "src_nan",
+        },
+        "kind": "vector_unary",
+    },
+    "vop1_half_from_f32": {
+        "rust": "Vop1HalfFromF32",
+        "enum": "VectorUnaryOp",
+        "shape": {
+            "family": "VOP1",
+            "dst": {"field": "VDST", "class": "vgpr", "min": 0, "max": 255},
+            "src": [{"field": "SRC0", "class": "vector_source"}],
+            "max_literals": 1,
+        },
+        "unsupported": {
+            "src_vcc_hi", "src_exec", "src_m0", "src_ttmp", "src_null", "src_inline",
+            "src_float_inline", "src_special", "src_nan",
+        },
+        "kind": "vector_unary",
+        "width": 16,
+    },
+    "vop1_half_from_int": {
+        "rust": "Vop1HalfFromInt",
+        "enum": "VectorUnaryOp",
+        "shape": {
+            "family": "VOP1",
+            "dst": {"field": "VDST", "class": "vgpr", "min": 0, "max": 255},
+            "src": [{"field": "SRC0", "class": "vector_source"}],
+            "max_literals": 1,
+        },
+        "unsupported": {
+            "src_vcc_hi", "src_exec", "src_m0", "src_ttmp", "src_null",
+            "src_float_inline", "src_special",
+        },
+        "kind": "vector_unary",
+        "width": 16,
     },
     "vop1_swap": {
         "rust": "Vop1Swap",
@@ -1233,12 +1303,14 @@ def _check_xml(form, rule, snapshot, errors):
                 errors.append(
                     f"{label}: control operand {field} has XML format {data_format}, not {wanted}"
                 )
-        elif type(bits) is int:
+        elif type(bits) is int and form["operation"] == "sext":
             if data_format != f"FMT_NUM_I{bits}":
                 errors.append(f"{label}: {field} has XML format {data_format}, not FMT_NUM_I{bits}")
         elif is_source and data_format not in (
             {f"FMT_NUM_{'I' if form['signedness'] == 'signed' else 'U'}{form['width']}"}
             if form["operands"] in ("vopc_vcc_half", "vopc_vcc_pair")
+            else SOURCE_FORMATS_BY_OPERATION.get(form["operation"], set())
+            if form["operation"] in SOURCE_FORMATS_BY_OPERATION
             else {DOT_ACCUMULATOR_FORMATS[form["signedness"]]}
             if _rule_kind(form) == "vector_packed"
             and form["operation"] in DOT_OPERATIONS
@@ -1437,6 +1509,12 @@ def validate(registry, snapshot):
             bits = form.get(SOURCE_BITS_KEY)
             if type(bits) is not int or bits not in SOURCE_BITS:
                 errors.append(f"{label}: {SOURCE_BITS_KEY} must be one of {sorted(SOURCE_BITS)}, got {bits!r}")
+        elif form["operation"] in ("cvt_f16_f32", "cvt_f32_f16"):
+            bits = form.get(SOURCE_BITS_KEY)
+            if type(bits) is not int or bits not in (16, 32):
+                errors.append(
+                    f"{label}: {SOURCE_BITS_KEY} must be 16 or 32 for a half conversion, got {bits!r}"
+                )
         elif SOURCE_BITS_KEY in form:
             errors.append(f"{label}: {SOURCE_BITS_KEY} on a non-sext operation")
         if form["operation"] == "compare":

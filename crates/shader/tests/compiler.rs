@@ -152,6 +152,34 @@ const VOP3P: &[u8] = include_bytes!("../../../fixtures/rdna2/vop3p-integer.bin")
 const VOP3P_DOT: &[u8] = include_bytes!("../../../fixtures/rdna2/vop3p-dot.bin");
 const VOP3P_F16: &[u8] = include_bytes!("../../../fixtures/rdna2/vop3p-f16.bin");
 const VOP3P_SELECT: &[u8] = include_bytes!("../../../fixtures/rdna2/vop3p-select.bin");
+const VOP1_F16_CONVERSIONS: &[u8] =
+    include_bytes!("../../../fixtures/rdna2/vop1-f16-conversions.bin");
+
+#[test]
+fn compiles_the_vop1_half_conversions() {
+    let result = compile(Architecture::Gfx1030, VOP1_F16_CONVERSIONS).unwrap();
+    assert_eq!(
+        result.ir,
+        include_str!("../../../fixtures/golden/vop1-f16-conversions.ir")
+    );
+    assert_eq!(
+        result.msl,
+        include_str!("../../../fixtures/golden/vop1-f16-conversions.metal")
+    );
+    for snippet in ["cvt.f16.f32", "cvt.f32.f16", "cvt.f16.u16", "cvt.f16.i16"] {
+        assert!(result.ir.contains(snippet), "missing IR mnemonic {snippet}");
+    }
+    // The conversion kernels are integer-only: no host float conversion is
+    // emitted for the binary16 forms.
+    for helper in [
+        "xenora_f32_to_f16",
+        "xenora_f16_to_f32",
+        "xenora_u16_to_f16",
+        "xenora_i16_to_f16",
+    ] {
+        assert!(result.msl.contains(helper), "missing helper {helper}");
+    }
+}
 
 #[test]
 fn compiles_the_packed_selection_and_clamp_fields() {

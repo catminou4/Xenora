@@ -152,6 +152,15 @@ pub enum Operation {
     ConvertByte2ToF32,
     /// Unsigned byte 3 (bits 31:24) to binary32 (guide 12.8).
     ConvertByte3ToF32,
+    /// Binary16 in the low 16 bits to binary32 (guide 12.8).
+    ConvertF16ToF32,
+    /// Binary32 to binary16 with round-to-nearest-even and denormals allowed
+    /// (guide 12.8 and 6.4).
+    ConvertF32ToF16,
+    /// Low 16 bits as an unsigned integer to binary16.
+    ConvertU16ToF16,
+    /// Low 16 bits as a signed integer to binary16.
+    ConvertI16ToF16,
 }
 
 /// Per-lane operation with one input and one result: integer and bit forms,
@@ -188,6 +197,15 @@ pub enum VectorUnary {
     ConvertUbyte2ToF32,
     /// Unsigned byte 3 to binary32 (exact).
     ConvertUbyte3ToF32,
+    /// Convert a binary16 value in the low 16 bits of S0 to binary32 bits.
+    ConvertF16ToF32,
+    /// Convert binary32 bits to binary16 bits with round-to-nearest-even and
+    /// denormals allowed.
+    ConvertF32ToF16,
+    /// Convert the low 16 bits of S0 as an unsigned integer to binary16 bits.
+    ConvertU16ToF16,
+    /// Convert the low 16 bits of S0 as a signed integer to binary16 bits.
+    ConvertI16ToF16,
 }
 
 /// The per-lane integer operation a vector form lowers to. One reusable MSL
@@ -562,6 +580,17 @@ pub enum OperandRule {
     /// VGPR source; the default OP_SEL_HI2 selects its high half for the high
     /// result half.
     Vop3pVgpr3,
+    /// VOP1 binary16-to-binary32 conversion: VGPR VDST and the narrowed float
+    /// source domain (VGPR, normal SGPR, `vcc_lo` or one literal).
+    Vop1HalfToF32,
+    /// VOP1 binary32-to-binary16 conversion: the 16-bit result is written to
+    /// the low half of VGPR VDST and zero-extended; SRC0 uses the narrowed
+    /// float source domain.
+    Vop1HalfFromF32,
+    /// VOP1 integer-to-binary16 conversion: the 16-bit result is written to
+    /// the low half of VGPR VDST and zero-extended; SRC0 uses the normal
+    /// integer source domain.
+    Vop1HalfFromInt,
     /// VOP1 swap: VDST and SRC0 each read and write a VGPR.
     Vop1Swap,
     /// MIMG 2D sample (IMAGE_SAMPLE_LZ and IMAGE_SAMPLE_L): VDATA is the first
