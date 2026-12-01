@@ -46,6 +46,17 @@ enabled; independent acceptance is pending.
 The fixture `vop1-f32-fract-frexp` joins the LLVM three-way comparison, which
 now covers 1,920 instruction comparisons across 261 forms with LLVM 23.1.6.
 
+## Graphics stages
+
+The translated vertex and pixel stages accept the binary32 fractional-part and
+free-exponent forms with the same integer-only helper block, and the binary16
+rounding, saturation, fract and frexp forms with their compute-path helpers.
+The native render test `translated_frexp_pixel_shader` interpolates a constant
+attribute, exports `frexp_mant(0.3) = 0.6` for red, the free exponent of 0.5
+(zero) for green, `fract(0.25) = 0.25` for blue and alpha 1.0, producing the
+expected 153/0/64/255 pixels. Binary32 arithmetic remains vertex-only and the
+pixel VGPR reservations are unchanged.
+
 ## Limits
 
 Wave32 only. NaN payloads for the fractional part and mantissa are outside the

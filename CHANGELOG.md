@@ -215,6 +215,15 @@ exact revision and known limitations.
 
 ### Added
 
+- The translated gfx1030 graphics stages now accept the binary16 rounding,
+  packed saturation, fract and frexp forms and the binary32 fract/frexp forms
+  through the same integer-only helper blocks as the compute path. A new pixel
+  fixture and native render test export `frexp_mant(0.3) = 0.6`, the free
+  exponent of 0.5 (zero), `fract(0.25) = 0.25` and alpha 1.0, matching the
+  expected 153/0/64/255 pixels; all 19 translated graphics tests pass on the
+  local Apple M1 Max with API and shader validation. Independent acceptance
+  remains pending (#2225).
+
 - The VOP1 binary32 forms `V_FRACT_F32`, `V_FREXP_MANT_F32` and
   `V_FREXP_EXP_I32_F32` now work end to end on Wave32. The fractional part is
   the exact residual `x - floor(x)` rounded once (negative magnitudes at or
