@@ -88,6 +88,8 @@ pub enum Operation {
     MaxF16,
     /// Binary16 fused multiply-add accumulating into the destination.
     FmacF16,
+    /// Binary16 fused multiply-add with an explicit third source.
+    FmaF16,
     /// Packed binary32 to binary16 conversion with round-toward-zero.
     CvtPkrtzF16F32,
     /// S0 when SCC is set, otherwise S1.
@@ -736,6 +738,9 @@ pub enum OperandRule {
     /// VOP3 binary16 arithmetic: a VGPR destination and the narrowed source
     /// domain, with no input or output modifiers.
     Vop3F16,
+    /// VOP3 three-source binary16 fused multiply-add with the same narrowed
+    /// source domain and default modifiers.
+    Vop3F16Ternary,
     /// VOP1 swap: VDST and SRC0 each read and write a VGPR.
     Vop1Swap,
     /// MIMG 2D sample (IMAGE_SAMPLE_LZ and IMAGE_SAMPLE_L): VDATA is the first

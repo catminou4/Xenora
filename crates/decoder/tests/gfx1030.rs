@@ -1073,6 +1073,30 @@ fn reference_op(instruction: Instruction) -> Op {
                 VectorSource::Immediate(bits) => CompareSource::Immediate(bits),
             },
         ),
+        Instruction::VectorF16TernaryVop3 {
+            dst,
+            src0,
+            src1,
+            src2,
+            ..
+        } => Op::VectorF16TernaryVop3(
+            dst,
+            match src0 {
+                VectorSource::Register(reg) => CompareSource::Vector(reg),
+                VectorSource::Scalar(reg) => CompareSource::Scalar(reg),
+                VectorSource::Immediate(bits) => CompareSource::Immediate(bits),
+            },
+            match src1 {
+                VectorSource::Register(reg) => CompareSource::Vector(reg),
+                VectorSource::Scalar(reg) => CompareSource::Scalar(reg),
+                VectorSource::Immediate(bits) => CompareSource::Immediate(bits),
+            },
+            match src2 {
+                VectorSource::Register(reg) => CompareSource::Vector(reg),
+                VectorSource::Scalar(reg) => CompareSource::Scalar(reg),
+                VectorSource::Immediate(bits) => CompareSource::Immediate(bits),
+            },
+        ),
         Instruction::VectorF16AluVop3 {
             op,
             dst,
@@ -1425,7 +1449,7 @@ fn compares_fixture_instructions_against_llvm() {
     ] {
         count += compare_against_llvm(fixture, &mut forms);
     }
-    assert_eq!(forms.len(), 274, "forms compared: {forms:?}");
+    assert_eq!(forms.len(), 275, "forms compared: {forms:?}");
     eprintln!(
         "{count} three-way instruction comparisons across {} forms",
         forms.len()

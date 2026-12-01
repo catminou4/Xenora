@@ -127,6 +127,7 @@ OPERATIONS = {
     "min_f16": "MinF16",
     "max_f16": "MaxF16",
     "fmac_f16": "FmacF16",
+    "fma_f16": "FmaF16",
     "cvt_pkrtz_f16_f32": "CvtPkrtzF16F32",
 }
 # MIMG image operations. Their operand rule has kind "image"; behaviour comes
@@ -208,6 +209,7 @@ FLOAT_RULE_OPERATIONS = {
     "vop2_f32_legacy": {"mul_legacy"},
     "vop3_f32_legacy": {"mul_legacy"},
     "vop3_f16": {"add_f16", "sub_f16", "mul_f16", "fmac_f16"},
+    "vop3_f16_ternary": {"fma_f16"},
     "vop3_f32_ternary": {"med3"},
     VOPC_F32_RULE: {"compare"},
 }
@@ -263,6 +265,7 @@ SOURCE_FORMATS_BY_OPERATION = {
     "min_f16": {"FMT_NUM_F16"},
     "max_f16": {"FMT_NUM_F16"},
     "fmac_f16": {"FMT_NUM_F16"},
+    "fma_f16": {"FMT_NUM_F16"},
     "cvt_f32_f16": {"FMT_NUM_F16"},
     "trunc_f16": {"FMT_NUM_F16"},
     "floor_f16": {"FMT_NUM_F16"},
@@ -449,6 +452,7 @@ VECTOR_PRIMITIVES = {
 # VOP3 three-input float forms: (operation, signedness) -> VectorTernary.
 VECTOR_TERNARY_PRIMITIVES = {
     ("med3", "float"): "Med3F32",
+    ("fma_f16", "float"): "FmaF16",
 }
 
 # VOP3P packed 16-bit forms (#2160): (operation, signedness) -> VectorPacked.
@@ -1113,6 +1117,27 @@ OPERAND_RULES = {
         "kind": "vector_vop3",
         "variant_of": "vector",
         "variant_enum": "VectorFloatAluVop3Op",
+    },
+    # Three-input binary16 VOP3 form with default modifier fields.
+    "vop3_f16_ternary": {
+        "rust": "Vop3F16Ternary",
+        "enum": "VectorF16TernaryVop3Op",
+        "shape": {
+            "family": "VOP3",
+            "dst": {"field": "VDST", "class": "vgpr", "min": 0, "max": 255},
+            "src": [
+                {"field": "SRC0", "class": "vector_source"},
+                {"field": "SRC1", "class": "vector_source"},
+                {"field": "SRC2", "class": "vector_source"},
+            ],
+            "max_literals": 1,
+        },
+        "unsupported": {
+            "src_vcc_hi", "src_exec", "src_m0", "src_ttmp", "src_null", "src_inline",
+            "src_float_inline", "src_special", "output_modifiers", "op_sel",
+        },
+        "kind": "vector_ternary",
+        "width": 16,
     },
     # Three-input binary32 VOP3 form. The source classes are narrowed as for
     # the legacy multiply, but SRC2 is a real input and all three ABS/NEG bits

@@ -445,6 +445,15 @@ fn vop3_f16(op: u32, dst: u32, src0: u32, src1: u32) -> [u32; 2] {
     ]
 }
 
+/// VOP3 three-source encoding: encoding 0b110101 in bits 31-26, VDST 7:0 and
+/// OP 25:16 in the first word; SRC0/SRC1/SRC2 in the second.
+fn vop3_f16_ternary(op: u32, dst: u32, src0: u32, src1: u32, src2: u32) -> [u32; 2] {
+    [
+        0xd400_0000 | (op << 16) | dst,
+        src0 | (src1 << 9) | (src2 << 18),
+    ]
+}
+
 /// VOP2 encoding: OP bits 25-30, VDST 24:17, VSRC1 16:9, SRC0 8:0.
 fn vop2(op: u32, dst: u32, src0: u32, vsrc1: u32) -> u32 {
     (dst << 17) | (vsrc1 << 9) | (op << 25) | (src0 & 0x1ff)
@@ -777,6 +786,39 @@ fn all_cases() -> Vec<Case> {
             });
         }
     }
+    // VOP3 V_FMA_F16 (843): explicit third source.
+    let third_sources = [
+        0x3c00u32, 0xbc00, 0x3800, 0xb800, 0x3c01, 0x0001, 0x7bff, 0x8001,
+    ];
+    for third in third_sources {
+        let setup = [vmov(3, 0x3c00_3c00), vmov(4, third)];
+        let input: Vec<u32> = (0..4096u32)
+            .map(|lane| {
+                let half = lane as u16;
+                u32::from(if half & 0x7c00 == 0x7c00 && half & 0x03ff != 0 {
+                    0x7c00
+                } else {
+                    half
+                })
+            })
+            .collect();
+        let expected: Vec<u32> = input
+            .iter()
+            .map(|&lane| {
+                let a = (lane & 0xffff) as u16;
+                let c = (third & 0xffff) as u16;
+                u32::from(oracle_lane(14, a, 0x3c00, c, false, false).expect("finite fma domain"))
+            })
+            .collect();
+        cases.push(Case {
+            form: "v_fma_f16_e64",
+            family: "vop3 f16",
+            label: format!("v_fma_f16_e64 third {third:#06x}"),
+            code: program(&setup, vop3_f16_ternary(843, 2, vgpr(1), vgpr(3), vgpr(4))),
+            input,
+            expected,
+        });
+    }
     // VOP3 V_FMAC_F16: the old destination is the fused addend.
     let accumulators = [
         0x0000u32, 0x8000, 0x3c00, 0xbc00, 0x3800, 0xb800, 0x7bff, 0x0001,
@@ -849,7 +891,7 @@ fn packed_f16_forms_match_the_exact_oracle_on_both_cpu_interpreters() {
     let cases = all_cases();
     assert_eq!(
         cases.len(),
-        5 * 3 + 4 * 3 + 4 + 5 * 4 + 5 + 6 * 8 + 8 + 4 * 8 + 8
+        5 * 3 + 4 * 3 + 4 + 5 * 4 + 5 + 6 * 8 + 8 + 4 * 8 + 8 + 8
     );
     check_cpu_interpreters(&cases);
     eprintln!("vop3p_f16: {} CPU cases per interpreter", cases.len());

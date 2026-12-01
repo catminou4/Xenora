@@ -3008,6 +3008,21 @@ fn lift(decoded: &[DecodedInstruction], code_len: usize) -> Result<Vec<(usize, O
                     (Some(dst), Op::Binary(Binary::Vector(binary), left, right))
                 }
             }
+            Instruction::VectorF16TernaryVop3 {
+                op: _,
+                dst,
+                src0,
+                src1,
+                src2,
+            } => {
+                let first = read_vector(src0, &mut operations, &mut facts)?;
+                let second = read_vector(src1, &mut operations, &mut facts)?;
+                let third = read_vector(src2, &mut operations, &mut facts)?;
+                (
+                    Some(dst),
+                    Op::Ternary(VectorTernary::FmaF16, first, second, third),
+                )
+            }
             Instruction::VectorFloatAluVop3 {
                 op,
                 dst,

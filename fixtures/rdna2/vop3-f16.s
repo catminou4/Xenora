@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Original VOP3 binary16 arithmetic vectors (AMD RDNA 2 ISA guide section
 // 12.7 page 135 and 12.12 page 167): the _e64 encodings of add, subtract,
-// reversed subtract, multiply and fused accumulate with default fields.
+// reversed subtract, multiply, fused accumulate and three-source fused
+// multiply-add with default fields.
 .text
 buffer_load_dword v1, v0, s[0:3], 0 idxen // Load the lane's input word.
 s_waitcnt vmcnt(0)                        // Wait for the load.
@@ -12,10 +13,14 @@ v_subrev_f16_e64 v5, v1, v2
 v_mul_f16_e64 v6, v1, v2
 v_mov_b32_e32 v10, 0x38003800             // Accumulator 0.5 in both halves.
 v_fmac_f16_e64 v10, v1, v2
+v_mov_b32_e32 v3, 0x3c003c00
+v_mov_b32_e32 v4, 0x38003800
+v_fma_f16_e64 v11, v1, v3, v4
 v_xor_b32_e32 v7, v3, v4                  // Fold the five results.
 v_xor_b32_e32 v7, v5, v7
 v_xor_b32_e32 v7, v6, v7
 v_xor_b32_e32 v7, v10, v7
+v_xor_b32_e32 v7, v11, v7
 buffer_store_dword v7, v0, s[4:7], 0 idxen // Store the folded word.
 s_waitcnt_vscnt null, 0                     // Wait for the store.
 s_endpgm                                    // End the program.

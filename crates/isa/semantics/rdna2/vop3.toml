@@ -568,3 +568,40 @@ spec = [
   { document = "guide", section = "12.7", page = 135 },
 ]
 verify = ["reference", "independent", "metal", "llvm_encoding"]
+
+
+# Three-source binary16 fused multiply-add (#2234). SRC2 is a real input and
+# all modifier fields must be default; sources use the narrowed float domain.
+[operand_rules.vop3_f16_ternary]
+family = "VOP3"
+dst = { field = "VDST", class = "vgpr", min = 0, max = 255 }
+src = [
+  { field = "SRC0", class = "vector_source" },
+  { field = "SRC1", class = "vector_source" },
+  { field = "SRC2", class = "vector_source" },
+]
+max_literals = 1
+unsupported = [
+  "src_vcc_hi", "src_exec", "src_m0", "src_ttmp", "src_null", "src_inline",
+  "src_float_inline", "src_special", "output_modifiers", "op_sel",
+]
+
+[[form]]
+name = "V_FMA_F16"
+family = "VOP3"
+opcode = 843
+variant = "FmaF16"
+operation = "fma_f16"
+signedness = "float"
+carry_in = "none"
+width = 16
+scc = "unchanged"
+vcc = "unchanged"
+exec = "unchanged"
+wave = "any"
+operands = "vop3_f16_ternary"
+spec = [
+  { document = "guide", section = "12.12", page = 170 },
+  { document = "guide", section = "12.7", page = 135 },
+]
+verify = ["reference", "independent", "metal", "llvm_encoding"]

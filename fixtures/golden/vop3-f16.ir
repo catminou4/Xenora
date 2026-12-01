@@ -6,8 +6,12 @@
 002c: t5 = mul.f16 t0, t1
 0034: t6 = const.u32 0x38003800
 003c: t7 = fmac.f16 t0, t1, t6
-0044: t8 = xor.b32 t2, t3
-0048: t9 = xor.b32 t4, t8
-004c: t10 = xor.b32 t5, t9
-0050: t11 = xor.b32 t7, t10
-0054: store.u32 output[index], t11
+0044: t8 = const.u32 0x3c003c00
+004c: t9 = const.u32 0x38003800
+0054: t10 = fmac.f16 t0, t8, t9
+005c: t11 = xor.b32 t8, t9
+0060: t12 = xor.b32 t4, t11
+0064: t13 = xor.b32 t5, t12
+0068: t14 = xor.b32 t7, t13
+006c: t15 = xor.b32 t10, t14
+0070: store.u32 output[index], t15
