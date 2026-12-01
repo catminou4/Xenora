@@ -58,3 +58,10 @@ call the shared exact binary16 add/multiply/minimum/maximum kernels; subtraction
 negates the second half before the add. The result stays in a dword temporary
 with the upper half zero, so the destination is zero-extended without a host
 floating-point conversion ([half-precision conversions](half-precision.md)).
+
+
+The translated graphics stages also accept the VOP2 binary16 arithmetic and
+fused accumulate forms: they mask the sources to the low 16 bits, use the same
+exact binary16 add/multiply/minimum/maximum kernels, read the old destination
+for `v_fmac_f16`, and keep the 16-bit result zero-extended in a dword temporary
+([half-precision conversions](half-precision.md)).

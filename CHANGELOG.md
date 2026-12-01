@@ -8,6 +8,16 @@ exact revision and known limitations.
 
 ### Added
 
+- `V_FMAC_F16` now works end to end on Wave32: the old destination value is
+  read as the fused addend, multiplied by S0 and S1's low binary16 halves and
+  rounded once. The translated vertex and pixel stages also accept the VOP2
+  binary16 arithmetic forms including the fused accumulate form; a new native
+  render test rounds 0.25 to binary16, computes 0.25 * 0.5 + 0.5 with
+  `V_FMAC_F16` and checks 159/159/159/255 pixels. The f16 suite grows to 112
+  CPU cases per interpreter and 112 native Metal programs, and the fixture and
+  three-way comparison grow to 1,940 comparisons across 268 forms. Independent
+  acceptance remains pending (#2227).
+
 - Move the XInput controller-state services to the runtime catalog. The named
   state, vibration, capabilities, enable, keystroke, battery and audio-device
   boundaries across the four XInput library surfaces are generated entries,
