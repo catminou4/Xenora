@@ -1668,6 +1668,13 @@ pub fn register_standard_services(registry: &mut ImportRegistry, state: Arc<Serv
 /// Implementations behind the generated adapters. A failure the guest can
 /// observe sets its last error; `Err` stops the guest.
 pub(crate) mod handlers {
+
+    // The probe string and conversion services; `crt_probe_strings.rs`
+    // documents the secure-copy and tokenizing contracts.
+    pub use super::crt_probe_strings::{
+        atoll_s, strcat_s_s, strcpy_s_s, strncpy_s_s, strtof_s, strtok_s_s, wcscat_s_s, wcsicoll_s,
+        wcsncpy_s,
+    };
     use super::*;
     use crate::runtime::{Float32, Float64, OutPtr, ServiceContext};
     use crate::softfloat::{Control, F32, F64, square_root};
@@ -5824,4 +5831,145 @@ pub(crate) mod handlers {
         nextafterf, nexttowardf, pow, powf, remainder, remainderf, rint, round, roundf, sin, sinf,
         sinh, tan, tanf, tanh, tgamma, trunc,
     };
+
+    pub fn release_srw_lock_shared(context: &mut ServiceContext<'_>, lock: u64) -> Outcome<()> {
+        super::synch::release_srw(
+            context.state,
+            context.memory,
+            lock,
+            context.teb,
+            super::synch::SrwMode::Shared,
+        )
+    }
+
+    pub fn try_acquire_srw_lock_exclusive(
+        context: &mut ServiceContext<'_>,
+        lock: u64,
+    ) -> Outcome<u32> {
+        Ok(u32::from(super::synch::try_acquire_srw(
+            context.state,
+            context.memory,
+            lock,
+            context.teb,
+            super::synch::SrwMode::Exclusive,
+        )?))
+    }
+
+    pub fn acquire_srw_lock_exclusive(context: &mut ServiceContext<'_>, lock: u64) -> Outcome<()> {
+        super::synch::acquire_srw(
+            context.state,
+            context.memory,
+            lock,
+            context.teb,
+            super::synch::SrwMode::Exclusive,
+        )
+        .map(|_| ())
+    }
+
+    pub fn initialize_srw_lock(context: &mut ServiceContext<'_>, lock: u64) -> Outcome<()> {
+        super::synch::initialize_srw(context.state, context.memory, lock)
+    }
+
+    pub fn acquire_srw_lock_shared(context: &mut ServiceContext<'_>, lock: u64) -> Outcome<()> {
+        super::synch::acquire_srw(
+            context.state,
+            context.memory,
+            lock,
+            context.teb,
+            super::synch::SrwMode::Shared,
+        )
+        .map(|_| ())
+    }
+
+    pub fn try_acquire_srw_lock_shared(
+        context: &mut ServiceContext<'_>,
+        lock: u64,
+    ) -> Outcome<u32> {
+        Ok(u32::from(super::synch::try_acquire_srw(
+            context.state,
+            context.memory,
+            lock,
+            context.teb,
+            super::synch::SrwMode::Shared,
+        )?))
+    }
+
+    pub fn release_srw_lock_exclusive(context: &mut ServiceContext<'_>, lock: u64) -> Outcome<()> {
+        super::synch::release_srw(
+            context.state,
+            context.memory,
+            lock,
+            context.teb,
+            super::synch::SrwMode::Exclusive,
+        )
+    }
+
+    pub fn delete_critical_section(context: &mut ServiceContext<'_>, section: u64) -> Outcome<()> {
+        super::synch::delete_critical_section(context.state, section)
+    }
+
+    pub fn initialize_critical_section_ex(
+        context: &mut ServiceContext<'_>,
+        section: u64,
+        spin: u32,
+        flags: u32,
+    ) -> Outcome<u32> {
+        super::synch::initialize_critical_section_ex(
+            context.state,
+            context.memory,
+            context.teb,
+            section,
+            spin,
+            flags,
+        )
+    }
+
+    pub fn enter_critical_section(context: &mut ServiceContext<'_>, section: u64) -> Outcome<()> {
+        super::synch::enter_critical_section(context.state, context.memory, context.teb, section)
+    }
+
+    pub fn initialize_critical_section(
+        context: &mut ServiceContext<'_>,
+        section: u64,
+    ) -> Outcome<()> {
+        super::synch::initialize_critical_section(context.state, context.memory, section)
+    }
+
+    pub fn leave_critical_section(context: &mut ServiceContext<'_>, section: u64) -> Outcome<()> {
+        super::synch::leave_critical_section(context.state, context.memory, context.teb, section)
+    }
+
+    pub fn try_enter_critical_section(
+        context: &mut ServiceContext<'_>,
+        section: u64,
+    ) -> Outcome<u32> {
+        super::synch::try_enter_critical_section(
+            context.state,
+            context.memory,
+            context.teb,
+            section,
+        )
+    }
+
+    pub fn initialize_critical_section_and_spin_count(
+        context: &mut ServiceContext<'_>,
+        section: u64,
+        spin: u32,
+    ) -> Outcome<u32> {
+        super::synch::initialize_critical_section_and_spin_count(
+            context.state,
+            context.memory,
+            context.teb,
+            section,
+            spin,
+        )
+    }
+
+    pub fn set_critical_section_spin_count(
+        context: &mut ServiceContext<'_>,
+        section: u64,
+        spin: u32,
+    ) -> Outcome<u32> {
+        super::synch::set_critical_section_spin_count(context.state, context.memory, section, spin)
+    }
 }
