@@ -6,6 +6,10 @@ exact revision and known limitations.
 
 ## [Unreleased]
 
+### Fixed
+
+- Repaired the 2026-12-01 merge-batch corruption in `xenora-shader` (#2275): the valid pre-batch base carried no SOPC bit-test or 64-bit compare lowering because the merge resolution had dropped it, and the vop3p golden files were born corrupt in their originating branch. The reconstruction restores the `ScalarBitTest` and `ScalarTest64Eq` IR operations with their lowering, emission and mapping arms from the surviving fragments, regenerates the goldens against the intact `.ir` pins, and passes the full compiler suite (94/94) including the SOPC fixture battery.
+
 ### Added
 
 - A freestanding BMI acceptance guest now executes exact 32- and 64-bit vectors for ANDN, BEXTR, BLSI, BLSMSK, BLSR, TZCNT, LZCNT, MULX, PDEP, PEXT, RORX, SARX, SHLX and SHRX through normal loader startup and the ARM64 DBT. CPUID reporting and independent acceptance are unchanged (#2255).
