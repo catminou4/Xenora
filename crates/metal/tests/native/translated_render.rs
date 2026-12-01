@@ -59,6 +59,22 @@ fn translated_half_precision_shader() {
 }
 
 #[test]
+fn translated_vop3_max_pixel_shader() {
+    let compiled = compile_graphics(
+        Architecture::Gfx1030,
+        include_bytes!("../../../../fixtures/rdna2/x9-varying-vs.bin"),
+        include_bytes!("../../../../fixtures/rdna2/x9-vop3-max-ps.bin"),
+    )
+    .expect("compile VOP3 f16 max graphics fixture");
+    let colors = [[0.25, 0.25, 0.25, 1.0]; 3];
+    let gpu = context();
+    let actual = gpu
+        .render_rgba8(&compiled.msl, ENTRIES, &POSITIONS, &colors, [4, 4], CLEAR)
+        .expect("draw translated VOP3 f16 max shader");
+    assert_eq!(actual, [128, 255, 128, 255].repeat(16));
+}
+
+#[test]
 fn translated_vop3_pack_pixel_shader() {
     let compiled = compile_graphics(
         Architecture::Gfx1030,
