@@ -179,7 +179,38 @@ static inline uint xenora_f16_max(uint a, uint b) {
     if (xenora_f16_nan(a) || xenora_f16_nan(b)) { return 0x7e00u; }
     if (xenora_f16_zero(a) && xenora_f16_zero(b)) { return a & b; }
     return xenora_f16_less(a, b) ? b : a;
-}kernel void xenora_compute(
+}static inline uint xenora_f16_ldexp(uint bits, uint exponent_bits) {
+    uint sign = bits & 0x8000u;
+    uint raw = (bits >> 10u) & 0x1fu;
+    uint fraction = bits & 0x3ffu;
+    if (raw == 31u) { return bits; }
+    if (raw == 0u && fraction == 0u) { return sign; }
+    uint mag = raw == 0u ? fraction : 1024u + fraction;
+    int exp = (raw == 0u ? -24 : int(raw) - 25)
+        + ((exponent_bits & 0x8000u) != 0u ? int(exponent_bits | 0xffff0000u)
+                                          : int(exponent_bits));
+    if (exp > 5) { return sign | 0x7c00u; }
+    while (mag < 1024u && exp > -24) { mag <<= 1u; exp -= 1; }
+    if (mag >= 1024u && exp >= -24) {
+        return sign | (uint(exp + 25) << 10u) | (mag - 1024u);
+    }
+    int shift = -(exp + 24);
+    uint q = 0u;
+    if (shift == 0) {
+        q = mag;
+    } else if (shift < 32) {
+        q = mag >> uint(shift);
+        uint mask = (1u << uint(shift)) - 1u;
+        uint remainder = mag & mask;
+        uint halfway = 1u << uint(shift - 1);
+        if (remainder > halfway || (remainder == halfway && (q & 1u) != 0u)) {
+            q += 1u;
+        }
+    }
+    if (q >= 1024u) { return sign | 0x0400u; }
+    return sign | q;
+}
+kernel void xenora_compute(
     device const uint* input [[buffer(0)]],
     device uint* output [[buffer(1)]],
     uint index [[thread_position_in_grid]]) {
@@ -197,13 +228,16 @@ static inline uint xenora_f16_max(uint a, uint b) {
     uint t11 = xenora_f16_max(((t0) & 0xffffu), ((t1) & 0xffffu));
     uint t12 = xenora_f16_min(((t0) & 0xffffu), ((t1) & 0xffffu));
     uint t13 = ((t0) & 0xffffu) | (((t1) & 0xffffu) << 16u);
-    uint t14 = t8 ^ t9;
-    uint t15 = t4 ^ t14;
-    uint t16 = t5 ^ t15;
-    uint t17 = t7 ^ t16;
-    uint t18 = t10 ^ t17;
-    uint t19 = t11 ^ t18;
-    uint t20 = t12 ^ t19;
-    uint t21 = t13 ^ t20;
-    output[index] = t21;
+    uint t14 = 0x00040004u;
+    uint t15 = xenora_f16_ldexp((t0) & 0xffffu, (t14) & 0xffffu);
+    uint t16 = t8 ^ t9;
+    uint t17 = t4 ^ t16;
+    uint t18 = t5 ^ t17;
+    uint t19 = t7 ^ t18;
+    uint t20 = t10 ^ t19;
+    uint t21 = t11 ^ t20;
+    uint t22 = t12 ^ t21;
+    uint t23 = t13 ^ t22;
+    uint t24 = t15 ^ t23;
+    output[index] = t24;
 }

@@ -12,12 +12,15 @@
 005c: t11 = max.f16 t0, t1
 0064: t12 = min.f16 t0, t1
 006c: t13 = pack.b32.f16 t0, t1
-0074: t14 = xor.b32 t8, t9
-0078: t15 = xor.b32 t4, t14
-007c: t16 = xor.b32 t5, t15
-0080: t17 = xor.b32 t7, t16
-0084: t18 = xor.b32 t10, t17
-0088: t19 = xor.b32 t11, t18
-008c: t20 = xor.b32 t12, t19
-0090: t21 = xor.b32 t13, t20
-0094: store.u32 output[index], t21
+0074: t14 = const.u32 0x00040004
+007c: t15 = ldexp.f16 t0, t14
+0084: t16 = xor.b32 t8, t9
+0088: t17 = xor.b32 t4, t16
+008c: t18 = xor.b32 t5, t17
+0090: t19 = xor.b32 t7, t18
+0094: t20 = xor.b32 t10, t19
+0098: t21 = xor.b32 t11, t20
+009c: t22 = xor.b32 t12, t21
+00a0: t23 = xor.b32 t13, t22
+00a4: t24 = xor.b32 t15, t23
+00a8: store.u32 output[index], t24

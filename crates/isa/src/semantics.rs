@@ -94,6 +94,8 @@ pub enum Operation {
     CvtPkrtzF16F32,
     /// Bitwise pack of two binary16 low halves into one dword.
     PackB32F16,
+    /// Binary16 multiply by a power of two taken from a signed 16-bit exponent.
+    LdexpF16,
     /// S0 when SCC is set, otherwise S1.
     Select,
     /// `((1 << S0[4:0]) - 1) << S1[4:0]`.
@@ -368,6 +370,8 @@ pub enum VectorBinary {
     CvtPkrtzF16F32,
     /// Bitwise pack of two binary16 low halves into one dword.
     PackB32F16,
+    /// Binary16 multiply by a power of two taken from a signed 16-bit exponent.
+    LdexpF16,
 }
 
 impl VectorBinary {
@@ -395,6 +399,7 @@ impl VectorBinary {
                 | Self::MinF16
                 | Self::MaxF16
                 | Self::FmacF16
+                | Self::LdexpF16
         )
     }
 
@@ -412,6 +417,11 @@ impl VectorBinary {
     /// Whether the operation packs two binary16 low halves bitwise.
     pub fn is_pack_f16(self) -> bool {
         self == Self::PackB32F16
+    }
+
+    /// Whether the operation scales a binary16 value by a power of two.
+    pub fn is_ldexp_f16(self) -> bool {
+        self == Self::LdexpF16
     }
 }
 
@@ -752,6 +762,8 @@ pub enum OperandRule {
     Vop3F16Ternary,
     /// VOP3 bitwise pack of two binary16 sources into one dword.
     Vop3PackF16,
+    /// VOP3 binary16 multiply by a power-of-two exponent.
+    Vop3F16Ldexp,
     /// VOP1 swap: VDST and SRC0 each read and write a VGPR.
     Vop1Swap,
     /// MIMG 2D sample (IMAGE_SAMPLE_LZ and IMAGE_SAMPLE_L): VDATA is the first

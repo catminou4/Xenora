@@ -129,6 +129,7 @@ OPERATIONS = {
     "fmac_f16": "FmacF16",
     "fma_f16": "FmaF16",
     "pack_b32_f16": "PackB32F16",
+    "ldexp_f16": "LdexpF16",
     "cvt_pkrtz_f16_f32": "CvtPkrtzF16F32",
 }
 # MIMG image operations. Their operand rule has kind "image"; behaviour comes
@@ -214,6 +215,7 @@ FLOAT_RULE_OPERATIONS = {
     },
     "vop3_f16_ternary": {"fma_f16"},
     "vop3_pack_f16": {"pack_b32_f16"},
+    "vop3_f16_ldexp": {"ldexp_f16"},
     "vop3_f32_ternary": {"med3"},
     VOPC_F32_RULE: {"compare"},
 }
@@ -271,6 +273,7 @@ SOURCE_FORMATS_BY_OPERATION = {
     "fmac_f16": {"FMT_NUM_F16"},
     "fma_f16": {"FMT_NUM_F16"},
     "pack_b32_f16": {"FMT_NUM_F16"},
+    "ldexp_f16": {"FMT_NUM_F16"},
     "cvt_f32_f16": {"FMT_NUM_F16"},
     "trunc_f16": {"FMT_NUM_F16"},
     "floor_f16": {"FMT_NUM_F16"},
@@ -424,6 +427,7 @@ VECTOR_PRIMITIVES = {
     # VOP2 binary16 arithmetic (#2226).
     ("add_f16", "float"): "AddF16",
     ("pack_b32_f16", "float"): "PackB32F16",
+    ("ldexp_f16", "float"): "LdexpF16",
     ("sub_f16", "float"): "SubF16",
     ("mul_f16", "float"): "MulF16",
     ("min_f16", "float"): "MinF16",
@@ -1164,6 +1168,26 @@ OPERAND_RULES = {
         },
         "kind": "vector",
         "width": 32,
+    },
+    # Binary16 multiply by a power of two; both sources are 16-bit.
+    "vop3_f16_ldexp": {
+        "rust": "Vop3F16Ldexp",
+        "enum": "VectorLdexpF16Vop3Op",
+        "shape": {
+            "family": "VOP3",
+            "dst": {"field": "VDST", "class": "vgpr", "min": 0, "max": 255},
+            "src": [
+                {"field": "SRC0", "class": "vector_source"},
+                {"field": "SRC1", "class": "vector_source"},
+            ],
+            "max_literals": 1,
+        },
+        "unsupported": {
+            "src_vcc_hi", "src_exec", "src_m0", "src_ttmp", "src_null", "src_inline",
+            "src_float_inline", "src_special", "output_modifiers", "op_sel", "src2",
+        },
+        "kind": "vector",
+        "width": 16,
     },
     # Three-input binary32 VOP3 form. The source classes are narrowed as for
     # the legacy multiply, but SRC2 is a real input and all three ABS/NEG bits

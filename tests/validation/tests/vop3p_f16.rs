@@ -462,6 +462,45 @@ fn vop3_pack(op: u32, dst: u32, src0: u32, src1: u32) -> [u32; 2] {
     ]
 }
 
+/// Independent integer model of the binary16 power-of-two scaling.
+fn ldexp_expected(bits: u16, exponent_bits: u16) -> Option<u16> {
+    let sign = u16::from(bits & 0x8000 != 0) << 15;
+    let raw = (bits >> 10) & 0x1f;
+    let fraction = bits & 0x3ff;
+    if raw == 31 {
+        return (fraction == 0).then_some(bits);
+    }
+    if raw == 0 && fraction == 0 {
+        return Some(sign);
+    }
+    let mut mag = u32::from(if raw == 0 { fraction } else { 1024 + fraction });
+    let mut exp =
+        if raw == 0 { -24 } else { i32::from(raw) - 25 } + i32::from(exponent_bits as i16);
+    if exp > 5 {
+        return Some(sign | 0x7c00);
+    }
+    while mag < 1024 && exp > -24 {
+        mag *= 2;
+        exp -= 1;
+    }
+    if mag >= 1024 && exp >= -24 {
+        return Some(sign | (((exp + 25) as u16) << 10) | ((mag - 1024) as u16));
+    }
+    let shift = (-(exp + 24)) as u32;
+    let mut q = 0u32;
+    if shift == 0 {
+        q = mag;
+    } else if shift < 32 {
+        q = mag / (1u32 << shift);
+        let remainder = mag % (1u32 << shift);
+        let halfway = 1u32 << (shift - 1);
+        if remainder > halfway || (remainder == halfway && q % 2 == 1) {
+            q += 1;
+        }
+    }
+    Some(sign | if q >= 1024 { 0x0400 } else { q as u16 })
+}
+
 /// VOP2 encoding: OP bits 25-30, VDST 24:17, VSRC1 16:9, SRC0 8:0.
 fn vop2(op: u32, dst: u32, src0: u32, vsrc1: u32) -> u32 {
     (dst << 17) | (vsrc1 << 9) | (op << 25) | (src0 & 0x1ff)
@@ -798,6 +837,34 @@ fn all_cases() -> Vec<Case> {
             });
         }
     }
+    // VOP3 V_LDEXP_F16 (315): scale by a signed power-of-two exponent.
+    for exponent in [30i16, 15, 10, 4, 1, 0, -1, -4, -10, -15, -25, -30] {
+        let setup = [vmov(3, u32::from(exponent as u16))];
+        let input: Vec<u32> = (0..4096u32)
+            .map(|lane| {
+                let half = lane as u16;
+                u32::from(if half & 0x7c00 == 0x7c00 && half & 0x03ff != 0 {
+                    0x7c00
+                } else {
+                    half
+                })
+            })
+            .collect();
+        let expected: Vec<u32> = input
+            .iter()
+            .map(|&lane| {
+                u32::from(ldexp_expected((lane & 0xffff) as u16, exponent as u16).unwrap())
+            })
+            .collect();
+        cases.push(Case {
+            form: "v_ldexp_f16_e64",
+            family: "vop3 f16",
+            label: format!("v_ldexp_f16_e64 exponent {exponent}"),
+            code: program(&setup, vop3_f16(315, 2, vgpr(1), vgpr(3))),
+            input,
+            expected,
+        });
+    }
     // VOP3 V_PACK_B32_F16 (785): bitwise pack of two low halves.
     for constant in constants {
         let setup = [vmov(3, constant)];
@@ -929,7 +996,7 @@ fn packed_f16_forms_match_the_exact_oracle_on_both_cpu_interpreters() {
     let cases = all_cases();
     assert_eq!(
         cases.len(),
-        5 * 3 + 4 * 3 + 4 + 5 * 4 + 5 + 6 * 8 + 8 + 4 * 8 + 8 + 8 + 2 * 8 + 8
+        5 * 3 + 4 * 3 + 4 + 5 * 4 + 5 + 6 * 8 + 8 + 4 * 8 + 8 + 8 + 2 * 8 + 8 + 12
     );
     check_cpu_interpreters(&cases);
     eprintln!("vop3p_f16: {} CPU cases per interpreter", cases.len());

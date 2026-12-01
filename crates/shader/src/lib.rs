@@ -617,6 +617,7 @@ impl Binary {
                     VectorBinary::FmacF16 => "fmac.f16",
                     VectorBinary::CvtPkrtzF16F32 => "cvt.pkrtz.f16.f32",
                     VectorBinary::PackB32F16 => "pack.b32.f16",
+                    VectorBinary::LdexpF16 => "ldexp.f16",
                     VectorBinary::AddF32
                     | VectorBinary::SubF32
                     | VectorBinary::MulF32
@@ -710,6 +711,9 @@ fn vector_expression(operation: VectorBinary, left: &str, right: &str) -> String
         VectorBinary::PackB32F16 => {
             return format!("(({left}) & 0xffffu) | ((({right}) & 0xffffu) << 16u)");
         }
+        VectorBinary::LdexpF16 => {
+            return format!("xenora_f16_ldexp(({left}) & 0xffffu, ({right}) & 0xffffu)");
+        }
         _ => {}
     }
     let int = |value: &str| format!("as_type<int>({value})");
@@ -723,7 +727,8 @@ fn vector_expression(operation: VectorBinary, left: &str, right: &str) -> String
         | VectorBinary::MaxF16
         | VectorBinary::FmacF16
         | VectorBinary::CvtPkrtzF16F32
-        | VectorBinary::PackB32F16 => unreachable!("binary16 operations are handled above"),
+        | VectorBinary::PackB32F16
+        | VectorBinary::LdexpF16 => unreachable!("binary16 operations are handled above"),
         VectorBinary::Add => format!("{left} + {right}"),
         VectorBinary::Sub => format!("{left} - {right}"),
         VectorBinary::Xnor => format!("~({left} ^ {right})"),
@@ -1161,6 +1166,12 @@ pub fn compile_with(
     if dots {
         helpers.push_str(DOT_HELPERS);
     }
+    let ldexp_f16 = operations.iter().any(|(_, operation)| {
+        matches!(
+            operation,
+            Op::Binary(Binary::Vector(operation), _, _) if operation.is_ldexp_f16()
+        )
+    });
     let half_binary = operations.iter().any(|(_, operation)| match operation {
         Op::Binary(Binary::Vector(operation), _, _) => operation.is_f16(),
         Op::Ternary(VectorTernary::FmaF16, _, _, _) => true,
@@ -1216,6 +1227,9 @@ pub fn compile_with(
     }
     if pkrtz {
         helpers.push_str(PKRTZ_HELPERS);
+    }
+    if ldexp_f16 {
+        helpers.push_str(F16_LDEXP_HELPERS);
     }
     let f32_fract = operations.iter().any(|(_, operation)| {
         matches!(
@@ -2216,6 +2230,41 @@ static inline uint xenora_f16_round(uint sign, ulong mag, int exp) {
 }";
 
 /// MSL exact binary16 arithmetic helpers (add, multiply, fused multiply-add, ordered compare, minimum and maximum) built on the classification/rounding block.
+const F16_LDEXP_HELPERS: &str =
+    "static inline uint xenora_f16_ldexp(uint bits, uint exponent_bits) {
+    uint sign = bits & 0x8000u;
+    uint raw = (bits >> 10u) & 0x1fu;
+    uint fraction = bits & 0x3ffu;
+    if (raw == 31u) { return bits; }
+    if (raw == 0u && fraction == 0u) { return sign; }
+    uint mag = raw == 0u ? fraction : 1024u + fraction;
+    int exp = (raw == 0u ? -24 : int(raw) - 25)
+        + ((exponent_bits & 0x8000u) != 0u ? int(exponent_bits | 0xffff0000u)
+                                          : int(exponent_bits));
+    if (exp > 5) { return sign | 0x7c00u; }
+    while (mag < 1024u && exp > -24) { mag <<= 1u; exp -= 1; }
+    if (mag >= 1024u && exp >= -24) {
+        return sign | (uint(exp + 25) << 10u) | (mag - 1024u);
+    }
+    int shift = -(exp + 24);
+    uint q = 0u;
+    if (shift == 0) {
+        q = mag;
+    } else if (shift < 32) {
+        q = mag >> uint(shift);
+        uint mask = (1u << uint(shift)) - 1u;
+        uint remainder = mag & mask;
+        uint halfway = 1u << uint(shift - 1);
+        if (remainder > halfway || (remainder == halfway && (q & 1u) != 0u)) {
+            q += 1u;
+        }
+    }
+    if (q >= 1024u) { return sign | 0x0400u; }
+    return sign | q;
+}
+";
+
+/// MSL helpers for the packed binary16 forms: per-half negate and selection, the [0.0, 1.0] clamp and the two- and three-source packed templates.
 const F16_ARITHMETIC_HELPERS: &str = "static inline uint xenora_f16_add(uint a, uint b) {
     if (xenora_f16_nan(a) || xenora_f16_nan(b)) { return 0x7e00u; }
     if (xenora_f16_inf(a) || xenora_f16_inf(b)) {
@@ -2306,7 +2355,6 @@ static inline uint xenora_f16_max(uint a, uint b) {
     return xenora_f16_less(a, b) ? b : a;
 }";
 
-/// MSL helpers for the packed binary16 forms: per-half negate and selection, the [0.0, 1.0] clamp and the two- and three-source packed templates.
 const F16_PACKED_HELPERS: &str = "static inline uint xenora_f16_neg(uint v, uint neg) {
     return neg != 0u ? (v ^ 0x8000u) : v;
 }
@@ -3012,6 +3060,19 @@ fn lift(decoded: &[DecodedInstruction], code_len: usize) -> Result<Vec<(usize, O
                 } else {
                     (Some(dst), Op::Binary(Binary::Vector(binary), left, right))
                 }
+            }
+            Instruction::VectorLdexpF16Vop3 {
+                op: _,
+                dst,
+                src0,
+                src1,
+            } => {
+                let first = read_vector(src0, &mut operations, &mut facts)?;
+                let second = read_vector(src1, &mut operations, &mut facts)?;
+                (
+                    Some(dst),
+                    Op::Binary(Binary::Vector(VectorBinary::LdexpF16), first, second),
+                )
             }
             Instruction::VectorPackF16Vop3 {
                 op: _,
@@ -4248,7 +4309,8 @@ fn eval_vector_binary(operation: VectorBinary, left: u32, right: u32) -> u32 {
         | VectorBinary::MaxF16
         | VectorBinary::FmacF16
         | VectorBinary::CvtPkrtzF16F32
-        | VectorBinary::PackB32F16 => {
+        | VectorBinary::PackB32F16
+        | VectorBinary::LdexpF16 => {
             unreachable!("binary16 operations are not constant-folded")
         }
         VectorBinary::Add => left.wrapping_add(right),

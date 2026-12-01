@@ -161,6 +161,8 @@ enum Insn {
     VF16TernaryVop3(u8, CmpSrc, CmpSrc, CmpSrc),
     /// VOP3 binary16 bitwise pack opcode 785.
     VPackB32F16(u8, CmpSrc, CmpSrc),
+    /// VOP3 binary16 multiply by a power-of-two exponent opcode 315.
+    VLdexpF16(u8, CmpSrc, CmpSrc),
     /// VOP3 three-input binary32 form: VDST, SRC0/SRC1/SRC2, ABS and NEG.
     VTernaryVop3(u8, CmpSrc, CmpSrc, CmpSrc, u8, u8),
     /// VOP3P packed 16-bit opcode 1-8 or 10-13: VDST and two VGPR sources with
@@ -1492,6 +1494,23 @@ fn lane_step(
             .ok_or_else(|| format!("{offset:#x}: binary16 operand or result outside domain"))?;
             (dst, u32::from(value))
         }
+        Insn::VLdexpF16(dst, src0, src1) => {
+            check_destination(dst, pending_read, offset)?;
+            let read_source = |source: CmpSrc| -> Result<u32, String> {
+                match source {
+                    CmpSrc::Sgpr(reg) => read_s(reg),
+                    CmpSrc::Vcc => read_vcc(),
+                    CmpSrc::Imm(value) => Ok(value),
+                    CmpSrc::Vgpr(reg) => read_v(reg),
+                }
+            };
+            let value = f16_ldexp_independent(
+                (read_source(src0)? & 0xffff) as u16,
+                (read_source(src1)? & 0xffff) as u16,
+            )
+            .ok_or_else(|| format!("{offset:#x}: NaN operand outside the domain"))?;
+            (dst, u32::from(value))
+        }
         Insn::VPackB32F16(dst, src0, src1) => {
             check_destination(dst, pending_read, offset)?;
             let read_source = |source: CmpSrc| -> Result<u32, String> {
@@ -2371,6 +2390,46 @@ fn vector_unary(opcode: u32, value: u32) -> u32 {
         58 => found((0..32).find(|&i| bit(i))),
         _ => found((1..32).find(|&i| bit(31 - i) != bit(31))),
     }
+}
+
+/// Independent exact binary16 scaling by `2^exponent`, normalising through a
+/// 64-bit significand. `None` for a NaN input.
+fn f16_ldexp_independent(bits: u16, exponent_bits: u16) -> Option<u16> {
+    let sign = u16::from(bits & 0x8000 != 0) << 15;
+    let raw = (bits >> 10) & 0x1f;
+    let fraction = bits & 0x3ff;
+    if raw == 31 {
+        return (fraction == 0).then_some(bits);
+    }
+    if raw == 0 && fraction == 0 {
+        return Some(sign);
+    }
+    let mut mag = u64::from(if raw == 0 { fraction } else { 1024 + fraction });
+    let mut exp =
+        if raw == 0 { -24 } else { i32::from(raw) - 25 } + i32::from(exponent_bits as i16);
+    if exp > 5 {
+        return Some(sign | 0x7c00);
+    }
+    while mag < 1024 && exp > -24 {
+        mag *= 2;
+        exp -= 1;
+    }
+    if mag >= 1024 && exp >= -24 {
+        return Some(sign | (((exp + 25) as u16) << 10) | ((mag - 1024) as u16));
+    }
+    let shift = (-(exp + 24)) as u32;
+    let mut q = 0u64;
+    if shift == 0 {
+        q = mag;
+    } else if shift < 64 {
+        q = mag / (1u64 << shift);
+        let remainder = mag % (1u64 << shift);
+        let halfway = 1u64 << (shift - 1);
+        if remainder > halfway || (remainder == halfway && q & 1 == 1) {
+            q += 1;
+        }
+    }
+    Some(sign | if q >= 1024 { 0x0400 } else { q as u16 })
 }
 
 /// Independent binary32 to binary16 round-toward-zero conversion, using
@@ -3402,6 +3461,34 @@ fn decode_one(code: &[u8], offset: usize) -> Result<(Insn, usize), String> {
         let abs = ((first >> 8) & 7) as u8;
         let neg = ((second >> 29) & 7) as u8;
         let float_compare = matches!(opcode, 1..=6);
+        if opcode == 315 {
+            if first & 0xff00 != 0 || second & 0xf800_0000 != 0 || (second >> 18) & 0x1ff != 128 {
+                return Err(fail("unsupported VOP3A binary16 modifiers"));
+            }
+            let mut literals = 0;
+            let mut sources = [None, None];
+            for (index, selector) in [src0, src1].into_iter().enumerate() {
+                sources[index] = match selector {
+                    0..=105 => Some(CmpSrc::Sgpr(selector as u8)),
+                    106 => Some(CmpSrc::Vcc),
+                    256..=511 => Some(CmpSrc::Vgpr(selector as u8)),
+                    255 => {
+                        literals += 1;
+                        Some(CmpSrc::Imm(
+                            word(code, offset + 8).map_err(|_| fail("truncated VOP3A literal"))?,
+                        ))
+                    }
+                    _ => None,
+                };
+            }
+            if literals > 1 || sources.iter().any(Option::is_none) {
+                return Err(fail("unsupported VOP3A binary16 source"));
+            }
+            return Ok((
+                Insn::VLdexpF16(dst, sources[0].unwrap(), sources[1].unwrap()),
+                if literals == 0 { 8 } else { 12 },
+            ));
+        }
         if opcode == 785 {
             if first & 0xff00 != 0 || second & 0xf800_0000 != 0 || (second >> 18) & 0x1ff != 128 {
                 return Err(fail("unsupported VOP3A binary16 modifiers"));

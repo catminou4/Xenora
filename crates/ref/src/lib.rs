@@ -122,6 +122,8 @@ pub enum Op {
     VectorF16TernaryVop3(u8, CompareSource, CompareSource, CompareSource),
     /// A VOP3 bitwise pack of two binary16 low halves into one dword.
     VectorPackF16Vop3(u8, CompareSource, CompareSource),
+    /// A VOP3 binary16 multiply by a power-of-two exponent.
+    VectorLdexpF16Vop3(u8, CompareSource, CompareSource),
     /// VOP3 binary32 form: VDST, two narrowed float sources (VGPR, SGPR,
     /// `vcc_lo` or literal) and per-source ABS/NEG modifiers.
     VectorFloatVop3(VectorFloat, u8, CompareSource, CompareSource, u8, u8),
@@ -1682,6 +1684,47 @@ fn f32_to_f16_rtz_bits(bits: u32) -> Option<u16> {
     Some(sign | (value & 0xffff) as u16)
 }
 
+/// Exact binary16 scaling by `2^exponent` (guide 12.7), with round-to-nearest-
+/// even only when a subnormal result loses bits. `None` for a NaN input.
+fn f16_ldexp(bits: u16, exponent_bits: u16) -> Option<u16> {
+    let sign = bits & 0x8000;
+    let raw = (bits >> 10) & 0x1f;
+    let fraction = bits & 0x3ff;
+    if raw == 31 {
+        return ((bits & 0x3ff) == 0).then_some(bits);
+    }
+    if raw == 0 && fraction == 0 {
+        return Some(sign);
+    }
+    let mut mag = u32::from(if raw == 0 { fraction } else { 1024 + fraction });
+    let mut exp =
+        if raw == 0 { -24 } else { i32::from(raw) - 25 } + i32::from(exponent_bits as i16);
+    if exp > 5 {
+        return Some(sign | 0x7c00);
+    }
+    while mag < 1024 && exp > -24 {
+        mag <<= 1;
+        exp -= 1;
+    }
+    if mag >= 1024 && exp >= -24 {
+        return Some(sign | (((exp + 25) as u16) << 10) | ((mag - 1024) as u16));
+    }
+    let shift = -(exp + 24);
+    let mut q = 0u32;
+    if shift == 0 {
+        q = mag;
+    } else if shift < 32 {
+        q = mag >> shift as u32;
+        let mask = (1u32 << shift as u32) - 1;
+        let remainder = mag & mask;
+        let halfway = 1u32 << (shift - 1) as u32;
+        if remainder > halfway || (remainder == halfway && q & 1 != 0) {
+            q += 1;
+        }
+    }
+    Some(sign | if q >= 1024 { 0x0400 } else { q as u16 })
+}
+
 fn f16_to_f32_bits(half: u16) -> u32 {
     let sign = u32::from(half & 0x8000) << 16;
     let raw_exp = u32::from((half >> 10) & 0x1f);
@@ -2880,6 +2923,55 @@ pub fn decode(code: &[u8]) -> Result<Vec<DecodedInstruction>, ReferenceError> {
                     if literals == 0 { 8 } else { 12 },
                 )
             }
+            // VOP3 binary16 multiply by a power of two (opcode 315): default
+            // modifier fields and the narrowed float source domain.
+            [
+                dst,
+                modifier_byte,
+                0x3b,
+                0xd5,
+                lo,
+                middle,
+                hi,
+                flags,
+                tail @ ..,
+            ] => {
+                if *modifier_byte != 0 || flags & 0xf8 != 0 || hi & 0xfc != 0 || flags & 7 != 2 {
+                    return Err(error(offset, "unsupported VOP3 binary16 modifiers"));
+                }
+                let mut sources = [None, None];
+                let mut literals = 0;
+                for (index, selector) in [
+                    u16::from(*lo) | (u16::from(middle & 1) << 8),
+                    u16::from(middle >> 1) | (u16::from(hi & 3) << 7),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    sources[index] = match selector {
+                        0..=106 => Some(CompareSource::Scalar(selector as u8)),
+                        256..=511 => Some(CompareSource::Vector(selector as u8)),
+                        255 => {
+                            literals += 1;
+                            let Some(bits) = tail
+                                .get(..4)
+                                .and_then(|word| <[u8; 4]>::try_from(word).ok())
+                            else {
+                                return Err(error(offset, "truncated VOP3 literal"));
+                            };
+                            Some(CompareSource::Immediate(u32::from_le_bytes(bits)))
+                        }
+                        _ => None,
+                    };
+                }
+                if literals > 1 || sources.iter().any(Option::is_none) {
+                    return Err(error(offset, "unsupported VOP3 binary16 source"));
+                }
+                (
+                    Op::VectorLdexpF16Vop3(*dst, sources[0].unwrap(), sources[1].unwrap()),
+                    if literals == 0 { 8 } else { 12 },
+                )
+            }
             // Guide §§12.7.1, 12.9.1, 12.12 and 13.3.4: VOP3A extends
             // VOP2 by 0x100 and preserves the VOPC opcode. This subset
             // fixes unused SRC2 to inline 0 and excludes FP ABS/NEG/OMOD,
@@ -3709,6 +3801,21 @@ fn execute_wave(
                     let first = read_source(src0)? & 0xffff;
                     let second = read_source(src1)? & 0xffff;
                     results[lane] = Some((dst, first | (second << 16)));
+                }
+            }
+            Op::VectorLdexpF16Vop3(dst, src0, src1) => {
+                for lane in (0..lanes).filter(|&lane| executes(lane)) {
+                    let read_source = |source: CompareSource| match source {
+                        CompareSource::Vector(register) => read(lane, register),
+                        CompareSource::Scalar(register) => read_scalar(Source::Register(register)),
+                        CompareSource::Immediate(bits) => Ok(bits),
+                    };
+                    let value = f16_ldexp(
+                        (read_source(src0)? & 0xffff) as u16,
+                        (read_source(src1)? & 0xffff) as u16,
+                    )
+                    .ok_or_else(|| error(offset, "binary16 NaN operand outside domain"))?;
+                    results[lane] = Some((dst, u32::from(value)));
                 }
             }
             Op::VectorFloatVop3(kind, dst, src0, src1, abs, neg) => {
