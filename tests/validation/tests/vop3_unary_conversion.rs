@@ -270,3 +270,84 @@ fn vop3_unary_conversion_matches_the_guide_on_native_metal() {
         cases.len()
     );
 }
+
+fn exhaustive_ubyte_cases() -> Vec<Case> {
+    let input: Vec<u32> = (0..=u8::MAX)
+        .map(|b| u32::from_le_bytes([b, b.wrapping_add(73), b ^ 0xa5, b.reverse_bits()]))
+        .collect();
+    let mut cases = Vec::with_capacity(16);
+    for (slot, (op, name)) in FORMS[2..].iter().copied().enumerate() {
+        for dst in [2u32, 255] {
+            for exec in [u32::MAX, 0x5555_5555u32] {
+                let mut code = setup(0, u32::MAX, false);
+                code.push(0x7ffe_0301); // v_mov_b32_e32 v255, v1
+                code.extend(smov(126, exec));
+                code.extend(vop3(op, dst, 255));
+                let bytes = finish(code, dst);
+                let mut expected = Vec::with_capacity(input.len());
+                for (lane, &word) in input.iter().enumerate() {
+                    let enabled = exec & (1u32 << (lane % 32)) != 0;
+                    let out = if enabled {
+                        let byte = word.to_le_bytes()[slot];
+                        if byte == 0 {
+                            0u32
+                        } else {
+                            let top = byte.ilog2();
+                            ((127 + top) << 23) | ((u32::from(byte) << (23 - top)) & 0x7f_ffff)
+                        }
+                    } else if dst == 255 {
+                        word
+                    } else {
+                        0xabad_1dea
+                    };
+                    expected.push(out ^ 0x1357_9bdf);
+                }
+                cases.push(Case {
+                    form: name,
+                    family: "vop3 unary conversion",
+                    label: format!("{name}/slot{slot}/dst{dst}/exec{exec:#x}"),
+                    code: bytes,
+                    input: input.clone(),
+                    expected,
+                });
+            }
+        }
+    }
+    cases
+}
+
+#[test]
+fn exhaustive_vop3_ubyte_v255_matches_on_cpu() {
+    let cases = exhaustive_ubyte_cases();
+    assert_eq!(cases.len(), 16);
+    assert_eq!(
+        cases.iter().map(|case| case.input.len()).sum::<usize>(),
+        4096
+    );
+    for case in &cases {
+        let xenora = xenora_ref::execute(&case.code, &case.input).unwrap();
+        assert_eq!(xenora, case.expected, "{} xenora_ref", case.label);
+        let independent = independent_ref::execute(&case.code, &case.input).unwrap();
+        assert_eq!(independent, case.expected, "{} independent_ref", case.label);
+    }
+}
+
+#[test]
+#[ignore = "requires a native Metal device with API and shader validation"]
+fn exhaustive_vop3_ubyte_v255_matches_on_native_metal() {
+    assert_eq!(std::env::var("MTL_DEBUG_LAYER").as_deref(), Ok("1"));
+    assert_eq!(std::env::var("MTL_SHADER_VALIDATION").as_deref(), Ok("1"));
+    let cases = exhaustive_ubyte_cases();
+    assert_eq!(cases.len(), 16);
+    assert_eq!(
+        cases.iter().map(|case| case.input.len()).sum::<usize>(),
+        4096
+    );
+    let (failures, programs) = harness::check_metal(&cases);
+    // harness deduplicates equivalent MSL and compares every case (12 dispatches from 16 cases)
+    failures.assert_none("native Metal disagrees with exact byte conversion");
+    eprintln!(
+        "exhaustive VOP3 byte conversions: {} cases in {programs} Metal programs",
+        cases.len()
+    );
+}
