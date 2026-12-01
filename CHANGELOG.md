@@ -17,7 +17,17 @@ exact revision and known limitations.
   merged behavior.
 
 
-### Added
+### Changed
+
+- The compute and graphics MSL emitters now append only the binary16 helper
+  blocks an operation needs instead of a monolithic preamble: classification
+  and rounding, arithmetic, packed templates, conversions and integer-to-half
+  conversions are separate dependency groups, shared ones emitted once. On the
+  tracked fixtures this cuts the generated MSL by 55% for a conversion-only
+  shader, 24% for a packed binary16 shader and 2% for the translated f16
+  graphics pipeline; compiler tests pin the absence of unneeded helpers and
+  bound the fixture sizes. Local Metal command-line compile medians were
+  unchanged within noise, so no compile-time speedup is claimed (#2218).
 
 - The translated gfx1030 graphics stages now accept the default-field packed
   integer forms (`V_PK_ADD`, `V_PK_SUB`, `V_PK_MIN`, `V_PK_MAX`,
