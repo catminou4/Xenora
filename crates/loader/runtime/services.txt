@@ -145,7 +145,6 @@ service ucrtbase.dll __stdio_common_vfprintf(options: u64, stream: ptr, format: 
     ref corecrt_stdio_config.h __stdio_common_vfprintf; Microsoft Learn, vfprintf and format specification syntax
     test formatted_output_reaches_the_captured_standard_streams
 
-
 # The buffer forms of printf (#466). The standard and legacy rules are from
 # Microsoft's snprintf and _snprintf pages; the secure ones from sprintf_s.
 # The formatted input of the scan family (#605). The floating conversions
@@ -179,7 +178,6 @@ service ucrtbase.dll __stdio_common_vsprintf(options: u64, buffer: ptr, count: u
     test snprintf_writes_inside_the_buffer_and_returns_the_would_be_length
     test legacy_snprintf_truncates_without_a_terminator_and_returns_minus_one
     test sprintf_faults_inside_the_buffer_stop_the_guest_and_nothing_leaves_it
-
 
 # The wide buffer forms (#459): same rules counted in wide characters.
 
@@ -346,7 +344,6 @@ service ucrtbase.dll fgets(buffer: ptr, count: i32, stream: ptr) -> ptr
     test fgets_reads_lines_within_its_count
     test stdin_lines_follow_iso_c_at_the_edges
 
-
 # Wide stream io in the C locale: every byte is its wide character. Streams
 # carry the C orientation; the wrong kind of io on an oriented stream fails.
 
@@ -390,7 +387,6 @@ service ucrtbase.dll getwchar() -> u32
     ref wchar.h getwchar
     test wide_stream_io_writes_and_reads_in_the_c_locale
 
-
 # The standard input stream (#467): bytes supplied by the host before the
 # run, read with text-mode translation.
 
@@ -422,7 +418,6 @@ service ucrtbase.dll feof(stream: ptr) -> i32
     test secure_fopen_and_stream_indicators_follow_iso_c
 
 
-
 # The secure open and the stream indicators (#493, second part of package 4 of #459).
 
 service ucrtbase.dll fopen_s(file: ptr, name: ptr, mode: ptr) -> i32
@@ -441,7 +436,6 @@ service ucrtbase.dll clearerr(stream: ptr) -> void
     fails never; errno EINVAL for a null stream; stops the guest for a pointer that is no stream
     ref stdio.h clearerr
     test secure_fopen_and_stream_indicators_follow_iso_c
-
 
 # File positioning and file operations (#493, package 4 of #459).
 
@@ -494,7 +488,6 @@ service ucrtbase.dll rename(from: ptr, to: ptr) -> i32
     ref stdio.h rename
     test file_positions_round_trip_and_files_are_removed_and_renamed
 
-
 # Temporary files (#493, last part of package 4 of #459).
 
 service ucrtbase.dll tmpfile() -> ptr
@@ -512,7 +505,6 @@ service ucrtbase.dll tmpnam(buffer: ptr) -> ptr
     fails never; a null buffer uses the static one; stops the guest for a buffer it cannot write
     ref stdio.h tmpnam
     test temporary_files_are_uniquely_named_and_deleted_on_close
-
 
 # The descriptor layer (#493, third part of package 4 of #459).
 
@@ -755,7 +747,6 @@ service ucrtbase.dll _pipe(fds: ptr, size: u32, mode: i32) -> i32
     fails a read of an empty pipe whose write end is open stops the guest — blocking is not modelled; the size and mode arguments do not act
     ref io.h _pipe
     test legacy_pipes_carry_bytes_between_ends
-
 
 
 # The C time services of package 5 of #459. The clock is UTC throughout:
@@ -1385,7 +1376,6 @@ service ucrtbase.dll perror(message: ptr) -> void
     fails never
     ref stdio.h perror
     test perror_writes_the_message_and_the_error_text_to_stderr
-
 
 # The Universal C runtime services that a C++ guest's runtime imports. Only
 # the C locale is modelled: its characters are the basic character set, its
@@ -2690,7 +2680,6 @@ service combase.dll PropVariantClear(variant: ptr) -> i32
     ref propidl.h PROPVARIANT and PropVariantClear
     test prop_variant_clear_clears_values_and_frees_task_strings
 
-
 # Itanium C++ ABI thread-safe static initialization (#934). The guard is an
 # eight-byte guest object whose first byte is set after initialization.
 # Xenora keeps the in-progress owner in service state and refuses contention
@@ -3403,9 +3392,8 @@ service msvcp140.dll _Mtx_getconcrtcs(mtx: ptr) -> u64
     ref mutex.cpp _Mtx_getconcrtcs
     test guest_msvc_mutex::mutex_lifetime_layout_and_contention_follow_the_microsoft_contract
 
-
-# Locale and geo probes documented in winnls.h: only the en-US locale and the
-# US region are modeled, as the module documentation bounds the contract.
+# Windows error reporting documented in werapi.h: bounded fail-safe success
+# with no host WER integration, exactly as the handwritten service contracted.
 
 service kernel32.dll WaitOnAddress(address: ptr, compare: ptr, size: u64, timeout: u32) -> bool32
     handler wait_on_address
@@ -3430,10 +3418,10 @@ service kernel32.dll WakeByAddressAll(address: ptr) -> void
     fails never; waking an address nobody waits on is a documented no-op
     ref synchapi.h WakeByAddressAll
     test guest_address_wait::compiled_guest_waits_and_wakes_under_the_scheduler
-
-
-# Locale and geo probes documented in winnls.h: only the en-US locale and the
-# US region are modeled, as the module documentation bounds the contract.
+# The spawn family. A spawn creates another process, and the machine is one
+# process: there is no loader for a child and no kernel to schedule it, so
+# the child runs synchronously inside the call. Only the program's own image
+# can run; anything else is honestly ENOENT.
 
 service kernel32.dll LocaleNameToLCID(name: ptr, flags: u32) -> u32
     handler locale_name_to_lcid
@@ -3970,3 +3958,145 @@ service ucrtbase.dll _get_wide_winmain_command_line() -> ptr
     fails never; the argument tail of the wide command line
     ref Microsoft CRT startup source, _get_wide_winmain_command_line
     test startup_info::the_command_line_splits_into_the_programs_arguments
+
+service msvcp140.dll _Thrd_start(out: ptr, function: ptr, argument: ptr) -> u64
+    handler thrd_start
+    status implemented
+    fails with the documented error answer when the launch cannot complete
+    ref thread.cpp _Thrd_start
+    test guest_msvc_thread_create::thrd_create_handoff_and_completion_follow_the_microsoft_contract
+
+service msvcp140.dll _Thrd_join(descriptor: ptr, out: ptr) -> u64
+    handler thrd_join
+    status implemented
+    fails with the documented error answer for a descriptor the table does not carry
+    ref thread.cpp _Thrd_join
+    test guest_msvc_thread::thread_services_follow_the_microsoft_contract
+
+service msvcp140.dll _Thrd_detach(descriptor: ptr) -> u64
+    handler thrd_detach
+    status implemented
+    fails never of its own: THRD_ERROR for an invalid handle is the documented answer, not a failure
+    ref thread.cpp _Thrd_detach
+    test guest_msvc_thread::thread_services_follow_the_microsoft_contract
+
+service msvcp140.dll _Thrd_exit(code: u32) -> u64
+    handler thrd_exit
+    status implemented
+    fails never of its own: the service never returns, unwinding the guest thread exactly as the contract requires
+    ref thread.cpp _Thrd_exit
+    test guest_msvc_thread::thread_services_follow_the_microsoft_contract
+
+service msvcp140.dll _Thrd_equal(left: ptr, right: ptr) -> u64
+    handler thrd_equal
+    status implemented
+    fails with the memory fault unmapped descriptor storage answers
+    ref thread.cpp _Thrd_equal
+    test guest_msvc_thread::thread_services_follow_the_microsoft_contract
+
+service msvcp140.dll _Thrd_current(out: ptr) -> u64
+    handler thrd_current
+    status implemented
+    fails with the memory fault unwritable descriptor storage answers
+    ref thread.cpp _Thrd_current
+    test guest_msvc_thread::thread_services_follow_the_microsoft_contract
+
+service msvcp140.dll _Thrd_id() -> u64
+    handler thrd_id
+    status implemented
+    fails never: the calling thread always has an identifier
+    ref thread.cpp _Thrd_id
+    test guest_msvc_thread::thread_services_follow_the_microsoft_contract
+
+service msvcp140.dll _Thrd_yield() -> u64
+    handler thrd_yield
+    status implemented
+    fails never: the cooperation hint always succeeds
+    ref thread.cpp _Thrd_yield
+    test guest_msvc_thread::thread_services_follow_the_microsoft_contract
+
+service msvcp140.dll _Thrd_sleep(duration: ptr) -> u64
+    handler thrd_sleep
+    status implemented
+    fails with the memory fault unmapped timespec storage answers
+    ref thread.cpp _Thrd_sleep
+    test guest_msvc_thread::thread_services_follow_the_microsoft_contract
+
+service msvcp140.dll _Thrd_abort() -> u64
+    handler thrd_abort
+    status partial
+    fails never of its own: the service never returns, ending the process exactly as the contract requires
+    ref thread.cpp _Thrd_abort
+    test guest_msvc_thread_compat::thread_compat_topology_and_abort_follow_the_microsoft_contract
+
+service msvcp140.dll _Thrd_hardware_concurrency() -> u64
+    handler thrd_hardware_concurrency
+    status partial
+    fails never: the clamped processor count is always available
+    ref thread.cpp _Thrd_hardware_concurrency
+    test guest_msvc_thread_compat::thread_compat_topology_and_abort_follow_the_microsoft_contract
+# The MSVCP codecvt locale::id data exports, following the public STL contract:
+# one distinct zero-initialized pointer-sized guest object per specialization,
+# allocated lazily on first binding.
+
+data msvcp140_codecvt_ids.dll ?id@?$codecvt@_SDU_Mbstatet@@@std@@2V0locale@2@A
+    provider codecvt_id_schar_data
+    status partial
+    ref xlocale codecvt id
+    test guest_msvc_codecvt_ids::codecvt_ids_are_distinct_writable_guest_objects
+
+data msvcp140_codecvt_ids.dll ?id@?$codecvt@_S_QU_Mbstatet@@@std@@2V0locale@2@A
+    provider codecvt_id_schar16_data
+    status partial
+    ref xlocale codecvt id
+    test guest_msvc_codecvt_ids::codecvt_ids_are_distinct_writable_guest_objects
+
+data msvcp140_codecvt_ids.dll ?id@?$codecvt@_UDU_Mbstatet@@@std@@2V0locale@2@A
+    provider codecvt_id_uchar_data
+    status partial
+    ref xlocale codecvt id
+    test guest_msvc_codecvt_ids::codecvt_ids_are_distinct_writable_guest_objects
+
+data msvcp140_codecvt_ids.dll ?id@?$codecvt@_U_QU_Mbstatet@@@std@@2V0locale@2@A
+    provider codecvt_id_uchar16_data
+    status partial
+    ref xlocale codecvt id
+    test guest_msvc_codecvt_ids::codecvt_ids_are_distinct_writable_guest_objects
+
+# The MSVCP ostream insertion surface, following the public STL contract:
+# formatted output honoring the stream's flags, width and precision through
+# the guest streambuf.
+
+service kernel32.dll WerRegisterFile(file: ptr, kind: u32, flags: u32) -> i32
+    handler wer_register_file
+    status stub
+    alias api-ms-win-core-windowserrorreporting-l1-1-0.dll
+    fails never: registration is accepted and forgotten, since no host WER integration exists
+    ref werapi.h WerRegisterFile
+
+
+# Locale and geo probes documented in winnls.h: only the en-US locale and the
+# US region are modeled, as the module documentation bounds the contract.
+
+service ucrtbase.dll _spawnve(mode: i32, path: ptr, argv: ptr, envp: ptr) -> ptr
+    handler spawnve
+    status partial
+    alias msvcrt.dll
+    alias api-ms-win-crt-process-l1-1-0.dll
+    fails -1 with errno ENOSYS for modes other than _P_WAIT and _P_NOWAIT, ENOENT when the path is not the program's own image or no image is kept, EINVAL for non-UTF-8 vector entries or a failed child startup
+    ref process.h _spawnve
+    test guest_spawn::a_spawned_child_runs_shares_the_drive_and_returns_its_status
+    test guest_spawn_environment::compiled_spawn_copies_or_replaces_the_child_environment
+
+service ucrtbase.dll _wspawnve(mode: i32, path: ptr, argv: ptr, envp: ptr) -> ptr
+    handler wspawnve
+    status partial
+    alias api-ms-win-crt-process-l1-1-0.dll
+    fails -1 with errno ENOSYS for modes other than _P_WAIT and _P_NOWAIT, ENOENT when the path is not the program's own image or no image is kept, EINVAL for non-UTF-8 vector entries or a failed child startup
+    ref process.h _wspawnve
+    test guest_spawn::a_spawned_child_runs_shares_the_drive_and_returns_its_status
+    test guest_spawn_environment::compiled_spawn_copies_or_replaces_the_child_environment
+
+
+# Locale and geo probes documented in winnls.h: only the en-US locale and the
+# US region are modeled, as the module documentation bounds the contract.
