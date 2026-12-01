@@ -175,9 +175,15 @@ forms (`V_PK_ADD`, `V_PK_SUB`, `V_PK_MIN`, `V_PK_MAX`, `V_PK_MUL_LO_U16`, the
 three shifts and the two multiply-adds) and the six integer dot products. The
 graphics compiler reuses the compute path's packed expression builders and dot
 helper kernels, so the semantics have one implementation, and keeps every value
-in a dword SSA slot reinterpreted with `as_type`. Non-default `OP_SEL`,
-`OP_SEL_HI` and `CLAMP` fields stay refused at the instruction offset, and the
-packed binary16 forms keep their own default-field rule.
+in a dword SSA slot reinterpreted with `as_type`. The graphics lift now passes non-default `OP_SEL`, `OP_SEL_HI`, `CLAMP` and the
+per-half NEG/NEG_HI fields through to the compute expression builders and
+helper arguments for the packed integer and binary16 forms; dot products keep
+the default-field rule. Malformed field combinations still fail at the
+instruction offset.
+
+The native render test `translated_packed_selection_pixel_shader` selects the
+high halves of two binary16 constant pairs with `OP_SEL` and checks that the
+low result half is 1.0 * 0.5 = 0.5 (128 in the 4x4 RGBA8 target).
 
 The native render test `translated_packed_integer_shader` exercises the path: a
 binary16 0.5 pair plus an integer 1024 pair gives 0x3c00 (1.0) in each half

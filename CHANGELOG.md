@@ -8,6 +8,15 @@ exact revision and known limitations.
 
 ### Added
 
+- The translated graphics stages now accept non-default `OP_SEL`,
+  `OP_SEL_HI`, `CLAMP` and per-half NEG/NEG_HI fields for the packed binary16
+  and packed integer forms (the dot products keep the default-field rule).
+  The decoded fields flow through the compute expression builders and helper
+  arguments; a new pixel render test selects the high halves of two binary16
+  constants, computes 1.0 * 0.5 = 0.5 and checks 128/128/128/255 pixels. All 21
+  translated graphics tests pass on the local Apple M1 Max with API and shader
+  validation. Independent acceptance remains pending (#2230).
+
 - `V_CVT_PKRTZ_F16_F32` now works end to end on Wave32: both binary32 sources
   convert to packed binary16 with round-toward-zero regardless of the hardware
   mode, creating binary16 subnormals, truncating the 65520 midpoint to 65504
