@@ -126,8 +126,8 @@ comparisons across 269 forms.
 ## VOP3 binary16 arithmetic
 
 The VOP3 encodings of `V_ADD_F16` (306), `V_SUB_F16` (307), `V_SUBREV_F16`
-(308), `V_MUL_F16` (309), `V_FMAC_F16` (310) and the three-source
-`V_FMA_F16` (843) accept the narrowed VOP3 source domain (VGPR,
+(308), `V_MUL_F16` (309), `V_FMAC_F16` (310), `V_MAX_F16` (313), `V_MIN_F16`
+(314) and the three-source `V_FMA_F16` (843) accept the narrowed VOP3 source domain (VGPR,
 normal SGPR, `vcc_lo` or one literal) and the default modifier fields: ABS/NEG
 clear, no OP_SEL, no CLAMP, no OMOD and SRC2 inline zero. They lower through
 the same exact binary16 kernels as the VOP2 forms and zero-extend the 16-bit
@@ -136,11 +136,11 @@ a single operand order while the assembly keeps the encoded order. The VOP3
 fused accumulate form reads the old destination as the addend, and the
 three-source form takes SRC2 as its addend; all round once.
 
-The suite extends to 160 CPU cases per interpreter (48 VOP3 cases across
-add/subtract/reversed-subtract/multiply, the fused accumulate and the
-three-source fused multiply-add against directed constants) and 160 native
-Metal cases in 120 programs on an Apple M1 Max. The fixture `vop3-f16` joins
-the LLVM three-way comparison, now 1,970 comparisons across 275 forms.
+The suite extends to 176 CPU cases per interpreter (64 VOP3 cases across
+add/subtract/reversed-subtract/multiply, minimum, maximum, the fused accumulate
+and the three-source fused multiply-add against directed constants) and 176
+native Metal cases in 120 programs on an Apple M1 Max. The fixture `vop3-f16`
+joins the LLVM three-way comparison, now 1,974 comparisons across 277 forms.
 
 ## Graphics stages
 

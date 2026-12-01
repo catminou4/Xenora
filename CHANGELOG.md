@@ -8,6 +8,11 @@ exact revision and known limitations.
 
 ### Added
 
+- The VOP3 `V_MAX_F16` (313) and `V_MIN_F16` (314) encodings now work end to
+  end with default modifier fields, completing the two-source VOP3 binary16
+  arithmetic set. The f16 suite is 176 CPU cases per interpreter and 176 native
+  Metal cases in 120 programs; the three-way comparison is 1,974 comparisons
+  across 277 forms. Independent acceptance remains pending (#2235).
 - The three-source `V_FMA_F16` VOP3 form (843) now works end to end: SRC0 and
   SRC1 multiply with SRC2 as the addend on the low binary16 halves, round once
   with denormals allowed and zero-extend the result. The fixture, three-way

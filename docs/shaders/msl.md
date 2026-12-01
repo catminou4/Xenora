@@ -75,7 +75,7 @@ the destination dword ([half-precision conversions](half-precision.md)).
 
 
 The VOP3 `_e64` encodings of `v_add_f16`, `v_sub_f16`, `v_subrev_f16`,
-`v_mul_f16`, `v_fmac_f16` and `v_fma_f16` use the
+`v_mul_f16`, `v_min_f16`, `v_max_f16`, `v_fmac_f16` and `v_fma_f16` use the
 same exact binary16 kernel expressions as the VOP2 forms; their default
 modifier fields make the lowering identical, and the destination stays a
 zero-extended dword ([half-precision conversions](half-precision.md)).
