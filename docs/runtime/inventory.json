@@ -11745,7 +11745,7 @@
       "family": "windows-system",
       "kind": "name",
       "library": "advapi32.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "partial",
       "status_explicit": true,
       "symbol": "AccessCheck"
@@ -11755,7 +11755,7 @@
       "family": "windows-system",
       "kind": "name",
       "library": "advapi32.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "partial",
       "status_explicit": true,
       "symbol": "CheckTokenMembership"
@@ -11795,7 +11795,7 @@
       "family": "windows-system",
       "kind": "name",
       "library": "advapi32.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "partial",
       "status_explicit": true,
       "symbol": "DuplicateToken"
@@ -11805,7 +11805,7 @@
       "family": "windows-system",
       "kind": "name",
       "library": "advapi32.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "partial",
       "status_explicit": true,
       "symbol": "EqualSid"
@@ -11825,7 +11825,7 @@
       "family": "windows-system",
       "kind": "name",
       "library": "advapi32.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "partial",
       "status_explicit": true,
       "symbol": "GetTokenInformation"
@@ -11845,7 +11845,7 @@
       "family": "windows-system",
       "kind": "name",
       "library": "advapi32.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "partial",
       "status_explicit": true,
       "symbol": "OpenProcessToken"
@@ -11965,7 +11965,7 @@
       "family": "windows-system",
       "kind": "name",
       "library": "advapi32.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "implemented",
       "status_explicit": true,
       "symbol": "SetTokenInformation"
@@ -13125,7 +13125,7 @@
       "family": "windows-system",
       "kind": "name",
       "library": "kernel32.dll",
-      "source": "typed",
+      "source": "manual",
       "status": "partial",
       "status_explicit": true,
       "symbol": "GetCommandLineA"
@@ -13135,7 +13135,7 @@
       "family": "windows-system",
       "kind": "name",
       "library": "kernel32.dll",
-      "source": "typed",
+      "source": "manual",
       "status": "partial",
       "status_explicit": true,
       "symbol": "GetCommandLineW"
@@ -13795,7 +13795,7 @@
       "family": "windows-system",
       "kind": "name",
       "library": "kernel32.dll",
-      "source": "typed",
+      "source": "manual",
       "status": "partial",
       "status_explicit": true,
       "symbol": "GetStartupInfoA"
@@ -13805,7 +13805,7 @@
       "family": "windows-system",
       "kind": "name",
       "library": "kernel32.dll",
-      "source": "typed",
+      "source": "manual",
       "status": "partial",
       "status_explicit": true,
       "symbol": "GetStartupInfoW"
@@ -19955,7 +19955,7 @@
       "family": "c-runtime",
       "kind": "name",
       "library": "ucrtbase.dll",
-      "source": "typed",
+      "source": "manual",
       "status": "partial",
       "status_explicit": true,
       "symbol": "_get_narrow_winmain_command_line"
@@ -19985,7 +19985,7 @@
       "family": "c-runtime",
       "kind": "name",
       "library": "ucrtbase.dll",
-      "source": "typed",
+      "source": "manual",
       "status": "partial",
       "status_explicit": true,
       "symbol": "_get_wide_winmain_command_line"
