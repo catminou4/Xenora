@@ -499,7 +499,6 @@ VECTOR_TERNARY_PRIMITIVES = {
     ("min3_f16", "float"): "Min3F16",
     ("max3_f16", "float"): "Max3F16",
     ("med3_f16", "float"): "Med3F16",
-
 }
 
 # VOP3P packed 16-bit forms (#2160): (operation, signedness) -> VectorPacked.
@@ -1413,13 +1412,16 @@ U16_MAX = 0xFFFF
 NAME = re.compile(r"^[A-Z][A-Z0-9_]*$")
 SECTION = re.compile(r"^[0-9]+(\.[0-9]+)*$")
 
+
 class RegistryError(ValueError):
     """A registry file set that cannot be merged into one registry."""
+
 
 # An include names a family file as `<root stem>/<lower-case family>.toml`.
 INCLUDE = re.compile(r"^[a-z0-9_]+/[a-z0-9]+\.toml$")
 # Keys a family file may hold; everything else lives in the root file.
 FAMILY_FILE_KEYS = {"operand_rules", "form", "encoding_variant"}
+
 
 def load_registry(path=REGISTRY):
     """Parse the root registry file and merge its family files into one dict.
@@ -1502,6 +1504,7 @@ def load_registry(path=REGISTRY):
             registry.setdefault("encoding_variant", []).append(variant)
     return registry
 
+
 def load_snapshot(path=SNAPSHOT):
     """Index the normalised XML snapshot: source line, encodings, default variants."""
     source = None
@@ -1519,11 +1522,14 @@ def load_snapshot(path=SNAPSHOT):
                 variants[(record["instruction"], record["encoding"])] = record
     return {"source": source or {}, "encodings": encodings, "variants": variants}
 
+
 def _family_encoding(family):
     return "VOP3_SDST_ENC" if family == "VOP3SDST" else "ENC_" + family
 
+
 def _rust_family(family):
     return "Vop3Sdst" if family == "VOP3SDST" else family[0] + family[1:].lower()
+
 
 def _check_rule(name, rule, errors):
     implemented = OPERAND_RULES.get(name)
@@ -1545,6 +1551,7 @@ def _check_rule(name, rule, errors):
         errors.append(
             f"operand rule {name}: declaration differs from the decoder's implemented rule"
         )
+
 
 def _check_xml(form, rule, snapshot, errors):
     label = form["name"]
@@ -1732,11 +1739,8 @@ def _check_xml(form, rule, snapshot, errors):
                     f"{label}: control operand {field} has XML format {data_format}, not FMT_NUM_U{control_bits}"
                 )
         elif field in control_fields:
-            if data_format != "FMT_NUM_U32":
-        if field == count_field:
             wanted = "FMT_NUM_PK2_U16" if _rule_kind(form) == "vector_packed" else "FMT_NUM_U32"
             if data_format != wanted:
-
                 errors.append(
                     f"{label}: control operand {field} has XML format {data_format}, not {wanted}"
                 )
@@ -1746,7 +1750,6 @@ def _check_xml(form, rule, snapshot, errors):
         elif is_source and data_format not in (
             {f"FMT_NUM_{'I' if form['signedness'] == 'signed' else 'U'}{form['width']}"}
             if form["operands"] in ("vopc_vcc_half", "vopc_vcc_pair", "vop3_cmp_vgpr2", "vop3_cmp_pair") and form["signedness"] in ("signed", "unsigned")
-            if form["operands"] in ("vopc_vcc_half", "vopc_vcc_pair")
             else SOURCE_FORMATS_BY_OPERATION.get(form["operation"], set())
             if form["operation"] in SOURCE_FORMATS_BY_OPERATION
             else {DOT_ACCUMULATOR_FORMATS[form["signedness"]]}
@@ -1754,7 +1757,7 @@ def _check_xml(form, rule, snapshot, errors):
             and form["operation"] in DOT_OPERATIONS
             and field == "SRC2"
             else PACKED_SOURCE_FORMATS.get(form["signedness"], ())
-
+            if _rule_kind(form) == "vector_packed"
             else SOURCE_FORMATS.get(form["signedness"], ())
         ):
             errors.append(
@@ -1763,6 +1766,7 @@ def _check_xml(form, rule, snapshot, errors):
     extra = sorted(set(operands) - {field for field, _ in fields})
     if extra:
         errors.append(f"{label}: XML operands {extra} are not covered by rule {form['operands']}")
+
 
 def _identifier(encoding, opcode):
     fields = dict((name, ranges) for name, ranges in encoding["fields"])
@@ -1780,6 +1784,7 @@ def _identifier(encoding, opcode):
     low = opcode & ((1 << size) - 1)
     high = opcode >> size
     return base | (low << offset) | (high << high_offset)
+
 
 def validate(registry, snapshot):
     """Return every error in the registry; an empty list means it is valid."""
@@ -2087,6 +2092,7 @@ def validate(registry, snapshot):
     _check_variants(registry, rules, documents, snapshot, seen, errors)
     return errors
 
+
 def _well_formed(rule):
     """Whether a rule has the dst/src shape the operand checks read."""
     return (
@@ -2095,6 +2101,7 @@ def _well_formed(rule):
         and all(isinstance(src, dict) and isinstance(src.get("field"), str) for src in rule["src"])
         and ("dst" not in rule or (isinstance(rule["dst"], dict) and isinstance(rule["dst"].get("field"), str)))
     )
+
 
 def variant_row(registry, variant, base=None):
     """The base form re-encoded: its declaration with the variant's identity."""
@@ -2105,6 +2112,7 @@ def variant_row(registry, variant, base=None):
         base, family=variant["family"], opcode=variant["opcode"], operands=variant["operands"],
         vcc=vcc, spec=variant["spec"], verify=variant["verify"],
     )
+
 
 def _check_variants(registry, rules, documents, snapshot, seen, errors):
     forms = {form.get("name"): form for form in registry.get("form", [])}
@@ -2205,19 +2213,23 @@ def _check_variants(registry, rules, documents, snapshot, seen, errors):
                         f"{base_field} format {base_format}"
                     )
 
+
 def _implemented_rule(form):
     operands = form.get("operands")
     return OPERAND_RULES.get(operands) if isinstance(operands, str) else None
+
 
 def _rule_kind(form):
     """The implemented kind of the form's operand rule, or None if unknown."""
     rule = _implemented_rule(form)
     return rule["kind"] if rule else None
 
+
 def _rule_enum(form):
     """The generated enum of the form's operand rule, or None if unknown."""
     rule = _implemented_rule(form)
     return rule["enum"] if rule else None
+
 
 def _check_spec(label, spec, documents, errors):
     has_guide = False
@@ -2241,6 +2253,7 @@ def _check_spec(label, spec, documents, errors):
             has_guide = True
     if not has_guide:
         errors.append(f"{label}: missing a guide section and page reference")
+
 
 def render(registry, snapshot):
     """Return the complete generated Rust source. Requires a valid registry."""
@@ -2345,6 +2358,7 @@ def render(registry, snapshot):
     out += ["];", ""]
     return "\n".join(out)
 
+
 def _render_variants(rule_name, variants, registry, snapshot, positions):
     """One enum per variant rule: exactly its declared variants, with dispatch."""
     base_enum = OPERAND_RULES[rule_name]["enum"]
@@ -2432,6 +2446,7 @@ def _render_variants(rule_name, variants, registry, snapshot, positions):
     out += ["        }]", "    }", "}"]
     return out
 
+
 def _render_image_enum(rule_name, forms, snapshot, positions):
     """One MIMG image-sample enum with the split OP field and the fixed 2D bits.
 
@@ -2518,6 +2533,7 @@ def _render_image_enum(rule_name, forms, snapshot, positions):
         "}",
     ]
     return out
+
 
 def _render_enum(rule_name, forms, snapshot, positions):
     enum = OPERAND_RULES[rule_name]["enum"]
@@ -3071,11 +3087,13 @@ def _render_enum(rule_name, forms, snapshot, positions):
     out += ["        }", "    }", "}"]
     return out
 
+
 def _display(path):
     try:
         return path.resolve().relative_to(ROOT)
     except ValueError:
         return path
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -3113,6 +3131,7 @@ def main():
     arguments.output.write_text(text, encoding="utf-8")
     print(f"wrote {_display(arguments.output)}: {count} forms")
     return 0
+
 
 if __name__ == "__main__":
     sys.exit(main())

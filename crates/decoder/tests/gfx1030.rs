@@ -4,38 +4,27 @@ use std::process::{Command, Stdio};
 
 use xenora_decoder::{
     Architecture, BufferLoadWidth, BufferStoreWidth, CompareRelation, DecodeError, DecodeErrorKind,
-    DecodedInstruction, Instruction, ScalarAluOp, ScalarImmediateOp, ScalarSource, ScalarUnaryOp,
-    VectorAluOp, VectorAluVop3Op, VectorCompareOp, VectorCompareVop3Op, VectorFloatAluVop3Op,
-    VectorIntegerTernaryVop3Op, VectorSource, VectorTernaryVop3Op, VectorUnaryOp, decode,
+    DecodedInstruction, Instruction, PackedSelect, ScalarAluOp, ScalarImmediateOp, ScalarSource,
+    ScalarUnaryOp, VectorAluOp, VectorAluVop3Op, VectorCompareOp, VectorCompareVop3Op,
+    VectorF16TernaryVop3Op, VectorF16Vop3Op, VectorFloatAluVop3Op, VectorIntegerTernaryVop3Op,
+    VectorPackedOp, VectorSource, VectorTernaryVop3Op, VectorUnaryOp, VectorUnaryVop3Op, decode,
     decode_at,
 };
 use xenora_isa::semantics::Signedness;
 use xenora_ref::{
     BranchCondition, BufferLoadWidth as RefLoadWidth, BufferStoreWidth as RefStoreWidth,
-    CompareSource, CompareWidth, Comparison, Op, ScalarAlu, ScalarImmediate, ScalarUnary, Source,
-    VectorAlu, VectorFloat, VectorInteger, VectorIntegerTernary, VectorUnary,
+    CompareSource, CompareWidth, Comparison, Op, PackedAlu, PackedDot, PackedF16, ScalarAlu,
+    ScalarImmediate, ScalarUnary, Source, VectorAlu, VectorF16, VectorF16Triple, VectorFloat,
+    VectorInteger, VectorIntegerTernary, VectorUnary,
 };
 
-    Architecture, CompareRelation, DecodeError, DecodeErrorKind, DecodedInstruction, Instruction,
-    PackedSelect, ScalarAluOp, ScalarImmediateOp, ScalarSource, ScalarUnaryOp, VectorAluOp,
-    VectorAluVop3Op, VectorCompareOp, VectorCompareVop3Op, VectorF16TernaryVop3Op, VectorF16Vop3Op,
-    VectorFloatAluVop3Op, VectorPackedOp, VectorSource, VectorTernaryVop3Op, VectorUnaryOp, decode,
-    BranchCondition, CompareSource, CompareWidth, Comparison, Op, PackedAlu, PackedDot, PackedF16,
-    ScalarAlu, ScalarImmediate, ScalarUnary, Source, VectorAlu, VectorF16, VectorF16Triple,
-    VectorFloat, VectorInteger, VectorUnary,
-
 const FIXTURE: &[u8] = include_bytes!("../../../fixtures/rdna2/add.bin");
-
 const BITWISE_FIXTURE: &[u8] = include_bytes!("../../../fixtures/rdna2/bitwise-branch.bin");
-
 const SHIFT_FIXTURE: &[u8] = include_bytes!("../../../fixtures/rdna2/shifts.bin");
-
 const OR_FIXTURE: &[u8] = include_bytes!("../../../fixtures/rdna2/or.bin");
-
 const FLOAT_FIXTURE: &[u8] = include_bytes!("../../../fixtures/rdna2/float-exact.bin");
 
 #[test]
-
 fn decodes_each_fixture_instruction_with_offset_and_length() {
     let instructions = decode(Architecture::Gfx1030, FIXTURE).unwrap();
     let wanted = [
@@ -89,6 +78,7 @@ fn decodes_each_fixture_instruction_with_offset_and_length() {
     assert_eq!(instructions, wanted);
 }
 
+#[test]
 fn decodes_wave32_vop3_compares_from_llvm_words() {
     use VectorCompareVop3Op::*;
 
@@ -166,6 +156,7 @@ fn decodes_wave32_vop3_compares_from_llvm_words() {
     }
 }
 
+#[test]
 fn decodes_wave32_vop3_binary32_compares_and_input_modifiers() {
     use VectorCompareVop3Op::*;
 
@@ -231,6 +222,7 @@ fn decodes_wave32_vop3_binary32_compares_and_input_modifiers() {
     }
 }
 
+#[test]
 fn rejects_unsupported_wave32_vop3_binary32_compare_modifiers() {
     let first = 0xd401_0004;
     let second = 0x0202_0501;
@@ -285,6 +277,7 @@ fn rejects_unsupported_wave32_vop3_binary32_compare_modifiers() {
     }
 }
 
+#[test]
 fn rejects_noncanonical_wave32_vop3_compare_operands() {
     // v_cmp_eq_u32_e64 s4, v1, v2
     let first = 0xd4c2_0004;
@@ -329,6 +322,7 @@ fn rejects_noncanonical_wave32_vop3_compare_operands() {
     }
 }
 
+#[test]
 fn every_non_boundary_prefix_reports_the_incomplete_instruction() {
     let lengths = [8, 4, 8, 8, 8, 4, 4];
     let mut offset = 0;
@@ -352,6 +346,7 @@ fn every_non_boundary_prefix_reports_the_incomplete_instruction() {
     }
 }
 
+#[test]
 fn rejects_other_opcodes_and_noncanonical_operands() {
     let cases: &[(&[u32], &str)] = &[
         (&[0xe030_0000, 0x8000_0100], "buffer_load_dword"),
@@ -405,6 +400,7 @@ fn rejects_other_opcodes_and_noncanonical_operands() {
     );
 }
 
+#[test]
 fn decodes_image_sample_lz_and_rejects_malformed_variants() {
     // image_sample_lz v[4:7], v[2:3], s[0:7], s[8:11] dmask:0xf dim:SQ_RSRC_IMG_2D
     // bytes: [0x08, 0x0f, 0x9c, 0xf0, 0x02, 0x04, 0x40, 0x00]
@@ -522,6 +518,7 @@ fn decodes_image_sample_lz_and_rejects_malformed_variants() {
     ));
 }
 
+#[test]
 fn rejects_targets_at_eof_or_inside_a_literal() {
     for (words, target) in [
         ([0xbf82_0002u32, 0x7e04_02ff, 0x1234_5678], 12),
@@ -538,6 +535,7 @@ fn rejects_targets_at_eof_or_inside_a_literal() {
     }
 }
 
+#[test]
 fn accepts_zero_displacement_to_the_following_instruction() {
     let bytes = [0, 0, 0x82, 0xbf, 0, 0, 0x81, 0xbf];
     let instructions = decode(Architecture::Gfx1030, &bytes).unwrap();
@@ -547,6 +545,7 @@ fn accepts_zero_displacement_to_the_following_instruction() {
     );
 }
 
+#[test]
 fn scalar_sources_keep_literal_width_and_register_class() {
     // s_mov_b32 s10, 0x11223344 and s_cmp_eq_u32 s10, 0x11223344.
     let words = [0xbe8a_03ffu32, 0x1122_3344, 0xbf06_ff0a, 0x1122_3344];
@@ -607,6 +606,31 @@ fn reference_comparison(op: VectorCompareOp) -> Comparison {
             relation => panic!("integer compare with float relation {relation:?}"),
         },
         signed: op.signed(),
+    }
+}
+
+fn reference_vector_f16_vop3(op: VectorF16Vop3Op) -> VectorF16 {
+    match op {
+        VectorF16Vop3Op::AddF16 => VectorF16::Add,
+        VectorF16Vop3Op::SubF16 => VectorF16::Subtract,
+        VectorF16Vop3Op::SubrevF16 => VectorF16::SubtractReverse,
+        VectorF16Vop3Op::MulF16 => VectorF16::Multiply,
+        VectorF16Vop3Op::FmacF16 => VectorF16::MultiplyAdd,
+        VectorF16Vop3Op::MinF16 => VectorF16::Minimum,
+        VectorF16Vop3Op::MaxF16 => VectorF16::Maximum,
+    }
+}
+
+fn reference_vector_f16(op: VectorAluOp) -> VectorF16 {
+    match op {
+        VectorAluOp::AddF16 => VectorF16::Add,
+        VectorAluOp::SubF16 => VectorF16::Subtract,
+        VectorAluOp::SubrevF16 => VectorF16::SubtractReverse,
+        VectorAluOp::MulF16 => VectorF16::Multiply,
+        VectorAluOp::MinF16 => VectorF16::Minimum,
+        VectorAluOp::MaxF16 => VectorF16::Maximum,
+        VectorAluOp::FmacF16 => VectorF16::MultiplyAdd,
+        _ => panic!("{op:?} is not a VOP2 binary16 form"),
     }
 }
 
@@ -733,22 +757,22 @@ fn reference_op(instruction: Instruction) -> Op {
             },
         ),
         Instruction::VectorUnaryVop3 { op, dst, src } => Op::VectorUnary(
-            match op.base() {
-                VectorUnaryOp::NotB32 => VectorUnary::Not,
-                VectorUnaryOp::BfrevB32 => VectorUnary::ReverseBits,
-                VectorUnaryOp::FfbhU32 => VectorUnary::FindFirstOneFromMsb,
-                VectorUnaryOp::FfblB32 => VectorUnary::FindFirstOneFromLsb,
-                VectorUnaryOp::FfbhI32 => VectorUnary::FindSignChange,
-                VectorUnaryOp::TruncF32 => VectorUnary::Truncate,
-                VectorUnaryOp::CeilF32 => VectorUnary::Ceiling,
-                VectorUnaryOp::RndneF32 => VectorUnary::RoundNearestEven,
-                VectorUnaryOp::FloorF32 => VectorUnary::Floor,
-                VectorUnaryOp::CvtF32I32 => VectorUnary::ConvertI32ToF32,
-                VectorUnaryOp::CvtF32U32 => VectorUnary::ConvertU32ToF32,
-                VectorUnaryOp::CvtF32Ubyte0 => VectorUnary::ConvertUbyteToF32(0),
-                VectorUnaryOp::CvtF32Ubyte1 => VectorUnary::ConvertUbyteToF32(1),
-                VectorUnaryOp::CvtF32Ubyte2 => VectorUnary::ConvertUbyteToF32(2),
-                VectorUnaryOp::CvtF32Ubyte3 => VectorUnary::ConvertUbyteToF32(3),
+            match op {
+                VectorUnaryVop3Op::CvtF32I32 => VectorUnary::ConvertI32ToF32,
+                VectorUnaryVop3Op::CvtF32U32 => VectorUnary::ConvertU32ToF32,
+                VectorUnaryVop3Op::CvtF32Ubyte0 => VectorUnary::ConvertUbyteToF32(0),
+                VectorUnaryVop3Op::CvtF32Ubyte1 => VectorUnary::ConvertUbyteToF32(1),
+                VectorUnaryVop3Op::CvtF32Ubyte2 => VectorUnary::ConvertUbyteToF32(2),
+                VectorUnaryVop3Op::CvtF32Ubyte3 => VectorUnary::ConvertUbyteToF32(3),
+                VectorUnaryVop3Op::TruncF32 => VectorUnary::Truncate,
+                VectorUnaryVop3Op::CeilF32 => VectorUnary::Ceiling,
+                VectorUnaryVop3Op::RndneF32 => VectorUnary::RoundNearestEven,
+                VectorUnaryVop3Op::FloorF32 => VectorUnary::Floor,
+                VectorUnaryVop3Op::NotB32 => VectorUnary::Not,
+                VectorUnaryVop3Op::BfrevB32 => VectorUnary::ReverseBits,
+                VectorUnaryVop3Op::FfbhU32 => VectorUnary::FindFirstOneFromMsb,
+                VectorUnaryVop3Op::FfblB32 => VectorUnary::FindFirstOneFromLsb,
+                VectorUnaryVop3Op::FfbhI32 => VectorUnary::FindSignChange,
             },
             dst,
             CompareSource::Vector(src),
@@ -1417,10 +1441,66 @@ fn reference_op(instruction: Instruction) -> Op {
     }
 }
 
+/// The reference interpreter's selection type for a decoded VOP3P form.
+fn reference_select(select: PackedSelect) -> xenora_ref::PackedSelect {
+    xenora_ref::PackedSelect {
+        low: select.low,
+        high: select.high,
+        clamp: select.clamp,
+    }
+}
+
+/// The reference interpreter's binary16 operation for a decoded VOP3P form.
+fn reference_packed_f16(op: VectorPackedOp) -> PackedF16 {
+    use xenora_isa::semantics::VectorPacked;
+    match op.lowering() {
+        VectorPacked::AddF16 => PackedF16::Add,
+        VectorPacked::MulF16 => PackedF16::Mul,
+        VectorPacked::MinF16 => PackedF16::Min,
+        VectorPacked::MaxF16 => PackedF16::Max,
+        other => panic!("{other:?} is not a binary16 form"),
+    }
+}
+
+/// The reference interpreter's dot product for a decoded VOP3P form.
+fn reference_packed_dot(op: VectorPackedOp) -> PackedDot {
+    use xenora_isa::semantics::VectorPacked;
+    match op.lowering() {
+        VectorPacked::Dot2I16 => PackedDot::Dot2I16,
+        VectorPacked::Dot2U16 => PackedDot::Dot2U16,
+        VectorPacked::Dot4I8 => PackedDot::Dot4I8,
+        VectorPacked::Dot4U8 => PackedDot::Dot4U8,
+        VectorPacked::Dot8I4 => PackedDot::Dot8I4,
+        VectorPacked::Dot8U4 => PackedDot::Dot8U4,
+        other => panic!("{other:?} is not a dot product"),
+    }
+}
+
+/// The reference interpreter's packed operation for a decoded VOP3P form.
+fn reference_packed(op: VectorPackedOp) -> PackedAlu {
+    use xenora_isa::semantics::VectorPacked;
+    match op.lowering() {
+        VectorPacked::AddU16 => PackedAlu::AddU16,
+        VectorPacked::AddI16 => PackedAlu::AddI16,
+        VectorPacked::SubU16 => PackedAlu::SubU16,
+        VectorPacked::SubI16 => PackedAlu::SubI16,
+        VectorPacked::MultiplyLowU16 => PackedAlu::MultiplyLowU16,
+        VectorPacked::MultiplyAddI16 => PackedAlu::MultiplyAddI16,
+        VectorPacked::MultiplyAddU16 => PackedAlu::MultiplyAddU16,
+        VectorPacked::MinU16 => PackedAlu::MinU16,
+        VectorPacked::MinI16 => PackedAlu::MinI16,
+        VectorPacked::MaxU16 => PackedAlu::MaxU16,
+        VectorPacked::MaxI16 => PackedAlu::MaxI16,
+        VectorPacked::ShiftLeftB16 => PackedAlu::ShiftLeftB16,
+        VectorPacked::ShiftRightB16 => PackedAlu::ShiftRightB16,
+        VectorPacked::ArithmeticShiftRightI16 => PackedAlu::ArithmeticShiftRightI16,
+        other => panic!("{other:?} is not a two-source packed operation"),
+    }
+}
+
 /// RDNA 2 ISA guide 7.1, 7.5 and Table 73. Words from llvm-mc, then changed by
-
 /// hand where LLVM refuses the operand.
-
+#[test]
 fn scalar_buffer_load_operands_are_checked_when_decoding() {
     let decode_words = |first: u32, second: u32| {
         let bytes = [first.to_le_bytes(), second.to_le_bytes()].concat();
@@ -1476,6 +1556,7 @@ fn scalar_buffer_load_operands_are_checked_when_decoding() {
     }
 }
 
+#[test]
 fn displays_single_component_image_destination_like_llvm() {
     // llvm-mc prints a one-component VDATA as `v5`, not `v[5:5]`; a multi-
     // component mask keeps the range form.
@@ -1507,8 +1588,8 @@ fn displays_single_component_image_destination_like_llvm() {
     }
 }
 
+#[test]
 #[ignore = "requires LLVM with the gfx1030 AMDGPU target"]
-
 fn compares_fixture_instructions_against_llvm() {
     let high_registers: &[u8] = &[
         0xfe, 0x03, 0xfe, 0x7f, 0xff, 0, 0x25, 0xd5, 0x80, 0xff, 0x03, 0x02, 0, 0, 0x81, 0xbf,
@@ -1577,9 +1658,7 @@ fn compares_fixture_instructions_against_llvm() {
     ] {
         count += compare_against_llvm(fixture, &mut forms);
     }
-    assert_eq!(forms.len(), 314, "forms compared: {forms:?}");
-    assert_eq!(forms.len(), 216, "forms compared: {forms:?}");
-    assert_eq!(forms.len(), 282, "forms compared: {forms:?}");
+    assert_eq!(forms.len(), 380, "forms compared: {forms:?}");
     eprintln!(
         "{count} three-way instruction comparisons across {} forms",
         forms.len()
@@ -1836,6 +1915,8 @@ fn llvm_disassemble(fixture: &[u8]) -> std::process::Output {
     llvm_mc(&["-disassemble"], input.as_bytes())
 }
 
+#[test]
+#[ignore = "requires LLVM with the gfx1030 AMDGPU target"]
 fn distinguishes_llvm_invalid_encodings_from_xenora_subset_rejections() {
     let malformed: &[&[u32]] = &[
         &[0xffff_ffff],
@@ -1974,6 +2055,7 @@ fn normalize_llvm_assembly(assembly: &str, next_offset: usize) -> String {
     }
 }
 
+#[test]
 fn displays_decoded_instructions_and_decode_errors() {
     let decoded = DecodedInstruction {
         offset: 0x1a,
@@ -2021,6 +2103,7 @@ fn displays_decoded_instructions_and_decode_errors() {
     }
 }
 
+#[test]
 fn decodes_inline_negative_and_register_sources() {
     // s_mov_b32 s10, 5; s_mov_b32 s11, -3; v_mov_b32_e32 v2, 5;
     // v_mov_b32_e32 v2, -3; v_mov_b32_e32 v2, v1.
@@ -2072,6 +2155,7 @@ fn decodes_inline_negative_and_register_sources() {
     );
 }
 
+#[test]
 fn accepts_scalar_destination_105_and_vgpr_zero_add_sources() {
     // s_mov_b32 s105, 0 is the highest normal SGPR destination.
     let valid = 0xbee9_0380u32.to_le_bytes();
@@ -2107,6 +2191,7 @@ fn accepts_scalar_destination_105_and_vgpr_zero_add_sources() {
     );
 }
 
+#[test]
 fn decode_at_resolves_branch_targets_from_the_stream_offset() {
     let decoded = decode_at(Architecture::Gfx1030, BITWISE_FIXTURE, 0x1c).unwrap();
     assert_eq!(decoded.offset, 0x1c);
@@ -2133,7 +2218,6 @@ fn decode_at_resolves_branch_targets_from_the_stream_offset() {
 }
 
 // llvm-mc -triple=amdgcn -mcpu=gfx1030 -show-encoding
-
 const VOP3_INTEGER_ENCODINGS: [(VectorAluVop3Op, u32); 17] = [
     // v_mul_i32_i24_e64 v255, v0, v127        ; encoding: [0xff,0x00,0x09,0xd5,0x00,0xff,0x02,0x02]
     (VectorAluVop3Op::MulI32I24, 0xd50900ff),
@@ -2170,9 +2254,9 @@ const VOP3_INTEGER_ENCODINGS: [(VectorAluVop3Op, u32); 17] = [
     // v_xor_b32_e64 v255, v0, v127            ; encoding: [0xff,0x00,0x1d,0xd5,0x00,0xff,0x02,0x02]
     (VectorAluVop3Op::XorB32, 0xd51d00ff),
 ];
-
 const VOP3_INTEGER_SOURCE_WORD: u32 = 0x0202_ff00;
 
+#[test]
 fn decodes_registry_vop3_integer_encodings() {
     for (op, first) in VOP3_INTEGER_ENCODINGS {
         let bytes = [first.to_le_bytes(), VOP3_INTEGER_SOURCE_WORD.to_le_bytes()].concat();
@@ -2191,6 +2275,7 @@ fn decodes_registry_vop3_integer_encodings() {
     }
 }
 
+#[test]
 fn decodes_vop3_integer_fixture() {
     use VectorAluVop3Op::*;
 
@@ -2235,6 +2320,7 @@ fn decodes_vop3_integer_fixture() {
     assert_eq!(actual, expected);
 }
 
+#[test]
 fn rejects_registry_vop3_integer_modifiers_and_other_sources() {
     for (op, first) in VOP3_INTEGER_ENCODINGS {
         let second = VOP3_INTEGER_SOURCE_WORD;
@@ -2265,6 +2351,7 @@ fn rejects_registry_vop3_integer_modifiers_and_other_sources() {
     }
 }
 
+#[test]
 fn decodes_sopk_immediates_and_rejects_non_sgpr_operands() {
     use xenora_decoder::ScalarImmediateCompareOp;
     let decode_word = |word: u32| decode(Architecture::Gfx1030, &word.to_le_bytes());
@@ -2367,90 +2454,4 @@ fn decodes_sopk_immediates_and_rejects_non_sgpr_operands() {
         decode_word(0xbbfd_0000).unwrap()[0].instruction,
         Instruction::WaitStore
     );
-}
-
-fn reference_vector_f16_vop3(op: VectorF16Vop3Op) -> VectorF16 {
-    match op {
-        VectorF16Vop3Op::AddF16 => VectorF16::Add,
-        VectorF16Vop3Op::SubF16 => VectorF16::Subtract,
-        VectorF16Vop3Op::SubrevF16 => VectorF16::SubtractReverse,
-        VectorF16Vop3Op::MulF16 => VectorF16::Multiply,
-        VectorF16Vop3Op::FmacF16 => VectorF16::MultiplyAdd,
-        VectorF16Vop3Op::MinF16 => VectorF16::Minimum,
-        VectorF16Vop3Op::MaxF16 => VectorF16::Maximum,
-    }
-}
-
-fn reference_vector_f16(op: VectorAluOp) -> VectorF16 {
-    match op {
-        VectorAluOp::AddF16 => VectorF16::Add,
-        VectorAluOp::SubF16 => VectorF16::Subtract,
-        VectorAluOp::SubrevF16 => VectorF16::SubtractReverse,
-        VectorAluOp::MulF16 => VectorF16::Multiply,
-        VectorAluOp::MinF16 => VectorF16::Minimum,
-        VectorAluOp::MaxF16 => VectorF16::Maximum,
-        VectorAluOp::FmacF16 => VectorF16::MultiplyAdd,
-        _ => panic!("{op:?} is not a VOP2 binary16 form"),
-    }
-}
-
-/// The reference interpreter's selection type for a decoded VOP3P form.
-
-fn reference_select(select: PackedSelect) -> xenora_ref::PackedSelect {
-    xenora_ref::PackedSelect {
-        low: select.low,
-        high: select.high,
-        clamp: select.clamp,
-    }
-}
-
-/// The reference interpreter's binary16 operation for a decoded VOP3P form.
-
-fn reference_packed_f16(op: VectorPackedOp) -> PackedF16 {
-    use xenora_isa::semantics::VectorPacked;
-    match op.lowering() {
-        VectorPacked::AddF16 => PackedF16::Add,
-        VectorPacked::MulF16 => PackedF16::Mul,
-        VectorPacked::MinF16 => PackedF16::Min,
-        VectorPacked::MaxF16 => PackedF16::Max,
-        other => panic!("{other:?} is not a binary16 form"),
-    }
-}
-
-/// The reference interpreter's dot product for a decoded VOP3P form.
-
-fn reference_packed_dot(op: VectorPackedOp) -> PackedDot {
-    use xenora_isa::semantics::VectorPacked;
-    match op.lowering() {
-        VectorPacked::Dot2I16 => PackedDot::Dot2I16,
-        VectorPacked::Dot2U16 => PackedDot::Dot2U16,
-        VectorPacked::Dot4I8 => PackedDot::Dot4I8,
-        VectorPacked::Dot4U8 => PackedDot::Dot4U8,
-        VectorPacked::Dot8I4 => PackedDot::Dot8I4,
-        VectorPacked::Dot8U4 => PackedDot::Dot8U4,
-        other => panic!("{other:?} is not a dot product"),
-    }
-}
-
-/// The reference interpreter's packed operation for a decoded VOP3P form.
-
-fn reference_packed(op: VectorPackedOp) -> PackedAlu {
-    use xenora_isa::semantics::VectorPacked;
-    match op.lowering() {
-        VectorPacked::AddU16 => PackedAlu::AddU16,
-        VectorPacked::AddI16 => PackedAlu::AddI16,
-        VectorPacked::SubU16 => PackedAlu::SubU16,
-        VectorPacked::SubI16 => PackedAlu::SubI16,
-        VectorPacked::MultiplyLowU16 => PackedAlu::MultiplyLowU16,
-        VectorPacked::MultiplyAddI16 => PackedAlu::MultiplyAddI16,
-        VectorPacked::MultiplyAddU16 => PackedAlu::MultiplyAddU16,
-        VectorPacked::MinU16 => PackedAlu::MinU16,
-        VectorPacked::MinI16 => PackedAlu::MinI16,
-        VectorPacked::MaxU16 => PackedAlu::MaxU16,
-        VectorPacked::MaxI16 => PackedAlu::MaxI16,
-        VectorPacked::ShiftLeftB16 => PackedAlu::ShiftLeftB16,
-        VectorPacked::ShiftRightB16 => PackedAlu::ShiftRightB16,
-        VectorPacked::ArithmeticShiftRightI16 => PackedAlu::ArithmeticShiftRightI16,
-        other => panic!("{other:?} is not a two-source packed operation"),
-    }
 }

@@ -8,6 +8,24 @@ exact revision and known limitations.
 
 ### Added
 
+- Added 840 lane checks for Wave32 bitfield insertion with all one-bit and one-clear-bit selectors, aliased destinations and partial execution masks. Both CPU interpreters and local Metal readback passed (#1897).
+
+- Added 568 lane checks for the two Wave32 shift-add forms. They cover all 32 shift amounts, ignored high bits and a partial final wave. Both CPU interpreters and local Metal readback passed (#1897).
+
+- Added regression coverage for all 32 bit offsets and 32 encoded widths of signed and unsigned 32-bit Wave32 bitfield extraction. Both CPU interpreters and local Metal readback passed all 8,192 new lane results (#1897).
+
+- Added all 256 input byte values to the regression matrix for each of the four Wave32 `_e64` unsigned-byte conversions with a varying `v255` source. The cases include aliased destinations and partial execution masks. Both CPU interpreters and local Metal readback passed all 4,096 new lane checks (#1885).
+
+- Added 16 Wave32 memory regression cases for 7-word and 35-word dispatches, covering byte and halfword extension and preservation of untouched output bytes. Both CPU interpreters and local Metal readback passed with API and shader validation enabled (#1898).
+
+- Added a Wave32 VOP3 regression shader that reads the results of two unsigned halfword comparisons from separate scalar registers (#1872). Both CPU interpreters and local Metal readback passed, including a partial final wave on Apple M1 Max with validation enabled.
+
+- Added Wave32 VOP3 regression shaders for dependent integer instructions under changing EXEC masks and consecutive binary32 comparisons with separate scalar masks. Both additions passed the CPU interpreters and local Apple M1 Max Metal readback with API and shader validation enabled (#1892, #1862).
+
+- Added a Wave32 VOP3SDST regression shader that propagates carry between two additions under partial EXEC (#1866). The new case passed both CPU interpreters and a local Apple M1 Max Metal readback with API and shader validation enabled.
+
+- Wave32 RDNA2 shader coverage expanded by 92 encoding-validated forms: 86 VOP3/VOP3SDST integer, floating-point compare, unary, conversion, rounding, ternary, explicit-mask carry and wide/constant compare encodings, plus six narrowed sub-dword MUBUF load/store encodings. Decoder, compiler lowering, production and independent reference execution enforce the documented narrowed operand domains, including explicit VCC shapes, 64-bit source pairs, byte-granular sub-dword memory behavior and inactive-lane destination preservation. Local validation covers the form-specific CPU matrices and native Apple Metal readback with API and shader validation enabled; malformed operands, modifiers, truncations and out-of-scope memory shapes remain controlled refusals. Independent acceptance, Xbox hardware verification and game compatibility are not claimed.
+
 - Added native Metal framebuffer checks for all 15 texture component masks
   with packed outputs that overlap coordinates at v255, including dependent
   samples on a 2×2 texture that detect stale X or Y coordinates (#2151).
@@ -159,6 +177,7 @@ exact revision and known limitations.
 ### Changed
 - Moved the startup-information and command-line services (`GetStartupInfoA/W`, `GetCommandLineA/W`, `_get_narrow_winmain_command_line`, `_get_wide_winmain_command_line`) into the runtime catalog, extending the validated kernel32 API-set list with the documented processthreads l1-1-3 through l1-1-7, kernel32-legacy and downlevel versions the handwritten registry already aliased.
 
+
 - The x86 MFENCE, LFENCE and SFENCE forms now lower in the ARM64 DBT to one conservative inner-shareable data memory barrier each instead of using interpreter fallbacks. Guest state is unchanged under the current single-host-thread scheduler; this is preparation for future concurrent execution, not multi-thread TSO validation (#2183).
 
 - Documented repository-local noreply email setup and checks for public commit identities and DCO sign-offs. Existing history requires separate cleanup; configuration and `.mailmap` do not remove stored addresses (#2061).
@@ -175,25 +194,7 @@ exact revision and known limitations.
   `CREATE_UNICODE_ENVIRONMENT`, the 32,768-byte environment-block cap and
   null-block inheritance (#1823).
 
-### Added
-- Added 840 lane checks for Wave32 bitfield insertion with all one-bit and one-clear-bit selectors, aliased destinations and partial execution masks. Both CPU interpreters and local Metal readback passed (#1897).
 
-- Added 568 lane checks for the two Wave32 shift-add forms. They cover all 32 shift amounts, ignored high bits and a partial final wave. Both CPU interpreters and local Metal readback passed (#1897).
-
-- Added regression coverage for all 32 bit offsets and 32 encoded widths of signed and unsigned 32-bit Wave32 bitfield extraction. Both CPU interpreters and local Metal readback passed all 8,192 new lane results (#1897).
-
-- Added all 256 input byte values to the regression matrix for each of the four Wave32 `_e64` unsigned-byte conversions with a varying `v255` source. The cases include aliased destinations and partial execution masks. Both CPU interpreters and local Metal readback passed all 4,096 new lane checks (#1885).
-
-- Added 16 Wave32 memory regression cases for 7-word and 35-word dispatches, covering byte and halfword extension and preservation of untouched output bytes. Both CPU interpreters and local Metal readback passed with API and shader validation enabled (#1898).
-
-- Added a Wave32 VOP3 regression shader that reads the results of two unsigned halfword comparisons from separate scalar registers (#1872). Both CPU interpreters and local Metal readback passed, including a partial final wave on Apple M1 Max with validation enabled.
-
-- Added Wave32 VOP3 regression shaders for dependent integer instructions under changing EXEC masks and consecutive binary32 comparisons with separate scalar masks. Both additions passed the CPU interpreters and local Apple M1 Max Metal readback with API and shader validation enabled (#1892, #1862).
-
-- Added a Wave32 VOP3SDST regression shader that propagates carry between two additions under partial EXEC (#1866). The new case passed both CPU interpreters and a local Apple M1 Max Metal readback with API and shader validation enabled.
-
-- Wave32 RDNA2 shader coverage expanded by 92 encoding-validated forms: 86 VOP3/VOP3SDST integer, floating-point compare, unary, conversion, rounding, ternary, explicit-mask carry and wide/constant compare encodings, plus six narrowed sub-dword MUBUF load/store encodings. Decoder, compiler lowering, production and independent reference execution enforce the documented narrowed operand domains, including explicit VCC shapes, 64-bit source pairs, byte-granular sub-dword memory behavior and inactive-lane destination preservation. Local validation covers the form-specific CPU matrices and native Apple Metal readback with API and shader validation enabled; malformed operands, modifiers, truncations and out-of-scope memory shapes remain controlled refusals. Independent acceptance, Xbox hardware verification and game compatibility are not claimed.
-- MOVBE big-endian memory loads and stores are implemented in both x86-64 execution engines at 16, 32 and 64 bits, including CPUID leaf 1 ECX bit 22 reporting, unprefixed 0F38 decoder-map support and native ARM64 byte-reverse lowering in the DBT; hardware comparison remains absent (#2210).
 - The compute and graphics MSL emitters now append only the binary16 helper
   blocks an operation needs instead of a monolithic preamble: classification
   and rounding, arithmetic, packed templates, conversions and integer-to-half
@@ -387,6 +388,7 @@ exact revision and known limitations.
   survival past the first free, full unload at zero
   (`refcount_runtime_fixture` CLI test).
 
+
 ### Added
 
 - The VOP2 binary16 arithmetic forms `V_ADD_F16`, `V_SUB_F16`,
@@ -451,6 +453,7 @@ exact revision and known limitations.
   probes, and `fixtures/pe/failattach` locks the honest null return and
   non-registration of a nested attach refusal
   (`nested_reentrancy_fixture` CLI tests).
+
 
 ### Added
 - The MSVCP ios format-state surface moved into the typed runtime-service catalog as seven partial-status entries — flags/setf/unsetf mask arithmetic, precision/width replacements and the basic_ios fill character — with new direct-invocation integration conformance covering the documented previous-value contract and the explicit unmapped-object faults.
@@ -559,6 +562,7 @@ exact revision and known limitations.
   signed negative exit status bit-for-bit, the notification delivery and
   the failure answers at several scheduler quanta.
 
+
 ### Fixed
 - `LoadLibrary` could not load a second module concurrently and could not load at all after explicit-package startup: the layout planner received overlapping occupied intervals because committed image headers and sections lie inside their retained reservation span by design. Occupied intervals are now coalesced into their union, overlapping and adjacent spans merging, so the planner receives the non-overlapping view it requires. Regression evidence prepares two different provisioned modules into one address space while both stay loaded (#1953).
 
@@ -573,6 +577,7 @@ exact revision and known limitations.
   releasing the mutex one level per registration in insertion order. The
   drain runs automatically when a guest thread exits, which is how the C
   runtime delivers the notifications on Windows.
+
 
 ### Added
 - `msvcp140.dll` binds the eight Microsoft x64 condition-variable exports of the public STL `cond.cpp`: `_Cnd_init` allocates the 72-byte object in the guest heap while `_Cnd_init_in_situ` initializes caller storage, and every wait sleeps on the Win32 cell inside the object while releasing the SRW cell inside the mutex — exactly the primitive layer the compiled library uses, so STL and Win32 waiters share one queue and a Win32 `WakeAllConditionVariable` on the raw cell wakes an STL waiter. `_Cnd_wait` clears and restores the owner and count bookkeeping around the sleep, `_Cnd_timedwait` converts the absolute deadline through the `_Xtime_diff_to_millis2` millisecond rounding and answers `_Timedout` only when the deadline has actually passed, and a wait on a mutex the thread does not own meets the explicit runtime boundary. An original compiled C++ witness verifies heap and in-situ lifetimes, wake-one versus broadcast ordering, Win32 wake interoperability and expired deadlines, with the unowned-wait control guest (#1486).
@@ -589,6 +594,7 @@ exact revision and known limitations.
   original compiled witness exercises the full lifecycle at several
   scheduler quanta.
 
+
 ### Added
 
 - Microsoft STL thread compatibility exports `_Thrd_abort` and
@@ -599,6 +605,7 @@ exact revision and known limitations.
   original compiled witness matches the topology against the GetSystemInfo
   result and exercises the abrupt abort exit from the main thread and from
   a worker thread, verifying the trailing normal exit never runs.
+
 
 ### Added
 - Implement the exact Win64 Universal CRT `_expand` export and its CRT heap API-set alias on the shared process heap: growth never moves the block, refusal when a live neighbour prevents growth answers null with `errno` `ENOMEM` and leaves the allocation untouched, and a null block runs the documented invalid-parameter dispatch — terminating with `STATUS_INVALID_CRUNTIME_PARAMETER` by default or answering null with `errno` `EINVAL` when a returning handler is installed (#1756).
@@ -839,6 +846,7 @@ exact revision and known limitations.
 - The 256-bit form of VPMOVMSKB executes in both engines, concatenating every byte lane's sign bit across both 128-bit halves: the low half answers bits 0-15 of the general register and the high half bits 16-31. Fixtures cover both vector widths against the independent byte-array reference, a deterministic regression separates the halves' bit positions, and the AVX2 CPUID witness moves to the still-refused 256-bit VPBLENDVB. Evidence is local testing on Apple Silicon only; no x86 hardware comparison, independent acceptance or game compatibility is claimed.
 - A machine-readable Operation Ascension campaign tracker under `docs/coordination/ascension-tracker.json`, with validated work-package fields for subsystem, priority, dependencies, owner, state, evidence class, issue, PR, test status and limitations. `scripts/audit/campaign_tracker.py --check` verifies the local schema; `--sync` reconciles PR and issue states through the installed GitHub CLI without changing ownership, evidence or limitations. `docs/README.md` links the tracker and commands. This is planning infrastructure only; it does not mark any implementation independently verified.
 
+
 - VPMASKMOVD and VPMASKMOVQ execute in both engines at 128 and 256 bits: lanes are loaded or stored only when the sign bit of their mask lane is set, masked lanes are never accessed, so fault suppression matches the manual. Validated against an independent byte-array reference in `tests/x86_avx2.rs`, including the memory write-back of masked stores.
 - Decode and execute the SSE3 horizontal and add-subtract float forms HADDPS, HSUBPS, HADDPD, HSUBPD, ADDSUBPS and ADDSUBPD and their AVX forms in both engines, validated against exact rational arithmetic in the independent reference, which composes them lane by lane across positions.
 
@@ -863,7 +871,9 @@ exact revision and known limitations.
 
 - The 256-bit form of VPBLENDVB executes in both engines: each byte lane is selected from the first or second source by the sign bit of the matching lane of the control register the immediate's high nibble names, independently in each 128-bit half. Fixtures cover register and memory sources with several control registers against the independent byte-array reference. The AVX2 CPUID witness moves to the gather instructions, which stay refused. Evidence is local testing on Apple Silicon only; no x86 hardware comparison, independent acceptance or game compatibility is claimed.
 
+
 - VTESTPS and VTESTPD execute in both engines at both vector widths: the sign bit of each 32- or 64-bit lane decides ZF (no lane with both signs set) and CF (every set sign of the second source meets a set sign of the first), with the remaining flags cleared as the SDM orders. Fixtures compare the flags against an independent byte-array reference in both engines, including the all-zero and all-set edge patterns that decide the reductions. Evidence is local testing on Apple Silicon only; no x86 hardware comparison, independent acceptance or game compatibility is claimed.
+
 
 - VMASKMOVPS and VMASKMOVPD execute in both engines at 128 and 256 bits: lanes are loaded or stored only when the sign bit of their mask lane is set, masked lanes are never accessed, so fault suppression matches the manual. Validated against an independent byte-array reference in `tests/x86_avx2.rs`, including the memory write-back of masked stores.
 
@@ -1702,6 +1712,7 @@ remains unsupported.
 - Added an arithmetic-right-shift (ASHR) entry to the synthetic fixture provenance manifest and extended the independent CPU oracle and known-answer suite with explicit checkpoints, a positive-value control, aliasing and malformed-stream coverage for `v_ashrrev_i32_e32`.
 - Added a correctness-gated benchmark harness that records stage timings, power source, and thermal state.
 - Repository contribution guidelines, issue forms, pull request checklist, community expectations and security reporting policy.
+
 
 - Added native ARM64 CI and repository audits for dependency direction, claims, and generated status. Expanded CI to check the standalone guest experiment, synthetic PE fixture bytes, and progress asset consistency.
 

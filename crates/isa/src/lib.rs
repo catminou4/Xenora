@@ -3,19 +3,13 @@
 use std::fmt;
 
 pub mod meta;
-
 pub mod primitive;
-
 mod rdna2;
-
 pub mod semantics;
-
 #[rustfmt::skip]
-
 mod rdna2_meta;
-
+#[rustfmt::skip]
 mod semantics_gen;
-
 pub use rdna2::{
     BUFFER_LOAD_DWORD, BUFFER_STORE_DWORD, EXP, IMAGE_SAMPLE_LZ, S_BRANCH, S_CBRANCH_EXECZ,
     S_CBRANCH_SCC0, S_CBRANCH_VCCZ, S_ENDPGM, S_MOV_B32, S_WAITCNT, S_WAITCNT_VSCNT, V_ADD_F32,
@@ -24,18 +18,13 @@ pub use rdna2::{
     V_CMP_NE_I32, V_CMP_NE_U32, V_INTERP_P1_F32, V_INTERP_P2_F32, V_LSHLREV_B32, V_LSHRREV_B32,
     V_MOV_B32, V_MUL_F32, V_OR_B32, V_XOR_B32,
 };
-
 pub use semantics_gen::{
     ImageSampleOp, ScalarAluOp, ScalarCompareOp, ScalarImmediateCompareOp, ScalarImmediateOp,
     ScalarUnaryOp, SoppControlOp, VectorAluOp, VectorAluVop3Op, VectorCarryVop3Op,
     VectorCndmaskVop3Op, VectorCompareOp, VectorCompareVop3Op, VectorCompareVop3PairOp,
-    VectorFloatAluVop3Op, VectorIntegerTernaryVop3Op, VectorSwapOp, VectorTernaryVop3Op,
-    VectorUnaryOp, VectorUnaryVop3Op,
-    ScalarUnaryOp, SoppControlOp, VectorAluOp, VectorAluVop3Op, VectorCompareOp,
-    VectorCompareVop3Op, VectorFloatAluVop3Op, VectorSwapOp, VectorTernaryVop3Op, VectorUnaryOp,
-    VectorCompareVop3Op, VectorF16TernaryVop3Op, VectorF16Vop3Op, VectorFloatAluVop3Op,
+    VectorF16TernaryVop3Op, VectorF16Vop3Op, VectorFloatAluVop3Op, VectorIntegerTernaryVop3Op,
     VectorLdexpF16Vop3Op, VectorPackF16Vop3Op, VectorPackedOp, VectorSwapOp, VectorTernaryVop3Op,
-    VectorUnaryOp,
+    VectorUnaryOp, VectorUnaryVop3Op,
 };
 
 impl VectorAluOp {
@@ -51,20 +40,17 @@ impl VectorAluOp {
 }
 
 /// SGPR index of `vcc_lo`, the Wave32 vector condition code.
-
 pub const VCC_LO: u8 = 106;
 
 /// Selects the instruction encoding independently of the container and execution ABI.
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-
 pub enum Architecture {
     /// LLVM's gfx1030 target for AMD RDNA 2.
     Gfx1030,
 }
 
 /// A generated first-word opcode pattern and its base length, before literal extensions.
-
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Opcode {
     mask: u32,
     bits: u32,
@@ -84,7 +70,7 @@ impl Opcode {
 }
 
 /// A 32-bit source for an unmodified vector move.
-
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum VectorSource {
     /// VGPR index.
     Register(u8),
@@ -106,7 +92,7 @@ impl fmt::Display for VectorSource {
 }
 
 /// A scalar 32-bit source.
-
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ScalarSource {
     /// A normal SGPR index.
     Register(u8),
@@ -127,9 +113,8 @@ impl fmt::Display for ScalarSource {
 }
 
 /// Relation tested by a SOPC or VOPC compare; S0 (SSRC0 or SRC0) is on
-
 /// the left.
-
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CompareRelation {
     /// S0 < S1 (opcode offset 1).
     Less,
@@ -169,7 +154,7 @@ pub enum CompareRelation {
 }
 
 /// Output targeted by a supported uncompressed four-component export.
-
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ExportTarget {
     /// Vertex clip position.
     Position0,
@@ -180,7 +165,7 @@ pub enum ExportTarget {
 }
 
 /// Phase of a pixel parameter interpolation.
-
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InterpolationPhase {
     /// Initialize the destination with the base and I-coordinate terms.
     First,
@@ -189,7 +174,7 @@ pub enum InterpolationPhase {
 }
 
 /// Width and extension behavior of a MUBUF load in the narrowed synthetic ABI.
-
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BufferLoadWidth {
     /// Low byte, zero-extended into the destination dword.
     U8,
@@ -204,7 +189,7 @@ pub enum BufferLoadWidth {
 }
 
 /// Width of a MUBUF store in the narrowed synthetic ABI.
-
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BufferStoreWidth {
     /// Replace only the low byte of the lane output word.
     Byte,
@@ -214,16 +199,49 @@ pub enum BufferStoreWidth {
     Dword,
 }
 
-/// Instruction forms accepted by the gfx1030 decoder.
-
+/// VOP3P per-half source selection and clamp fields (guide 13.3.6 Table 86).
 ///
+/// The low-result-half selectors live in bits 11-13 and select the low or high
+/// 16-bit operand bits of SRC0, SRC1 and SRC2 respectively. The high-result-half
+/// selectors live in bit 14 (SRC0), bit 60 (SRC1) and bit 59 (SRC2). A set bit
+/// selects the high 16 bits. `clamp` is bit 15.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PackedSelect {
+    /// Low-half source selectors: bit 0 = SRC0, bit 1 = SRC1, bit 2 = SRC2.
+    pub low: u8,
+    /// High-half source selectors: bit 0 = SRC0, bit 1 = SRC1, bit 2 = SRC2.
+    pub high: u8,
+    /// Clamp the result: saturate integers, or clamp binary16 to [0.0, 1.0].
+    pub clamp: bool,
+}
 
+impl PackedSelect {
+    /// The default element-wise pairing: low result half reads low source bits,
+    /// high result half reads high source bits, no clamp.
+    pub const DEFAULT: Self = Self {
+        low: 0,
+        high: 0b111,
+        clamp: false,
+    };
+
+    /// Whether `source` reads its high 16 bits for the low or high result half.
+    pub const fn selects(self, source: usize, high_half: bool) -> bool {
+        let mask = if high_half { self.high } else { self.low };
+        mask & (1 << source) != 0
+    }
+
+    /// Whether this is the default element-wise pairing without clamp.
+    pub const fn is_default(self) -> bool {
+        self.low == 0 && self.high == 0b111 && !self.clamp
+    }
+}
+
+/// Instruction forms accepted by the gfx1030 decoder.
+///
 /// Vector operations use VGPR indices and scalar operations use SGPR indices.
-
 /// The buffer `resource` is the first SGPR of its four-word descriptor.
-
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[allow(missing_docs)]
-
 pub enum Instruction {
     /// Indexed buffer read into a VGPR, zero- or sign-extended for sub-dword widths.
     BufferLoad {
@@ -546,7 +564,6 @@ pub enum Instruction {
 }
 
 /// Formats an SGPR destination with LLVM's names for the EXEC and VCC halves.
-
 struct ScalarDestination(u8);
 
 impl fmt::Display for ScalarDestination {
@@ -559,6 +576,44 @@ impl fmt::Display for ScalarDestination {
             register => write!(formatter, "s{register}"),
         }
     }
+}
+
+/// Appends the LLVM-style VOP3P modifiers in their canonical order:
+/// `op_sel:[...] op_sel_hi:[...] neg_lo:[...] neg_hi:[...] clamp`.
+fn write_packed_modifiers(
+    formatter: &mut fmt::Formatter<'_>,
+    select: PackedSelect,
+    low_neg: u8,
+    high_neg: u8,
+    sources: usize,
+) -> fmt::Result {
+    let mask = (1u8 << sources) - 1;
+    let list = |mask: u8| {
+        let mut text = String::new();
+        for source in 0..sources {
+            if source > 0 {
+                text.push(',');
+            }
+            text.push(if mask & (1 << source) != 0 { '1' } else { '0' });
+        }
+        text
+    };
+    if select.low != 0 {
+        write!(formatter, " op_sel:[{}]", list(select.low))?;
+    }
+    if select.high & mask != mask {
+        write!(formatter, " op_sel_hi:[{}]", list(select.high))?;
+    }
+    if low_neg != 0 {
+        write!(formatter, " neg_lo:[{}]", list(low_neg))?;
+    }
+    if high_neg != 0 {
+        write!(formatter, " neg_hi:[{}]", list(high_neg))?;
+    }
+    if select.clamp {
+        formatter.write_str(" clamp")?;
+    }
+    Ok(())
 }
 
 impl Instruction {
@@ -786,6 +841,9 @@ impl fmt::Display for Instruction {
             Self::VectorF16AluVop3 {
                 op,
                 dst,
+                src0,
+                src1,
+            } => {
                 // The decoder swaps the sources of the reversed form so the
                 // lifting has one operand order; the assembly keeps the
                 // encoded order.
@@ -793,7 +851,12 @@ impl fmt::Display for Instruction {
                     write!(formatter, " v{dst}, {src1}, {src0}")
                 } else {
                     write!(formatter, " v{dst}, {src0}, {src1}")
+                }
+            }
             Self::VectorF16TernaryVop3 {
+                dst,
+                src0,
+                src1,
                 src2,
                 ..
             } => write!(formatter, " v{dst}, {src0}, {src1}, {src2}"),
@@ -801,6 +864,8 @@ impl fmt::Display for Instruction {
                 dst, src0, src1, ..
             } => write!(formatter, " v{dst}, {src0}, {src1}"),
             Self::VectorLdexpF16Vop3 {
+                dst, src0, src1, ..
+            } => write!(formatter, " v{dst}, {src0}, {src1}"),
             Self::VectorFloatAluVop3 {
                 dst,
                 src0,
@@ -992,84 +1057,4 @@ impl fmt::Display for Instruction {
             Self::EndProgram => Ok(()),
         }
     }
-}
-
-/// VOP3P per-half source selection and clamp fields (guide 13.3.6 Table 86).
-
-/// The low-result-half selectors live in bits 11-13 and select the low or high
-
-/// 16-bit operand bits of SRC0, SRC1 and SRC2 respectively. The high-result-half
-
-/// selectors live in bit 14 (SRC0), bit 60 (SRC1) and bit 59 (SRC2). A set bit
-
-/// selects the high 16 bits. `clamp` is bit 15.
-
-pub struct PackedSelect {
-    /// Low-half source selectors: bit 0 = SRC0, bit 1 = SRC1, bit 2 = SRC2.
-    pub low: u8,
-    /// High-half source selectors: bit 0 = SRC0, bit 1 = SRC1, bit 2 = SRC2.
-    pub high: u8,
-    /// Clamp the result: saturate integers, or clamp binary16 to [0.0, 1.0].
-    pub clamp: bool,
-}
-
-impl PackedSelect {
-    /// The default element-wise pairing: low result half reads low source bits,
-    /// high result half reads high source bits, no clamp.
-    pub const DEFAULT: Self = Self {
-        low: 0,
-        high: 0b111,
-        clamp: false,
-    };
-
-    /// Whether `source` reads its high 16 bits for the low or high result half.
-    pub const fn selects(self, source: usize, high_half: bool) -> bool {
-        let mask = if high_half { self.high } else { self.low };
-        mask & (1 << source) != 0
-    }
-
-    /// Whether this is the default element-wise pairing without clamp.
-    pub const fn is_default(self) -> bool {
-        self.low == 0 && self.high == 0b111 && !self.clamp
-    }
-}
-
-/// Appends the LLVM-style VOP3P modifiers in their canonical order:
-
-/// `op_sel:[...] op_sel_hi:[...] neg_lo:[...] neg_hi:[...] clamp`.
-
-fn write_packed_modifiers(
-    formatter: &mut fmt::Formatter<'_>,
-    select: PackedSelect,
-    low_neg: u8,
-    high_neg: u8,
-    sources: usize,
-) -> fmt::Result {
-    let mask = (1u8 << sources) - 1;
-    let list = |mask: u8| {
-        let mut text = String::new();
-        for source in 0..sources {
-            if source > 0 {
-                text.push(',');
-            }
-            text.push(if mask & (1 << source) != 0 { '1' } else { '0' });
-        }
-        text
-    };
-    if select.low != 0 {
-        write!(formatter, " op_sel:[{}]", list(select.low))?;
-    }
-    if select.high & mask != mask {
-        write!(formatter, " op_sel_hi:[{}]", list(select.high))?;
-    }
-    if low_neg != 0 {
-        write!(formatter, " neg_lo:[{}]", list(low_neg))?;
-    }
-    if high_neg != 0 {
-        write!(formatter, " neg_hi:[{}]", list(high_neg))?;
-    }
-    if select.clamp {
-        formatter.write_str(" clamp")?;
-    }
-    Ok(())
 }

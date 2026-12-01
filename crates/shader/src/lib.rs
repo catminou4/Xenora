@@ -6,11 +6,12 @@ use std::collections::HashMap;
 use std::fmt::{self, Write};
 
 mod graphics;
-
 pub use graphics::{PIXEL_ENTRY_POINT, VERTEX_ENTRY_POINT, compile_graphics};
 
 pub use xenora_decoder::Architecture;
-
+use xenora_decoder::{
+    BufferLoadWidth, BufferStoreWidth, CompareRelation, Signedness, SoppControlOp,
+};
 use xenora_decoder::{
     DecodeError, DecodedInstruction, Instruction, PackedSelect, ScalarSource, ScalarUnaryOp,
     VectorAluOp, VectorAluVop3Op, VectorBinary, VectorCompareOp, VectorF16TernaryVop3Op,
@@ -18,25 +19,17 @@ use xenora_decoder::{
 };
 
 /// SGPR index of `vcc_lo`.
-
 const VCC_LO: usize = 106;
-
 /// SGPR index of `vcc_hi`.
-
 const VCC_HI: usize = 107;
-
 /// SGPR index of `exec_lo`.
-
 const EXEC_LO: usize = 126;
 
 /// Entry point of all kernels produced by this compiler.
-
 pub const ENTRY_POINT: &str = "xenora_compute";
-
 const MAX_CODE_BYTES: usize = 1024;
 
 #[derive(Debug)]
-
 pub struct CompiledShader {
     pub disassembly: String,
     pub ir: String,
@@ -44,17 +37,11 @@ pub struct CompiledShader {
 }
 
 /// Optional translation passes applied after verification.
-
 ///
-
 /// Default options preserve the historical IR shape: constants from scalar
-
 /// evaluation and immediates remain, pure vector expressions between
-
 /// constants are not rewritten, and duplicate pure expressions are not reused.
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-
 pub struct CompileOptions {
     /// Replace pure vector unary/binary ops whose operands are already
     /// `const.u32` with a single constant. Floating-point ops fold only when
@@ -69,6 +56,7 @@ pub struct CompileOptions {
     pub eliminate_common_subexpressions: bool,
 }
 
+#[derive(Debug)]
 pub enum CompileError {
     InvalidLength {
         bytes: usize,
@@ -133,7 +121,6 @@ impl std::error::Error for CompileError {
 }
 
 #[derive(Clone, Copy)]
-
 struct Value(usize);
 
 impl fmt::Display for Value {
@@ -142,6 +129,7 @@ impl fmt::Display for Value {
     }
 }
 
+#[derive(Clone, Copy)]
 enum Op {
     Load(BufferLoadWidth),
     /// One word of a scalar buffer load: `input[word]`, or the register's old
@@ -374,41 +362,55 @@ impl Op {
                     ),
                     VectorTernary::BfiB32 => {
                         format!("(({first} & {second}) | (~{first} & {third}))")
+                    }
                     VectorTernary::LshlAddU32 => {
                         format!("(({first} << ({second} & 31u)) + {third})")
+                    }
                     VectorTernary::AddLshlU32 => {
                         format!("(({first} + {second}) << ({third} & 31u))")
+                    }
                     VectorTernary::Add3U32 => format!("{first} + {second} + {third}"),
                     VectorTernary::LshlOrB32 => {
                         format!("(({first} << ({second} & 31u)) | {third})")
+                    }
                     VectorTernary::AndOrB32 => format!("(({first} & {second}) | {third})"),
                     VectorTernary::Or3B32 => format!("({first} | {second} | {third})"),
                     VectorTernary::AlignBitB32 => format!(
                         "uint((((ulong({first}) << 32u) | ulong({second})) >> ({third} & 31u)))"
+                    ),
                     VectorTernary::AlignByteB32 => format!(
                         "(8u * ({third} & 31u)) >= 64u ? 0u : uint((((ulong({first}) << 32u) | ulong({second})) >> min(8u * ({third} & 31u), 63u)))"
+                    ),
                     VectorTernary::Min3I32 => format!(
                         "as_type<uint>(min(min(as_type<int>({first}), as_type<int>({second})), as_type<int>({third})))"
+                    ),
                     VectorTernary::Min3U32 => format!("min(min({first}, {second}), {third})"),
                     VectorTernary::Max3I32 => format!(
                         "as_type<uint>(max(max(as_type<int>({first}), as_type<int>({second})), as_type<int>({third})))"
+                    ),
                     VectorTernary::Max3U32 => format!("max(max({first}, {second}), {third})"),
                     VectorTernary::Med3I32 => {
                         let x = format!("min(as_type<int>({first}), as_type<int>({second}))");
                         let y = format!("max(as_type<int>({first}), as_type<int>({second}))");
                         format!("as_type<uint>(max({x}, min({y}, as_type<int>({third}))))")
+                    }
                     VectorTernary::Med3U32 => {
                         let x = format!("min({first}, {second})");
                         let y = format!("max({first}, {second})");
                         format!("max({x}, min({y}, {third}))")
+                    }
                     VectorTernary::FmaF16 => format!(
                         "xenora_f16_fma(({first}) & 0xffffu, ({second}) & 0xffffu, ({third}) & 0xffffu)"
+                    ),
                     VectorTernary::Min3F16 => format!(
                         "xenora_f16_min(xenora_f16_min(({first}) & 0xffffu, ({second}) & 0xffffu), ({third}) & 0xffffu)"
+                    ),
                     VectorTernary::Max3F16 => format!(
                         "xenora_f16_max(xenora_f16_max(({first}) & 0xffffu, ({second}) & 0xffffu), ({third}) & 0xffffu)"
+                    ),
                     VectorTernary::Med3F16 => format!(
                         "xenora_f16_med3(({first}) & 0xffffu, ({second}) & 0xffffu, ({third}) & 0xffffu)"
+                    ),
                 }
             }
             Self::Packed {
@@ -548,7 +550,6 @@ impl Op {
 }
 
 /// The MSL operator of a relation; `None` for F and T, which read no operand.
-
 fn relation_symbol(relation: CompareRelation) -> Option<&'static str> {
     Some(match relation {
         CompareRelation::Less => "<",
@@ -573,15 +574,10 @@ fn relation_symbol(relation: CompareRelation) -> Option<&'static str> {
 }
 
 /// A VOPC binary32 compare (#786) on the raw `uint` bits, with no float
-
 /// arithmetic, so the result cannot depend on the Metal math mode: a NaN is an
-
 /// exponent of all ones with a nonzero fraction (quiet or signalling), and an
-
 /// ordered pair compares through a key that maps the binary32 order onto
-
 /// unsigned order with both zeros mapped to one key (+0 == -0).
-
 fn float_compare_expression(relation: CompareRelation, left: &str, right: &str) -> String {
     let nan = |v: &str| format!("(({v} & 0x7fffffffu) > 0x7f800000u)");
     let key = |v: &str| {
@@ -613,7 +609,6 @@ fn float_compare_expression(relation: CompareRelation, left: &str, right: &str) 
 }
 
 /// A 32-bit integer relation.
-
 fn relation_expression(relation: CompareRelation, signed: bool, left: &str, right: &str) -> String {
     match relation_symbol(relation) {
         None => (relation == CompareRelation::True).to_string(),
@@ -651,7 +646,6 @@ fn compare_expression(op: VectorCompareOp, left: &str, right: &str) -> String {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-
 enum Binary {
     /// A registry VOP2 integer or binary32 operation (or a VOP3 integer
     /// encoding), lowered by its typed template.
@@ -710,10 +704,60 @@ impl Binary {
 }
 
 /// The MSL template of each per-lane registry operation. Integer arithmetic is
-
 /// on `uint` (wrapping); signed forms reinterpret with `as_type`, and the
-
 /// 24-bit forms sign-extend bit 23 with a shift pair or mask to 24 bits first.
+/// The MSL expression of a one-source vector operation on the raw dword bits.
+///
+/// The compute and graphics emitters share this builder so the VOP1 unary
+/// semantics have a single implementation; callers keep the value in a dword
+/// slot and reinterpret it with `as_type` when a floating-point result is
+/// needed.
+fn unary_expression(operation: VectorUnary, src: &str) -> String {
+    // AMD guide 12.8: all three scans return -1 if no bit matches.
+    match operation {
+        VectorUnary::Not => format!("~{src}"),
+        VectorUnary::ReverseBits => format!("reverse_bits({src})"),
+        VectorUnary::FindHighUnsigned => {
+            format!("{src} == 0u ? 0xffffffffu : clz({src})")
+        }
+        VectorUnary::FindLow => format!("{src} == 0u ? 0xffffffffu : ctz({src})"),
+        VectorUnary::FindHighSigned => format!(
+            "({src} == 0u || {src} == 0xffffffffu) ? 0xffffffffu : clz({src} ^ (0u - ({src} >> 31u)))"
+        ),
+        VectorUnary::TruncateF32
+        | VectorUnary::CeilingF32
+        | VectorUnary::RoundNearestEvenF32
+        | VectorUnary::FloorF32 => float_rounding_expression(operation, src),
+        VectorUnary::ConvertI32ToF32
+        | VectorUnary::ConvertU32ToF32
+        | VectorUnary::ConvertUbyte0ToF32
+        | VectorUnary::ConvertUbyte1ToF32
+        | VectorUnary::ConvertUbyte2ToF32
+        | VectorUnary::ConvertUbyte3ToF32 => int_to_f32_expression(operation, src),
+        VectorUnary::ConvertF16ToF32 => format!("xenora_f16_to_f32({src})"),
+        VectorUnary::ConvertF32ToF16 => format!("xenora_f32_to_f16({src})"),
+        VectorUnary::ConvertU16ToF16 => format!("xenora_u16_to_f16({src})"),
+        VectorUnary::ConvertI16ToF16 => format!("xenora_i16_to_f16({src})"),
+        VectorUnary::ConvertF16ToU16 => format!("xenora_f16_to_u16({src})"),
+        VectorUnary::ConvertF16ToI16 => format!("xenora_f16_to_i16({src})"),
+        VectorUnary::ConvertF32ToU32 => format!("xenora_f32_to_u32({src})"),
+        VectorUnary::ConvertF32ToI32 => format!("xenora_f32_to_i32({src})"),
+        VectorUnary::ConvertI4ToF32 => format!("xenora_i4_to_f32({src})"),
+        VectorUnary::TruncateF16 => format!("xenora_f16_integral({src}, 0u)"),
+        VectorUnary::FloorF16 => format!("xenora_f16_integral({src}, 1u)"),
+        VectorUnary::CeilingF16 => format!("xenora_f16_integral({src}, 2u)"),
+        VectorUnary::RoundNearestEvenF16 => format!("xenora_f16_integral({src}, 3u)"),
+        VectorUnary::SatPackU8I16 => format!(
+            "(uint(as_type<uchar>(char(clamp(int(as_type<short>(ushort({src} & 0xffffu))), -128, 127)))) | (uint(as_type<uchar>(char(clamp(int(as_type<short>(ushort({src} >> 16u))), -128, 127)))) << 8u))"
+        ),
+        VectorUnary::FractF16 => format!("xenora_f16_fract({src})"),
+        VectorUnary::FrexpMantF16 => format!("xenora_f16_frexp_mant({src})"),
+        VectorUnary::FrexpExpI16F16 => format!("xenora_f16_frexp_exp({src})"),
+        VectorUnary::FractF32 => format!("xenora_f32_fract({src})"),
+        VectorUnary::FrexpMantF32 => format!("xenora_f32_frexp_mant({src})"),
+        VectorUnary::FrexpExpI32F32 => format!("xenora_f32_frexp_exp({src})"),
+    }
+}
 
 fn vector_expression(operation: VectorBinary, left: &str, right: &str) -> String {
     let f16 = |value: &str| format!("(({value}) & 0xffffu)");
@@ -798,18 +842,230 @@ fn vector_expression(operation: VectorBinary, left: &str, right: &str) -> String
     }
 }
 
+/// One 16-bit lane of a dword operand: the low half, or the high half moved
+/// down. The shift is on the unsigned word so the conversion only truncates.
+fn packed_half(operand: &str, high: bool) -> String {
+    if high {
+        format!("ushort({operand} >> 16u)")
+    } else {
+        format!("ushort({operand})")
+    }
+}
+
+/// The IR mnemonic of a packed operation (guide 12.10 naming).
+fn packed_ir_name(operation: VectorPacked) -> &'static str {
+    match operation {
+        VectorPacked::AddU16 => "add.u16",
+        VectorPacked::AddI16 => "add.i16",
+        VectorPacked::SubU16 => "sub.u16",
+        VectorPacked::SubI16 => "sub.i16",
+        VectorPacked::MultiplyLowU16 => "mul_lo.u16",
+        VectorPacked::MultiplyAddI16 => "mad.i16",
+        VectorPacked::MultiplyAddU16 => "mad.u16",
+        VectorPacked::MinU16 => "min.u16",
+        VectorPacked::MinI16 => "min.i16",
+        VectorPacked::MaxU16 => "max.u16",
+        VectorPacked::MaxI16 => "max.i16",
+        VectorPacked::ShiftLeftB16 => "lshlrev.b16",
+        VectorPacked::ShiftRightB16 => "lshrrev.b16",
+        VectorPacked::ArithmeticShiftRightI16 => "ashrrev.i16",
+        VectorPacked::Dot2I16 => "dot2.i16",
+        VectorPacked::Dot2U16 => "dot2.u16",
+        VectorPacked::Dot4I8 => "dot4.i8",
+        VectorPacked::Dot4U8 => "dot4.u8",
+        VectorPacked::Dot8I4 => "dot8.i4",
+        VectorPacked::Dot8U4 => "dot8.u4",
+        VectorPacked::AddF16 => "add.f16",
+        VectorPacked::MulF16 => "mul.f16",
+        VectorPacked::MinF16 => "min.f16",
+        VectorPacked::MaxF16 => "max.f16",
+        VectorPacked::FmaF16 => "fma.f16",
+    }
+}
+
+/// The extra IR text of a packed binary16 negate modifier pair, or nothing
+/// when both masks are clear.
+fn packed_neg_suffix(low_neg: u8, high_neg: u8) -> String {
+    let mut suffix = String::new();
+    if low_neg != 0 {
+        suffix.push_str(&format!(" neg_lo={low_neg}"));
+    }
+    if high_neg != 0 {
+        suffix.push_str(&format!(" neg_hi={high_neg}"));
+    }
+    suffix
+}
+
+/// The IR text of the non-default VOP3P selection and clamp fields.
+fn packed_select_ir_suffix(select: PackedSelect) -> String {
+    let mut suffix = String::new();
+    if select.low != 0 {
+        suffix.push_str(&format!(" sel_lo={}", select.low));
+    }
+    if select.high != 0b111 {
+        suffix.push_str(&format!(" sel_hi={}", select.high));
+    }
+    if select.clamp {
+        suffix.push_str(" clamp");
+    }
+    suffix
+}
+
+/// MSL helper suffix of a packed binary16 form (guide 12.10, page 164).
+fn f16_helper_name(operation: VectorPacked) -> &'static str {
+    match operation {
+        VectorPacked::AddF16 => "add",
+        VectorPacked::MulF16 => "mul",
+        VectorPacked::MinF16 => "min",
+        VectorPacked::MaxF16 => "max",
+        VectorPacked::FmaF16 => "fma",
+        _ => unreachable!("only the packed binary16 forms use the binary16 template"),
+    }
+}
+
+/// MSL helper suffix of a dot product (guide 12.10, printed pages 164-165).
+fn dot_helper_name(operation: VectorPacked) -> &'static str {
+    match operation {
+        VectorPacked::Dot2I16 => "dot2_i16",
+        VectorPacked::Dot2U16 => "dot2_u16",
+        VectorPacked::Dot4I8 => "dot4_i8",
+        VectorPacked::Dot4U8 => "dot4_u8",
+        VectorPacked::Dot8I4 => "dot8_i4",
+        VectorPacked::Dot8U4 => "dot8_u4",
+        _ => unreachable!("only the six dot products use the dot template"),
+    }
+}
+
+/// The MSL expression of a two-source VOP3P packed operation on the raw dword
+/// words, honouring the OP_SEL/OP_SEL_HI half selection and CLAMP.
+///
+/// Every half is computed on `ushort` or a wider integer, so the 16-bit
+/// results wrap at 16 bits unless CLAMP is set, in which case the integer
+/// add and subtract forms saturate to their signed or unsigned range (guide
+/// 6.5, printed page 48). The shifts read the low-half count from S0[3:0] and
+/// the high-half count from S0[19:16] of the selected count half.
+fn packed_expression(
+    operation: VectorPacked,
+    left: &str,
+    right: &str,
+    select: PackedSelect,
+) -> String {
+    let half = |high: bool| {
+        let mask = if high { select.high } else { select.low };
+        let first = packed_half(left, mask & 1 != 0);
+        let second = packed_half(right, (mask >> 1) & 1 != 0);
+        match operation {
+            VectorPacked::AddI16 => {
+                if select.clamp {
+                    format!(
+                        "xenora_sat_i16(int(as_type<short>(ushort({first}))) + int(as_type<short>(ushort({second}))))"
+                    )
+                } else {
+                    format!("ushort({first} + {second})")
+                }
+            }
+            VectorPacked::AddU16 => {
+                if select.clamp {
+                    format!("xenora_sat_u16(ulong({first}) + ulong({second}))")
+                } else {
+                    format!("ushort({first} + {second})")
+                }
+            }
+            VectorPacked::SubI16 => {
+                if select.clamp {
+                    format!(
+                        "xenora_sat_i16(int(as_type<short>(ushort({first}))) - int(as_type<short>(ushort({second}))))"
+                    )
+                } else {
+                    format!("ushort({first} - {second})")
+                }
+            }
+            VectorPacked::SubU16 => {
+                if select.clamp {
+                    format!("xenora_sat_u16_signed(long({first}) - long({second}))")
+                } else {
+                    format!("ushort({first} - {second})")
+                }
+            }
+            VectorPacked::MultiplyLowU16 => {
+                format!("ushort(uint({first}) * uint({second}))")
+            }
+            // Guide 12.10: MIN keeps S0 on a strict compare, MAX keeps S0 when
+            // S0 >= S1. The operands are 16-bit integers, so equal halves have
+            // identical bits and the tie direction only matters as documentation.
+            VectorPacked::MinU16 => format!("({first} < {second} ? {first} : {second})"),
+            VectorPacked::MaxU16 => format!("({first} >= {second} ? {first} : {second})"),
+            VectorPacked::MinI16 => {
+                format!("as_type<short>({first}) < as_type<short>({second}) ? {first} : {second}")
+            }
+            VectorPacked::MaxI16 => {
+                format!("as_type<short>({first}) >= as_type<short>({second}) ? {first} : {second}")
+            }
+            VectorPacked::ShiftLeftB16 => format!("ushort(uint({second}) << ({first} & 0xfu))"),
+            VectorPacked::ShiftRightB16 => format!("ushort(uint({second}) >> ({first} & 0xfu))"),
+            VectorPacked::ArithmeticShiftRightI16 => {
+                format!("ushort(as_type<short>({second}) >> ({first} & 0xfu))")
+            }
+            VectorPacked::MultiplyAddI16
+            | VectorPacked::MultiplyAddU16
+            | VectorPacked::Dot2I16
+            | VectorPacked::Dot2U16
+            | VectorPacked::Dot4I8
+            | VectorPacked::Dot4U8
+            | VectorPacked::Dot8I4
+            | VectorPacked::Dot8U4
+            | VectorPacked::FmaF16
+            | VectorPacked::AddF16
+            | VectorPacked::MulF16
+            | VectorPacked::MinF16
+            | VectorPacked::MaxF16 => {
+                unreachable!("this operation has a dedicated three-source or binary16 template")
+            }
+        }
+    };
+    format!("(uint({}) | (uint({}) << 16u))", half(false), half(true))
+}
+
+/// The MSL expression of a VOP3P packed multiply-add, honouring OP_SEL and
+/// CLAMP. The product and the sum wrap at 16 bits, or saturate to the signed or
+/// unsigned 16-bit range when CLAMP is set.
+fn packed_mad_expression(
+    operation: VectorPacked,
+    first: &str,
+    second: &str,
+    third: &str,
+    select: PackedSelect,
+) -> String {
+    debug_assert!(operation.is_multiply_add());
+    let signed = matches!(operation, VectorPacked::MultiplyAddI16);
+    let half = |high: bool| {
+        let mask = if high { select.high } else { select.low };
+        let a = packed_half(first, mask & 1 != 0);
+        let b = packed_half(second, (mask >> 1) & 1 != 0);
+        let c = packed_half(third, (mask >> 2) & 1 != 0);
+        if select.clamp {
+            if signed {
+                format!(
+                    "xenora_sat_i16(int(as_type<short>(ushort({a}))) * int(as_type<short>(ushort({b}))) + int(as_type<short>(ushort({c}))))"
+                )
+            } else {
+                format!("xenora_sat_u16(ulong({a}) * ulong({b}) + ulong({c}))")
+            }
+        } else {
+            format!("ushort(uint({a}) * uint({b}) + uint({c}))")
+        }
+    };
+    format!("(uint({}) | (uint({}) << 16u))", half(false), half(true))
+}
+
 fn float_arithmetic(left: &str, symbol: &str, right: &str) -> String {
     format!("as_type<uint>(as_type<float>({left}) {symbol} as_type<float>({right}))")
 }
 
 /// Guide 12.7 page 131 V_MUL_LEGACY_F32: the DX9 rule makes zero times any
-
 /// operand zero, so a zero input wins even against NaN or infinity. The guide
-
 /// does not pin the exact zero sign; the lowering keeps the multiplication
-
 /// sign bit, and the independent tests do not treat that sign as specified.
-
 fn legacy_multiply_expression(left: &str, right: &str) -> String {
     format!(
         "(({left} & 0x7fffffffu) == 0u || ({right} & 0x7fffffffu) == 0u) ? (({left} ^ {right}) & 0x80000000u) : {}",
@@ -818,17 +1074,11 @@ fn legacy_multiply_expression(left: &str, right: &str) -> String {
 }
 
 /// Guide 12.7 V_MIN_F32 (page 132) and V_MAX_F32 (page 133) on the register
-
 /// bits, with no Metal float operation (`fmin` and `fmax` differ on signed
-
 /// zeros): a NaN operand gives the other operand (S1 when both are NaN; the
-
 /// interpreters refuse signalling NaNs), a +0/-0 pair gives -0 for MIN and +0
-
 /// for MAX, and otherwise the sign-magnitude words are compared as ordered
-
 /// keys (S0 < S1 ? S0 : S1, or S0 >= S1 ? S0 : S1).
-
 fn float_select_expression(minimum: bool, left: &str, right: &str) -> String {
     let nan = |value: &str| format!("({value} & 0x7fffffffu) > 0x7f800000u");
     let key = |value: &str| {
@@ -849,7 +1099,7 @@ fn float_select_expression(minimum: bool, left: &str, right: &str) -> String {
 }
 
 // Each bit is either known zero, known one or unconstrained.
-
+#[derive(Clone, Copy)]
 struct KnownBits {
     zero: u32,
     one: u32,
@@ -897,19 +1147,15 @@ impl KnownBits {
 }
 
 /// Compiles explicitly tagged raw machine code to a synthetic Metal compute kernel.
-
+///
 /// Bind equal-length disjoint input and output word buffers and dispatch one
-
 /// invocation per word in a one-dimensional grid. Equivalent to
-
 /// [`compile_with`] using [`CompileOptions::default`].
-
 pub fn compile(architecture: Architecture, bytes: &[u8]) -> Result<CompiledShader, CompileError> {
     compile_with(architecture, bytes, CompileOptions::default())
 }
 
 /// Compiles like [`compile`], with optional IR passes selected by `options`.
-
 pub fn compile_with(
     architecture: Architecture,
     bytes: &[u8],
@@ -1213,35 +1459,32 @@ pub fn compile_with(
             ),
             Op::Ternary(kind, first, second, third) => (
                 format!(
-                    "{dest} = ternary.{} {first}, {second}, {third}",
-                    match kind {
-                        VectorTernary::Med3F32 => "Med3F32",
-                        VectorTernary::BfeU32 => "BitfieldExtractU32",
-                        VectorTernary::BfeI32 => "BitfieldExtractI32",
-                        VectorTernary::BfiB32 => "BitfieldInsertB32",
-                        VectorTernary::LshlAddU32 => "ShiftLeftAddU32",
-                        VectorTernary::AddLshlU32 => "AddShiftLeftU32",
-                        VectorTernary::Add3U32 => "Add3U32",
-                        VectorTernary::LshlOrB32 => "ShiftLeftOrB32",
-                        VectorTernary::AndOrB32 => "AndOrB32",
-                        VectorTernary::Or3B32 => "Or3B32",
-                        VectorTernary::AlignBitB32 => "AlignBitB32",
-                        VectorTernary::AlignByteB32 => "AlignByteB32",
-                        VectorTernary::Min3I32 => "Minimum3I32",
-                        VectorTernary::Min3U32 => "Minimum3U32",
-                        VectorTernary::Max3I32 => "Maximum3I32",
-                        VectorTernary::Max3U32 => "Maximum3U32",
-                        VectorTernary::Med3I32 => "Median3I32",
-                        VectorTernary::Med3U32 => "Median3U32",
-                    }
-                ),
-                format!("{dest} = ternary.{kind:?} {first}, {second}, {third}"),
                     "{dest} = {} {first}, {second}, {third}",
+                    match kind {
                         VectorTernary::Med3F32 => "ternary.Med3F32",
                         VectorTernary::FmaF16 => "fmac.f16",
                         VectorTernary::Min3F16 => "min3.f16",
                         VectorTernary::Max3F16 => "max3.f16",
                         VectorTernary::Med3F16 => "med3.f16",
+                        VectorTernary::BfeU32 => "ternary.BitfieldExtractU32",
+                        VectorTernary::BfeI32 => "ternary.BitfieldExtractI32",
+                        VectorTernary::BfiB32 => "ternary.BitfieldInsertB32",
+                        VectorTernary::LshlAddU32 => "ternary.ShiftLeftAddU32",
+                        VectorTernary::AddLshlU32 => "ternary.AddShiftLeftU32",
+                        VectorTernary::Add3U32 => "ternary.Add3U32",
+                        VectorTernary::LshlOrB32 => "ternary.ShiftLeftOrB32",
+                        VectorTernary::AndOrB32 => "ternary.AndOrB32",
+                        VectorTernary::Or3B32 => "ternary.Or3B32",
+                        VectorTernary::AlignBitB32 => "ternary.AlignBitB32",
+                        VectorTernary::AlignByteB32 => "ternary.AlignByteB32",
+                        VectorTernary::Min3I32 => "ternary.Minimum3I32",
+                        VectorTernary::Min3U32 => "ternary.Minimum3U32",
+                        VectorTernary::Max3I32 => "ternary.Maximum3I32",
+                        VectorTernary::Max3U32 => "ternary.Maximum3U32",
+                        VectorTernary::Med3I32 => "ternary.Median3I32",
+                        VectorTernary::Med3U32 => "ternary.Median3U32",
+                    }
+                ),
                 format!("uint {dest} = {};", operation.expression(&thread, "", "")),
             ),
             Op::Packed {
@@ -2960,7 +3203,13 @@ fn lift(decoded: &[DecodedInstruction], code_len: usize) -> Result<Vec<(usize, O
                 let second = read(src1)?;
                 let third = read(src2)?;
                 (Some(dst), Op::Ternary(op.lowering(), first, second, third))
+            }
             Instruction::VectorF16AluVop3 {
+                op,
+                dst,
+                src0,
+                src1,
+            } => {
                 let left = read_vector(src0, &mut operations, &mut facts)?;
                 let right = read_vector(src1, &mut operations, &mut facts)?;
                 let VectorLowering::Binary(binary) = op.base().lowering() else {
@@ -2976,21 +3225,52 @@ fn lift(decoded: &[DecodedInstruction], code_len: usize) -> Result<Vec<(usize, O
                     )
                 } else {
                     (Some(dst), Op::Binary(Binary::Vector(binary), left, right))
+                }
+            }
             Instruction::VectorLdexpF16Vop3 {
                 op: _,
+                dst,
+                src0,
+                src1,
+            } => {
                 let first = read_vector(src0, &mut operations, &mut facts)?;
                 let second = read_vector(src1, &mut operations, &mut facts)?;
+                (
+                    Some(dst),
                     Op::Binary(Binary::Vector(VectorBinary::LdexpF16), first, second),
+                )
+            }
             Instruction::VectorPackF16Vop3 {
+                op: _,
+                dst,
+                src0,
+                src1,
+            } => {
+                let first = read_vector(src0, &mut operations, &mut facts)?;
+                let second = read_vector(src1, &mut operations, &mut facts)?;
+                (
+                    Some(dst),
                     Op::Binary(Binary::Vector(VectorBinary::PackB32F16), first, second),
+                )
+            }
             Instruction::VectorF16TernaryVop3 {
+                op,
+                dst,
+                src0,
+                src1,
+                src2,
+            } => {
+                let first = read_vector(src0, &mut operations, &mut facts)?;
+                let second = read_vector(src1, &mut operations, &mut facts)?;
                 let third = read_vector(src2, &mut operations, &mut facts)?;
                 let operation = match op {
                     VectorF16TernaryVop3Op::FmaF16 => VectorTernary::FmaF16,
                     VectorF16TernaryVop3Op::Min3F16 => VectorTernary::Min3F16,
                     VectorF16TernaryVop3Op::Max3F16 => VectorTernary::Max3F16,
                     VectorF16TernaryVop3Op::Med3F16 => VectorTernary::Med3F16,
+                };
                 (Some(dst), Op::Ternary(operation, first, second, third))
+            }
             Instruction::VectorFloatAluVop3 {
                 op,
                 dst,
@@ -4485,294 +4765,4 @@ mod tests {
         let xor = left.xor(right);
         assert_eq!((xor.zero, xor.one), (!0b0110, 0b0110));
     }
-}
-
-/// The MSL expression of a one-source vector operation on the raw dword bits.
-
-/// The compute and graphics emitters share this builder so the VOP1 unary
-
-/// semantics have a single implementation; callers keep the value in a dword
-
-/// slot and reinterpret it with `as_type` when a floating-point result is
-
-/// needed.
-
-fn unary_expression(operation: VectorUnary, src: &str) -> String {
-    // AMD guide 12.8: all three scans return -1 if no bit matches.
-    match operation {
-        VectorUnary::Not => format!("~{src}"),
-        VectorUnary::ReverseBits => format!("reverse_bits({src})"),
-        VectorUnary::FindHighUnsigned => {
-            format!("{src} == 0u ? 0xffffffffu : clz({src})")
-        }
-        VectorUnary::FindLow => format!("{src} == 0u ? 0xffffffffu : ctz({src})"),
-        VectorUnary::FindHighSigned => format!(
-            "({src} == 0u || {src} == 0xffffffffu) ? 0xffffffffu : clz({src} ^ (0u - ({src} >> 31u)))"
-        ),
-        VectorUnary::TruncateF32
-        | VectorUnary::CeilingF32
-        | VectorUnary::RoundNearestEvenF32
-        | VectorUnary::FloorF32 => float_rounding_expression(operation, src),
-        VectorUnary::ConvertI32ToF32
-        | VectorUnary::ConvertU32ToF32
-        | VectorUnary::ConvertUbyte0ToF32
-        | VectorUnary::ConvertUbyte1ToF32
-        | VectorUnary::ConvertUbyte2ToF32
-        | VectorUnary::ConvertUbyte3ToF32 => int_to_f32_expression(operation, src),
-        VectorUnary::ConvertF16ToF32 => format!("xenora_f16_to_f32({src})"),
-        VectorUnary::ConvertF32ToF16 => format!("xenora_f32_to_f16({src})"),
-        VectorUnary::ConvertU16ToF16 => format!("xenora_u16_to_f16({src})"),
-        VectorUnary::ConvertI16ToF16 => format!("xenora_i16_to_f16({src})"),
-        VectorUnary::ConvertF16ToU16 => format!("xenora_f16_to_u16({src})"),
-        VectorUnary::ConvertF16ToI16 => format!("xenora_f16_to_i16({src})"),
-        VectorUnary::ConvertF32ToU32 => format!("xenora_f32_to_u32({src})"),
-        VectorUnary::ConvertF32ToI32 => format!("xenora_f32_to_i32({src})"),
-        VectorUnary::ConvertI4ToF32 => format!("xenora_i4_to_f32({src})"),
-        VectorUnary::TruncateF16 => format!("xenora_f16_integral({src}, 0u)"),
-        VectorUnary::FloorF16 => format!("xenora_f16_integral({src}, 1u)"),
-        VectorUnary::CeilingF16 => format!("xenora_f16_integral({src}, 2u)"),
-        VectorUnary::RoundNearestEvenF16 => format!("xenora_f16_integral({src}, 3u)"),
-        VectorUnary::SatPackU8I16 => format!(
-            "(uint(as_type<uchar>(char(clamp(int(as_type<short>(ushort({src} & 0xffffu))), -128, 127)))) | (uint(as_type<uchar>(char(clamp(int(as_type<short>(ushort({src} >> 16u))), -128, 127)))) << 8u))"
-        ),
-        VectorUnary::FractF16 => format!("xenora_f16_fract({src})"),
-        VectorUnary::FrexpMantF16 => format!("xenora_f16_frexp_mant({src})"),
-        VectorUnary::FrexpExpI16F16 => format!("xenora_f16_frexp_exp({src})"),
-        VectorUnary::FractF32 => format!("xenora_f32_fract({src})"),
-        VectorUnary::FrexpMantF32 => format!("xenora_f32_frexp_mant({src})"),
-        VectorUnary::FrexpExpI32F32 => format!("xenora_f32_frexp_exp({src})"),
-    }
-}
-
-/// One 16-bit lane of a dword operand: the low half, or the high half moved
-
-/// down. The shift is on the unsigned word so the conversion only truncates.
-
-fn packed_half(operand: &str, high: bool) -> String {
-    if high {
-        format!("ushort({operand} >> 16u)")
-    } else {
-        format!("ushort({operand})")
-    }
-}
-
-/// The IR mnemonic of a packed operation (guide 12.10 naming).
-
-fn packed_ir_name(operation: VectorPacked) -> &'static str {
-    match operation {
-        VectorPacked::AddU16 => "add.u16",
-        VectorPacked::AddI16 => "add.i16",
-        VectorPacked::SubU16 => "sub.u16",
-        VectorPacked::SubI16 => "sub.i16",
-        VectorPacked::MultiplyLowU16 => "mul_lo.u16",
-        VectorPacked::MultiplyAddI16 => "mad.i16",
-        VectorPacked::MultiplyAddU16 => "mad.u16",
-        VectorPacked::MinU16 => "min.u16",
-        VectorPacked::MinI16 => "min.i16",
-        VectorPacked::MaxU16 => "max.u16",
-        VectorPacked::MaxI16 => "max.i16",
-        VectorPacked::ShiftLeftB16 => "lshlrev.b16",
-        VectorPacked::ShiftRightB16 => "lshrrev.b16",
-        VectorPacked::ArithmeticShiftRightI16 => "ashrrev.i16",
-        VectorPacked::Dot2I16 => "dot2.i16",
-        VectorPacked::Dot2U16 => "dot2.u16",
-        VectorPacked::Dot4I8 => "dot4.i8",
-        VectorPacked::Dot4U8 => "dot4.u8",
-        VectorPacked::Dot8I4 => "dot8.i4",
-        VectorPacked::Dot8U4 => "dot8.u4",
-        VectorPacked::AddF16 => "add.f16",
-        VectorPacked::MulF16 => "mul.f16",
-        VectorPacked::MinF16 => "min.f16",
-        VectorPacked::MaxF16 => "max.f16",
-        VectorPacked::FmaF16 => "fma.f16",
-    }
-}
-
-/// The extra IR text of a packed binary16 negate modifier pair, or nothing
-
-/// when both masks are clear.
-
-fn packed_neg_suffix(low_neg: u8, high_neg: u8) -> String {
-    let mut suffix = String::new();
-    if low_neg != 0 {
-        suffix.push_str(&format!(" neg_lo={low_neg}"));
-    }
-    if high_neg != 0 {
-        suffix.push_str(&format!(" neg_hi={high_neg}"));
-    }
-    suffix
-}
-
-/// The IR text of the non-default VOP3P selection and clamp fields.
-
-fn packed_select_ir_suffix(select: PackedSelect) -> String {
-    let mut suffix = String::new();
-    if select.low != 0 {
-        suffix.push_str(&format!(" sel_lo={}", select.low));
-    }
-    if select.high != 0b111 {
-        suffix.push_str(&format!(" sel_hi={}", select.high));
-    }
-    if select.clamp {
-        suffix.push_str(" clamp");
-    }
-    suffix
-}
-
-/// MSL helper suffix of a packed binary16 form (guide 12.10, page 164).
-
-fn f16_helper_name(operation: VectorPacked) -> &'static str {
-    match operation {
-        VectorPacked::AddF16 => "add",
-        VectorPacked::MulF16 => "mul",
-        VectorPacked::MinF16 => "min",
-        VectorPacked::MaxF16 => "max",
-        VectorPacked::FmaF16 => "fma",
-        _ => unreachable!("only the packed binary16 forms use the binary16 template"),
-    }
-}
-
-/// MSL helper suffix of a dot product (guide 12.10, printed pages 164-165).
-
-fn dot_helper_name(operation: VectorPacked) -> &'static str {
-    match operation {
-        VectorPacked::Dot2I16 => "dot2_i16",
-        VectorPacked::Dot2U16 => "dot2_u16",
-        VectorPacked::Dot4I8 => "dot4_i8",
-        VectorPacked::Dot4U8 => "dot4_u8",
-        VectorPacked::Dot8I4 => "dot8_i4",
-        VectorPacked::Dot8U4 => "dot8_u4",
-        _ => unreachable!("only the six dot products use the dot template"),
-    }
-}
-
-/// The MSL expression of a two-source VOP3P packed operation on the raw dword
-
-/// words, honouring the OP_SEL/OP_SEL_HI half selection and CLAMP.
-
-/// Every half is computed on `ushort` or a wider integer, so the 16-bit
-
-/// results wrap at 16 bits unless CLAMP is set, in which case the integer
-
-/// add and subtract forms saturate to their signed or unsigned range (guide
-
-/// 6.5, printed page 48). The shifts read the low-half count from S0[3:0] and
-
-/// the high-half count from S0[19:16] of the selected count half.
-
-fn packed_expression(
-    operation: VectorPacked,
-    left: &str,
-    right: &str,
-    select: PackedSelect,
-) -> String {
-    let half = |high: bool| {
-        let mask = if high { select.high } else { select.low };
-        let first = packed_half(left, mask & 1 != 0);
-        let second = packed_half(right, (mask >> 1) & 1 != 0);
-        match operation {
-            VectorPacked::AddI16 => {
-                if select.clamp {
-                    format!(
-                        "xenora_sat_i16(int(as_type<short>(ushort({first}))) + int(as_type<short>(ushort({second}))))"
-                    )
-                } else {
-                    format!("ushort({first} + {second})")
-                }
-            }
-            VectorPacked::AddU16 => {
-                if select.clamp {
-                    format!("xenora_sat_u16(ulong({first}) + ulong({second}))")
-                } else {
-                    format!("ushort({first} + {second})")
-                }
-            }
-            VectorPacked::SubI16 => {
-                if select.clamp {
-                    format!(
-                        "xenora_sat_i16(int(as_type<short>(ushort({first}))) - int(as_type<short>(ushort({second}))))"
-                    )
-                } else {
-                    format!("ushort({first} - {second})")
-                }
-            }
-            VectorPacked::SubU16 => {
-                if select.clamp {
-                    format!("xenora_sat_u16_signed(long({first}) - long({second}))")
-                } else {
-                    format!("ushort({first} - {second})")
-                }
-            }
-            VectorPacked::MultiplyLowU16 => {
-                format!("ushort(uint({first}) * uint({second}))")
-            }
-            // Guide 12.10: MIN keeps S0 on a strict compare, MAX keeps S0 when
-            // S0 >= S1. The operands are 16-bit integers, so equal halves have
-            // identical bits and the tie direction only matters as documentation.
-            VectorPacked::MinU16 => format!("({first} < {second} ? {first} : {second})"),
-            VectorPacked::MaxU16 => format!("({first} >= {second} ? {first} : {second})"),
-            VectorPacked::MinI16 => {
-                format!("as_type<short>({first}) < as_type<short>({second}) ? {first} : {second}")
-            }
-            VectorPacked::MaxI16 => {
-                format!("as_type<short>({first}) >= as_type<short>({second}) ? {first} : {second}")
-            }
-            VectorPacked::ShiftLeftB16 => format!("ushort(uint({second}) << ({first} & 0xfu))"),
-            VectorPacked::ShiftRightB16 => format!("ushort(uint({second}) >> ({first} & 0xfu))"),
-            VectorPacked::ArithmeticShiftRightI16 => {
-                format!("ushort(as_type<short>({second}) >> ({first} & 0xfu))")
-            }
-            VectorPacked::MultiplyAddI16
-            | VectorPacked::MultiplyAddU16
-            | VectorPacked::Dot2I16
-            | VectorPacked::Dot2U16
-            | VectorPacked::Dot4I8
-            | VectorPacked::Dot4U8
-            | VectorPacked::Dot8I4
-            | VectorPacked::Dot8U4
-            | VectorPacked::FmaF16
-            | VectorPacked::AddF16
-            | VectorPacked::MulF16
-            | VectorPacked::MinF16
-            | VectorPacked::MaxF16 => {
-                unreachable!("this operation has a dedicated three-source or binary16 template")
-            }
-        }
-    };
-    format!("(uint({}) | (uint({}) << 16u))", half(false), half(true))
-}
-
-/// The MSL expression of a VOP3P packed multiply-add, honouring OP_SEL and
-
-/// CLAMP. The product and the sum wrap at 16 bits, or saturate to the signed or
-
-/// unsigned 16-bit range when CLAMP is set.
-
-fn packed_mad_expression(
-    operation: VectorPacked,
-    first: &str,
-    second: &str,
-    third: &str,
-    select: PackedSelect,
-) -> String {
-    debug_assert!(operation.is_multiply_add());
-    let signed = matches!(operation, VectorPacked::MultiplyAddI16);
-    let half = |high: bool| {
-        let mask = if high { select.high } else { select.low };
-        let a = packed_half(first, mask & 1 != 0);
-        let b = packed_half(second, (mask >> 1) & 1 != 0);
-        let c = packed_half(third, (mask >> 2) & 1 != 0);
-        if select.clamp {
-            if signed {
-                format!(
-                    "xenora_sat_i16(int(as_type<short>(ushort({a}))) * int(as_type<short>(ushort({b}))) + int(as_type<short>(ushort({c}))))"
-                )
-            } else {
-                format!("xenora_sat_u16(ulong({a}) * ulong({b}) + ulong({c}))")
-            }
-        } else {
-            format!("ushort(uint({a}) * uint({b}) + uint({c}))")
-        }
-    };
-    format!("(uint({}) | (uint({}) << 16u))", half(false), half(true))
 }
