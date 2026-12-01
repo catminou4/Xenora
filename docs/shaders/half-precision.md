@@ -151,7 +151,9 @@ joins the LLVM three-way comparison, now 1,974 comparisons across 277 forms.
 of SRC0 become bits 15:0 of the 32-bit destination and the low 16 bits of SRC1
 become bits 31:16, with the default modifier fields only. Both interpreters
 reproduce the bit pattern exactly and the compiler emits a mask/shift
-expression without any binary16 kernel. The suite extends to 184 CPU cases per
+expression without any binary16 kernel. The translated graphics stages accept
+the form too; the render test `translated_vop3_pack_pixel_shader` packs
+f16(0.25) and f16(0.5) and exports both halves (64 and 128). The suite extends to 184 CPU cases per
 interpreter (72 VOP3 cases) and 184 native Metal cases in 128 programs; the
 fixture and three-way comparison reach 1,976 comparisons across 278 forms.
 
