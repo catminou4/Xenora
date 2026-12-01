@@ -23,7 +23,7 @@ const ERROR_NOT_SUPPORTED: u32 = 50;
 
 /// The live provider tokens of the process.
 #[derive(Default)]
-pub(super) struct CryptoProviders {
+pub(crate) struct CryptoProviders {
     next: u64,
     live: BTreeSet<u64>,
 }
@@ -34,136 +34,141 @@ pub(super) fn fill_random(buffer: &mut [u8]) -> Result<(), u32> {
     source.read_exact(buffer).map_err(|_| ERROR_NOT_SUPPORTED)
 }
 
+// ---- typed cryptographic and identity services, one per catalog handler ----
+
+/// CryptAcquireContextA creates a provider token in the process table exactly
+/// as documented: the provider type must be RSA full and the flags one of the
+/// documented machine-default forms, because the machine has no key
+/// containers and anything but a fresh default context is honest refusal.
+pub(super) fn crypt_acquire_context_a_typed(
+    state: &ServicesState,
+    memory: &mut crate::memory::GuestMemory,
+    teb: u64,
+    output: u64,
+    provider_type: u64,
+    flags: u64,
+) -> Result<u64, ExitReason> {
+    if provider_type as u32 != 1 || flags as u32 & !0xF0000000 != 0 {
+        return state.fail(teb, ERROR_INVALID_PARAMETER, 0);
+    }
+    if output == 0 {
+        return state.fail(teb, ERROR_INVALID_PARAMETER, 0);
+    }
+    let mut live = state
+        .crypto_providers
+        .lock()
+        .expect("crypto provider state");
+    if live.live.len() >= 64 {
+        return state.fail(teb, ERROR_NOT_SUPPORTED, 0);
+    }
+    live.next += 4;
+    let token = 0xC0DE_0000 + live.next;
+    live.live.insert(token);
+    memory
+        .write_u64(output, token)
+        .map_err(ExitReason::MemoryFault)?;
+    Ok(1)
+}
+
+/// CryptReleaseContext destroys a live provider token exactly as documented.
+pub(super) fn crypt_release_context_typed(
+    state: &ServicesState,
+    teb: u64,
+    provider: u64,
+) -> Result<u64, ExitReason> {
+    let mut live = state
+        .crypto_providers
+        .lock()
+        .expect("crypto provider state");
+    if !live.live.remove(&provider) {
+        return state.fail(teb, ERROR_INVALID_HANDLE, 0);
+    }
+    Ok(1)
+}
+
+/// CryptGenRandom fills the buffer with real host entropy for a live provider
+/// exactly as documented: a simulated machine must not offer predictable
+/// bytes behind an interface whose entire contract is unpredictability.
+pub(super) fn crypt_gen_random_typed(
+    state: &ServicesState,
+    memory: &mut crate::memory::GuestMemory,
+    teb: u64,
+    provider: u64,
+    length: u64,
+    buffer: u64,
+) -> Result<u64, ExitReason> {
+    if !state
+        .crypto_providers
+        .lock()
+        .expect("crypto provider state")
+        .live
+        .contains(&provider)
+    {
+        return state.fail(teb, ERROR_INVALID_HANDLE, 0);
+    }
+    random_bytes_typed(state, memory, teb, length, buffer)
+}
+
+/// SystemFunction036 is RtlGenRandom, the unexported-by-name form the CRT and
+/// mingw binaries call directly: no provider, just the bytes.
+pub(super) fn system_function_036_typed(
+    state: &ServicesState,
+    memory: &mut crate::memory::GuestMemory,
+    teb: u64,
+    buffer: u64,
+    length: u64,
+) -> Result<u64, ExitReason> {
+    random_bytes_typed(state, memory, teb, length, buffer)
+}
+
+fn random_bytes_typed(
+    state: &ServicesState,
+    memory: &mut crate::memory::GuestMemory,
+    teb: u64,
+    length: u64,
+    buffer: u64,
+) -> Result<u64, ExitReason> {
+    let length = length as usize;
+    if length > MAX_RANDOM_BYTES {
+        return state.fail(teb, ERROR_INVALID_PARAMETER, 0);
+    }
+    let mut bytes = vec![0u8; length];
+    if fill_random(&mut bytes).is_err() {
+        return state.fail(teb, ERROR_NOT_SUPPORTED, 0);
+    }
+    memory
+        .write_bytes(buffer, &bytes)
+        .map_err(ExitReason::MemoryFault)?;
+    Ok(1)
+}
+
+/// GetUserNameA answers the machine's one fixed user exactly as documented,
+/// with its terminator included in the size contract.
+pub(super) fn get_user_name_a_typed(
+    state: &ServicesState,
+    memory: &mut crate::memory::GuestMemory,
+    teb: u64,
+    buffer: u64,
+    size: u64,
+) -> Result<u64, ExitReason> {
+    let name = b"xenora\0";
+    if size == 0 {
+        return state.fail(teb, ERROR_INVALID_PARAMETER, 0);
+    }
+    let capacity = memory.read_u32(size).map_err(ExitReason::MemoryFault)? as usize;
+    memory
+        .write_u32(size, name.len() as u32)
+        .map_err(ExitReason::MemoryFault)?;
+    if capacity < name.len() {
+        return state.fail(teb, ERROR_INSUFFICIENT_BUFFER, 0);
+    }
+    memory
+        .write_bytes(buffer, name)
+        .map_err(ExitReason::MemoryFault)?;
+    Ok(1)
+}
+
 pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
-    let providers = Arc::new(Mutex::new(CryptoProviders::default()));
-
-    let acquire = Arc::clone(&providers);
-    let acquire_state = Arc::clone(state);
-    registry.register_with_status(
-        MODULE,
-        "CryptAcquireContextA",
-        ServiceStatus::Partial,
-        move |args, cpu, memory| {
-            // The provider type must be RSA full and the flags one of the
-            // documented machine-default forms; the machine has no key
-            // containers, so anything but a fresh default context is honest
-            // refusal.
-            if args.r9 as u32 != 1
-                || args.get(4, memory).map_err(ExitReason::MemoryFault)? & !0xF0000000 != 0
-            {
-                return acquire_state.fail(cpu.gs_base, ERROR_INVALID_PARAMETER, 0);
-            }
-            if args.rcx == 0 {
-                return acquire_state.fail(cpu.gs_base, ERROR_INVALID_PARAMETER, 0);
-            }
-            let mut live = acquire.lock().expect("crypto provider state");
-            if live.live.len() >= 64 {
-                return acquire_state.fail(cpu.gs_base, ERROR_NOT_SUPPORTED, 0);
-            }
-            live.next += 4;
-            let token = 0xC0DE_0000 + live.next;
-            live.live.insert(token);
-            memory
-                .write_u64(args.rcx, token)
-                .map_err(ExitReason::MemoryFault)?;
-            Ok(1)
-        },
-    );
-
-    let release = Arc::clone(&providers);
-    let release_state = Arc::clone(state);
-    registry.register_with_status(
-        MODULE,
-        "CryptReleaseContext",
-        ServiceStatus::Partial,
-        move |args, cpu, _| {
-            let mut live = release.lock().expect("crypto provider state");
-            if !live.live.remove(&args.rcx) {
-                return release_state.fail(cpu.gs_base, ERROR_INVALID_HANDLE, 0);
-            }
-            Ok(1)
-        },
-    );
-
-    let generate = Arc::clone(&providers);
-    let generate_state = Arc::clone(state);
-    registry.register_with_status(
-        MODULE,
-        "CryptGenRandom",
-        ServiceStatus::Partial,
-        move |args, cpu, memory| {
-            if !generate
-                .lock()
-                .expect("crypto provider state")
-                .live
-                .contains(&args.rcx)
-            {
-                return generate_state.fail(cpu.gs_base, ERROR_INVALID_HANDLE, 0);
-            }
-            let length = args.rdx as usize;
-            if length > MAX_RANDOM_BYTES {
-                return generate_state.fail(cpu.gs_base, ERROR_INVALID_PARAMETER, 0);
-            }
-            let mut bytes = vec![0u8; length];
-            if fill_random(&mut bytes).is_err() {
-                return generate_state.fail(cpu.gs_base, ERROR_NOT_SUPPORTED, 0);
-            }
-            memory
-                .write_bytes(args.r8, &bytes)
-                .map_err(ExitReason::MemoryFault)?;
-            Ok(1)
-        },
-    );
-
-    // SystemFunction036 is RtlGenRandom, the unexported-by-name form the
-    // CRT and mingw binaries call directly: no provider, just the bytes.
-    let sysfunc_state = Arc::clone(state);
-    registry.register_with_status(
-        MODULE,
-        "SystemFunction036",
-        ServiceStatus::Partial,
-        move |args, cpu, memory| {
-            let length = args.rdx as usize;
-            if length > MAX_RANDOM_BYTES {
-                return sysfunc_state.fail(cpu.gs_base, ERROR_INVALID_PARAMETER, 0);
-            }
-            let mut bytes = vec![0u8; length];
-            if fill_random(&mut bytes).is_err() {
-                return sysfunc_state.fail(cpu.gs_base, ERROR_NOT_SUPPORTED, 0);
-            }
-            memory
-                .write_bytes(args.rcx, &bytes)
-                .map_err(ExitReason::MemoryFault)?;
-            Ok(1)
-        },
-    );
-
-    let username_state = Arc::clone(state);
-    registry.register_with_status(
-        MODULE,
-        "GetUserNameA",
-        ServiceStatus::Partial,
-        move |args, cpu, memory| {
-            // The machine has one fixed user on its simulated LAN, written
-            // with its terminator included in the size contract.
-            let name = b"xenora\0";
-            if args.rdx == 0 {
-                return username_state.fail(cpu.gs_base, ERROR_INVALID_PARAMETER, 0);
-            }
-            let capacity = memory.read_u32(args.rdx).map_err(ExitReason::MemoryFault)? as usize;
-            memory
-                .write_u32(args.rdx, name.len() as u32)
-                .map_err(ExitReason::MemoryFault)?;
-            if capacity < name.len() {
-                return username_state.fail(cpu.gs_base, 122, 0); // ERROR_INSUFFICIENT_BUFFER
-            }
-            memory
-                .write_bytes(args.rcx, name)
-                .map_err(ExitReason::MemoryFault)?;
-            Ok(1)
-        },
-    );
-
     bcrypt::register(registry, state);
 }
 
@@ -397,7 +402,7 @@ const MACHINE_SID: [u8; 12] = [1, 1, 0, 0, 0, 0, 0, 5, 0xE8, 0x03, 0, 0];
 
 /// The live SAFER level handles and the level each was opened for.
 #[derive(Default)]
-pub(super) struct SaferLevels {
+pub(crate) struct SaferLevels {
     next: u64,
     live: std::collections::BTreeMap<u64, u32>,
 }
@@ -480,93 +485,91 @@ pub(super) fn register_security_query(registry: &mut ImportRegistry, state: &Arc
     );
 }
 
-pub(super) fn register_safer(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
-    let levels = Arc::new(Mutex::new(SaferLevels::default()));
+// ---- typed SAFER level services, one per catalog handler ----
 
+const SAFER_LEVELS: [u32; 5] = [0, 0x1000, 0x10000, 0x20000, 0x40000];
+
+/// SaferCreateLevel validates its scope and level and remembers the level
+/// under the handle it hands out exactly as documented. The scope ids are
+/// USER (1) and MACHINE (2); the levels are the five documented trust steps.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn safer_create_level_typed(
+    state: &ServicesState,
+    memory: &mut crate::memory::GuestMemory,
+    teb: u64,
+    scope: u64,
+    level: u64,
+    flags: u64,
+    output: u64,
+    reserved: u64,
+) -> Result<u64, ExitReason> {
+    if !(1..=2).contains(&(scope as u32))
+        || !SAFER_LEVELS.contains(&(level as u32))
+        || flags & !1 != 0
+        || reserved != 0
+        || output == 0
+    {
+        return state.fail(teb, ERROR_INVALID_PARAMETER, 0);
+    }
+    let mut live = state.safer_levels.lock().expect("SAFER level state");
+    if live.live.len() >= 64 {
+        return state.fail(teb, ERROR_NOT_SUPPORTED, 0);
+    }
+    live.next += 4;
+    let handle = 0x5AFE_0000 + live.next;
+    live.live.insert(handle, level as u32);
+    memory
+        .write_u64(output, handle)
+        .map_err(ExitReason::MemoryFault)?;
+    Ok(1)
+}
+
+/// SaferComputeTokenFromLevel answers the machine's one token for a valid
+/// level handle exactly as documented: there is no privilege separation to
+/// compute into, so the machine token is what restriction truthfully
+/// computes to here. The input token, when given, must be that same token.
+pub(super) fn safer_compute_token_from_level_typed(
+    state: &ServicesState,
+    memory: &mut crate::memory::GuestMemory,
+    teb: u64,
+    level: u64,
+    token: u64,
+    output: u64,
+) -> Result<u64, ExitReason> {
+    if output == 0 {
+        return state.fail(teb, ERROR_INVALID_PARAMETER, 0);
+    }
+    let live = state.safer_levels.lock().expect("SAFER level state");
+    if !live.live.contains_key(&level) {
+        return state.fail(teb, ERROR_INVALID_HANDLE, 0);
+    }
+    if token != 0 && token != MACHINE_TOKEN {
+        return state.fail(teb, ERROR_INVALID_HANDLE, 0);
+    }
+    memory
+        .write_u64(output, MACHINE_TOKEN)
+        .map_err(ExitReason::MemoryFault)?;
+    Ok(1)
+}
+
+/// SaferCloseLevel ends the handle's life exactly as documented; a second
+/// close is the documented invalid handle.
+pub(super) fn safer_close_level_typed(
+    state: &ServicesState,
+    teb: u64,
+    level: u64,
+) -> Result<u64, ExitReason> {
+    let mut live = state.safer_levels.lock().expect("SAFER level state");
+    if live.live.remove(&level).is_none() {
+        return state.fail(teb, ERROR_INVALID_HANDLE, 0);
+    }
+    Ok(1)
+}
+
+pub(super) fn register_safer(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
     // SaferCreateLevel validates its scope and level and remembers the
     // level under the handle it hands out. The scope ids are USER (1) and
     // MACHINE (2); the levels are the five documented trust steps.
-    let create = Arc::clone(&levels);
-    let create_state = Arc::clone(state);
-    registry.register_with_status(
-        MODULE,
-        "SaferCreateLevel",
-        ServiceStatus::Partial,
-        move |args, cpu, memory| {
-            let scope = args.rcx as u32;
-            let level = args.rdx as u32;
-            let flags = args.r8;
-            let output = args.r9;
-            let reserved = args.get(4, memory).map_err(ExitReason::MemoryFault)?;
-            const LEVELS: [u32; 5] = [0, 0x1000, 0x10000, 0x20000, 0x40000];
-            if !(1..=2).contains(&scope)
-                || !LEVELS.contains(&level)
-                || flags & !1 != 0
-                || reserved != 0
-                || output == 0
-            {
-                return create_state.fail(cpu.gs_base, ERROR_INVALID_PARAMETER, 0);
-            }
-            let mut live = create.lock().expect("SAFER level state");
-            if live.live.len() >= 64 {
-                return create_state.fail(cpu.gs_base, ERROR_NOT_SUPPORTED, 0);
-            }
-            live.next += 4;
-            let handle = 0x5AFE_0000 + live.next;
-            live.live.insert(handle, level);
-            memory
-                .write_u64(output, handle)
-                .map_err(ExitReason::MemoryFault)?;
-            Ok(1)
-        },
-    );
-
-    // SaferComputeTokenFromLevel answers the machine's one token for a
-    // valid level handle: there is no privilege separation to compute
-    // into, so the machine token is what restriction truthfully computes
-    // to here. The input token, when given, must be that same token.
-    let compute = Arc::clone(&levels);
-    let compute_state = Arc::clone(state);
-    registry.register_with_status(
-        MODULE,
-        "SaferComputeTokenFromLevel",
-        ServiceStatus::Partial,
-        move |args, cpu, memory| {
-            let output = args.r8;
-            if output == 0 {
-                return compute_state.fail(cpu.gs_base, ERROR_INVALID_PARAMETER, 0);
-            }
-            let live = compute.lock().expect("SAFER level state");
-            if !live.live.contains_key(&args.rcx) {
-                return compute_state.fail(cpu.gs_base, ERROR_INVALID_HANDLE, 0);
-            }
-            if args.rdx != 0 && args.rdx != MACHINE_TOKEN {
-                return compute_state.fail(cpu.gs_base, ERROR_INVALID_HANDLE, 0);
-            }
-            memory
-                .write_u64(output, MACHINE_TOKEN)
-                .map_err(ExitReason::MemoryFault)?;
-            Ok(1)
-        },
-    );
-
-    // SaferCloseLevel ends the handle's life; a second close is the
-    // documented invalid handle.
-    let close = Arc::clone(&levels);
-    let close_state = Arc::clone(state);
-    registry.register_with_status(
-        MODULE,
-        "SaferCloseLevel",
-        ServiceStatus::Partial,
-        move |args, cpu, _| {
-            let mut live = close.lock().expect("SAFER level state");
-            if live.live.remove(&args.rcx).is_none() {
-                return close_state.fail(cpu.gs_base, ERROR_INVALID_HANDLE, 0);
-            }
-            Ok(1)
-        },
-    );
-
     // CheckTokenMembership answers honestly on a machine with one
     // identity: the machine user's own SID is a member of the machine
     // token, every other SID is not. A null token means the thread's
@@ -623,7 +626,7 @@ fn crypto_randomness_is_real_and_the_provider_lifecycle_validates() {
 
     let mut registry = ImportRegistry::new();
     let state = Arc::new(ServicesState::new(Arc::new(MockClock::new(0))));
-    register(&mut registry, &state);
+    super::super::register_standard_services(&mut registry, state.clone());
     let mut memory = GuestMemory::new();
     memory
         .map_region(0x1000, 8192, MemoryPermissions::READ_WRITE)
@@ -695,8 +698,7 @@ fn the_fixed_identity_token_answers_its_information_classes() {
 
     let mut registry = ImportRegistry::new();
     let state = Arc::new(ServicesState::new(Arc::new(MockClock::new(0))));
-    register(&mut registry, &state);
-    register_tokens(&mut registry, &state);
+    super::super::register_standard_services(&mut registry, state.clone());
     let mut memory = GuestMemory::new();
     memory
         .map_region(0x1000, 8192, MemoryPermissions::READ_WRITE)
@@ -802,9 +804,7 @@ fn the_safer_levels_validate_and_compute_the_one_token() {
 
     let mut registry = ImportRegistry::new();
     let state = Arc::new(ServicesState::new(Arc::new(MockClock::new(0))));
-    register(&mut registry, &state);
-    register_tokens(&mut registry, &state);
-    register_safer(&mut registry, &state);
+    super::super::register_standard_services(&mut registry, state.clone());
     let mut memory = GuestMemory::new();
     memory
         .map_region(0x1000, 8192, MemoryPermissions::READ_WRITE)
@@ -1110,4 +1110,212 @@ fn access_check_grants_the_one_identity_and_validates_exactly() {
         0x1504,
     ];
     assert_eq!(call(&mut memory, &null_sd), 0);
+}
+
+pub(super) fn check_token_membership_typed(
+    state: &ServicesState,
+    memory: &mut crate::memory::GuestMemory,
+    teb: u64,
+    token: u64,
+    sid: u64,
+    output: u64,
+) -> Result<u64, ExitReason> {
+    if token != 0 && token != MACHINE_TOKEN {
+        return state.fail(teb, ERROR_INVALID_HANDLE, 0);
+    }
+    if sid == 0 || output == 0 {
+        return state.fail(teb, ERROR_INVALID_PARAMETER, 0);
+    }
+    let mut bytes = vec![0u8; MACHINE_SID.len()];
+    memory
+        .read_bytes(sid, &mut bytes)
+        .map_err(ExitReason::MemoryFault)?;
+    let member = u32::from(bytes[..] == MACHINE_SID[..]);
+    memory
+        .write_u32(output, member)
+        .map_err(ExitReason::MemoryFault)?;
+    Ok(1)
+}
+
+pub(super) fn set_token_information_typed(
+    state: &ServicesState,
+    teb: u64,
+    token: u64,
+) -> Result<u64, ExitReason> {
+    if token != MACHINE_TOKEN {
+        return state.fail(teb, ERROR_INVALID_HANDLE, 0);
+    }
+    state.fail(teb, ERROR_NOT_SUPPORTED, 0)
+}
+
+pub(super) fn equal_sid_typed(
+    memory: &mut crate::memory::GuestMemory,
+    left: u64,
+    right: u64,
+) -> Result<u64, ExitReason> {
+    let read_sid = |address: u64| -> Option<Vec<u8>> {
+        let revision = memory.read_u8(address).ok()?;
+        let count = memory.read_u8(address + 1).ok()? as u64;
+        if revision != 1 || count > 15 {
+            return None;
+        }
+        let length = 8 + count * 4;
+        let mut bytes = vec![0; length as usize];
+        memory.read_bytes(address, &mut bytes).ok()?;
+        Some(bytes)
+    };
+    let (Some(left), Some(right)) = (read_sid(left), read_sid(right)) else {
+        return Ok(0);
+    };
+    Ok(u64::from(left == right))
+}
+
+pub(super) fn access_check_typed(
+    state: &ServicesState,
+    memory: &mut crate::memory::GuestMemory,
+    teb: u64,
+    descriptor: u64,
+    token: u64,
+    desired: u64,
+    mapping: u64,
+    privilege_set: u64,
+    privilege_length: u64,
+    granted_out: u64,
+    status_out: u64,
+) -> Result<u64, ExitReason> {
+    if descriptor == 0
+        || mapping == 0
+        || privilege_length == 0
+        || granted_out == 0
+        || status_out == 0
+    {
+        return state.fail(teb, ERROR_INVALID_PARAMETER, 0);
+    }
+    if token != MACHINE_TOKEN {
+        return state.fail(teb, ERROR_INVALID_HANDLE, 0);
+    }
+    memory
+        .read_u32(descriptor)
+        .map_err(ExitReason::MemoryFault)?;
+    let length = memory
+        .read_u32(privilege_length)
+        .map_err(ExitReason::MemoryFault)?;
+    if privilege_set != 0 && length < 8 {
+        memory
+            .write_u32(privilege_length, 8)
+            .map_err(ExitReason::MemoryFault)?;
+        return state.fail(teb, ERROR_INSUFFICIENT_BUFFER, 0);
+    }
+    if privilege_set != 0 {
+        memory
+            .write_u32(privilege_set, 0)
+            .map_err(ExitReason::MemoryFault)?;
+        memory
+            .write_u32(privilege_set + 4, 0)
+            .map_err(ExitReason::MemoryFault)?;
+        memory
+            .write_u32(privilege_length, 8)
+            .map_err(ExitReason::MemoryFault)?;
+    }
+    let generic_read = memory.read_u32(mapping).map_err(ExitReason::MemoryFault)?;
+    let generic_write = memory
+        .read_u32(mapping + 4)
+        .map_err(ExitReason::MemoryFault)?;
+    let generic_execute = memory
+        .read_u32(mapping + 8)
+        .map_err(ExitReason::MemoryFault)?;
+    let generic_all = memory
+        .read_u32(mapping + 12)
+        .map_err(ExitReason::MemoryFault)?;
+    let mut granted = desired as u32 & !0xF000_0000;
+    if desired as u32 & 0x8000_0000 != 0 {
+        granted |= generic_read;
+    }
+    if desired as u32 & 0x4000_0000 != 0 {
+        granted |= generic_write;
+    }
+    if desired as u32 & 0x2000_0000 != 0 {
+        granted |= generic_execute;
+    }
+    if desired as u32 & 0x1000_0000 != 0 {
+        granted |= generic_all;
+    }
+    memory
+        .write_u32(granted_out, granted)
+        .map_err(ExitReason::MemoryFault)?;
+    memory
+        .write_u32(status_out, 1)
+        .map_err(ExitReason::MemoryFault)?;
+    Ok(1)
+}
+
+pub(super) fn open_process_token_typed(
+    state: &ServicesState,
+    memory: &mut crate::memory::GuestMemory,
+    teb: u64,
+    process: u64,
+    output: u64,
+) -> Result<u64, ExitReason> {
+    if process != u64::MAX {
+        return state.fail(teb, ERROR_INVALID_HANDLE, 0);
+    }
+    memory
+        .write_u64(output, MACHINE_TOKEN)
+        .map_err(ExitReason::MemoryFault)?;
+    Ok(1)
+}
+
+pub(super) fn duplicate_token_typed(
+    state: &ServicesState,
+    memory: &mut crate::memory::GuestMemory,
+    teb: u64,
+    token: u64,
+    output: u64,
+) -> Result<u64, ExitReason> {
+    if token != MACHINE_TOKEN {
+        return state.fail(teb, ERROR_INVALID_HANDLE, 0);
+    }
+    memory
+        .write_u64(output, MACHINE_TOKEN)
+        .map_err(ExitReason::MemoryFault)?;
+    Ok(1)
+}
+
+pub(super) fn get_token_information_typed(
+    state: &ServicesState,
+    memory: &mut crate::memory::GuestMemory,
+    teb: u64,
+    token: u64,
+    class: u64,
+    output: u64,
+    length: u64,
+    return_length: u64,
+) -> Result<u64, ExitReason> {
+    if token != MACHINE_TOKEN {
+        return state.fail(teb, ERROR_INVALID_HANDLE, 0);
+    }
+    if class != 1 {
+        return state.fail(teb, ERROR_INVALID_PARAMETER, 0);
+    }
+    const HEADER_SIZE: usize = 16;
+    const RECORD_SIZE: usize = HEADER_SIZE + MACHINE_SID.len();
+    let short = (length as u32) < RECORD_SIZE as u32;
+    if !short {
+        memory
+            .check_write(output, RECORD_SIZE)
+            .map_err(ExitReason::MemoryFault)?;
+    }
+    memory
+        .write_u32(return_length, RECORD_SIZE as u32)
+        .map_err(ExitReason::MemoryFault)?;
+    if short {
+        return state.fail(teb, ERROR_INSUFFICIENT_BUFFER, 0);
+    }
+    let mut record = [0; RECORD_SIZE];
+    record[..8].copy_from_slice(&(output + HEADER_SIZE as u64).to_le_bytes());
+    record[HEADER_SIZE..].copy_from_slice(&MACHINE_SID);
+    memory
+        .write_bytes(output, &record)
+        .map_err(ExitReason::MemoryFault)?;
+    Ok(1)
 }
