@@ -51,6 +51,16 @@ enum Op {
     /// A VOP2 integer or bitwise operation on the raw dword bits of two
     /// values, kept in a dword SSA slot like `Unary`.
     IntegerBinary(VectorBinary, Value, Value),
+    /// A packed 16-bit integer operation with default selection and clamp
+    /// fields; the third operand is the multiply-add addend when present.
+    PackedInteger {
+        op: VectorPackedOp,
+        first: Value,
+        second: Value,
+        third: Option<Value>,
+    },
+    /// A packed integer dot product with default fields.
+    PackedDot(VectorPackedOp, Value, Value, Value),
     /// A packed binary16 operation on dword values with the default
     /// OP_SEL/OP_SEL_HI pairing, no clamp and no per-half negate.
     PackedF16 {
@@ -155,6 +165,10 @@ pub fn compile_graphics(
         msl.push_str(super::FLOAT_INT_HELPERS);
         msl.push('\n');
     }
+    if uses_dots(&vertex) || uses_dots(&pixel) {
+        msl.push_str(super::DOT_HELPERS);
+        msl.push('\n');
+    }
     msl.push_str("struct VertexOutput {\n    float4 position [[position]];\n");
     if parameter.is_some() {
         msl.push_str("    float4 parameter [[user(locn0), center_perspective]];\n");
@@ -252,6 +266,14 @@ fn uses_half(stage: &StageIr) -> bool {
             ) | Op::PackedF16 { .. }
         )
     })
+}
+
+/// Whether any emitted value needs the integer dot-product helper block.
+fn uses_dots(stage: &StageIr) -> bool {
+    stage
+        .values
+        .iter()
+        .any(|(_, op)| matches!(op, Op::PackedDot(..)))
 }
 
 /// Whether any emitted value needs the binary32/integer conversion helpers.
@@ -361,6 +383,65 @@ fn lift(
                         second: read(src1)?,
                         third: Some(read(src2)?),
                     },
+                );
+                registers[usize::from(dst)] = Some(value);
+            }
+            Instruction::VectorPackedVop3 {
+                op,
+                dst,
+                src0,
+                src1,
+                select,
+            } if !exporting && select == PackedSelect::DEFAULT => {
+                if stage == Stage::Pixel && dst < 2 {
+                    return Err(error("pixel VGPRs 0 and 1 are reserved for interpolation"));
+                }
+                let value = ir.push(
+                    Some(offset),
+                    Op::PackedInteger {
+                        op,
+                        first: read(src0)?,
+                        second: read(src1)?,
+                        third: None,
+                    },
+                );
+                registers[usize::from(dst)] = Some(value);
+            }
+            Instruction::VectorPackedMadVop3 {
+                op,
+                dst,
+                src0,
+                src1,
+                src2,
+                select,
+            } if !exporting && select == PackedSelect::DEFAULT => {
+                if stage == Stage::Pixel && dst < 2 {
+                    return Err(error("pixel VGPRs 0 and 1 are reserved for interpolation"));
+                }
+                let value = ir.push(
+                    Some(offset),
+                    Op::PackedInteger {
+                        op,
+                        first: read(src0)?,
+                        second: read(src1)?,
+                        third: Some(read(src2)?),
+                    },
+                );
+                registers[usize::from(dst)] = Some(value);
+            }
+            Instruction::VectorPackedDotVop3 {
+                op,
+                dst,
+                src0,
+                src1,
+                src2,
+            } if !exporting => {
+                if stage == Stage::Pixel && dst < 2 {
+                    return Err(error("pixel VGPRs 0 and 1 are reserved for interpolation"));
+                }
+                let value = ir.push(
+                    Some(offset),
+                    Op::PackedDot(op, read(src0)?, read(src1)?, read(src2)?),
                 );
                 registers[usize::from(dst)] = Some(value);
             }
@@ -573,6 +654,41 @@ fn emit_values(stage: &StageIr, ir: &mut String, msl: &mut String) {
                         &format!("as_type<uint>({left})"),
                         &format!("as_type<uint>({right})")
                     )
+                ),
+            ),
+            Op::PackedInteger {
+                op,
+                first,
+                second,
+                third,
+            } => {
+                let bits = |value: Value| format!("as_type<uint>({value})");
+                let expression = match third {
+                    Some(third) => super::packed_mad_expression(
+                        op.lowering(),
+                        &bits(first),
+                        &bits(second),
+                        &bits(third),
+                        PackedSelect::DEFAULT,
+                    ),
+                    None => super::packed_expression(
+                        op.lowering(),
+                        &bits(first),
+                        &bits(second),
+                        PackedSelect::DEFAULT,
+                    ),
+                };
+                let operation = match third {
+                    Some(third) => format!("packed.{op:?} {first}, {second}, {third}"),
+                    None => format!("packed.{op:?} {first}, {second}"),
+                };
+                (operation, format!("as_type<float>({expression})"))
+            }
+            Op::PackedDot(op, first, second, third) => (
+                format!("dot.{op:?} {first}, {second}, {third}"),
+                format!(
+                    "as_type<float>(xenora_{}(as_type<uint>({first}), as_type<uint>({second}), as_type<uint>({third})))",
+                    super::dot_helper_name(op.lowering())
                 ),
             ),
             Op::PackedF16 {
@@ -865,6 +981,76 @@ mod tests {
         assert!(matches!(
             ir.values[3].1,
             Op::Unary(VectorUnary::ConvertF32ToI32, Value(2))
+        ));
+    }
+
+    fn packed_program(select: PackedSelect) -> Vec<DecodedInstruction> {
+        vec![
+            instruction(
+                0,
+                Instruction::MoveB32 {
+                    dst: 8,
+                    src: VectorSource::Immediate(0x3800_3800),
+                },
+            ),
+            instruction(
+                4,
+                Instruction::MoveB32 {
+                    dst: 9,
+                    src: VectorSource::Immediate(0x0400_0400),
+                },
+            ),
+            instruction(
+                8,
+                Instruction::VectorPackedVop3 {
+                    op: VectorPackedOp::AddI16,
+                    dst: 10,
+                    src0: 8,
+                    src1: 9,
+                    select,
+                },
+            ),
+            instruction(
+                12,
+                Instruction::VectorPackedDotVop3 {
+                    op: VectorPackedOp::Dot2I16,
+                    dst: 11,
+                    src0: 10,
+                    src1: 10,
+                    src2: 10,
+                },
+            ),
+            instruction(
+                16,
+                Instruction::Export {
+                    target: ExportTarget::RenderTarget0,
+                    sources: [11, 11, 11, 11],
+                },
+            ),
+            instruction(20, Instruction::EndProgram),
+        ]
+    }
+
+    #[test]
+    fn accepts_packed_integer_and_dot_operations() {
+        let ir = lift(Stage::Pixel, &packed_program(PackedSelect::DEFAULT), 24).unwrap();
+        assert!(matches!(
+            ir.values[2].1,
+            Op::PackedInteger {
+                op: VectorPackedOp::AddI16,
+                first: Value(0),
+                second: Value(1),
+                third: None
+            }
+        ));
+        assert!(matches!(
+            ir.values[3].1,
+            Op::PackedDot(VectorPackedOp::Dot2I16, Value(2), Value(2), Value(2))
+        ));
+        assert!(matches!(
+            lift(Stage::Pixel, &packed_program(PackedSelect { low: 1, ..PackedSelect::DEFAULT }), 24),
+            Err(CompileError::Verify { offset: 8, reason })
+                if reason == "instruction is unsupported at this point in the graphics stage"
         ));
     }
 

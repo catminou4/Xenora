@@ -59,6 +59,31 @@ fn translated_half_precision_shader() {
 }
 
 #[test]
+fn translated_packed_integer_shader() {
+    let compiled = compile_graphics(
+        Architecture::Gfx1030,
+        include_bytes!("../../../../fixtures/rdna2/x9-constant-vs.bin"),
+        include_bytes!("../../../../fixtures/rdna2/x9-packed-ps.bin"),
+    )
+    .expect("compile packed graphics fixture");
+    // The packed integer add turns the binary16 0.5 pair into 0x3c00 (1.0) in
+    // both halves, and the dot product of the packed ones accumulates 2.0,
+    // which clamps to white on export.
+    let gpu = context();
+    let actual = gpu
+        .render_rgba8(
+            &compiled.msl,
+            ENTRIES,
+            &POSITIONS,
+            &[[0.0; 4]; 3],
+            [4, 4],
+            CLEAR,
+        )
+        .expect("draw translated packed shader");
+    assert_eq!(actual, [255, 255, 255, 255].repeat(16));
+}
+
+#[test]
 fn translated_integer_pixel_shader() {
     let compiled = compile_graphics(
         Architecture::Gfx1030,
