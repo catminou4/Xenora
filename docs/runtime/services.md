@@ -6,15 +6,15 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 
 | Measure | Count |
 | --- | ---: |
-| Services with a declared ABI | 456 |
+| Services with a declared ABI | 460 |
 | Data exports (variables, not functions) | 15 |
-| Generated adapters | 441 |
-| Unique handler implementations | 397 |
+| Generated adapters | 445 |
+| Unique handler implementations | 401 |
 | Implemented | 141 |
-| Partial | 315 |
+| Partial | 319 |
 | Stub | 0 |
-| Conformance-tested through guest dispatch | 456 |
-| API-set aliases (not services) | 404 |
+| Conformance-tested through guest dispatch | 460 |
+| API-set aliases (not services) | 408 |
 | Independently accepted | 0 |
 
 | Service | Signature | Status | Failure |
@@ -475,3 +475,7 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 | `kernel32.dll!OpenSemaphoreA` | `(access: u64, inherit: u64, name: ptr) -> u64` | partial | 0 with ERROR_FILE_NOT_FOUND for an unknown name, ERROR_INVALID_NAME for a null name and ERROR_NOT_SUPPORTED for inheritance or access bits beyond the semaphore set, exactly as documented |
 | `kernel32.dll!OpenSemaphoreW` | `(access: u64, inherit: u64, name: ptr) -> u64` | partial | 0 with ERROR_FILE_NOT_FOUND for an unknown name, ERROR_INVALID_NAME for a null name and ERROR_NOT_SUPPORTED for inheritance or access bits beyond the semaphore set, exactly as documented |
 | `kernel32.dll!ReleaseSemaphore` | `(handle: ptr, amount: i32, output: ptr) -> u64` | partial | 0 with ERROR_INVALID_PARAMETER for a non-positive amount, ERROR_INVALID_HANDLE for a foreign or non-semaphore handle, ERROR_ACCESS_DENIED without the modify-state right, ERROR_TOO_MANY_POSTS beyond the maximum and ERROR_NOACCESS for an unwritable count output, exactly as documented |
+| `ucrtbase.dll!nexttowardf` | `(from: f32, toward: f64) -> f32` | partial | finite overflow returns signed infinity and sets errno to ERANGE; the direction is binary64 because Microsoft x64 represents long double as double. Floating-point exception flags remain unsupported |
+| `kernel32.dll!WaitOnAddress` | `(address: ptr, compare: ptr, size: u64, timeout: u32) -> bool32` | partial | FALSE with ERROR_INVALID_PARAMETER for a width outside 1, 2, 4 or 8; FALSE with ERROR_TIMEOUT when the deadline expires; FALSE with ERROR_NOT_SUPPORTED when no scheduler is attached |
+| `kernel32.dll!WakeByAddressSingle` | `(address: ptr) -> void` | partial | never; waking an address nobody waits on is a documented no-op |
+| `kernel32.dll!WakeByAddressAll` | `(address: ptr) -> void` | partial | never; waking an address nobody waits on is a documented no-op |
