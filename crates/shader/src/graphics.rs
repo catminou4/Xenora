@@ -157,8 +157,23 @@ pub fn compile_graphics(
 
     let mut ir = String::from("vertex:\n");
     let mut msl = String::from("#include <metal_stdlib>\nusing namespace metal;\n\n");
-    if uses_half(&vertex) || uses_half(&pixel) {
-        msl.push_str(super::F16_HELPERS);
+    let packed_f16 = uses_packed_f16(&vertex) || uses_packed_f16(&pixel);
+    let integer_to_half = uses_integer_to_half(&vertex) || uses_integer_to_half(&pixel);
+    if packed_f16 || integer_to_half {
+        msl.push_str(super::F16_CLASSIFY_HELPERS);
+        msl.push('\n');
+    }
+    if packed_f16 {
+        msl.push_str(super::F16_ARITHMETIC_HELPERS);
+        msl.push_str(super::F16_PACKED_HELPERS);
+        msl.push('\n');
+    }
+    if integer_to_half {
+        msl.push_str(super::F16_INTEGER_HELPERS);
+        msl.push('\n');
+    }
+    if uses_half_conversion(&vertex) || uses_half_conversion(&pixel) {
+        msl.push_str(super::F16_CONVERSION_HELPERS);
         msl.push('\n');
     }
     if uses_float_int(&vertex) || uses_float_int(&pixel) {
@@ -250,20 +265,39 @@ fn graphics_unary(op: VectorUnaryOp) -> bool {
     )
 }
 
-/// Whether any emitted value needs the binary16 helper block.
-fn uses_half(stage: &StageIr) -> bool {
+/// Whether any emitted value needs the packed binary16 helper blocks.
+fn uses_packed_f16(stage: &StageIr) -> bool {
+    stage
+        .values
+        .iter()
+        .any(|(_, op)| matches!(op, Op::PackedF16 { .. }))
+}
+
+/// Whether any emitted value widens or narrows binary16.
+fn uses_half_conversion(stage: &StageIr) -> bool {
     stage.values.iter().any(|(_, op)| {
         matches!(
             op,
             Op::Unary(
                 VectorUnary::ConvertF16ToF32
                     | VectorUnary::ConvertF32ToF16
-                    | VectorUnary::ConvertU16ToF16
-                    | VectorUnary::ConvertI16ToF16
                     | VectorUnary::ConvertF16ToU16
                     | VectorUnary::ConvertF16ToI16,
                 _
-            ) | Op::PackedF16 { .. }
+            )
+        )
+    })
+}
+
+/// Whether any emitted value converts a 16-bit integer to binary16.
+fn uses_integer_to_half(stage: &StageIr) -> bool {
+    stage.values.iter().any(|(_, op)| {
+        matches!(
+            op,
+            Op::Unary(
+                VectorUnary::ConvertU16ToF16 | VectorUnary::ConvertI16ToF16,
+                _
+            )
         )
     })
 }
@@ -1052,6 +1086,21 @@ mod tests {
             Err(CompileError::Verify { offset: 8, reason })
                 if reason == "instruction is unsupported at this point in the graphics stage"
         ));
+    }
+
+    #[test]
+    fn helper_blocks_follow_the_emitted_operations() {
+        let ir = lift(
+            Stage::Pixel,
+            &half_pixel_program(PackedSelect::DEFAULT, 0),
+            20,
+        )
+        .unwrap();
+        assert!(uses_packed_f16(&ir));
+        assert!(uses_half_conversion(&ir));
+        assert!(!uses_integer_to_half(&ir));
+        assert!(!uses_float_int(&ir));
+        assert!(!uses_dots(&ir));
     }
 
     #[test]

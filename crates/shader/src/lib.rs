@@ -1067,20 +1067,31 @@ pub fn compile_with(
     let dots = operations
         .iter()
         .any(|(_, operation)| matches!(operation, Op::PackedDot(..)));
-    let f16 = operations.iter().any(|(_, operation)| {
+    // Helper blocks are emitted only when the operations need them, so a
+    // shader that just widens binary16 does not carry the packed arithmetic and
+    // packed templates.
+    let packed_f16 = operations
+        .iter()
+        .any(|(_, operation)| matches!(operation, Op::PackedF16 { .. } | Op::PackedF16Fma { .. }));
+    let half_conversion = operations.iter().any(|(_, operation)| {
         matches!(
             operation,
-            Op::PackedF16 { .. }
-                | Op::PackedF16Fma { .. }
-                | Op::Unary(
-                    VectorUnary::ConvertF16ToF32
-                        | VectorUnary::ConvertF32ToF16
-                        | VectorUnary::ConvertU16ToF16
-                        | VectorUnary::ConvertI16ToF16
-                        | VectorUnary::ConvertF16ToU16
-                        | VectorUnary::ConvertF16ToI16,
-                    _
-                )
+            Op::Unary(
+                VectorUnary::ConvertF16ToF32
+                    | VectorUnary::ConvertF32ToF16
+                    | VectorUnary::ConvertF16ToU16
+                    | VectorUnary::ConvertF16ToI16,
+                _
+            )
+        )
+    });
+    let integer_to_half = operations.iter().any(|(_, operation)| {
+        matches!(
+            operation,
+            Op::Unary(
+                VectorUnary::ConvertU16ToF16 | VectorUnary::ConvertI16ToF16,
+                _
+            )
         )
     });
     let mut helpers = String::new();
@@ -1093,8 +1104,18 @@ pub fn compile_with(
     if dots {
         helpers.push_str(DOT_HELPERS);
     }
-    if f16 {
-        helpers.push_str(F16_HELPERS);
+    if packed_f16 || integer_to_half {
+        helpers.push_str(F16_CLASSIFY_HELPERS);
+    }
+    if packed_f16 {
+        helpers.push_str(F16_ARITHMETIC_HELPERS);
+        helpers.push_str(F16_PACKED_HELPERS);
+    }
+    if integer_to_half {
+        helpers.push_str(F16_INTEGER_HELPERS);
+    }
+    if half_conversion {
+        helpers.push_str(F16_CONVERSION_HELPERS);
     }
     let float_int = operations.iter().any(|(_, operation)| {
         matches!(
@@ -1778,7 +1799,8 @@ static inline uint xenora_i4_to_f32(uint v) {
 /// floating-point operation or math mode can change the result. NaN operands
 /// and NaN results are outside the verified domain (the CPU references refuse
 /// them); the kernels still return a canonical quiet NaN for them.
-const F16_HELPERS: &str = "static inline bool xenora_f16_nan(uint h) {
+/// MSL classification and round-to-nearest-even helpers for binary16 values: sign, magnitude, exponent, NaN/infinity/zero tests and the shared rounding kernel.
+const F16_CLASSIFY_HELPERS: &str = "static inline bool xenora_f16_nan(uint h) {
     return ((h >> 10u) & 0x1fu) == 0x1fu && (h & 0x3ffu) != 0u;
 }
 static inline bool xenora_f16_inf(uint h) {
@@ -1842,8 +1864,10 @@ static inline uint xenora_f16_round(uint sign, ulong mag, int exp) {
     }
     if (value > ulong(1023)) { return s | 0x0400u; }
     return s | uint(value);
-}
-static inline uint xenora_f16_add(uint a, uint b) {
+}";
+
+/// MSL exact binary16 arithmetic helpers (add, multiply, fused multiply-add, ordered compare, minimum and maximum) built on the classification/rounding block.
+const F16_ARITHMETIC_HELPERS: &str = "static inline uint xenora_f16_add(uint a, uint b) {
     if (xenora_f16_nan(a) || xenora_f16_nan(b)) { return 0x7e00u; }
     if (xenora_f16_inf(a) || xenora_f16_inf(b)) {
         if (xenora_f16_inf(a) && xenora_f16_inf(b) && xenora_f16_sign(a) != xenora_f16_sign(b)) { return 0x7e00u; }
@@ -1931,8 +1955,10 @@ static inline uint xenora_f16_max(uint a, uint b) {
     if (xenora_f16_nan(a) || xenora_f16_nan(b)) { return 0x7e00u; }
     if (xenora_f16_zero(a) && xenora_f16_zero(b)) { return a & b; }
     return xenora_f16_less(a, b) ? b : a;
-}
-static inline uint xenora_f16_neg(uint v, uint neg) {
+}";
+
+/// MSL helpers for the packed binary16 forms: per-half negate and selection, the [0.0, 1.0] clamp and the two- and three-source packed templates.
+const F16_PACKED_HELPERS: &str = "static inline uint xenora_f16_neg(uint v, uint neg) {
     return neg != 0u ? (v ^ 0x8000u) : v;
 }
 static inline uint xenora_f16_pick(uint v, uint high) {
@@ -1982,7 +2008,21 @@ static inline uint xenora_pk_f16_max(uint a, uint b, uint lo, uint hi, uint sel_
     if (clamp01 != 0u) { low = xenora_f16_clamp01(low); high = xenora_f16_clamp01(high); }
     return low | (high << 16u);
 }
-static inline uint xenora_f16_to_f32(uint h) {
+static inline uint xenora_pk_f16_fma(uint a, uint b, uint c, uint lo, uint hi, uint sel_lo, uint sel_hi, uint clamp01) {
+    uint al = xenora_f16_neg(xenora_f16_pick(a, sel_lo & 1u), lo & 1u);
+    uint bl = xenora_f16_neg(xenora_f16_pick(b, (sel_lo >> 1u) & 1u), (lo >> 1u) & 1u);
+    uint cl = xenora_f16_neg(xenora_f16_pick(c, (sel_lo >> 2u) & 1u), (lo >> 2u) & 1u);
+    uint ah = xenora_f16_neg(xenora_f16_pick(a, sel_hi & 1u), hi & 1u);
+    uint bh = xenora_f16_neg(xenora_f16_pick(b, (sel_hi >> 1u) & 1u), (hi >> 1u) & 1u);
+    uint ch = xenora_f16_neg(xenora_f16_pick(c, (sel_hi >> 2u) & 1u), (hi >> 2u) & 1u);
+    uint low = xenora_f16_fma(al, bl, cl);
+    uint high = xenora_f16_fma(ah, bh, ch);
+    if (clamp01 != 0u) { low = xenora_f16_clamp01(low); high = xenora_f16_clamp01(high); }
+    return low | (high << 16u);
+}";
+
+/// MSL integer-only binary16/binary32 and binary16/integer conversion helpers (guide 12.8).
+const F16_CONVERSION_HELPERS: &str = "static inline uint xenora_f16_to_f32(uint h) {
     uint bits = h & 0xffffu;
     uint sign = (bits & 0x8000u) << 16u;
     uint e = (bits >> 10u) & 0x1fu;
@@ -2067,8 +2107,10 @@ static inline uint xenora_f16_to_i16(uint h) {
     if (value > 32767) { value = 32767; }
     if (value < -32768) { value = -32768; }
     return uint(value) & 0xffffu;
-}
-static inline uint xenora_u16_to_f16(uint v) {
+}";
+
+/// MSL 16-bit integer to binary16 helpers; they use the shared rounding kernel from the classification block.
+const F16_INTEGER_HELPERS: &str = "static inline uint xenora_u16_to_f16(uint v) {
     return xenora_f16_round(0u, ulong(v & 0xffffu), 0);
 }
 static inline uint xenora_i16_to_f16(uint v) {
@@ -2076,21 +2118,7 @@ static inline uint xenora_i16_to_f16(uint v) {
     uint sign = bits & 0x8000u;
     ulong mag = sign != 0u ? ulong((~bits + 1u) & 0xffffu) : ulong(bits);
     return xenora_f16_round(sign, mag, 0);
-}
-static inline uint xenora_pk_f16_fma(uint a, uint b, uint c, uint lo, uint hi, uint sel_lo, uint sel_hi, uint clamp01) {
-    uint al = xenora_f16_neg(xenora_f16_pick(a, sel_lo & 1u), lo & 1u);
-    uint bl = xenora_f16_neg(xenora_f16_pick(b, (sel_lo >> 1u) & 1u), (lo >> 1u) & 1u);
-    uint cl = xenora_f16_neg(xenora_f16_pick(c, (sel_lo >> 2u) & 1u), (lo >> 2u) & 1u);
-    uint ah = xenora_f16_neg(xenora_f16_pick(a, sel_hi & 1u), hi & 1u);
-    uint bh = xenora_f16_neg(xenora_f16_pick(b, (sel_hi >> 1u) & 1u), (hi >> 1u) & 1u);
-    uint ch = xenora_f16_neg(xenora_f16_pick(c, (sel_hi >> 2u) & 1u), (hi >> 2u) & 1u);
-    uint low = xenora_f16_fma(al, bl, cl);
-    uint high = xenora_f16_fma(ah, bh, ch);
-    if (clamp01 != 0u) { low = xenora_f16_clamp01(low); high = xenora_f16_clamp01(high); }
-    return low | (high << 16u);
-}
-
-";
+}";
 
 /// The synthetic binding ABI load that may provide descriptor register `slot`.
 fn descriptor_load(slot: usize) -> Option<(usize, u32, &'static str)> {

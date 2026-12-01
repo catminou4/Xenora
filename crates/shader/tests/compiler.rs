@@ -209,6 +209,19 @@ fn compiles_the_vop1_half_conversions() {
     ] {
         assert!(result.msl.contains(helper), "missing helper {helper}");
     }
+    // Helper blocks are emitted per need: a shader that only converts does not
+    // carry the packed arithmetic or the packed templates.
+    for absent in ["xenora_f16_add", "xenora_pk_f16_add", "xenora_pk_f16_fma"] {
+        assert!(
+            !result.msl.contains(absent),
+            "conversion-only shader unexpectedly carries {absent}"
+        );
+    }
+    assert!(
+        result.msl.len() < 9_000,
+        "conversion-only MSL grew to {} bytes",
+        result.msl.len()
+    );
 }
 
 #[test]
