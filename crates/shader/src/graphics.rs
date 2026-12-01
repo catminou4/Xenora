@@ -455,6 +455,22 @@ fn lift(
                 registers[usize::from(dst)] =
                     Some(ir.push(Some(offset), Op::Unary(op.lowering(), read(src)?)));
             }
+            Instruction::VectorF16TernaryVop3 {
+                op: _,
+                dst,
+                src0: VectorSource::Register(src0),
+                src1: VectorSource::Register(src1),
+                src2: VectorSource::Register(src2),
+            } if !exporting => {
+                if stage == Stage::Pixel && dst < 2 {
+                    return Err(error("pixel VGPRs 0 and 1 are reserved for interpolation"));
+                }
+                let value = ir.push(
+                    Some(offset),
+                    Op::F16Fma(read(src0)?, read(src1)?, read(src2)?),
+                );
+                registers[usize::from(dst)] = Some(value);
+            }
             Instruction::VectorF16AluVop3 {
                 op,
                 dst,
