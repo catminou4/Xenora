@@ -178,6 +178,8 @@ pub const CPUID_CX8: u32 = 1 << 8;
 pub const CPUID_CMOV: u32 = 1 << 15;
 /// CPUID leaf 1, ECX: CMPXCHG16B.
 pub const CPUID_CMPXCHG16B: u32 = 1 << 13;
+/// CPUID leaf 1, ECX: MOVBE big-endian memory loads and stores.
+pub const CPUID_MOVBE: u32 = 1 << 22;
 /// CPUID leaf 1, ECX: POPCNT.
 pub const CPUID_POPCNT: u32 = 1 << 23;
 /// CPUID leaf 7, EBX: BMI1.
@@ -186,6 +188,8 @@ pub const CPUID_BMI1: u32 = 1 << 3;
 pub const CPUID_LAHF_SAHF: u32 = 1;
 /// CPUID leaf 0x8000_0001, ECX: LZCNT.
 pub const CPUID_LZCNT: u32 = 1 << 5;
+/// CPUID leaf 0x8000_0001, EDX: RDTSCP and its IA32_TSC_AUX result.
+pub const CPUID_RDTSCP: u32 = 1 << 27;
 /// CPUID leaf 0x8000_0001, EDX: 64-bit mode.
 pub const CPUID_LONG_MODE: u32 = 1 << 29;
 
@@ -205,7 +209,7 @@ pub fn cpuid(leaf: u32, subleaf: u32) -> [u32; 4] {
         1 => [
             0,
             0,
-            CPUID_CMPXCHG16B | CPUID_POPCNT,
+            CPUID_CMPXCHG16B | CPUID_MOVBE | CPUID_POPCNT,
             CPUID_TSC | CPUID_CX8 | CPUID_CMOV,
         ],
         // Structured extended features. EAX is the maximum subleaf. Only
@@ -214,7 +218,12 @@ pub fn cpuid(leaf: u32, subleaf: u32) -> [u32; 4] {
         7 if subleaf == 0 => [0, CPUID_BMI1, 0, 0],
         // Highest extended leaf.
         0x8000_0000 => [0x8000_0001, 0, 0, 0],
-        0x8000_0001 => [0, 0, CPUID_LAHF_SAHF | CPUID_LZCNT, CPUID_LONG_MODE],
+        0x8000_0001 => [
+            0,
+            0,
+            CPUID_LAHF_SAHF | CPUID_LZCNT,
+            CPUID_RDTSCP | CPUID_LONG_MODE,
+        ],
         _ => [0; 4],
     }
 }

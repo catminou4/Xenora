@@ -66,6 +66,7 @@ dec = { writes = "zf sf of pf af", ref = "sdm DEC" }
 neg = { writes = "cf zf sf of pf af", ref = "sdm NEG" }
 not = { ref = "sdm NOT" }
 mov = { ref = "sdm MOV" }
+movbe = { ref = "sdm MOVBE" }
 movzx = { ref = "sdm MOVZX" }
 movsx = { ref = "sdm MOVSX/MOVSXD" }
 movsxd = { ref = "sdm MOVSX/MOVSXD" }
@@ -163,6 +164,7 @@ cpuid = { ref = "sdm CPUID" }
 # EDX:EAX take the guest time-stamp counter, which lives in GuestMemory and
 # never reads a host timer (docs/cpu/instruction-registry.md).
 rdtsc = { ref = "sdm RDTSC" }
+rdtscp = { ref = "sdm RDTSCP" }
 cld = { ref = "sdm CLD" }
 std = { ref = "sdm STD" }
 fninit = { ref = "sdm FINIT/FNINIT" }
@@ -971,6 +973,16 @@ enc = "none"
 size = "n"
 
 [[form]]
+op = "rdtscp"
+map = "0f"
+opcode = 0x01
+digit = 7
+enc = "rm_unread"
+size = "n"
+register_only = true
+rm = 1
+
+[[form]]
 op = "movs"
 opcode = 0xA4
 enc = "string"
@@ -1053,6 +1065,22 @@ enc = "rm_unread"
 size = "n"
 register_only = true
 rm = 3
+
+[[form]]
+op = "movbe"
+map = "0f38"
+opcode = 0xF0
+enc = "reg_rm"
+size = "v"
+memory_only = true
+
+[[form]]
+op = "movbe"
+map = "0f38"
+opcode = 0xF1
+enc = "rm_reg"
+size = "v"
+memory_only = true
 
 [[form]]
 op = "movzx"
