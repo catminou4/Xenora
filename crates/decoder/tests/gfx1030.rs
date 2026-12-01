@@ -701,6 +701,9 @@ fn reference_op(instruction: Instruction) -> Op {
                 VectorUnaryOp::FractF16 => VectorUnary::FractF16,
                 VectorUnaryOp::FrexpMantF16 => VectorUnary::FrexpMantF16,
                 VectorUnaryOp::FrexpExpI16F16 => VectorUnary::FrexpExpI16F16,
+                VectorUnaryOp::FractF32 => VectorUnary::FractF32,
+                VectorUnaryOp::FrexpMantF32 => VectorUnary::FrexpMantF32,
+                VectorUnaryOp::FrexpExpI32F32 => VectorUnary::FrexpExpI32F32,
             },
             dst,
             match src {
@@ -1307,6 +1310,7 @@ fn compares_fixture_instructions_against_llvm() {
         include_bytes!("../../../fixtures/rdna2/vop1-f16-conversions.bin"),
         include_bytes!("../../../fixtures/rdna2/vop1-int-conversions.bin"),
         include_bytes!("../../../fixtures/rdna2/vop1-half-rounding.bin"),
+        include_bytes!("../../../fixtures/rdna2/vop1-f32-fract-frexp.bin"),
         include_bytes!("../../../fixtures/rdna2/scalar-memory.bin"),
         include_bytes!("../../../fixtures/rdna2/runtime-branch.bin"),
         include_bytes!("../../../fixtures/rdna2/image-sample-lz-dmask1.bin"),
@@ -1320,7 +1324,7 @@ fn compares_fixture_instructions_against_llvm() {
     ] {
         count += compare_against_llvm(fixture, &mut forms);
     }
-    assert_eq!(forms.len(), 258, "forms compared: {forms:?}");
+    assert_eq!(forms.len(), 261, "forms compared: {forms:?}");
     eprintln!(
         "{count} three-way instruction comparisons across {} forms",
         forms.len()

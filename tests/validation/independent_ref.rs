@@ -30,7 +30,9 @@
 //! rounding-to-integral forms and packed saturation (exact rational values with
 //! floor/ceil division and an independent lane clamp), the VOP1 binary16
 //! fractional-part and free-exponent forms (exact residual rounded through the
-//! binary16 kernel, significand normalization and exponent loops), the VOP1 half-precision
+//! binary16 kernel, significand normalization and exponent loops), the VOP1
+//! binary32 fractional-part and free-exponent forms (exact residual rounded
+//! through a binary32 kernel, significand normalization and exponent loops), the VOP1 half-precision
 //! conversions CVT_F32_F16, CVT_F16_F32, CVT_F16_U16 and CVT_F16_I16 (exact
 //! integer exponent/significand paths with one guard/sticky rounding step;
 //! NaN sources are refused) and SWAP_B32 (VGPR SRC0),
@@ -1632,6 +1634,16 @@ fn lane_step(
                 )
             } else if opcode == 90 {
                 f16_frexp_exp_independent((a & 0xffff) as u16)
+            } else if opcode == 32 {
+                f32_fract_independent(a).ok_or_else(|| {
+                    format!("{offset:#x}: NaN/Infinity fract input is outside the domain")
+                })?
+            } else if opcode == 64 {
+                f32_frexp_mant_independent(a).ok_or_else(|| {
+                    format!("{offset:#x}: NaN mantissa input is outside the domain")
+                })?
+            } else if opcode == 63 {
+                f32_frexp_exp_independent(a)
             } else if opcode == 80 {
                 u32::from(f16_round_independent(false, u128::from(a & 0xffff), 0))
             } else if opcode == 81 {
@@ -2010,6 +2022,144 @@ fn f16_frexp_exp_independent(half: u16) -> u32 {
         return u32::from((-13 - shift) as i16 as u16);
     }
     u32::from((raw_exp as i32 - 14) as i16 as u16)
+}
+
+/// Independent binary32 rounding of an exact positive integer-scaled residual.
+fn f32_from_parts_independent(magnitude: u128, exponent: i32) -> u32 {
+    if magnitude == 0 {
+        return 0;
+    }
+    let top = 127 - magnitude.leading_zeros() as i32;
+    let mut value_exp = exponent + top;
+    if value_exp > 127 {
+        return 0x7f80_0000;
+    }
+    if value_exp >= -126 {
+        let drop = top - 23;
+        let mut mantissa = if drop > 0 {
+            let divisor = 1u128 << drop as u32;
+            let quotient = magnitude / divisor;
+            let remainder = magnitude % divisor;
+            let twice = remainder * 2;
+            quotient + u128::from(twice > divisor || (twice == divisor && quotient % 2 == 1))
+        } else {
+            magnitude << (-drop) as u32
+        };
+        if mantissa == 1 << 24 {
+            mantissa >>= 1;
+            value_exp += 1;
+        }
+        if value_exp > 127 {
+            return 0x7f80_0000;
+        }
+        return ((value_exp + 127) as u32) << 23 | (mantissa as u32 & 0x7f_ffff);
+    }
+    let shift = exponent + 149;
+    if !(0..128).contains(&shift) {
+        return 0;
+    }
+    let mut value = if shift >= 128 {
+        0
+    } else {
+        magnitude >> shift as u32
+    };
+    if shift > 0 {
+        let divisor = 1u128 << shift as u32;
+        let remainder = magnitude % divisor;
+        let twice = remainder * 2;
+        if twice > divisor || (twice == divisor && value % 2 == 1) {
+            value += 1;
+        }
+    }
+    value as u32
+}
+
+/// Independent binary32 fractional part (guide 12.8, printed page 148). NaN
+/// and infinity produce a NaN and are outside the verified domain.
+fn f32_fract_independent(bits: u32) -> Option<u32> {
+    let negative = bits & 0x8000_0000 != 0;
+    let raw_exp = (bits >> 23) & 0xff;
+    let fraction = bits & 0x7f_ffff;
+    if raw_exp == 0xff {
+        return None;
+    }
+    if raw_exp == 0 {
+        if fraction == 0 {
+            return Some(0);
+        }
+        return Some(if negative { 0x3f80_0000 } else { bits });
+    }
+    let exponent = raw_exp as i32 - 127;
+    if exponent >= 23 {
+        return Some(0);
+    }
+    let magnitude = u128::from(fraction + 0x80_0000);
+    if !negative {
+        if exponent < 0 {
+            return Some(bits);
+        }
+        let drop = (23 - exponent) as u32;
+        let remainder = magnitude % (1u128 << drop);
+        if remainder == 0 {
+            return Some(0);
+        }
+        return Some(f32_from_parts_independent(remainder, exponent - 23));
+    }
+    if exponent <= -26 {
+        return Some(0x3f80_0000);
+    }
+    let drop = (23 - exponent) as u32;
+    let remainder = magnitude % (1u128 << drop);
+    if remainder == 0 {
+        return Some(0);
+    }
+    Some(f32_from_parts_independent(
+        (1u128 << drop) - remainder,
+        exponent - 23,
+    ))
+}
+
+/// Independent binary32 binary significant, normalized with division loops.
+fn f32_frexp_mant_independent(bits: u32) -> Option<u32> {
+    let sign = bits & 0x8000_0000;
+    let raw_exp = (bits >> 23) & 0xff;
+    let fraction = bits & 0x7f_ffff;
+    if raw_exp == 0xff {
+        return (fraction == 0).then_some(bits);
+    }
+    if raw_exp == 0 {
+        if fraction == 0 {
+            return Some(bits);
+        }
+        let mut significand = fraction;
+        while significand / (1 << 23) == 0 {
+            significand *= 2;
+        }
+        return Some(sign | (126 << 23) | (significand % (1 << 23)));
+    }
+    Some(sign | (126 << 23) | fraction)
+}
+
+/// Independent binary32 free exponent, zero for zero, infinity and NaN.
+fn f32_frexp_exp_independent(bits: u32) -> u32 {
+    let raw_exp = (bits >> 23) & 0xff;
+    let fraction = bits & 0x7f_ffff;
+    if raw_exp == 0xff {
+        return 0;
+    }
+    if raw_exp == 0 {
+        if fraction == 0 {
+            return 0;
+        }
+        let mut significand = fraction;
+        let mut shift = 0i32;
+        while significand / (1 << 23) == 0 {
+            significand *= 2;
+            shift += 1;
+        }
+        return (-125 - shift) as u32;
+    }
+    (raw_exp as i32 - 126) as u32
 }
 
 /// Truncating binary16 to 16-bit integer conversion with saturation (guide
@@ -2851,9 +3001,12 @@ fn decode_one(code: &[u8], offset: usize) -> Result<(Insn, usize), String> {
             | 55..=59
             | 80..=83
             | 89..=95
-            | 98) => {
+            | 98
+            | 32
+            | 63
+            | 64) => {
                 let float_source = (33..=36).contains(&opcode)
-                    || matches!(opcode, 7 | 8 | 10 | 11 | 82 | 83 | 89..=95);
+                    || matches!(opcode, 7 | 8 | 10 | 11 | 82 | 83 | 89..=95 | 32 | 63 | 64);
                 if float_source && (128..=208).contains(&(first & 0x1ff)) {
                     return Err(fail("integer inline constant as a floating-point source"));
                 }

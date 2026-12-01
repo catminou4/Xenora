@@ -190,6 +190,12 @@ pub enum Operation {
     FrexpMantF16,
     /// Binary16 free exponent as a two's-complement 16-bit integer.
     FrexpExpI16F16,
+    /// Binary32 fractional part, `S0 + -floor(S0)` (DX rule).
+    FractF32,
+    /// Binary32 binary significant in (-1,-0.5] union [0.5,1).
+    FrexpMantF32,
+    /// Binary32 free exponent as a two's-complement 32-bit integer.
+    FrexpExpI32F32,
 }
 
 /// Per-lane operation with one input and one result: integer and bit forms,
@@ -266,6 +272,12 @@ pub enum VectorUnary {
     FrexpMantF16,
     /// Binary16 free exponent as a two's-complement 16-bit integer.
     FrexpExpI16F16,
+    /// Binary32 fractional part, `S0 + -floor(S0)` (DX rule).
+    FractF32,
+    /// Binary32 binary significant in (-1,-0.5] union [0.5,1).
+    FrexpMantF32,
+    /// Binary32 free exponent as a two's-complement 32-bit integer.
+    FrexpExpI32F32,
 }
 
 /// The per-lane integer operation a vector form lowers to. One reusable MSL

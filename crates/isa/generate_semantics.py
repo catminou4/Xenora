@@ -116,6 +116,10 @@ OPERATIONS = {
     "fract_f16": "FractF16",
     "frexp_mant_f16": "FrexpMantF16",
     "frexp_exp_i16_f16": "FrexpExpI16F16",
+    # VOP1 binary32 fractional part and free exponent (#2223).
+    "fract_f32": "FractF32",
+    "frexp_mant_f32": "FrexpMantF32",
+    "frexp_exp_i32_f32": "FrexpExpI32F32",
 }
 # MIMG image operations. Their operand rule has kind "image"; behaviour comes
 # from the MIMG contract (docs/shaders/mimg.md), not from a primitive function.
@@ -129,6 +133,7 @@ UNARY = {
     "cvt_u16_f16", "cvt_i16_f16", "cvt_u32_f32", "cvt_i32_f32", "cvt_off_f32_i4",
     "trunc_f16", "floor_f16", "ceil_f16", "rndne_f16", "sat_pk_u8_i16",
     "fract_f16", "frexp_mant_f16", "frexp_exp_i16_f16",
+    "fract_f32", "frexp_mant_f32", "frexp_exp_i32_f32",
 }
 # Binary32 rounding to an integral value (guide 12.8). They take float operands only.
 FLOAT_ROUNDING = {"trunc", "ceil", "rndne", "floor"}
@@ -178,7 +183,10 @@ VOPC_F32_RULE = "vopc_vcc_f32"
 # only the `vop2_f32` rule takes it.
 FLOAT_RULE_OPERATIONS = {
     "vop1_f32": FLOAT_ROUNDING
-    | {"cvt_f16_f32", "cvt_u32_f32", "cvt_i32_f32"},
+    | {
+        "cvt_f16_f32", "cvt_u32_f32", "cvt_i32_f32",
+        "fract_f32", "frexp_mant_f32", "frexp_exp_i32_f32",
+    },
     "vop1_half_to_f32": {"cvt_f32_f16"},
     "vop1_half_round": {
         "trunc_f16", "floor_f16", "ceil_f16", "rndne_f16",
@@ -519,6 +527,9 @@ VECTOR_UNARY_PRIMITIVES = {
     ("fract_f16", "float"): "FractF16",
     ("frexp_mant_f16", "float"): "FrexpMantF16",
     ("frexp_exp_i16_f16", "float"): "FrexpExpI16F16",
+    ("fract_f32", "float"): "FractF32",
+    ("frexp_mant_f32", "float"): "FrexpMantF32",
+    ("frexp_exp_i32_f32", "float"): "FrexpExpI32F32",
 }
 
 OPERAND_RULES = {

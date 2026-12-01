@@ -1448,6 +1448,12 @@ pub enum VectorUnary {
     FrexpMantF16,
     /// 90: D.i16 = free exponent of S0.f16, zero for infinity and NaN.
     FrexpExpI16F16,
+    /// 32: D.f = S0.f + -floor(S0.f), the DX fractional part.
+    FractF32,
+    /// 64: D.f = Mantissa(S0.f), the binary significant.
+    FrexpMantF32,
+    /// 63: D.i = free exponent of S0.f, zero for infinity and NaN.
+    FrexpExpI32F32,
 }
 
 impl VectorUnary {
@@ -1483,6 +1489,9 @@ impl VectorUnary {
             95 => Self::FractF16,
             89 => Self::FrexpMantF16,
             90 => Self::FrexpExpI16F16,
+            32 => Self::FractF32,
+            64 => Self::FrexpMantF32,
+            63 => Self::FrexpExpI32F32,
             _ => return None,
         })
     }
@@ -1509,6 +1518,9 @@ impl VectorUnary {
                 | Self::FractF16
                 | Self::FrexpMantF16
                 | Self::FrexpExpI16F16
+                | Self::FractF32
+                | Self::FrexpMantF32
+                | Self::FrexpExpI32F32
         )
     }
 
@@ -1541,6 +1553,9 @@ impl VectorUnary {
             Self::FractF16 => f16_fract((s0 & 0xffff) as u16).map(u32::from),
             Self::FrexpMantF16 => f16_frexp_mant((s0 & 0xffff) as u16).map(u32::from),
             Self::FrexpExpI16F16 => Some(f16_frexp_exp((s0 & 0xffff) as u16)),
+            Self::FractF32 => f32_fract(s0),
+            Self::FrexpMantF32 => f32_frexp_mant(s0),
+            Self::FrexpExpI32F32 => Some(f32_frexp_exp(s0)),
             _ if self.is_float() => round_f32(self, s0),
             _ => Some(self.apply_integer(s0)),
         }
@@ -1874,6 +1889,140 @@ fn f16_frexp_exp(half: u16) -> u32 {
         return u32::from((-13 - shift) as i16 as u16);
     }
     u32::from((i32::from(raw_exp) - 14) as i16 as u16)
+}
+
+/// Round `magnitude * 2^exponent` to binary32 with round-to-nearest-even and a
+/// positive sign; the caller passes an exact integer-scaled residual.
+fn f32_from_parts(magnitude: u64, exponent: i32) -> u32 {
+    if magnitude == 0 {
+        return 0;
+    }
+    let top = 63 - magnitude.leading_zeros() as i32;
+    let mut value_exp = exponent + top;
+    if value_exp > 127 {
+        return 0x7f80_0000;
+    }
+    if value_exp >= -126 {
+        let drop = top - 23;
+        let mut mantissa = if drop > 0 {
+            let divisor = 1u64 << drop as u32;
+            let quotient = magnitude / divisor;
+            let remainder = magnitude % divisor;
+            let twice = remainder * 2;
+            quotient + u64::from(twice > divisor || (twice == divisor && quotient % 2 == 1))
+        } else {
+            magnitude << (-drop) as u32
+        };
+        if mantissa == 1 << 24 {
+            mantissa >>= 1;
+            value_exp += 1;
+        }
+        if value_exp > 127 {
+            return 0x7f80_0000;
+        }
+        return ((value_exp + 127) as u32) << 23 | (mantissa as u32 & 0x7f_ffff);
+    }
+    let shift = exponent + 149;
+    if !(0..64).contains(&shift) {
+        return 0;
+    }
+    let mut value = magnitude >> shift as u32;
+    if shift > 0 {
+        let divisor = 1u64 << shift as u32;
+        let remainder = magnitude % divisor;
+        let twice = remainder * 2;
+        if twice > divisor || (twice == divisor && value % 2 == 1) {
+            value += 1;
+        }
+    }
+    value as u32
+}
+
+/// Guide 12.8 binary32 fractional part (printed page 148), the DX rule. NaN and
+/// infinity produce a NaN result and are outside the domain.
+fn f32_fract(bits: u32) -> Option<u32> {
+    let sign = bits >> 31 == 1;
+    let raw_exp = (bits >> 23) & 0xff;
+    let fraction = bits & 0x7f_ffff;
+    if raw_exp == 0xff {
+        return None;
+    }
+    if raw_exp == 0 {
+        if fraction == 0 {
+            return Some(0);
+        }
+        return if sign { Some(0x3f80_0000) } else { Some(bits) };
+    }
+    let exponent = raw_exp as i32 - 127;
+    if exponent >= 23 {
+        return Some(0);
+    }
+    let magnitude = u64::from(fraction | 0x80_0000);
+    if !sign {
+        if exponent < 0 {
+            return Some(bits);
+        }
+        let drop = (23 - exponent) as u32;
+        let remainder = magnitude & ((1u64 << drop) - 1);
+        if remainder == 0 {
+            return Some(0);
+        }
+        return Some(f32_from_parts(remainder, exponent - 23));
+    }
+    if exponent <= -26 {
+        return Some(0x3f80_0000);
+    }
+    let drop = (23 - exponent) as u32;
+    let remainder = magnitude & ((1u64 << drop) - 1);
+    if remainder == 0 {
+        return Some(0);
+    }
+    Some(f32_from_parts((1u64 << drop) - remainder, exponent - 23))
+}
+
+/// Guide 12.8 binary32 binary significant (printed page 148). Infinities pass
+/// through; zeros keep their sign; NaN is outside the domain.
+fn f32_frexp_mant(bits: u32) -> Option<u32> {
+    let sign = bits & 0x8000_0000;
+    let raw_exp = (bits >> 23) & 0xff;
+    let fraction = bits & 0x7f_ffff;
+    if raw_exp == 0xff {
+        return (fraction == 0).then_some(bits);
+    }
+    if raw_exp == 0 {
+        if fraction == 0 {
+            return Some(bits);
+        }
+        let mut significand = fraction;
+        while significand & 0x80_0000 == 0 {
+            significand <<= 1;
+        }
+        return Some(sign | (126 << 23) | (significand & 0x7f_ffff));
+    }
+    Some(sign | (126 << 23) | fraction)
+}
+
+/// Guide 12.8 binary32 free exponent (printed page 148), zero for zero,
+/// infinity and NaN.
+fn f32_frexp_exp(bits: u32) -> u32 {
+    let raw_exp = (bits >> 23) & 0xff;
+    let fraction = bits & 0x7f_ffff;
+    if raw_exp == 0xff {
+        return 0;
+    }
+    if raw_exp == 0 {
+        if fraction == 0 {
+            return 0;
+        }
+        let mut significand = fraction;
+        let mut shift = 0i32;
+        while significand & 0x80_0000 == 0 {
+            significand <<= 1;
+            shift += 1;
+        }
+        return (-125 - shift) as u32;
+    }
+    (raw_exp as i32 - 126) as u32
 }
 
 fn i4_to_f32_bits(value: u32) -> u32 {

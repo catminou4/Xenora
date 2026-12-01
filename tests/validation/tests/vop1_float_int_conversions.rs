@@ -294,7 +294,7 @@ fn unsupported_float_integer_conversion_encodings_are_refused() {
             );
         }
     }
-    for op in [0u32, 2, 3, 4, 9, 12, 13, 15, 16, 21, 32] {
+    for op in [0u32, 2, 3, 4, 9, 12, 13, 15, 16, 21, 25] {
         reject(
             format!("unsupported VOP1 opcode {op}"),
             vop1(op, 2, vgpr(1)),

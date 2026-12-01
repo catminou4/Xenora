@@ -157,6 +157,32 @@ const VOP1_F16_CONVERSIONS: &[u8] =
 const VOP1_INT_CONVERSIONS: &[u8] =
     include_bytes!("../../../fixtures/rdna2/vop1-int-conversions.bin");
 const VOP1_HALF_ROUNDING: &[u8] = include_bytes!("../../../fixtures/rdna2/vop1-half-rounding.bin");
+const VOP1_F32_FRACT_FREXP: &[u8] =
+    include_bytes!("../../../fixtures/rdna2/vop1-f32-fract-frexp.bin");
+
+#[test]
+fn compiles_the_vop1_f32_fract_and_frexp_forms() {
+    let result = compile(Architecture::Gfx1030, VOP1_F32_FRACT_FREXP).unwrap();
+    assert_eq!(
+        result.ir,
+        include_str!("../../../fixtures/golden/vop1-f32-fract-frexp.ir")
+    );
+    assert_eq!(
+        result.msl,
+        include_str!("../../../fixtures/golden/vop1-f32-fract-frexp.metal")
+    );
+    for snippet in ["fract.f32", "frexp.mant.f32", "frexp.exp.i32.f32"] {
+        assert!(result.ir.contains(snippet), "missing IR mnemonic {snippet}");
+    }
+    for helper in [
+        "xenora_f32_fract",
+        "xenora_f32_frexp_mant",
+        "xenora_f32_frexp_exp",
+        "xenora_f32_from_parts",
+    ] {
+        assert!(result.msl.contains(helper), "missing helper {helper}");
+    }
+}
 
 #[test]
 fn compiles_the_vop1_half_rounding_and_packing_forms() {
