@@ -6,6 +6,11 @@ exact revision and known limitations.
 
 ## [Unreleased]
 
+### Added
+
+- `RtlVirtualUnwind` now fills the optional x64 `KNONVOLATILE_CONTEXT_POINTERS` slots for nonvolatile integer and XMM registers actually restored during virtual unwinding, including prolog, chained metadata and recognized epilog pops. Slots for registers not restored remain caller-owned; machine-frame unwinding does not invent nonvolatile pointers (#2312).
+
+
 ### Fixed
 
 - Repaired the 2026-12-01 merge-batch corruption in `xenora-shader` (#2275): the valid pre-batch base carried no SOPC bit-test or 64-bit compare lowering because the merge resolution had dropped it, and the vop3p golden files were born corrupt in their originating branch. The reconstruction restores the `ScalarBitTest` and `ScalarTest64Eq` IR operations with their lowering, emission and mapping arms from the surviving fragments, regenerates the goldens against the intact `.ir` pins, and passes the full compiler suite (94/94) including the SOPC fixture battery.
