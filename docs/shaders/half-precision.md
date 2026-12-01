@@ -1,0 +1,85 @@
+# Half-precision conversions
+
+The translator implements the four VOP1 conversions that turn values between
+IEEE binary16 and binary32 and from 16-bit integers to binary16 (AMD RDNA 2 ISA
+Reference Guide, document 70648, §12.8, printed pages 138-139). They are the
+scalar companions of the packed binary16 arithmetic documented in
+[packed math](packed-math.md), and they share its pinned floating-point modes:
+round to nearest, ties to even (`MODE.FP_ROUND = 0`) and denormals allowed
+(`MODE.FP_DENORM = 3`), per §6.4 on printed page 47.
+
+| Form | Opcode | Result |
+| --- | --- | --- |
+| `V_CVT_F32_F16` | 11 | `D.f = (float)S0.f16`, exact, binary16 denormals accepted |
+| `V_CVT_F16_F32` | 10 | `D.f16 = flt32_to_flt16(S0.f)`, one round to nearest even, binary16 denormals created |
+| `V_CVT_F16_U16` | 80 | `D.f16 = (half)S0.u16`, round to nearest even |
+| `V_CVT_F16_I16` | 81 | `D.f16 = (half)S0.i16`, round to nearest even |
+
+## Encoding and operand domain
+
+VOP1 e32 encodes the destination in VDST[24:17], the opcode in OP[16:9] and the
+source in SRC0[8:0] (§13.3.2, printed page 249). The source domain is narrowed
+the same way as the binary32 forms: a VGPR, a normal SGPR (0-105), `vcc_lo`
+(106) or one literal word (255). Integer inline constants are refused for the
+two binary16/binary32 conversions because the guide does not say how a float
+operation reads them; the special, exec, m0, ttmp and null selectors are refused
+for every form. The integer-to-half forms also accept inline integers and
+literals and read the low 16 bits of the source.
+
+The 16-bit destination forms write the binary16 result into the low 16 bits of
+the destination VGPR. The guide does not state what happens to the upper 16
+bits, so the translator zero-extends the result, which is the behavior every
+reference and test in this repository implements and documents as a pinned
+contract rather than a hardware claim. A shader that reads the upper half of a
+half-precision destination is therefore outside the verified contract.
+
+## Exact conversion kernels
+
+All four conversions are integer-only, both in the compiler's MSL and in the
+two CPU references, so Metal's fast-math modes cannot change them.
+
+- **binary16 to binary32** decomposes the sign, the 5-bit exponent and the
+  10-bit significand. Zeros, infinities and normals map by exponent rebasing;
+  subnormals are normalized by shifting the significand until bit 10 is set and
+  decrementing the exponent from -14. Every finite binary16 value is exactly
+  representable in binary32, so this path rounds nothing.
+- **binary32 to binary16** keeps the 24-bit significand and rounds it to 11
+  bits. The significand is shifted right by the difference between the value's
+  weight and the binary16 quantum, and a guard/sticky decision rounds to
+  nearest even. Results below 2^-14 are rounded as subnormals against the
+  quantum 2^-24, and a carry out of the largest finite binary16 significand
+  turns into infinity. The overflow boundary is therefore the IEEE midpoint
+  65520: values from 65520 upwards (including 65535 and the largest finite
+  binary32) become infinity, while 65519 still rounds to 65504.
+- **16-bit integers to binary16** use the same rounding kernel with an exact
+  magnitude and exponent zero. All 65,536 unsigned and signed values are in the
+  verified domain; `65535` rounds to infinity, `65504` is exact and `-32768` is
+  exactly representable.
+
+NaN operands and NaN results are outside the verified domain: both CPU
+references stop execution at the converting instruction, and the compiler still
+translates it. The MSL kernels canonicalize a NaN source to the quiet NaN
+`0x7e00`, matching the guide's silence on payload propagation without claiming
+it. Infinities, signed zeros and binary16 subnormals are in the domain.
+
+## Evidence and limits
+
+`tests/validation/tests/vop1_f16_conversions.rs` checks 74 CPU cases per
+interpreter: exhaustive 16-bit input sweeps split into bounded 4,096-lane
+programs (all binary16 patterns for `V_CVT_F32_F16`, all binary32 sweep words
+for `V_CVT_F16_F32`, and all 65,536 unsigned and signed integers), directed
+overflow, subnormal and infinity boundaries, and literal sources. An independent
+exact integer model produces the expectations, and the production reference and
+the independent interpreter both keep their own conversion code. The suite also
+checks 50 controlled rejections at the same byte offset and the NaN run-time
+refusals. Local readback matched all 74 cases in 74 native Metal programs on an
+Apple M1 Max with Metal API and shader validation enabled; independent
+acceptance is pending.
+
+The fixture `vop1-f16-conversions` joins the LLVM three-way comparison, which now
+covers 1,859 instruction comparisons across 245 forms with LLVM 23.1.6.
+
+Still outside this batch: `V_CVT_{I16,U16}_F16`, the normalized conversions
+`V_CVT_NORM_{I16,U16}_F16`, `V_CVT_F16_F64`, SDWA and DPP, Wave64, and the upper
+16 bits of a half-precision destination. No Xbox hardware, commercial game or
+independent-acceptance claim is made.

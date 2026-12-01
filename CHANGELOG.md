@@ -19,6 +19,20 @@ exact revision and known limitations.
 
 ### Added
 
+- The four VOP1 half-precision conversions now work end to end on Wave32:
+  `V_CVT_F32_F16` widens binary16 to binary32 exactly, `V_CVT_F16_F32` rounds
+  binary32 to binary16 once with round-to-nearest-even and allow-denormals
+  (creating subnormals and the IEEE overflow to infinity), and
+  `V_CVT_F16_U16`/`V_CVT_F16_I16` round 16-bit integers through the same kernel.
+  All four are integer-only in the compiler and in both CPU references, the
+  16-bit destination is zero-extended as a documented translator contract, and
+  NaN inputs are refused at run time. A new fixture joins the LLVM three-way
+  comparison (1,859 comparisons across 245 forms), exhaustive 16-bit sweeps and
+  boundary cases run on both CPU interpreters and on native Metal (74 cases in
+  74 programs on an Apple M1 Max with API and shader validation), and the
+  status and coverage tables list the new forms. Independent acceptance remains
+  pending (#2201).
+
 - The VOP3P packed forms now transport the `OP_SEL`/`OP_SEL_HI` half-selection
   fields for the fourteen integer and five binary16 forms: each result half
   reads the low or high 16-bit operand bits of each source as the encoding

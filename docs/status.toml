@@ -2367,6 +2367,54 @@ decoded = true
 llvm = "three-way passed"
 
 [[instruction]]
+form = "v_cvt_f32_f16_e32"
+encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo or literal SRC0 holding binary16 in the low 16 bits; D = (float)S0.f16 exact, binary16 denormals accepted (guide 12.8)"
+representation = "`7E041701`"
+lowering = "per-thread integer conversion of the binary16 exponent and significand to binary32 bits, with a lane merge under partial EXEC"
+reference = "implemented"
+cpu = "local known-answer test passed"
+gpu = "acceptance pending"
+recognized = true
+decoded = true
+llvm = "three-way passed"
+
+[[instruction]]
+form = "v_cvt_f16_f32_e32"
+encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo or literal SRC0; D.f16 = flt32_to_flt16(S0.f) with round-to-nearest-even and binary16 denormals created (guide 12.8 and 6.4); the 16-bit result is zero-extended in VDST"
+representation = "`7E041501`"
+lowering = "per-thread integer rounding of the binary32 significand to binary16, with a lane merge under partial EXEC"
+reference = "implemented"
+cpu = "local known-answer test passed"
+gpu = "acceptance pending"
+recognized = true
+decoded = true
+llvm = "three-way passed"
+
+[[instruction]]
+form = "v_cvt_f16_u16_e32"
+encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo, inline integer or literal SRC0 read as an unsigned 16-bit integer; D.f16 rounded to nearest even; the 16-bit result is zero-extended in VDST"
+representation = "`7E04A101`"
+lowering = "per-thread integer rounding of the 16-bit magnitude to binary16, with a lane merge under partial EXEC"
+reference = "implemented"
+cpu = "local known-answer test passed"
+gpu = "acceptance pending"
+recognized = true
+decoded = true
+llvm = "three-way passed"
+
+[[instruction]]
+form = "v_cvt_f16_i16_e32"
+encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo, inline integer or literal SRC0 read as a signed 16-bit integer; D.f16 rounded to nearest even; the 16-bit result is zero-extended in VDST"
+representation = "`7E04A301`"
+lowering = "per-thread integer rounding of the 16-bit magnitude to binary16 with the sign preserved, with a lane merge under partial EXEC"
+reference = "implemented"
+cpu = "local known-answer test passed"
+gpu = "acceptance pending"
+recognized = true
+decoded = true
+llvm = "three-way passed"
+
+[[instruction]]
 form = "v_swap_b32"
 encoding = "VOP1, Wave32; VGPR VDST and SRC0; exchange the old values of VDST and SRC0"
 representation = "`7E02CB02`"
