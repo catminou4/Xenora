@@ -8,6 +8,13 @@ exact revision and known limitations.
 
 ### Added
 
+- `V_LDEXP_F16` (315) now works end to end: SRC0 scales by `2^S1` with SRC1's
+  low half read as a signed 16-bit exponent, normalising exactly, overflowing
+  to infinity and rounding to nearest-even only on subnormal underflow. The
+  fixture, three-way comparison (1,979 comparisons across 279 forms) and f16
+  suite (196 CPU cases per interpreter, 196 native Metal cases in 140
+  programs) cover it. Independent acceptance remains pending (#2238).
+
 - The translated graphics stages now accept the three-source `V_FMA_F16` (843)
   in both vertex and pixel stages, reusing the existing fused binary16 node and
   helper inclusion. A new pixel fixture computes 0.25 * 0.5 + 0.5 with the

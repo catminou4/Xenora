@@ -154,6 +154,20 @@ expression without any binary16 kernel. The suite extends to 184 CPU cases per
 interpreter (72 VOP3 cases) and 184 native Metal cases in 128 programs; the
 fixture and three-way comparison reach 1,976 comparisons across 278 forms.
 
+## Binary16 power-of-two scaling
+
+`V_LDEXP_F16` (315) scales a binary16 value by `2^S1`, where the low half of
+SRC1 is read as a signed 16-bit integer exponent. The VOP3 encoding uses two
+narrowed sources, a 16-bit VGPR destination and the default modifier fields.
+Zero and infinity pass through with their sign; finite results normalise by
+shifting the significand, overflow above the finite range becomes infinity, and
+a subnormal result rounds to nearest-even only when the shift drops bits. NaN
+sources are outside the verified domain and are refused.
+
+The suite extends to 196 CPU cases per interpreter (84 VOP3 cases) and 196
+native Metal cases in 140 programs on an Apple M1 Max; the fixture and
+three-way comparison reach 1,979 comparisons across 279 forms.
+
 ## Graphics stages
 
 The translated vertex and pixel stages accept the three half-precision

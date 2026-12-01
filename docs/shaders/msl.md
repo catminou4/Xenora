@@ -84,3 +84,10 @@ zero-extended dword ([half-precision conversions](half-precision.md)).
 `V_PACK_B32_F16` lowers to a mask/shift expression on the two dword sources:
 `(S0 & 0xffff) | ((S1 & 0xffff) << 16)`, with no conversion or helper
 ([half-precision conversions](half-precision.md)).
+
+
+`V_LDEXP_F16` uses an integer-only kernel: it decodes the binary16 sign,
+exponent and significand, normalises the significand against the signed
+exponent operand, returns signed zero or infinity at the range edges and rounds
+to nearest-even only when a subnormal result loses bits
+([half-precision conversions](half-precision.md)).
