@@ -76,6 +76,16 @@ pub enum Operation {
     Minimum,
     /// S0 when it is strictly greater than S1, otherwise S1.
     Maximum,
+    /// Binary16 addition on the low halves of both sources.
+    AddF16,
+    /// Binary16 subtraction on the low halves of both sources.
+    SubF16,
+    /// Binary16 multiplication on the low halves of both sources.
+    MulF16,
+    /// Binary16 minimum on the low halves.
+    MinF16,
+    /// Binary16 maximum on the low halves.
+    MaxF16,
     /// S0 when SCC is set, otherwise S1.
     Select,
     /// `((1 << S0[4:0]) - 1) << S1[4:0]`.
@@ -333,6 +343,16 @@ pub enum VectorBinary {
     /// Binary32 maximum by the guide 12.7 V_MAX_F32 rule: a quiet NaN gives
     /// the other operand and a signed-zero pair gives +0.
     MaxF32,
+    /// Binary16 `a + b` on the low halves (guide 12.7, printed page 135).
+    AddF16,
+    /// Binary16 `a - b` on the low halves.
+    SubF16,
+    /// Binary16 `a * b` on the low halves.
+    MulF16,
+    /// Binary16 minimum by the guide's signed-zero rules.
+    MinF16,
+    /// Binary16 maximum by the guide's signed-zero rules.
+    MaxF16,
 }
 
 impl VectorBinary {
@@ -346,6 +366,15 @@ impl VectorBinary {
                 | Self::MulLegacyF32
                 | Self::MinF32
                 | Self::MaxF32
+        )
+    }
+
+    /// The binary16 arithmetic operations, which read the low half of each
+    /// source and write the low half of the destination.
+    pub fn is_f16(self) -> bool {
+        matches!(
+            self,
+            Self::AddF16 | Self::SubF16 | Self::MulF16 | Self::MinF16 | Self::MaxF16
         )
     }
 }
@@ -674,6 +703,9 @@ pub enum OperandRule {
     /// VOP1 packed saturation: a 32-bit packed source and a 16-bit result
     /// zero-extended into VGPR VDST; SRC0 uses the normal integer domain.
     Vop1PackedSat,
+    /// VOP2 binary16 arithmetic: a VGPR destination with the narrowed source
+    /// domain (VGPR, normal SGPR, `vcc_lo` or one literal) and a VGPR VSRC1.
+    Vop2F16,
     /// VOP1 swap: VDST and SRC0 each read and write a VGPR.
     Vop1Swap,
     /// MIMG 2D sample (IMAGE_SAMPLE_LZ and IMAGE_SAMPLE_L): VDATA is the first

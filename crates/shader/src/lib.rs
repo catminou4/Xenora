@@ -606,6 +606,11 @@ impl Binary {
                     VectorBinary::ArithmeticShiftRight => "ashr.i32",
                     VectorBinary::MinF32 => "min.f32",
                     VectorBinary::MaxF32 => "max.f32",
+                    VectorBinary::AddF16 => "add.f16",
+                    VectorBinary::SubF16 => "sub.f16",
+                    VectorBinary::MulF16 => "mul.f16",
+                    VectorBinary::MinF16 => "min.f16",
+                    VectorBinary::MaxF16 => "max.f16",
                     VectorBinary::AddF32
                     | VectorBinary::SubF32
                     | VectorBinary::MulF32
@@ -676,10 +681,34 @@ fn unary_expression(operation: VectorUnary, src: &str) -> String {
 }
 
 fn vector_expression(operation: VectorBinary, left: &str, right: &str) -> String {
+    let f16 = |value: &str| format!("(({value}) & 0xffffu)");
+    match operation {
+        VectorBinary::AddF16 => {
+            return format!("xenora_f16_add({}, {})", f16(left), f16(right));
+        }
+        VectorBinary::SubF16 => {
+            return format!("xenora_f16_add({}, ({}) ^ 0x8000u)", f16(left), f16(right));
+        }
+        VectorBinary::MulF16 => {
+            return format!("xenora_f16_mul({}, {})", f16(left), f16(right));
+        }
+        VectorBinary::MinF16 => {
+            return format!("xenora_f16_min({}, {})", f16(left), f16(right));
+        }
+        VectorBinary::MaxF16 => {
+            return format!("xenora_f16_max({}, {})", f16(left), f16(right));
+        }
+        _ => {}
+    }
     let int = |value: &str| format!("as_type<int>({value})");
     let i24 = |value: &str| format!("(as_type<int>({value} << 8u) >> 8)");
     let u24 = |value: &str| format!("({value} & 0x00ffffffu)");
     match operation {
+        VectorBinary::AddF16
+        | VectorBinary::SubF16
+        | VectorBinary::MulF16
+        | VectorBinary::MinF16
+        | VectorBinary::MaxF16 => unreachable!("binary16 operations are handled above"),
         VectorBinary::Add => format!("{left} + {right}"),
         VectorBinary::Sub => format!("{left} - {right}"),
         VectorBinary::Xnor => format!("~({left} ^ {right})"),
@@ -1117,6 +1146,9 @@ pub fn compile_with(
     if dots {
         helpers.push_str(DOT_HELPERS);
     }
+    let half_binary = operations.iter().any(|(_, operation)| {
+        matches!(operation, Op::Binary(Binary::Vector(operation), _, _) if operation.is_f16())
+    });
     let half_fract = operations.iter().any(|(_, operation)| {
         matches!(
             operation,
@@ -1126,11 +1158,13 @@ pub fn compile_with(
             )
         )
     });
-    if packed_f16 || integer_to_half || half_fract {
+    if packed_f16 || integer_to_half || half_fract || half_binary {
         helpers.push_str(F16_CLASSIFY_HELPERS);
     }
-    if packed_f16 {
+    if packed_f16 || half_binary {
         helpers.push_str(F16_ARITHMETIC_HELPERS);
+    }
+    if packed_f16 {
         helpers.push_str(F16_PACKED_HELPERS);
     }
     if integer_to_half {
@@ -4080,7 +4114,7 @@ fn eval_binary(operator: Binary, left: u32, right: u32) -> Option<u32> {
     match operator {
         // Binary32 results are not folded on the CPU: the MSL is the only
         // translator path for them.
-        Binary::Vector(operation) if operation.is_float() => None,
+        Binary::Vector(operation) if operation.is_float() || operation.is_f16() => None,
         Binary::Vector(operation) => Some(eval_vector_binary(operation, left, right)),
     }
 }
@@ -4089,6 +4123,11 @@ fn eval_vector_binary(operation: VectorBinary, left: u32, right: u32) -> u32 {
     let i24 = |value: u32| ((value as i32) << 8) >> 8;
     let u24 = |value: u32| value & 0x00ff_ffff;
     match operation {
+        VectorBinary::AddF16
+        | VectorBinary::SubF16
+        | VectorBinary::MulF16
+        | VectorBinary::MinF16
+        | VectorBinary::MaxF16 => unreachable!("binary16 operations are not constant-folded"),
         VectorBinary::Add => left.wrapping_add(right),
         VectorBinary::Sub => left.wrapping_sub(right),
         VectorBinary::Xnor => !(left ^ right),

@@ -531,6 +531,15 @@ fn decode_gfx1030(bytes: &[u8], offset: usize) -> Result<(Instruction, u8), Deco
             OperandRule::Vop2F32 | OperandRule::Vop2F32Legacy => {
                 vector_src0(first, bytes, op.assembly_name())?
             }
+            OperandRule::Vop2F16 => {
+                if matches!(first & 0x1ff, 128..=208) {
+                    return Err(unsupported(
+                        op.assembly_name(),
+                        "expected a VGPR, normal SGPR, vcc_lo or literal binary16 source",
+                    ));
+                }
+                vector_src0(first, bytes, op.assembly_name())?
+            }
             _ => unreachable!("non-VOP2 operand rule for VOP2 instruction"),
         };
         return Ok((

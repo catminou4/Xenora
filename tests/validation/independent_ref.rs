@@ -32,7 +32,9 @@
 //! fractional-part and free-exponent forms (exact residual rounded through the
 //! binary16 kernel, significand normalization and exponent loops), the VOP1
 //! binary32 fractional-part and free-exponent forms (exact residual rounded
-//! through a binary32 kernel, significand normalization and exponent loops), the VOP1 half-precision
+//! through a binary32 kernel, significand normalization and exponent loops),
+//! the VOP2 binary16 add/subtract/multiply/minimum/maximum forms (low-half
+//! lanes through the exact binary16 kernel), the VOP1 half-precision
 //! conversions CVT_F32_F16, CVT_F16_F32, CVT_F16_U16 and CVT_F16_I16 (exact
 //! integer exponent/significand paths with one guard/sticky rounding step;
 //! NaN sources are refused) and SWAP_B32 (VGPR SRC0),
@@ -146,6 +148,8 @@ enum Insn {
     /// VOP2 integer opcode 9-12, 17-20, 30 or 37-39, or binary32 opcode 3-5,
     /// 7, 8, 15 or 16: VDST, SRC0, VSRC1.
     VInt(u32, u8, CmpSrc, u8),
+    /// VOP2 binary16 arithmetic: destination, SRC0 and VSRC1.
+    VF16(u32, u8, CmpSrc, u8),
     /// VOP3 binary32 opcode 7 (legacy multiply): VDST, SRC0, SRC1, ABS and NEG.
     /// The narrowed sources are VGPR, SGPR/vcc_lo or one literal.
     VFloatVop3(u32, u8, CmpSrc, CmpSrc, u8, u8),
@@ -1570,6 +1574,19 @@ fn lane_step(
             .map_err(|()| format!("{offset:#x}: binary16 operand or result outside domain"))?;
             (dst, value)
         }
+        Insn::VF16(opcode, dst, src0, src1) => {
+            check_destination(dst, pending_read, offset)?;
+            let a = match src0 {
+                CmpSrc::Sgpr(reg) => read_s(reg)?,
+                CmpSrc::Vcc => read_vcc()?,
+                CmpSrc::Imm(value) => value,
+                CmpSrc::Vgpr(reg) => read_v(reg)?,
+            };
+            let b = read_v(src1)?;
+            let value = vector_f16_independent(opcode, (a & 0xffff) as u16, (b & 0xffff) as u16)
+                .ok_or_else(|| format!("{offset:#x}: binary16 operand or result outside domain"))?;
+            (dst, u32::from(value))
+        }
         Insn::VUnary(opcode, dst, src0) => {
             check_destination(dst, pending_read, offset)?;
             let a = match src0 {
@@ -2268,6 +2285,20 @@ fn vector_unary(opcode: u32, value: u32) -> u32 {
         57 => found((0..32).find(|&i| bit(31 - i))),
         58 => found((0..32).find(|&i| bit(i))),
         _ => found((1..32).find(|&i| bit(31 - i) != bit(31))),
+    }
+}
+
+/// D of a VOP2 binary16 opcode (guide 12.7, printed page 135) for the low
+/// halves of S0 and S1, or `None` outside the verified domain.
+fn vector_f16_independent(opcode: u32, a: u16, b: u16) -> Option<u16> {
+    match opcode {
+        50 => f16_lane(15, a, b),
+        51 => f16_lane(15, a, b ^ 0x8000),
+        52 => f16_lane(15, b, a ^ 0x8000),
+        53 => f16_lane(16, a, b),
+        57 => f16_lane(18, a, b),
+        58 => f16_lane(17, a, b),
+        _ => unreachable!("not a VOP2 binary16 opcode"),
     }
 }
 
@@ -3089,6 +3120,21 @@ fn decode_one(code: &[u8], offset: usize) -> Result<(Insn, usize), String> {
         let (src0, len) = vector_src0(code, offset, first, "VOP2")?;
         let insn = Insn::VInt(vop2_op, (first >> 17) as u8, src0, (first >> 9) as u8);
         return Ok((insn, len));
+    }
+    // VOP2 binary16 forms: same fields as the integer forms; inline integer
+    // constants are refused for the float source.
+    if first >> 31 == 0
+        && matches!(vop2_op, 50..=53 | 57 | 58)
+        && (128..=208).contains(&(first & 0x1ff))
+    {
+        return Err(fail("integer inline constant as a binary16 source"));
+    }
+    if first >> 31 == 0 && matches!(vop2_op, 50..=53 | 57 | 58) {
+        let (src0, len) = vector_src0(code, offset, first, "VOP2")?;
+        return Ok((
+            Insn::VF16(vop2_op, (first >> 17) as u8, src0, (first >> 9) as u8),
+            len,
+        ));
     }
     // VOP3P (guide 13.3.6, printed pages 263-265): ENCODING 0b110011 in
     // bits 31:26, VDST in bits 7:0, OP[6:0] in bits 22:16, the three 9-bit

@@ -11,8 +11,8 @@ use xenora_decoder::{
 use xenora_isa::semantics::Signedness;
 use xenora_ref::{
     BranchCondition, CompareSource, CompareWidth, Comparison, Op, PackedAlu, PackedDot, PackedF16,
-    ScalarAlu, ScalarImmediate, ScalarUnary, Source, VectorAlu, VectorFloat, VectorInteger,
-    VectorUnary,
+    ScalarAlu, ScalarImmediate, ScalarUnary, Source, VectorAlu, VectorF16, VectorFloat,
+    VectorInteger, VectorUnary,
 };
 
 const FIXTURE: &[u8] = include_bytes!("../../../fixtures/rdna2/add.bin");
@@ -604,6 +604,18 @@ fn reference_comparison(op: VectorCompareOp) -> Comparison {
     }
 }
 
+fn reference_vector_f16(op: VectorAluOp) -> VectorF16 {
+    match op {
+        VectorAluOp::AddF16 => VectorF16::Add,
+        VectorAluOp::SubF16 => VectorF16::Subtract,
+        VectorAluOp::SubrevF16 => VectorF16::SubtractReverse,
+        VectorAluOp::MulF16 => VectorF16::Multiply,
+        VectorAluOp::MinF16 => VectorF16::Minimum,
+        VectorAluOp::MaxF16 => VectorF16::Maximum,
+        _ => panic!("{op:?} is not a VOP2 binary16 form"),
+    }
+}
+
 fn reference_vector_integer(op: VectorAluOp) -> VectorInteger {
     match op {
         VectorAluOp::CndmaskB32 => VectorInteger::Select,
@@ -980,6 +992,27 @@ fn reference_op(instruction: Instruction) -> Op {
             src1,
         ),
         Instruction::VectorAlu {
+            op:
+                op @ (VectorAluOp::AddF16
+                | VectorAluOp::SubF16
+                | VectorAluOp::SubrevF16
+                | VectorAluOp::MulF16
+                | VectorAluOp::MinF16
+                | VectorAluOp::MaxF16),
+            dst,
+            src0,
+            src1,
+        } => Op::VectorF16(
+            reference_vector_f16(op),
+            dst,
+            match src0 {
+                VectorSource::Register(reg) => CompareSource::Vector(reg),
+                VectorSource::Scalar(reg) => CompareSource::Scalar(reg),
+                VectorSource::Immediate(bits) => CompareSource::Immediate(bits),
+            },
+            src1,
+        ),
+        Instruction::VectorAlu {
             op,
             dst,
             src0,
@@ -1311,6 +1344,7 @@ fn compares_fixture_instructions_against_llvm() {
         include_bytes!("../../../fixtures/rdna2/vop1-int-conversions.bin"),
         include_bytes!("../../../fixtures/rdna2/vop1-half-rounding.bin"),
         include_bytes!("../../../fixtures/rdna2/vop1-f32-fract-frexp.bin"),
+        include_bytes!("../../../fixtures/rdna2/vop2-f16.bin"),
         include_bytes!("../../../fixtures/rdna2/scalar-memory.bin"),
         include_bytes!("../../../fixtures/rdna2/runtime-branch.bin"),
         include_bytes!("../../../fixtures/rdna2/image-sample-lz-dmask1.bin"),
@@ -1324,7 +1358,7 @@ fn compares_fixture_instructions_against_llvm() {
     ] {
         count += compare_against_llvm(fixture, &mut forms);
     }
-    assert_eq!(forms.len(), 261, "forms compared: {forms:?}");
+    assert_eq!(forms.len(), 267, "forms compared: {forms:?}");
     eprintln!(
         "{count} three-way instruction comparisons across {} forms",
         forms.len()

@@ -120,6 +120,12 @@ OPERATIONS = {
     "fract_f32": "FractF32",
     "frexp_mant_f32": "FrexpMantF32",
     "frexp_exp_i32_f32": "FrexpExpI32F32",
+    # VOP2 binary16 arithmetic (#2226).
+    "add_f16": "AddF16",
+    "sub_f16": "SubF16",
+    "mul_f16": "MulF16",
+    "min_f16": "MinF16",
+    "max_f16": "MaxF16",
 }
 # MIMG image operations. Their operand rule has kind "image"; behaviour comes
 # from the MIMG contract (docs/shaders/mimg.md), not from a primitive function.
@@ -194,6 +200,7 @@ FLOAT_RULE_OPERATIONS = {
     },
     "vop1_half_from_f32": {"cvt_f16_f32"},
     "vop2_f32": VOP2_FLOAT_ARITHMETIC,
+    "vop2_f16": {"add_f16", "sub_f16", "mul_f16", "min_f16", "max_f16"},
     "vop2_f32_legacy": {"mul_legacy"},
     "vop3_f32_legacy": {"mul_legacy"},
     "vop3_f32_ternary": {"med3"},
@@ -245,6 +252,11 @@ SOURCE_FORMATS = {
 # Source number formats for the conversion forms whose source width differs
 # from the destination width or from the form signedness (guide 12.8).
 SOURCE_FORMATS_BY_OPERATION = {
+    "add_f16": {"FMT_NUM_F16"},
+    "sub_f16": {"FMT_NUM_F16"},
+    "mul_f16": {"FMT_NUM_F16"},
+    "min_f16": {"FMT_NUM_F16"},
+    "max_f16": {"FMT_NUM_F16"},
     "cvt_f32_f16": {"FMT_NUM_F16"},
     "trunc_f16": {"FMT_NUM_F16"},
     "floor_f16": {"FMT_NUM_F16"},
@@ -395,6 +407,12 @@ VECTOR_PRIMITIVES = {
     ("add", "unsigned"): "Add",
     ("sub", "unsigned"): "Sub",
     ("xnor", "bitwise"): "Xnor",
+    # VOP2 binary16 arithmetic (#2226).
+    ("add_f16", "float"): "AddF16",
+    ("sub_f16", "float"): "SubF16",
+    ("mul_f16", "float"): "MulF16",
+    ("min_f16", "float"): "MinF16",
+    ("max_f16", "float"): "MaxF16",
     ("min", "signed"): "MinSigned",
     ("min", "unsigned"): "MinUnsigned",
     ("max", "signed"): "MaxSigned",
@@ -1000,6 +1018,27 @@ OPERAND_RULES = {
             "src_float_inline", "src_special", "src_nan",
         },
         "kind": "vector",
+    },
+    # Binary16 VOP2 arithmetic: same operand shape as `vop2_f32`, with a 16-bit
+    # destination and sources. SRC0 is a VGPR, normal SGPR, vcc_lo or literal.
+    "vop2_f16": {
+        "rust": "Vop2F16",
+        "enum": "VectorAluOp",
+        "shape": {
+            "family": "VOP2",
+            "dst": {"field": "VDST", "class": "vgpr", "min": 0, "max": 255},
+            "src": [
+                {"field": "SRC0", "class": "vector_source"},
+                {"field": "VSRC1", "class": "vgpr"},
+            ],
+            "max_literals": 1,
+        },
+        "unsupported": {
+            "src_vcc_hi", "src_exec", "src_m0", "src_ttmp", "src_null", "src_inline",
+            "src_float_inline", "src_special", "src_nan",
+        },
+        "kind": "vector",
+        "width": 16,
     },
     # DX9 legacy binary32 multiply: same operand shape as `vop2_f32`, but NaN
     # sources are not ruled out because a zero operand still wins over NaN.

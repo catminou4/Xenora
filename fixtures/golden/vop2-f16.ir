@@ -1,0 +1,14 @@
+0000: t0 = load.u32 input[index]
+000c: t1 = const.u32 0x3c003c00
+0014: t2 = add.f16 t0, t1
+0018: t3 = sub.f16 t0, t1
+001c: t4 = sub.f16 t1, t0
+0020: t5 = mul.f16 t0, t1
+0024: t6 = min.f16 t0, t1
+0028: t7 = max.f16 t0, t1
+002c: t8 = xor.b32 t2, t3
+0030: t9 = xor.b32 t4, t8
+0034: t10 = xor.b32 t5, t9
+0038: t11 = xor.b32 t6, t10
+003c: t12 = xor.b32 t7, t11
+0040: store.u32 output[index], t12

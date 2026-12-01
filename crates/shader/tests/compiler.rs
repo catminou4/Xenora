@@ -159,6 +159,31 @@ const VOP1_INT_CONVERSIONS: &[u8] =
 const VOP1_HALF_ROUNDING: &[u8] = include_bytes!("../../../fixtures/rdna2/vop1-half-rounding.bin");
 const VOP1_F32_FRACT_FREXP: &[u8] =
     include_bytes!("../../../fixtures/rdna2/vop1-f32-fract-frexp.bin");
+const VOP2_F16: &[u8] = include_bytes!("../../../fixtures/rdna2/vop2-f16.bin");
+
+#[test]
+fn compiles_the_vop2_f16_arithmetic_forms() {
+    let result = compile(Architecture::Gfx1030, VOP2_F16).unwrap();
+    assert_eq!(
+        result.ir,
+        include_str!("../../../fixtures/golden/vop2-f16.ir")
+    );
+    assert_eq!(
+        result.msl,
+        include_str!("../../../fixtures/golden/vop2-f16.metal")
+    );
+    for snippet in ["add.f16", "sub.f16", "mul.f16", "min.f16", "max.f16"] {
+        assert!(result.ir.contains(snippet), "missing IR mnemonic {snippet}");
+    }
+    for helper in [
+        "xenora_f16_add",
+        "xenora_f16_mul",
+        "xenora_f16_min",
+        "xenora_f16_max",
+    ] {
+        assert!(result.msl.contains(helper), "missing helper {helper}");
+    }
+}
 
 #[test]
 fn compiles_the_vop1_f32_fract_and_frexp_forms() {

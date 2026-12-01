@@ -114,6 +114,8 @@ pub enum Op {
     /// VOP2 binary32 form: VDST, SRC0 (VGPR, SGPR, `vcc_lo` or literal; no
     /// integer inline constant) and VSRC1. Writes neither VCC nor SCC.
     VectorFloat(VectorFloat, u8, CompareSource, u8),
+    /// A VOP2 binary16 form: destination, general SRC0 and VSRC1.
+    VectorF16(VectorF16, u8, CompareSource, u8),
     /// VOP3 binary32 form: VDST, two narrowed float sources (VGPR, SGPR,
     /// `vcc_lo` or literal) and per-source ABS/NEG modifiers.
     VectorFloatVop3(VectorFloat, u8, CompareSource, CompareSource, u8, u8),
@@ -1130,6 +1132,53 @@ impl VectorInteger {
             Self::Select | Self::AddCarry | Self::SubtractBorrow { .. } => {
                 unreachable!("VOP2 operation requires VCC")
             }
+        }
+    }
+}
+
+/// VOP2 binary16 arithmetic forms (guide 12.7, printed page 135).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum VectorF16 {
+    /// 50: D = S0 + S1 on the low halves.
+    Add,
+    /// 51: D = S0 - S1 on the low halves.
+    Subtract,
+    /// 52: D = S1 - S0 on the low halves.
+    SubtractReverse,
+    /// 53: D = S0 * S1 on the low halves.
+    Multiply,
+    /// 58: binary16 minimum.
+    Minimum,
+    /// 57: binary16 maximum.
+    Maximum,
+}
+
+impl VectorF16 {
+    fn from_opcode(opcode: u8) -> Option<Self> {
+        Some(match opcode {
+            50 => Self::Add,
+            51 => Self::Subtract,
+            52 => Self::SubtractReverse,
+            53 => Self::Multiply,
+            58 => Self::Minimum,
+            57 => Self::Maximum,
+            _ => return None,
+        })
+    }
+
+    fn apply(self, first: u16, second: u16) -> Option<u16> {
+        let (a, b) = match self {
+            Self::Subtract => (first, second ^ 0x8000),
+            Self::SubtractReverse => (second, first ^ 0x8000),
+            _ => (first, second),
+        };
+        match self {
+            Self::Add | Self::Subtract | Self::SubtractReverse => {
+                f16_add_parts(Half::parse(a), Half::parse(b))
+            }
+            Self::Multiply => f16_mul_parts(Half::parse(a), Half::parse(b)),
+            Self::Minimum => f16_min_parts(Half::parse(a), Half::parse(b)),
+            Self::Maximum => f16_max_parts(Half::parse(a), Half::parse(b)),
         }
     }
 }
@@ -2759,6 +2808,22 @@ pub fn decode(code: &[u8]) -> Result<Vec<DecodedInstruction>, ReferenceError> {
                     decode_vector_source(*lo, *packed, tail, offset, "unsupported VOP2 source")?;
                 (Op::VectorFloat(kind, dst, src0, vsrc1), length)
             }
+            // VOP2 binary16 forms: same fields; inline integer constants are
+            // refused for the float source.
+            [lo, packed, upper, tag @ 0x00..=0x7b, tail @ ..]
+                if VectorF16::from_opcode(tag >> 1).is_some() =>
+            {
+                let kind = VectorF16::from_opcode(tag >> 1).unwrap();
+                let dst = (upper >> 1) | ((tag & 1) << 7);
+                let vsrc1 = (packed >> 1) | ((upper & 1) << 7);
+                let selector = u16::from(*lo) | (u16::from(packed & 1) << 8);
+                if (128..=208).contains(&selector) {
+                    return Err(error(offset, "integer inline constant as binary16 source"));
+                }
+                let (src0, length) =
+                    decode_vector_source(*lo, *packed, tail, offset, "unsupported VOP2 source")?;
+                (Op::VectorF16(kind, dst, src0, vsrc1), length)
+            }
             // VOP2 integer forms (bit 31 = 0): OP bits 25-30, VDST 17-24,
             // VSRC1 9-16, SRC0 0-8.
             [lo, packed, upper, tag @ 0x00..=0x7b, tail @ ..]
@@ -3354,6 +3419,33 @@ fn execute_wave(
                         error(offset, "binary32 operand or result outside domain")
                     })?;
                     results[lane] = Some((dst, value));
+                }
+            }
+            Op::VectorF16(kind, dst, src0, src1) => {
+                if exec != 0 {
+                    match src0 {
+                        CompareSource::Vector(register) => {
+                            (0..lanes).try_for_each(|lane| read(lane, register).map(|_| ()))?
+                        }
+                        CompareSource::Scalar(register) => {
+                            read_scalar(Source::Register(register))?;
+                        }
+                        CompareSource::Immediate(_) => {}
+                    }
+                    (0..lanes).try_for_each(|lane| read(lane, src1).map(|_| ()))?;
+                }
+                for lane in (0..lanes).filter(|&lane| executes(lane)) {
+                    let s0 = match src0 {
+                        CompareSource::Vector(register) => read(lane, register)?,
+                        CompareSource::Scalar(register) => read_scalar(Source::Register(register))?,
+                        CompareSource::Immediate(bits) => bits,
+                    };
+                    let value = kind
+                        .apply((s0 & 0xffff) as u16, (read(lane, src1)? & 0xffff) as u16)
+                        .ok_or_else(|| {
+                            error(offset, "binary16 operand or result outside domain")
+                        })?;
+                    results[lane] = Some((dst, u32::from(value)));
                 }
             }
             Op::VectorFloatVop3(kind, dst, src0, src1, abs, neg) => {

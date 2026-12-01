@@ -425,6 +425,32 @@ fn oracle_fma_packed(
     Some(result)
 }
 
+/// VOP2 binary16 arithmetic forms (guide 12.7, printed page 135).
+const VOP2_F16: [(u32, &str); 6] = [
+    (50, "v_add_f16"),
+    (51, "v_sub_f16"),
+    (52, "v_subrev_f16"),
+    (53, "v_mul_f16"),
+    (57, "v_max_f16"),
+    (58, "v_min_f16"),
+];
+
+/// VOP2 encoding: OP bits 25-30, VDST 24:17, VSRC1 16:9, SRC0 8:0.
+fn vop2(op: u32, dst: u32, src0: u32, vsrc1: u32) -> u32 {
+    (dst << 17) | (vsrc1 << 9) | (op << 25) | (src0 & 0x1ff)
+}
+
+/// Program with a single-word ALU instruction.
+fn program_word(setup: &[[u32; 2]], alu: u32) -> Vec<u8> {
+    let mut code = vec![0xe030_2000, 0x8000_0100, 0xbf8c_3f70];
+    for instruction in setup {
+        code.extend_from_slice(instruction);
+    }
+    code.push(alu);
+    code.extend([0xe070_2000, 0x8001_0200, 0xbbfd_0000, 0xbf81_0000]);
+    words(&code)
+}
+
 fn case(
     form: &'static str,
     label: String,
@@ -612,6 +638,53 @@ fn all_cases() -> Vec<Case> {
             ));
         }
     }
+    // VOP2 binary16 arithmetic: a lane SRC0 against a directed VSRC1 constant.
+    // NaN patterns are outside the verified domain and replaced by infinity;
+    // the constants stay finite and nonzero so no 0*inf or inf-inf occurs.
+    let constants = [
+        0x3c00u32, 0xbc00, 0x3800, 0xb800, 0x7bff, 0xfbff, 0x0001, 0x8001,
+    ];
+    for (op, name) in VOP2_F16 {
+        for constant in constants {
+            let setup = [vmov(3, constant)];
+            let input: Vec<u32> = (0..4096u32)
+                .map(|lane| {
+                    let half = lane as u16;
+                    u32::from(if half & 0x7c00 == 0x7c00 && half & 0x03ff != 0 {
+                        0x7c00
+                    } else {
+                        half
+                    })
+                })
+                .collect();
+            let expected: Vec<u32> = input
+                .iter()
+                .map(|&lane| {
+                    let a = (lane & 0xffff) as u16;
+                    let b = (constant & 0xffff) as u16;
+                    let value = match op {
+                        50 => oracle_lane(15, a, b, 0, false, false),
+                        51 => oracle_lane(15, a, b ^ 0x8000, 0, false, false),
+                        52 => oracle_lane(15, b, a ^ 0x8000, 0, false, false),
+                        53 => oracle_lane(16, a, b, 0, false, false),
+                        57 => oracle_lane(18, a, b, 0, false, false),
+                        58 => oracle_lane(17, a, b, 0, false, false),
+                        _ => unreachable!(),
+                    }
+                    .expect("finite constants keep the VOP2 binary16 domain");
+                    u32::from(value)
+                })
+                .collect();
+            cases.push(Case {
+                form: name,
+                family: "vop2 f16",
+                label: format!("{name} constant {constant:#06x}"),
+                code: program_word(&setup, vop2(op, 2, vgpr(1), 3)),
+                input,
+                expected,
+            });
+        }
+    }
     cases
 }
 
@@ -649,7 +722,7 @@ fn check_cpu_interpreters(cases: &[Case]) {
 #[test]
 fn packed_f16_forms_match_the_exact_oracle_on_both_cpu_interpreters() {
     let cases = all_cases();
-    assert_eq!(cases.len(), 5 * 3 + 4 * 3 + 4 + 5 * 4 + 5);
+    assert_eq!(cases.len(), 5 * 3 + 4 * 3 + 4 + 5 * 4 + 5 + 6 * 8);
     check_cpu_interpreters(&cases);
     eprintln!("vop3p_f16: {} CPU cases per interpreter", cases.len());
 }
