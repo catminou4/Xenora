@@ -2703,6 +2703,42 @@ decoded = true
 llvm = "three-way passed"
 
 [[instruction]]
+form = "v_add_f16_e64"
+encoding = "VOP3, Wave32; VGPR VDST with the narrowed SRC0/SRC1 domain and default ABS/NEG/OP_SEL/CLAMP/OMOD fields and SRC2 inline zero; D.f16_lo = S0 + S1 on the pinned round and denormal modes (guide 12.7 page 135, 12.12 page 167); the 16-bit result is zero-extended in VDST"
+representation = "`01320002 02020501`"
+lowering = "per-thread exact binary16 arithmetic through the VOP2 shared kernels, with a lane merge under partial EXEC"
+reference = "implemented"
+cpu = "local known-answer test passed"
+gpu = "acceptance pending"
+recognized = true
+decoded = true
+llvm = "three-way passed"
+
+[[instruction]]
+form = "v_sub_f16_e64"
+encoding = "VOP3, Wave32; VGPR VDST with the narrowed SRC0/SRC1 domain and default ABS/NEG/OP_SEL/CLAMP/OMOD fields and SRC2 inline zero; D.f16_lo = S0 - S1 on the pinned round and denormal modes (guide 12.7 page 135, 12.12 page 167); the 16-bit result is zero-extended in VDST"
+representation = "`01330002 02020501`"
+lowering = "per-thread exact binary16 arithmetic through the VOP2 shared kernels, with a lane merge under partial EXEC"
+reference = "implemented"
+cpu = "local known-answer test passed"
+gpu = "acceptance pending"
+recognized = true
+decoded = true
+llvm = "three-way passed"
+
+[[instruction]]
+form = "v_mul_f16_e64"
+encoding = "VOP3, Wave32; VGPR VDST with the narrowed SRC0/SRC1 domain and default ABS/NEG/OP_SEL/CLAMP/OMOD fields and SRC2 inline zero; D.f16_lo = S0 * S1 on the pinned round and denormal modes (guide 12.7 page 135, 12.12 page 167); the 16-bit result is zero-extended in VDST"
+representation = "`01350002 02020501`"
+lowering = "per-thread exact binary16 arithmetic through the VOP2 shared kernels, with a lane merge under partial EXEC"
+reference = "implemented"
+cpu = "local known-answer test passed"
+gpu = "acceptance pending"
+recognized = true
+decoded = true
+llvm = "three-way passed"
+
+[[instruction]]
 form = "v_swap_b32"
 encoding = "VOP1, Wave32; VGPR VDST and SRC0; exchange the old values of VDST and SRC0"
 representation = "`7E02CB02`"

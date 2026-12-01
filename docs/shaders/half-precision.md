@@ -121,6 +121,20 @@ refusals; native Metal matched all 21 cases in 21 programs on an Apple M1 Max.
 The fixture `vop2-pkrtz` joins the LLVM three-way comparison, now 1,950
 comparisons across 269 forms.
 
+## VOP3 binary16 arithmetic
+
+The VOP3 encodings of `V_ADD_F16` (306), `V_SUB_F16` (307) and `V_MUL_F16`
+(309) accept the narrowed VOP3 source domain (VGPR, normal SGPR, `vcc_lo` or
+one literal) and the default modifier fields: ABS/NEG clear, no OP_SEL, no
+CLAMP, no OMOD and SRC2 inline zero. They lower through the same exact binary16
+kernels as the VOP2 forms and zero-extend the 16-bit result. `V_SUBREV_F16`
+(308) remains outside until its graphics lowering is resolved.
+
+The suite extends to 136 CPU cases per interpreter (24 VOP3 cases across
+add/subtract/multiply against eight directed constants) and 136 native Metal
+cases in 112 programs on an Apple M1 Max. The fixture `vop3-f16` joins the LLVM
+three-way comparison, now 1,961 comparisons across 272 forms.
+
 ## Graphics stages
 
 The translated vertex and pixel stages accept the three half-precision
