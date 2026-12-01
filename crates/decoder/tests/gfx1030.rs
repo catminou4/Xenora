@@ -5,14 +5,15 @@ use std::process::{Command, Stdio};
 use xenora_decoder::{
     Architecture, CompareRelation, DecodeError, DecodeErrorKind, DecodedInstruction, Instruction,
     PackedSelect, ScalarAluOp, ScalarImmediateOp, ScalarSource, ScalarUnaryOp, VectorAluOp,
-    VectorAluVop3Op, VectorCompareOp, VectorCompareVop3Op, VectorF16Vop3Op, VectorFloatAluVop3Op,
-    VectorPackedOp, VectorSource, VectorTernaryVop3Op, VectorUnaryOp, decode, decode_at,
+    VectorAluVop3Op, VectorCompareOp, VectorCompareVop3Op, VectorF16TernaryVop3Op, VectorF16Vop3Op,
+    VectorFloatAluVop3Op, VectorPackedOp, VectorSource, VectorTernaryVop3Op, VectorUnaryOp, decode,
+    decode_at,
 };
 use xenora_isa::semantics::Signedness;
 use xenora_ref::{
     BranchCondition, CompareSource, CompareWidth, Comparison, Op, PackedAlu, PackedDot, PackedF16,
-    ScalarAlu, ScalarImmediate, ScalarUnary, Source, VectorAlu, VectorF16, VectorFloat,
-    VectorInteger, VectorUnary,
+    ScalarAlu, ScalarImmediate, ScalarUnary, Source, VectorAlu, VectorF16, VectorF16Triple,
+    VectorFloat, VectorInteger, VectorUnary,
 };
 
 const FIXTURE: &[u8] = include_bytes!("../../../fixtures/rdna2/add.bin");
@@ -1106,12 +1107,17 @@ fn reference_op(instruction: Instruction) -> Op {
             },
         ),
         Instruction::VectorF16TernaryVop3 {
+            op,
             dst,
             src0,
             src1,
             src2,
-            ..
         } => Op::VectorF16TernaryVop3(
+            match op {
+                VectorF16TernaryVop3Op::FmaF16 => VectorF16Triple::Fma,
+                VectorF16TernaryVop3Op::Min3F16 => VectorF16Triple::Min3,
+                VectorF16TernaryVop3Op::Max3F16 => VectorF16Triple::Max3,
+            },
             dst,
             match src0 {
                 VectorSource::Register(reg) => CompareSource::Vector(reg),
@@ -1481,7 +1487,7 @@ fn compares_fixture_instructions_against_llvm() {
     ] {
         count += compare_against_llvm(fixture, &mut forms);
     }
-    assert_eq!(forms.len(), 279, "forms compared: {forms:?}");
+    assert_eq!(forms.len(), 281, "forms compared: {forms:?}");
     eprintln!(
         "{count} three-way instruction comparisons across {} forms",
         forms.len()

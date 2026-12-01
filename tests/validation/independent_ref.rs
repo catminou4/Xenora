@@ -157,8 +157,8 @@ enum Insn {
     VFloatVop3(u32, u8, CmpSrc, CmpSrc, u8, u8),
     /// VOP3 binary16 arithmetic opcode 306-309: VDST and two narrowed sources.
     VF16Vop3(u32, u8, CmpSrc, CmpSrc),
-    /// VOP3 three-source binary16 fused multiply-add opcode 843.
-    VF16TernaryVop3(u8, CmpSrc, CmpSrc, CmpSrc),
+    /// VOP3 three-source binary16 reduction opcode 843/849/852.
+    VF16TernaryVop3(u32, u8, CmpSrc, CmpSrc, CmpSrc),
     /// VOP3 binary16 bitwise pack opcode 785.
     VPackB32F16(u8, CmpSrc, CmpSrc),
     /// VOP3 binary16 multiply by a power-of-two exponent opcode 315.
@@ -1476,7 +1476,7 @@ fn lane_step(
             .ok_or_else(|| format!("{offset:#x}: binary16 operand or result outside domain"))?;
             (dst, u32::from(value))
         }
-        Insn::VF16TernaryVop3(dst, src0, src1, src2) => {
+        Insn::VF16TernaryVop3(opcode, dst, src0, src1, src2) => {
             check_destination(dst, pending_read, offset)?;
             let read_source = |source: CmpSrc| -> Result<u32, String> {
                 match source {
@@ -1486,11 +1486,24 @@ fn lane_step(
                     CmpSrc::Vgpr(reg) => read_v(reg),
                 }
             };
-            let value = f16_fma_lane(
-                (read_source(src0)? & 0xffff) as u16,
-                (read_source(src1)? & 0xffff) as u16,
-                (read_source(src2)? & 0xffff) as u16,
-            )
+            let first = (read_source(src0)? & 0xffff) as u16;
+            let second = (read_source(src1)? & 0xffff) as u16;
+            let third = (read_source(src2)? & 0xffff) as u16;
+            let value = match opcode {
+                843 => f16_fma_lane(first, second, third),
+                849 => f16_lane(
+                    17,
+                    f16_lane(17, first, second)
+                        .ok_or_else(|| format!("{offset:#x}: NaN operand outside domain"))?,
+                    third,
+                ),
+                _ => f16_lane(
+                    18,
+                    f16_lane(18, first, second)
+                        .ok_or_else(|| format!("{offset:#x}: NaN operand outside domain"))?,
+                    third,
+                ),
+            }
             .ok_or_else(|| format!("{offset:#x}: binary16 operand or result outside domain"))?;
             (dst, u32::from(value))
         }
@@ -3517,7 +3530,7 @@ fn decode_one(code: &[u8], offset: usize) -> Result<(Insn, usize), String> {
                 if literals == 0 { 8 } else { 12 },
             ));
         }
-        if opcode == 843 {
+        if matches!(opcode, 843 | 849 | 852) {
             if first & 0xff00 != 0 || second & 0xf800_0000 != 0 {
                 return Err(fail("unsupported VOP3A binary16 modifiers"));
             }
@@ -3542,6 +3555,7 @@ fn decode_one(code: &[u8], offset: usize) -> Result<(Insn, usize), String> {
             }
             return Ok((
                 Insn::VF16TernaryVop3(
+                    opcode,
                     dst,
                     sources[0].unwrap(),
                     sources[1].unwrap(),

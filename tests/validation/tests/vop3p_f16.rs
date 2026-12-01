@@ -837,6 +837,46 @@ fn all_cases() -> Vec<Case> {
             });
         }
     }
+    // VOP3 V_MIN3_F16 (849) and V_MAX3_F16 (852): three-source reductions.
+    for (op, name, oracle) in [
+        (849u32, "v_min3_f16_e64", 17u32),
+        (852, "v_max3_f16_e64", 18),
+    ] {
+        for constant in constants {
+            let setup = [vmov(3, 0x3c00_3c00), vmov(4, constant)];
+            let input: Vec<u32> = (0..4096u32)
+                .map(|lane| {
+                    let half = lane as u16;
+                    u32::from(if half & 0x7c00 == 0x7c00 && half & 0x03ff != 0 {
+                        0x7c00
+                    } else {
+                        half
+                    })
+                })
+                .collect();
+            let expected: Vec<u32> = input
+                .iter()
+                .map(|&lane| {
+                    let a = (lane & 0xffff) as u16;
+                    let c = (constant & 0xffff) as u16;
+                    let inner = oracle_lane(oracle, a, 0x3c00, 0, false, false)
+                        .expect("finite reduction domain");
+                    u32::from(
+                        oracle_lane(oracle, inner, c, 0, false, false)
+                            .expect("finite reduction domain"),
+                    )
+                })
+                .collect();
+            cases.push(Case {
+                form: name,
+                family: "vop3 f16",
+                label: format!("{name} third {constant:#06x}"),
+                code: program(&setup, vop3_f16_ternary(op, 2, vgpr(1), vgpr(3), vgpr(4))),
+                input,
+                expected,
+            });
+        }
+    }
     // VOP3 V_LDEXP_F16 (315): scale by a signed power-of-two exponent.
     for exponent in [30i16, 15, 10, 4, 1, 0, -1, -4, -10, -15, -25, -30] {
         let setup = [vmov(3, u32::from(exponent as u16))];
@@ -996,7 +1036,7 @@ fn packed_f16_forms_match_the_exact_oracle_on_both_cpu_interpreters() {
     let cases = all_cases();
     assert_eq!(
         cases.len(),
-        5 * 3 + 4 * 3 + 4 + 5 * 4 + 5 + 6 * 8 + 8 + 4 * 8 + 8 + 8 + 2 * 8 + 8 + 12
+        5 * 3 + 4 * 3 + 4 + 5 * 4 + 5 + 6 * 8 + 8 + 4 * 8 + 8 + 8 + 2 * 8 + 8 + 12 + 2 * 8
     );
     check_cpu_interpreters(&cases);
     eprintln!("vop3p_f16: {} CPU cases per interpreter", cases.len());

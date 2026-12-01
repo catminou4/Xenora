@@ -90,6 +90,10 @@ pub enum Operation {
     FmacF16,
     /// Binary16 fused multiply-add with an explicit third source.
     FmaF16,
+    /// Binary16 minimum of three values.
+    Min3F16,
+    /// Binary16 maximum of three values.
+    Max3F16,
     /// Packed binary32 to binary16 conversion with round-toward-zero.
     CvtPkrtzF16F32,
     /// Bitwise pack of two binary16 low halves into one dword.
@@ -432,6 +436,10 @@ pub enum VectorTernary {
     Med3F32,
     /// Binary16 fused multiply-add: `a * b + c` on the low halves.
     FmaF16,
+    /// Binary16 minimum of three low halves.
+    Min3F16,
+    /// Binary16 maximum of three low halves.
+    Max3F16,
 }
 
 /// Per-lane packed 16-bit operation selected by the VOP3P registry forms.

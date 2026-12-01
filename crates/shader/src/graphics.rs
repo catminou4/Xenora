@@ -4,7 +4,7 @@ use std::fmt::Write;
 
 use xenora_decoder::{
     DecodedInstruction, ExportTarget, Instruction, InterpolationPhase, PackedSelect,
-    VectorF16Vop3Op, VectorPackedOp, VectorSource, VectorUnaryOp,
+    VectorF16TernaryVop3Op, VectorF16Vop3Op, VectorPackedOp, VectorSource, VectorUnaryOp,
 };
 
 use super::{
@@ -490,7 +490,7 @@ fn lift(
                 registers[usize::from(dst)] = Some(value);
             }
             Instruction::VectorF16TernaryVop3 {
-                op: _,
+                op: VectorF16TernaryVop3Op::FmaF16,
                 dst,
                 src0: VectorSource::Register(src0),
                 src1: VectorSource::Register(src1),

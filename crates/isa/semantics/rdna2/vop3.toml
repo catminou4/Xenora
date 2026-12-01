@@ -700,3 +700,45 @@ spec = [
   { document = "guide", section = "12.12", page = 167 },
 ]
 verify = ["reference", "independent", "metal", "llvm_encoding"]
+
+
+# Three-source binary16 minimum and maximum (#2240).
+[[form]]
+name = "V_MIN3_F16"
+family = "VOP3"
+opcode = 849
+variant = "Min3F16"
+operation = "min3_f16"
+signedness = "float"
+carry_in = "none"
+width = 16
+scc = "unchanged"
+vcc = "unchanged"
+exec = "unchanged"
+wave = "any"
+operands = "vop3_f16_ternary"
+spec = [
+  { document = "guide", section = "12.7", page = 135 },
+  { document = "guide", section = "12.12", page = 167 },
+]
+verify = ["reference", "independent", "metal", "llvm_encoding"]
+
+[[form]]
+name = "V_MAX3_F16"
+family = "VOP3"
+opcode = 852
+variant = "Max3F16"
+operation = "max3_f16"
+signedness = "float"
+carry_in = "none"
+width = 16
+scc = "unchanged"
+vcc = "unchanged"
+exec = "unchanged"
+wave = "any"
+operands = "vop3_f16_ternary"
+spec = [
+  { document = "guide", section = "12.7", page = 135 },
+  { document = "guide", section = "12.12", page = 167 },
+]
+verify = ["reference", "independent", "metal", "llvm_encoding"]

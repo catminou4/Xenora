@@ -118,8 +118,14 @@ pub enum Op {
     VectorF16(VectorF16, u8, CompareSource, u8),
     /// A VOP3 binary16 form with default modifiers: destination, SRC0, SRC1.
     VectorF16Vop3(VectorF16, u8, CompareSource, CompareSource),
-    /// A VOP3 three-source binary16 fused multiply-add.
-    VectorF16TernaryVop3(u8, CompareSource, CompareSource, CompareSource),
+    /// A VOP3 three-source binary16 reduction.
+    VectorF16TernaryVop3(
+        VectorF16Triple,
+        u8,
+        CompareSource,
+        CompareSource,
+        CompareSource,
+    ),
     /// A VOP3 bitwise pack of two binary16 low halves into one dword.
     VectorPackF16Vop3(u8, CompareSource, CompareSource),
     /// A VOP3 binary16 multiply by a power-of-two exponent.
@@ -1142,6 +1148,17 @@ impl VectorInteger {
             }
         }
     }
+}
+
+/// Three-source binary16 reduction selected by a VOP3 form.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum VectorF16Triple {
+    /// 843: fused multiply-add `a * b + c`.
+    Fma,
+    /// 849: minimum of three values.
+    Min3,
+    /// 852: maximum of three values.
+    Max3,
 }
 
 /// VOP2 binary16 arithmetic forms (guide 12.7, printed page 135).
@@ -2826,7 +2843,7 @@ pub fn decode(code: &[u8]) -> Result<Vec<DecodedInstruction>, ReferenceError> {
             [
                 dst,
                 modifier_byte,
-                0x4b,
+                op_low @ (0x4b | 0x51 | 0x54),
                 0xd7,
                 lo,
                 middle,
@@ -2837,6 +2854,11 @@ pub fn decode(code: &[u8]) -> Result<Vec<DecodedInstruction>, ReferenceError> {
                 if *modifier_byte != 0 || flags & 0xf8 != 0 {
                     return Err(error(offset, "unsupported VOP3 binary16 modifiers"));
                 }
+                let kind = match op_low {
+                    0x4b => VectorF16Triple::Fma,
+                    0x51 => VectorF16Triple::Min3,
+                    _ => VectorF16Triple::Max3,
+                };
                 let selectors = [
                     u16::from(*lo) | (u16::from(middle & 1) << 8),
                     u16::from(middle >> 1) | (u16::from(hi & 3) << 7),
@@ -2866,6 +2888,7 @@ pub fn decode(code: &[u8]) -> Result<Vec<DecodedInstruction>, ReferenceError> {
                 }
                 (
                     Op::VectorF16TernaryVop3(
+                        kind,
                         *dst,
                         sources[0].unwrap(),
                         sources[1].unwrap(),
@@ -3775,18 +3798,33 @@ fn execute_wave(
                     results[lane] = Some((dst, u32::from(value)));
                 }
             }
-            Op::VectorF16TernaryVop3(dst, src0, src1, src2) => {
+            Op::VectorF16TernaryVop3(kind, dst, src0, src1, src2) => {
                 for lane in (0..lanes).filter(|&lane| executes(lane)) {
                     let read_source = |source: CompareSource| match source {
                         CompareSource::Vector(register) => read(lane, register),
                         CompareSource::Scalar(register) => read_scalar(Source::Register(register)),
                         CompareSource::Immediate(bits) => Ok(bits),
                     };
-                    let value = f16_fma_parts(
-                        Half::parse((read_source(src0)? & 0xffff) as u16),
-                        Half::parse((read_source(src1)? & 0xffff) as u16),
-                        Half::parse((read_source(src2)? & 0xffff) as u16),
-                    )
+                    let first = Half::parse((read_source(src0)? & 0xffff) as u16);
+                    let second = Half::parse((read_source(src1)? & 0xffff) as u16);
+                    let third = Half::parse((read_source(src2)? & 0xffff) as u16);
+                    let value = match kind {
+                        VectorF16Triple::Fma => f16_fma_parts(first, second, third),
+                        VectorF16Triple::Min3 => f16_min_parts(
+                            Half::parse(
+                                f16_min_parts(first, second)
+                                    .ok_or_else(|| error(offset, "binary16 NaN outside domain"))?,
+                            ),
+                            third,
+                        ),
+                        VectorF16Triple::Max3 => f16_max_parts(
+                            Half::parse(
+                                f16_max_parts(first, second)
+                                    .ok_or_else(|| error(offset, "binary16 NaN outside domain"))?,
+                            ),
+                            third,
+                        ),
+                    }
                     .ok_or_else(|| error(offset, "binary16 operand or result outside domain"))?;
                     results[lane] = Some((dst, u32::from(value)));
                 }

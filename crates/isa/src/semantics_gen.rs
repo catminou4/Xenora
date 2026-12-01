@@ -57,8 +57,8 @@ impl ImageSampleOp {
     /// The validated registry row.
     pub fn semantics(self) -> &'static FormSemantics {
         &FORMS[match self {
-            Self::ImageSampleLz => 270,
-            Self::ImageSampleL => 271,
+            Self::ImageSampleLz => 272,
+            Self::ImageSampleL => 273,
         }]
     }
 }
@@ -1892,12 +1892,12 @@ impl SoppControlOp {
     /// The validated registry row.
     pub fn semantics(self) -> &'static FormSemantics {
         &FORMS[match self {
-            Self::EndProgram => 222,
-            Self::Branch => 223,
-            Self::BranchSccZero => 224,
-            Self::BranchVccZero => 225,
-            Self::BranchExecZero => 226,
-            Self::WaitLoad => 227,
+            Self::EndProgram => 224,
+            Self::Branch => 225,
+            Self::BranchSccZero => 226,
+            Self::BranchVccZero => 227,
+            Self::BranchExecZero => 228,
+            Self::WaitLoad => 229,
         }]
     }
 
@@ -4352,6 +4352,10 @@ impl VectorLdexpF16Vop3Op {
 pub enum VectorF16TernaryVop3Op {
     /// `v_fma_f16` (VOP3 opcode 843): float fma_f16, SCC = unchanged.
     FmaF16,
+    /// `v_min3_f16` (VOP3 opcode 849): float min3_f16, SCC = unchanged.
+    Min3F16,
+    /// `v_max3_f16` (VOP3 opcode 852): float max3_f16, SCC = unchanged.
+    Max3F16,
 }
 
 /// VectorF16TernaryVop3Op by VOP3 OP field value; `None` for undeclared opcodes.
@@ -5205,10 +5209,10 @@ const VECTOR_F16_TERNARY_VOP3_OP_BY_OPCODE: [Option<VectorF16TernaryVop3Op>; 102
     None,
     None,
     None,
+    Some(VectorF16TernaryVop3Op::Min3F16),
     None,
     None,
-    None,
-    None,
+    Some(VectorF16TernaryVop3Op::Max3F16),
     None,
     None,
     None,
@@ -5384,8 +5388,10 @@ const VECTOR_F16_TERNARY_VOP3_OP_BY_OPCODE: [Option<VectorF16TernaryVop3Op>; 102
 
 impl VectorF16TernaryVop3Op {
     /// Every operation, in registry order.
-    pub const ALL: [Self; 1] = [
+    pub const ALL: [Self; 3] = [
         Self::FmaF16,
+        Self::Min3F16,
+        Self::Max3F16,
     ];
 
     /// Selects the operation from a first instruction word: the VOP3 encoding
@@ -5401,6 +5407,8 @@ impl VectorF16TernaryVop3Op {
     pub const fn mnemonic(self) -> &'static str {
         match self {
             Self::FmaF16 => "v_fma_f16",
+            Self::Min3F16 => "v_min3_f16",
+            Self::Max3F16 => "v_max3_f16",
         }
     }
 
@@ -5408,6 +5416,8 @@ impl VectorF16TernaryVop3Op {
     pub fn semantics(self) -> &'static FormSemantics {
         &FORMS[match self {
             Self::FmaF16 => 219,
+            Self::Min3F16 => 222,
+            Self::Max3F16 => 223,
         }]
     }
 
@@ -5415,6 +5425,8 @@ impl VectorF16TernaryVop3Op {
     pub const fn assembly_name(self) -> &'static str {
         match self {
             Self::FmaF16 => "v_fma_f16",
+            Self::Min3F16 => "v_min3_f16",
+            Self::Max3F16 => "v_max3_f16",
         }
     }
 
@@ -5422,6 +5434,8 @@ impl VectorF16TernaryVop3Op {
     pub const fn lowering(self) -> VectorTernary {
         match self {
             Self::FmaF16 => VectorTernary::FmaF16,
+            Self::Min3F16 => VectorTernary::Min3F16,
+            Self::Max3F16 => VectorTernary::Max3F16,
         }
     }
 
@@ -5429,6 +5443,8 @@ impl VectorF16TernaryVop3Op {
     pub const fn operand_rule(self) -> OperandRule {
         match self {
             Self::FmaF16 => OperandRule::Vop3F16Ternary,
+            Self::Min3F16 => OperandRule::Vop3F16Ternary,
+            Self::Max3F16 => OperandRule::Vop3F16Ternary,
         }
     }
 }
@@ -7872,31 +7888,31 @@ impl VectorPackedOp {
     /// The validated registry row.
     pub fn semantics(self) -> &'static FormSemantics {
         &FORMS[match self {
-            Self::MultiplyAddI16 => 272,
-            Self::MultiplyLowU16 => 273,
-            Self::AddI16 => 274,
-            Self::SubI16 => 275,
-            Self::ShiftLeftB16 => 276,
-            Self::ShiftRightB16 => 277,
-            Self::ArithmeticShiftRightI16 => 278,
-            Self::MaxI16 => 279,
-            Self::MinI16 => 280,
-            Self::MultiplyAddU16 => 281,
-            Self::AddU16 => 282,
-            Self::SubU16 => 283,
-            Self::MaxU16 => 284,
-            Self::MinU16 => 285,
-            Self::Dot2I16 => 286,
-            Self::Dot2U16 => 287,
-            Self::Dot4I8 => 288,
-            Self::Dot4U8 => 289,
-            Self::Dot8I4 => 290,
-            Self::Dot8U4 => 291,
-            Self::FmaF16 => 292,
-            Self::AddF16 => 293,
-            Self::MulF16 => 294,
-            Self::MinF16 => 295,
-            Self::MaxF16 => 296,
+            Self::MultiplyAddI16 => 274,
+            Self::MultiplyLowU16 => 275,
+            Self::AddI16 => 276,
+            Self::SubI16 => 277,
+            Self::ShiftLeftB16 => 278,
+            Self::ShiftRightB16 => 279,
+            Self::ArithmeticShiftRightI16 => 280,
+            Self::MaxI16 => 281,
+            Self::MinI16 => 282,
+            Self::MultiplyAddU16 => 283,
+            Self::AddU16 => 284,
+            Self::SubU16 => 285,
+            Self::MaxU16 => 286,
+            Self::MinU16 => 287,
+            Self::Dot2I16 => 288,
+            Self::Dot2U16 => 289,
+            Self::Dot4I8 => 290,
+            Self::Dot4U8 => 291,
+            Self::Dot8I4 => 292,
+            Self::Dot8U4 => 293,
+            Self::FmaF16 => 294,
+            Self::AddF16 => 295,
+            Self::MulF16 => 296,
+            Self::MinF16 => 297,
+            Self::MaxF16 => 298,
         }]
     }
 
@@ -9025,28 +9041,28 @@ impl VectorCompareVop3Op {
     /// The validated registry row of this encoding.
     pub fn semantics(self) -> &'static FormSemantics {
         &FORMS[match self {
-            Self::CmpLtF32 => 228,
-            Self::CmpEqF32 => 229,
-            Self::CmpLeF32 => 230,
-            Self::CmpGtF32 => 231,
-            Self::CmpLgF32 => 232,
-            Self::CmpGeF32 => 233,
-            Self::CmpLtI32 => 234,
-            Self::CmpEqI32 => 235,
-            Self::CmpLeI32 => 236,
-            Self::CmpGtI32 => 237,
-            Self::CmpNeI32 => 238,
-            Self::CmpGeI32 => 239,
-            Self::CmpLtU32 => 240,
-            Self::CmpEqU32 => 241,
-            Self::CmpLeU32 => 242,
-            Self::CmpGtU32 => 243,
-            Self::CmpNeU32 => 244,
-            Self::CmpGeU32 => 245,
-            Self::CmpFI32 => 246,
-            Self::CmpTI32 => 247,
-            Self::CmpFU32 => 248,
-            Self::CmpTU32 => 249,
+            Self::CmpLtF32 => 230,
+            Self::CmpEqF32 => 231,
+            Self::CmpLeF32 => 232,
+            Self::CmpGtF32 => 233,
+            Self::CmpLgF32 => 234,
+            Self::CmpGeF32 => 235,
+            Self::CmpLtI32 => 236,
+            Self::CmpEqI32 => 237,
+            Self::CmpLeI32 => 238,
+            Self::CmpGtI32 => 239,
+            Self::CmpNeI32 => 240,
+            Self::CmpGeI32 => 241,
+            Self::CmpLtU32 => 242,
+            Self::CmpEqU32 => 243,
+            Self::CmpLeU32 => 244,
+            Self::CmpGtU32 => 245,
+            Self::CmpNeU32 => 246,
+            Self::CmpGeU32 => 247,
+            Self::CmpFI32 => 248,
+            Self::CmpTI32 => 249,
+            Self::CmpFU32 => 250,
+            Self::CmpTU32 => 251,
         }]
     }
 }
@@ -9130,13 +9146,13 @@ impl VectorF16Vop3Op {
     /// The validated registry row of this encoding.
     pub fn semantics(self) -> &'static FormSemantics {
         &FORMS[match self {
-            Self::AddF16 => 263,
-            Self::SubF16 => 264,
-            Self::SubrevF16 => 265,
-            Self::FmacF16 => 266,
-            Self::MaxF16 => 267,
-            Self::MinF16 => 268,
-            Self::MulF16 => 269,
+            Self::AddF16 => 265,
+            Self::SubF16 => 266,
+            Self::SubrevF16 => 267,
+            Self::FmacF16 => 268,
+            Self::MaxF16 => 269,
+            Self::MinF16 => 270,
+            Self::MulF16 => 271,
         }]
     }
 }
@@ -9184,7 +9200,7 @@ impl VectorFloatAluVop3Op {
     /// The validated registry row of this encoding.
     pub fn semantics(self) -> &'static FormSemantics {
         &FORMS[match self {
-            Self::MulLegacyF32 => 262,
+            Self::MulLegacyF32 => 264,
         }]
     }
 }
@@ -9298,18 +9314,18 @@ impl VectorAluVop3Op {
     /// The validated registry row of this encoding.
     pub fn semantics(self) -> &'static FormSemantics {
         &FORMS[match self {
-            Self::AddNcU32 => 250,
-            Self::MulI32I24 => 251,
-            Self::MulHiI32I24 => 252,
-            Self::MulU32U24 => 253,
-            Self::MulHiU32U24 => 254,
-            Self::MinI32 => 255,
-            Self::MaxI32 => 256,
-            Self::MinU32 => 257,
-            Self::MaxU32 => 258,
-            Self::XnorB32 => 259,
-            Self::SubNcU32 => 260,
-            Self::SubrevNcU32 => 261,
+            Self::AddNcU32 => 252,
+            Self::MulI32I24 => 253,
+            Self::MulHiI32I24 => 254,
+            Self::MulU32U24 => 255,
+            Self::MulHiU32U24 => 256,
+            Self::MinI32 => 257,
+            Self::MaxI32 => 258,
+            Self::MinU32 => 259,
+            Self::MaxU32 => 260,
+            Self::XnorB32 => 261,
+            Self::SubNcU32 => 262,
+            Self::SubrevNcU32 => 263,
         }]
     }
 }
@@ -9317,7 +9333,7 @@ impl VectorAluVop3Op {
 /// Identity of every registry form and encoding variant; a family named in
 /// append_after_variants follows the encoding variants to keep existing
 /// positions stable, and the rest keep registry order.
-pub const FORM_IDS: [(&str, EncodingFamily); 297] = [
+pub const FORM_IDS: [(&str, EncodingFamily); 299] = [
     ("S_ADD_U32", EncodingFamily::Sop2),
     ("S_SUB_U32", EncodingFamily::Sop2),
     ("S_ADD_I32", EncodingFamily::Sop2),
@@ -9540,6 +9556,8 @@ pub const FORM_IDS: [(&str, EncodingFamily); 297] = [
     ("V_FMA_F16", EncodingFamily::Vop3),
     ("V_PACK_B32_F16", EncodingFamily::Vop3),
     ("V_LDEXP_F16", EncodingFamily::Vop3),
+    ("V_MIN3_F16", EncodingFamily::Vop3),
+    ("V_MAX3_F16", EncodingFamily::Vop3),
     ("S_ENDPGM", EncodingFamily::Sopp),
     ("S_BRANCH", EncodingFamily::Sopp),
     ("S_CBRANCH_SCC0", EncodingFamily::Sopp),
@@ -9618,7 +9636,7 @@ pub const FORM_IDS: [(&str, EncodingFamily); 297] = [
 ];
 
 /// One validated row per registry form, in registry order.
-pub static FORMS: [FormSemantics; 297] = [
+pub static FORMS: [FormSemantics; 299] = [
     FormSemantics {
         name: "S_ADD_U32",
         family: EncodingFamily::Sop2,
@@ -14278,6 +14296,48 @@ pub static FORMS: [FormSemantics; 297] = [
         exec: MaskEffect::Unchanged,
         wave: Wave::Any,
         operands: OperandRule::Vop3F16Ldexp,
+        spec: &[SpecRef { document: Document::Guide, section: "12.7", page: 135 }, SpecRef { document: Document::Guide, section: "12.12", page: 167 }],
+        verify: &[Evidence::Reference, Evidence::Independent, Evidence::Metal, Evidence::LlvmEncoding],
+    },
+    FormSemantics {
+        name: "V_MIN3_F16",
+        family: EncodingFamily::Vop3,
+        opcode: 849,
+        operation: Operation::Min3F16,
+        signedness: Signedness::Float,
+        carry_in: CarryIn::None,
+        width: 16,
+        shift_count_bits: 0,
+        shift_amount: 0,
+        swap_sources: false,
+        source_bits: 16,
+        relation: None,
+        scc: SccEffect::Unchanged,
+        vcc: MaskEffect::Unchanged,
+        exec: MaskEffect::Unchanged,
+        wave: Wave::Any,
+        operands: OperandRule::Vop3F16Ternary,
+        spec: &[SpecRef { document: Document::Guide, section: "12.7", page: 135 }, SpecRef { document: Document::Guide, section: "12.12", page: 167 }],
+        verify: &[Evidence::Reference, Evidence::Independent, Evidence::Metal, Evidence::LlvmEncoding],
+    },
+    FormSemantics {
+        name: "V_MAX3_F16",
+        family: EncodingFamily::Vop3,
+        opcode: 852,
+        operation: Operation::Max3F16,
+        signedness: Signedness::Float,
+        carry_in: CarryIn::None,
+        width: 16,
+        shift_count_bits: 0,
+        shift_amount: 0,
+        swap_sources: false,
+        source_bits: 16,
+        relation: None,
+        scc: SccEffect::Unchanged,
+        vcc: MaskEffect::Unchanged,
+        exec: MaskEffect::Unchanged,
+        wave: Wave::Any,
+        operands: OperandRule::Vop3F16Ternary,
         spec: &[SpecRef { document: Document::Guide, section: "12.7", page: 135 }, SpecRef { document: Document::Guide, section: "12.12", page: 167 }],
         verify: &[Evidence::Reference, Evidence::Independent, Evidence::Metal, Evidence::LlvmEncoding],
     },

@@ -12,8 +12,8 @@ pub use xenora_decoder::Architecture;
 use xenora_decoder::{CompareRelation, Signedness, SoppControlOp};
 use xenora_decoder::{
     DecodeError, DecodedInstruction, Instruction, PackedSelect, ScalarSource, ScalarUnaryOp,
-    VectorAluOp, VectorAluVop3Op, VectorBinary, VectorCompareOp, VectorLowering, VectorPacked,
-    VectorSource, VectorTernary, VectorUnary, VectorVcc,
+    VectorAluOp, VectorAluVop3Op, VectorBinary, VectorCompareOp, VectorF16TernaryVop3Op,
+    VectorLowering, VectorPacked, VectorSource, VectorTernary, VectorUnary, VectorVcc,
 };
 
 /// SGPR index of `vcc_lo`.
@@ -338,6 +338,12 @@ impl Op {
                     }
                     VectorTernary::FmaF16 => format!(
                         "xenora_f16_fma(({first}) & 0xffffu, ({second}) & 0xffffu, ({third}) & 0xffffu)"
+                    ),
+                    VectorTernary::Min3F16 => format!(
+                        "xenora_f16_min(xenora_f16_min(({first}) & 0xffffu, ({second}) & 0xffffu), ({third}) & 0xffffu)"
+                    ),
+                    VectorTernary::Max3F16 => format!(
+                        "xenora_f16_max(xenora_f16_max(({first}) & 0xffffu, ({second}) & 0xffffu), ({third}) & 0xffffu)"
                     ),
                 }
             }
@@ -1174,7 +1180,12 @@ pub fn compile_with(
     });
     let half_binary = operations.iter().any(|(_, operation)| match operation {
         Op::Binary(Binary::Vector(operation), _, _) => operation.is_f16(),
-        Op::Ternary(VectorTernary::FmaF16, _, _, _) => true,
+        Op::Ternary(
+            VectorTernary::FmaF16 | VectorTernary::Min3F16 | VectorTernary::Max3F16,
+            _,
+            _,
+            _,
+        ) => true,
         _ => false,
     });
     let pkrtz = operations.iter().any(|(_, operation)| {
@@ -1371,6 +1382,8 @@ pub fn compile_with(
                     match kind {
                         VectorTernary::Med3F32 => "ternary.Med3F32",
                         VectorTernary::FmaF16 => "fmac.f16",
+                        VectorTernary::Min3F16 => "min3.f16",
+                        VectorTernary::Max3F16 => "max3.f16",
                     }
                 ),
                 format!("uint {dest} = {};", operation.expression(&thread, "", "")),
@@ -3088,7 +3101,7 @@ fn lift(decoded: &[DecodedInstruction], code_len: usize) -> Result<Vec<(usize, O
                 )
             }
             Instruction::VectorF16TernaryVop3 {
-                op: _,
+                op,
                 dst,
                 src0,
                 src1,
@@ -3097,10 +3110,12 @@ fn lift(decoded: &[DecodedInstruction], code_len: usize) -> Result<Vec<(usize, O
                 let first = read_vector(src0, &mut operations, &mut facts)?;
                 let second = read_vector(src1, &mut operations, &mut facts)?;
                 let third = read_vector(src2, &mut operations, &mut facts)?;
-                (
-                    Some(dst),
-                    Op::Ternary(VectorTernary::FmaF16, first, second, third),
-                )
+                let operation = match op {
+                    VectorF16TernaryVop3Op::FmaF16 => VectorTernary::FmaF16,
+                    VectorF16TernaryVop3Op::Min3F16 => VectorTernary::Min3F16,
+                    VectorF16TernaryVop3Op::Max3F16 => VectorTernary::Max3F16,
+                };
+                (Some(dst), Op::Ternary(operation, first, second, third))
             }
             Instruction::VectorFloatAluVop3 {
                 op,
