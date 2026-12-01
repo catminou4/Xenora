@@ -96,12 +96,14 @@ across 267 forms with LLVM 23.1.6. Local Metal readback matched all 104
 f16-suite cases in 104 programs on an Apple M1 Max.
 
 The translated graphics stages accept the VOP2 binary16 arithmetic forms and the
-VOP3 `_e64` add/subtract/reversed-subtract/multiply/fused-accumulate encodings,
-for both vertex and pixel stages. The
+VOP3 `_e64` add/subtract/reversed-subtract/multiply/minimum/maximum/
+fused-accumulate encodings and the three-source `V_FMA_F16`, for both vertex and
+pixel stages. The
 native render tests `translated_f16_alu_pixel_shader` and
-`translated_vop3_f16_pixel_shader` round an interpolated 0.25 to binary16,
-compute `0.25 * 0.5 + 0.5 = 0.625` with the VOP2 and VOP3 `V_FMAC_F16`
-encodings, widen the result and check the expected 159/159/159/255 pixels.
+`translated_vop3_f16_pixel_shader` and `translated_vop3_fma_pixel_shader` round
+an interpolated 0.25 to binary16, compute `0.25 * 0.5 + 0.5 = 0.625` with the
+VOP2/VOP3 `V_FMAC_F16` and the three-source `V_FMA_F16`, widen the result and
+check the expected 159/159/159/255 pixels.
 
 ## Packed round-toward-zero conversion
 

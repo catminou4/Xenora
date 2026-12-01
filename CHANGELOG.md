@@ -8,6 +8,13 @@ exact revision and known limitations.
 
 ### Added
 
+- The translated graphics stages now accept the three-source `V_FMA_F16` (843)
+  in both vertex and pixel stages, reusing the existing fused binary16 node and
+  helper inclusion. A new pixel fixture computes 0.25 * 0.5 + 0.5 with the
+  three-source encoding and checks 159/159/159/255 pixels; all 23 translated
+  graphics tests pass on the local Apple M1 Max with API and shader validation.
+  Independent acceptance remains pending (#2236).
+
 - The VOP3 `V_MAX_F16` (313) and `V_MIN_F16` (314) encodings now work end to
   end with default modifier fields, completing the two-source VOP3 binary16
   arithmetic set. The f16 suite is 176 CPU cases per interpreter and 176 native
