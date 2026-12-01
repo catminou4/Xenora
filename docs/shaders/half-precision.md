@@ -144,6 +144,16 @@ and the three-source fused multiply-add against directed constants) and 176
 native Metal cases in 120 programs on an Apple M1 Max. The fixture `vop3-f16`
 joins the LLVM three-way comparison, now 1,974 comparisons across 277 forms.
 
+## Bitwise binary16 pack
+
+`V_PACK_B32_F16` (785) is a VOP3 bitwise pack, not a conversion: the low 16 bits
+of SRC0 become bits 15:0 of the 32-bit destination and the low 16 bits of SRC1
+become bits 31:16, with the default modifier fields only. Both interpreters
+reproduce the bit pattern exactly and the compiler emits a mask/shift
+expression without any binary16 kernel. The suite extends to 184 CPU cases per
+interpreter (72 VOP3 cases) and 184 native Metal cases in 128 programs; the
+fixture and three-way comparison reach 1,976 comparisons across 278 forms.
+
 ## Graphics stages
 
 The translated vertex and pixel stages accept the three half-precision

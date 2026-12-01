@@ -32,11 +32,11 @@ acceptance remain outside the verified count. All results concern synthetic fixt
 | VINTRP | 3 | 0 | 0 | 2 | 0 | 0 | 0 | 0 | 0 |
 | VOP1 | 81 | 37 | 36 | 37 | 37 | 37 | 1 | 1 | 12 |
 | VOP2 | 47 | 37 | 37 | 37 | 37 | 37 | 7 | 7 | 12 |
-| VOP3 | 416 | 44 | 44 | 44 | 44 | 44 | 1 | 1 | 20 |
+| VOP3 | 416 | 45 | 45 | 45 | 45 | 45 | 1 | 1 | 20 |
 | VOP3P | 29 | 25 | 25 | 25 | 25 | 25 | 0 | 0 | 14 |
 | VOP3SDST | 10 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
 | VOPC | 190 | 44 | 60 | 60 | 60 | 60 | 0 | 0 | 10 |
-| **Total** | 1465 | 286 | 295 | 305 | 302 | 302 | 20 | 20 | 103 |
+| **Total** | 1465 | 287 | 296 | 306 | 303 | 303 | 20 | 20 | 103 |
 
 ## Unsupported operand variants
 
@@ -75,6 +75,7 @@ The table counts distinct variant names per family across registry operand rules
 | VOP3 | `vop3_f16_ternary` | `op_sel`, `output_modifiers`, `src_exec`, `src_float_inline`, `src_inline`, `src_m0`, `src_null`, `src_special`, `src_ttmp`, `src_vcc_hi` |
 | VOP3 | `vop3_f32_legacy` | `op_sel`, `output_modifiers`, `src2`, `src_exec`, `src_float_inline`, `src_inline`, `src_m0`, `src_null`, `src_special`, `src_ttmp`, `src_vcc_hi` |
 | VOP3 | `vop3_f32_ternary` | `op_sel`, `output_modifiers`, `src_exec`, `src_float_inline`, `src_inline`, `src_m0`, `src_null`, `src_special`, `src_ttmp`, `src_vcc_hi` |
+| VOP3 | `vop3_pack_f16` | `op_sel`, `output_modifiers`, `src2`, `src_exec`, `src_float_inline`, `src_inline`, `src_m0`, `src_null`, `src_special`, `src_ttmp`, `src_vcc_hi` |
 | VOP3 | `vop3_vgpr2` | `modifiers`, `src2`, `src_exec`, `src_float_inline`, `src_inline`, `src_literal`, `src_m0`, `src_null`, `src_sgpr`, `src_special`, `src_ttmp`, `src_vcc` |
 | VOP3P | `vop3p_vgpr2` | `modifiers`, `op_sel`, `output_modifiers`, `src2`, `src_exec`, `src_float_inline`, `src_inline`, `src_literal`, `src_m0`, `src_null`, `src_sgpr`, `src_special`, `src_ttmp`, `src_vcc` |
 | VOP3P | `vop3p_vgpr3` | `modifiers`, `op_sel`, `output_modifiers`, `src_exec`, `src_float_inline`, `src_inline`, `src_literal`, `src_m0`, `src_null`, `src_sgpr`, `src_special`, `src_ttmp`, `src_vcc` |

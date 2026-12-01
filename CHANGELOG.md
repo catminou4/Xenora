@@ -15,6 +15,12 @@ exact revision and known limitations.
   graphics tests pass on the local Apple M1 Max with API and shader validation.
   Independent acceptance remains pending (#2236).
 
+- `V_PACK_B32_F16` (785) now works end to end: a VOP3 bitwise pack of the two
+  source low halves into one dword with default modifier fields, without any
+  conversion or rounding. The f16 suite is 184 CPU cases per interpreter and
+  184 native Metal cases in 128 programs; the three-way comparison is 1,976
+  comparisons across 278 forms. Independent acceptance remains pending
+  (#2237).
 - The VOP3 `V_MAX_F16` (313) and `V_MIN_F16` (314) encodings now work end to
   end with default modifier fields, completing the two-source VOP3 binary16
   arithmetic set. The f16 suite is 176 CPU cases per interpreter and 176 native

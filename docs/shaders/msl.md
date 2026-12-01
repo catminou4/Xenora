@@ -79,3 +79,8 @@ The VOP3 `_e64` encodings of `v_add_f16`, `v_sub_f16`, `v_subrev_f16`,
 same exact binary16 kernel expressions as the VOP2 forms; their default
 modifier fields make the lowering identical, and the destination stays a
 zero-extended dword ([half-precision conversions](half-precision.md)).
+
+
+`V_PACK_B32_F16` lowers to a mask/shift expression on the two dword sources:
+`(S0 & 0xffff) | ((S1 & 0xffff) << 16)`, with no conversion or helper
+([half-precision conversions](half-precision.md)).
