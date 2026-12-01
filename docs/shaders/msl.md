@@ -50,3 +50,11 @@ a binary32 round-to-nearest-even kernel (carry and subnormal handling included),
 infinities through), and `v_frexp_exp_i32_f32` returns the normalized exponent
 as a two's-complement 32-bit value with zero for zero, infinity and NaN. No host
 floating-point operation participates ([binary32 fract and frexp](f32-fract-frexp.md)).
+
+
+The VOP2 binary16 arithmetic forms (`v_add_f16`, `v_sub_f16`, `v_subrev_f16`,
+`v_mul_f16`, `v_min_f16`, `v_max_f16`) mask each source to its low 16 bits and
+call the shared exact binary16 add/multiply/minimum/maximum kernels; subtraction
+negates the second half before the add. The result stays in a dword temporary
+with the upper half zero, so the destination is zero-extended without a host
+floating-point conversion ([half-precision conversions](half-precision.md)).

@@ -73,6 +73,27 @@ translates it. The MSL kernels canonicalize a NaN source to the quiet NaN
 guide's silence on payload propagation without claiming it. Infinities, signed
 zeros and binary16 subnormals are in the domain.
 
+## VOP2 binary16 arithmetic
+
+The VOP2 forms `V_ADD_F16` (50), `V_SUB_F16` (51), `V_SUBREV_F16` (52),
+`V_MUL_F16` (53), `V_MIN_F16` (58) and `V_MAX_F16` (57) operate on the low
+binary16 halves of SRC0 and VSRC1 and zero-extend the result into VDST. VSRC1
+is a VGPR; SRC0 may be a VGPR, a normal SGPR, `vcc_lo` or one literal, while
+integer inline constants are refused because the guide does not define how a
+float form reads them. Add/subtract/multiply use the exact binary16 kernels with
+one round-to-nearest-even step and denormals allowed; minimum and maximum use
+the guide's signed-zero rules. NaN sources and NaN results are outside the
+verified domain and are refused by both CPU references. The hardware round and
+denormal modes are the pinned §6.4 values.
+
+The validation suite extends `tests/validation/tests/vop3p_f16.rs` with 48
+VOP2 cases per interpreter (six forms against eight directed binary16 constants
+over 4,096-lane sweeps; NaN patterns are replaced by infinity) so the same exact
+oracle covers the packed and per-lane forms. The fixture `vop2-f16` joins the
+LLVM three-way comparison, which now covers 1,937 instruction comparisons
+across 267 forms with LLVM 23.1.6. Local Metal readback matched all 104
+f16-suite cases in 104 programs on an Apple M1 Max.
+
 ## Graphics stages
 
 The translated vertex and pixel stages accept the three half-precision

@@ -215,6 +215,18 @@ exact revision and known limitations.
 
 ### Added
 
+- The VOP2 binary16 arithmetic forms `V_ADD_F16`, `V_SUB_F16`,
+  `V_SUBREV_F16`, `V_MUL_F16`, `V_MIN_F16` and `V_MAX_F16` now work end to end
+  on Wave32: the low binary16 halves of SRC0 and VSRC1 are added, subtracted,
+  multiplied, minimized or maximized with the exact integer kernels and the
+  result is zero-extended into VDST. VSRC1 is a VGPR; SRC0 accepts a VGPR,
+  normal SGPR, vcc_lo or literal and refuses inline constants. Both CPU
+  references keep independent implementations; the f16 validation suite grows
+  to 104 CPU cases per interpreter (including 48 VOP2 cases) and 104 native
+  Metal programs, and the fixture and three-way comparison grow to 1,937
+  comparisons across 267 forms. Independent acceptance remains pending
+  (#2226).
+
 - The translated gfx1030 graphics stages now accept the binary16 rounding,
   packed saturation, fract and frexp forms and the binary32 fract/frexp forms
   through the same integer-only helper blocks as the compute path. A new pixel
