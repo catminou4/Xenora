@@ -11,6 +11,9 @@ the packed 16-to-8-bit saturation of AMD RDNA 2 ISA guide §12.8 (printed pages
 | `V_CEIL_F16` | 92 | `D.f16 = ceil(S0.f16)`, toward +infinity |
 | `V_RNDNE_F16` | 94 | `D.f16` = round to nearest, ties to even |
 | `V_SAT_PK_U8_I16` | 98 | `D.u32 = {16'b0, sat8(S0[31:16]), sat8(S0[15:0])}` |
+| `V_FRACT_F16` | 95 | `D.f16 = S0 + -floor(S0)`, the DX fractional part |
+| `V_FREXP_MANT_F16` | 89 | `D.f16 = Mantissa(S0)`, the binary significant |
+| `V_FREXP_EXP_I16_F16` | 90 | `D.i16` = free exponent, zero for zero/infinity/NaN |
 
 ## Semantics
 
@@ -32,6 +35,17 @@ each to [-128, 127] and stores the clamped byte in the low 16 bits of the
 destination, with the upper half zero-extended. Every 32-bit input is in the
 verified domain.
 
+`V_FRACT_F16` is the DX fractional rule: the exact residual `x - floor(x)` in
+[0, 1), rounded once to binary16. Negative inputs therefore give a positive
+fraction, negative subnormals round to 1.0, and zero gives +0. NaN and
+infinity produce a NaN result and are refused.
+
+`V_FREXP_MANT_F16` normalizes the value into [0.5, 1): normal inputs keep the
+fraction with exponent field 14, subnormals shift their significand until the
+leading bit is explicit, and zeros/infinities pass through (NaN refused).
+`V_FREXP_EXP_I16_F16` returns the matching free exponent (floor(log2|x|) + 1)
+as the low 16 two's-complement bits, zero for zero, infinity and NaN.
+
 ## Implementation and evidence
 
 The compiler evaluates both forms with integer-only helpers: the rounding modes
@@ -42,17 +56,17 @@ independent interpreter derives the result from an exact rational value over a
 power-of-two denominator with integer floor/ceil division, so the two CPU
 references do not share an implementation.
 
-`tests/validation/tests/vop1_half_rounding.rs` checks 101 CPU cases per
+`tests/validation/tests/vop1_half_rounding.rs` checks 173 CPU cases per
 interpreter: an exhaustive 65,536-pattern sweep for each rounding form split
 into bounded programs (NaN patterns replaced by infinity and refused
 separately), directed zero, infinity and boundary literals, pseudorandom and
 directed packed-saturation words, and 67 controlled rejections at the same byte
-offset. Local readback matched all 101 cases in 101 native Metal programs on an
+offset. Local readback matched all 173 cases in 173 native Metal programs on an
 Apple M1 Max with Metal API and shader validation enabled; independent
 acceptance is pending.
 
 The fixture `vop1-half-rounding` joins the LLVM three-way comparison, which now
-covers 1,904 instruction comparisons across 255 forms with LLVM 23.1.6.
+covers 1,910 instruction comparisons across 258 forms with LLVM 23.1.6.
 
 ## Limits
 

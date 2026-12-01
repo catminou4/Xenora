@@ -32,3 +32,12 @@ mode with a guard/half/sticky tie decision, and re-encodes the result bits with
 sign-preserving zero. The packed saturation `v_sat_pk_u8_i16` is an inline
 signed clamp of each packed lane to [-128, 127] with byte packing. Neither form
 emits a host floating-point conversion ([binary16 rounding and packed saturation](half-rounding-and-packing.md)).
+
+
+The binary16 fractional-part and free-exponent forms use one integer-only
+helper block: `v_fract_f16` forms the exact residual from the binary fields and
+rounds it once through the shared binary16 kernel, `v_frexp_mant_f16` shifts the
+significand into [0.5, 1) (passing zeros and infinities through), and
+`v_frexp_exp_i16_f16` returns the normalized exponent as the low 16
+two's-complement bits (zero for zero, infinity and NaN). No host
+floating-point operation participates ([binary16 rounding and packed saturation](half-rounding-and-packing.md)).

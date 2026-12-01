@@ -215,6 +215,18 @@ exact revision and known limitations.
 
 ### Added
 
+- The VOP1 binary16 forms `V_FRACT_F16`, `V_FREXP_MANT_F16` and
+  `V_FREXP_EXP_I16_F16` now work end to end on Wave32. The fractional part is
+  the exact residual `x - floor(x)` rounded once (the DX rule, so negative
+  inputs give a positive fraction), the mantissa normalizes the significand
+  into [0.5, 1) and passes zeros/infinities through, and the free exponent is
+  the normalized exponent as low 16 two's-complement bits with zero for
+  zero/infinity/NaN. Both CPU references keep independent implementations; the
+  fixture and three-way comparison grow to 1,910 comparisons across 258 forms,
+  and the rounding suite reaches 173 CPU cases per interpreter with 103
+  controlled rejections and 173 native Metal programs on an Apple M1 Max.
+  Independent acceptance remains pending (#2221).
+
 - The VOP1 binary16 rounding forms `V_TRUNC_F16`, `V_FLOOR_F16`, `V_CEIL_F16`
   and `V_RNDNE_F16` and the packed saturation `V_SAT_PK_U8_I16` now work end to
   end on Wave32. The rounding forms evaluate the printed pseudocode with exact
