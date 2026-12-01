@@ -6,6 +6,10 @@ exact revision and known limitations.
 
 ## [Unreleased]
 
+### Fixed
+
+- Repaired the 2026-12-01 merge-batch corruption in `xenora-isa` and `xenora-decoder` (#2265): interleaved conflict resolutions had duplicated or shadowed validator statements, eaten enum derives, shredded import blocks and unclosed decode blocks, so neither crate compiled. The semantic validator is regenerated consistent (284 forms), and both crates compile and pass their test suites again. The binary16 MSL helper corruption in `xenora-shader` is documented in the issue for the f16 PR owners.
+
 ### Added
 
 - Bounded RDNA 2 2D texture swizzle addressing and linear detiling in `xenora-texture::tiling` (#2154): `SwizzleMode` (`Linear`, `Micro256BS`, `Block4KBS`, `Block64KBS`, `Block64KBZ`), `ElementLayout` (`1`/`2`/`4`/`8`/`16` bytes, including BC formats), `TiledSurfaceLayout`, `detile_to_linear`, and `tile_from_linear`, with explicit refusal of non-zero `pipe_bank_xor`, zero/overflowing layouts, out-of-bounds element access, and mismatched byte lengths.
