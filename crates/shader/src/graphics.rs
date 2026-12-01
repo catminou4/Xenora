@@ -176,6 +176,10 @@ pub fn compile_graphics(
         msl.push_str(super::F16_ARITHMETIC_HELPERS);
         msl.push('\n');
     }
+    if uses_half_ldexp(&vertex) || uses_half_ldexp(&pixel) {
+        msl.push_str(super::F16_LDEXP_HELPERS);
+        msl.push('\n');
+    }
     if packed_f16 {
         msl.push_str(super::F16_PACKED_HELPERS);
         msl.push('\n');
@@ -241,12 +245,13 @@ pub fn compile_graphics(
     } else {
         format!("\n    {param_str}")
     };
-    let _ = write!(
+    let _ = writeln!(
         msl,
-        "fragment PixelOutput {PIXEL_ENTRY_POINT}({param_decl}) {{\n    PixelOutput output;\n"
+        "fragment PixelOutput {PIXEL_ENTRY_POINT}({param_decl}) {{"
     );
     ir.push_str("pixel:\n");
     emit_values(&pixel, &mut ir, &mut msl);
+    msl.push_str("    PixelOutput output;\n");
     emit_export(color, "mrt0", "output.color", &mut ir, &mut msl);
     msl.push_str("    return output;\n}\n");
     Ok(CompiledShader {
@@ -343,6 +348,16 @@ fn uses_dots(stage: &StageIr) -> bool {
         .values
         .iter()
         .any(|(_, op)| matches!(op, Op::PackedDot(..)))
+}
+
+/// Whether any emitted value needs the binary16 power-of-two scaling helper.
+fn uses_half_ldexp(stage: &StageIr) -> bool {
+    stage.values.iter().any(|(_, op)| {
+        matches!(
+            op,
+            Op::Binary(Binary::Vector(operation), _, _) if operation.is_ldexp_f16()
+        )
+    })
 }
 
 /// Whether any emitted value needs the binary16 arithmetic helpers.
@@ -454,6 +469,25 @@ fn lift(
                 }
                 registers[usize::from(dst)] =
                     Some(ir.push(Some(offset), Op::Unary(op.lowering(), read(src)?)));
+            }
+            Instruction::VectorLdexpF16Vop3 {
+                op: _,
+                dst,
+                src0: VectorSource::Register(src0),
+                src1: VectorSource::Register(src1),
+            } if !exporting => {
+                if stage == Stage::Pixel && dst < 2 {
+                    return Err(error("pixel VGPRs 0 and 1 are reserved for interpolation"));
+                }
+                let value = ir.push(
+                    Some(offset),
+                    Op::Binary(
+                        Binary::Vector(VectorBinary::LdexpF16),
+                        read(src0)?,
+                        read(src1)?,
+                    ),
+                );
+                registers[usize::from(dst)] = Some(value);
             }
             Instruction::VectorF16TernaryVop3 {
                 op: _,
