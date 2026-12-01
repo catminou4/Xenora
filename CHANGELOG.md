@@ -8,6 +8,15 @@ exact revision and known limitations.
 
 ### Added
 
+- The translated graphics stages now accept the VOP3 `_e64` binary16
+  arithmetic encodings (add, subtract, reversed subtract, multiply and the
+  fused accumulate) in both vertex and pixel stages, reusing the compute
+  lowering, dword SSA slots and MSL helper inclusion. A new pixel fixture
+  computes 0.25 * 0.5 + 0.5 with `V_FMAC_F16` `_e64` and checks
+  159/159/159/255 pixels; all 22 translated graphics tests pass on the local
+  Apple M1 Max with API and shader validation. Independent acceptance remains
+  pending (#2233).
+
 - `V_FMAC_F16` in its VOP3 `_e64` encoding (310) now works end to end: the old
   destination is read as the fused addend, multiplied by the narrowed SRC0 and
   SRC1 halves with one round-to-nearest-even step, and the result is
