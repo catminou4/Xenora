@@ -8,7 +8,7 @@ use crate::runtime::{Call, Parameter, Return, ServiceContext, ServiceMetadata};
 use crate::services::{ServicesState, handlers};
 use std::sync::Arc;
 
-pub static SERVICES: [ServiceMetadata; 459] = [
+pub static SERVICES: [ServiceMetadata; 461] = [
     ServiceMetadata {
         library: "kernel32.dll",
         symbol: "SetProcessPriorityBoost",
@@ -2031,7 +2031,7 @@ pub static SERVICES: [ServiceMetadata; 459] = [
         parameters: &[Parameter { name: "left", kind: "ptr" }, Parameter { name: "right", kind: "ptr" }],
         result: "i32",
         status: ServiceStatus::Partial,
-        aliases: &["api-ms-win-core-string-l1-1-0.dll"],
+        aliases: &["api-ms-win-core-string-l1-1-0.dll", "api-ms-win-core-string-obsolete-l1-1-0.dll"],
         failure: "never",
         reference: "winbase.h lstrcmpW",
         tests: &["the_string_comparison_services_answer_in_byte_order"],
@@ -2750,6 +2750,17 @@ pub static SERVICES: [ServiceMetadata; 459] = [
         failure: "rounds to nearest, ties to even, whatever the guest MXCSR says; errno is not set",
         reference: "math.h nearbyint (ISO C, IEC 60559 roundToIntegralTiesToEven)",
         tests: &["crt_math_exact_functions_match_hand_derived_values", "crt_math_special_values_follow_annex_f"],
+    },
+    ServiceMetadata {
+        library: "ucrtbase.dll",
+        symbol: "nexttowardf",
+        parameters: &[Parameter { name: "from", kind: "f32" }, Parameter { name: "toward", kind: "f64" }],
+        result: "f32",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-crt-math-l1-1-0.dll"],
+        failure: "finite overflow returns signed infinity and sets errno to ERANGE; the direction is binary64 because Microsoft x64 represents long double as double. Floating-point exception flags remain unsupported",
+        reference: "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/nextafter-functions",
+        tests: &["guest_crt_nexttowardf::original_guest_steps_toward_an_exact_binary64_direction"],
     },
     ServiceMetadata {
         library: "ucrtbase.dll",
@@ -3688,6 +3699,28 @@ pub static SERVICES: [ServiceMetadata; 459] = [
         tests: &["guest_msvc_condition_exit::condition_exit_notifications_follow_the_microsoft_contract"],
     },
     ServiceMetadata {
+        library: "msvcp140_2.dll",
+        symbol: "__std_smf_hypot3",
+        parameters: &[Parameter { name: "x", kind: "f64" }, Parameter { name: "y", kind: "f64" }, Parameter { name: "z", kind: "f64" }],
+        result: "f64",
+        status: ServiceStatus::Implemented,
+        aliases: &[],
+        failure: "never: the scaled computation answers every finite or non-finite input, exactly as the contract requires",
+        reference: "smf.cpp __std_smf_hypot3",
+        tests: &["guest_msvc_hypot3::hypot3_follows_the_norm_contract_without_intermediate_overflow"],
+    },
+    ServiceMetadata {
+        library: "msvcp140_2.dll",
+        symbol: "__std_smf_hypot3f",
+        parameters: &[Parameter { name: "x", kind: "f32" }, Parameter { name: "y", kind: "f32" }, Parameter { name: "z", kind: "f32" }],
+        result: "f32",
+        status: ServiceStatus::Implemented,
+        aliases: &[],
+        failure: "never: the scaled computation answers every finite or non-finite input, exactly as the contract requires",
+        reference: "smf.cpp __std_smf_hypot3f",
+        tests: &["guest_msvc_hypot3::hypot3_follows_the_norm_contract_without_intermediate_overflow"],
+    },
+    ServiceMetadata {
         library: "msvcp140_codecvt_ids.dll",
         symbol: "?id@?$codecvt@_SDU_Mbstatet@@@std@@2V0locale@2@A",
         parameters: &[],
@@ -4302,6 +4335,39 @@ pub static SERVICES: [ServiceMetadata; 459] = [
         failure: "with the object-validation answer malformed storage meets",
         reference: "mutex.cpp _Mtx_getconcrtcs",
         tests: &["guest_msvc_mutex::mutex_lifetime_layout_and_contention_follow_the_microsoft_contract"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "WaitOnAddress",
+        parameters: &[Parameter { name: "address", kind: "ptr" }, Parameter { name: "compare", kind: "ptr" }, Parameter { name: "size", kind: "u64" }, Parameter { name: "timeout", kind: "u32" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-core-synch-l1-2-0.dll"],
+        failure: "FALSE with ERROR_INVALID_PARAMETER for a width outside 1, 2, 4 or 8; FALSE with ERROR_TIMEOUT when the deadline expires; FALSE with ERROR_NOT_SUPPORTED when no scheduler is attached",
+        reference: "synchapi.h WaitOnAddress",
+        tests: &["guest_address_wait::compiled_guest_waits_and_wakes_under_the_scheduler"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "WakeByAddressSingle",
+        parameters: &[Parameter { name: "address", kind: "ptr" }],
+        result: "void",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-core-synch-l1-2-0.dll"],
+        failure: "never; waking an address nobody waits on is a documented no-op",
+        reference: "synchapi.h WakeByAddressSingle",
+        tests: &["guest_address_wait::compiled_guest_waits_and_wakes_under_the_scheduler"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "WakeByAddressAll",
+        parameters: &[Parameter { name: "address", kind: "ptr" }],
+        result: "void",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-core-synch-l1-2-0.dll"],
+        failure: "never; waking an address nobody waits on is a documented no-op",
+        reference: "synchapi.h WakeByAddressAll",
+        tests: &["guest_address_wait::compiled_guest_waits_and_wakes_under_the_scheduler"],
     },
     ServiceMetadata {
         library: "kernel32.dll",
@@ -5019,50 +5085,6 @@ pub static SERVICES: [ServiceMetadata; 459] = [
         failure: "never; the argument tail of the wide command line",
         reference: "Microsoft CRT startup source, _get_wide_winmain_command_line",
         tests: &["startup_info::the_command_line_splits_into_the_programs_arguments"],
-    },
-    ServiceMetadata {
-        library: "ucrtbase.dll",
-        symbol: "nexttowardf",
-        parameters: &[Parameter { name: "from", kind: "f32" }, Parameter { name: "toward", kind: "f64" }],
-        result: "f32",
-        status: ServiceStatus::Partial,
-        aliases: &["api-ms-win-crt-math-l1-1-0.dll"],
-        failure: "finite overflow returns signed infinity and sets errno to ERANGE; the direction is binary64 because Microsoft x64 represents long double as double. Floating-point exception flags remain unsupported",
-        reference: "https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/nextafter-functions",
-        tests: &["guest_crt_nexttowardf::original_guest_steps_toward_an_exact_binary64_direction"],
-    },
-    ServiceMetadata {
-        library: "kernel32.dll",
-        symbol: "WaitOnAddress",
-        parameters: &[Parameter { name: "address", kind: "ptr" }, Parameter { name: "compare", kind: "ptr" }, Parameter { name: "size", kind: "u64" }, Parameter { name: "timeout", kind: "u32" }],
-        result: "bool32",
-        status: ServiceStatus::Partial,
-        aliases: &["api-ms-win-core-synch-l1-2-0.dll"],
-        failure: "FALSE with ERROR_INVALID_PARAMETER for a width outside 1, 2, 4 or 8; FALSE with ERROR_TIMEOUT when the deadline expires; FALSE with ERROR_NOT_SUPPORTED when no scheduler is attached",
-        reference: "synchapi.h WaitOnAddress",
-        tests: &["guest_address_wait::compiled_guest_waits_and_wakes_under_the_scheduler"],
-    },
-    ServiceMetadata {
-        library: "kernel32.dll",
-        symbol: "WakeByAddressSingle",
-        parameters: &[Parameter { name: "address", kind: "ptr" }],
-        result: "void",
-        status: ServiceStatus::Partial,
-        aliases: &["api-ms-win-core-synch-l1-2-0.dll"],
-        failure: "never; waking an address nobody waits on is a documented no-op",
-        reference: "synchapi.h WakeByAddressSingle",
-        tests: &["guest_address_wait::compiled_guest_waits_and_wakes_under_the_scheduler"],
-    },
-    ServiceMetadata {
-        library: "kernel32.dll",
-        symbol: "WakeByAddressAll",
-        parameters: &[Parameter { name: "address", kind: "ptr" }],
-        result: "void",
-        status: ServiceStatus::Partial,
-        aliases: &["api-ms-win-core-synch-l1-2-0.dll"],
-        failure: "never; waking an address nobody waits on is a documented no-op",
-        reference: "synchapi.h WakeByAddressAll",
-        tests: &["guest_address_wait::compiled_guest_waits_and_wakes_under_the_scheduler"],
     },
 ];
 
@@ -7281,6 +7303,15 @@ pub fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
         Ok(result.place(cpu))
     });
     let s = state.clone();
+    registry.register_with_status("ucrtbase.dll", "nexttowardf", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.f32(0)?;
+        let a1 = call.f64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: crate::runtime::Float32 = handlers::nexttowardf(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
     registry.register_with_status("ucrtbase.dll", "nextafterf", ServiceStatus::Partial, move |args, cpu, memory| {
         let call = Call::new(args, cpu, memory);
         let a0 = call.f32(0)?;
@@ -7968,6 +7999,26 @@ pub fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
         Ok(result.place(cpu))
     });
     let s = state.clone();
+    registry.register_with_status("msvcp140_2.dll", "__std_smf_hypot3", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.f64(0)?;
+        let a1 = call.f64(1)?;
+        let a2 = call.f64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: crate::runtime::Float64 = handlers::std_smf_hypot3(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msvcp140_2.dll", "__std_smf_hypot3f", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.f32(0)?;
+        let a1 = call.f32(1)?;
+        let a2 = call.f32(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: crate::runtime::Float32 = handlers::std_smf_hypot3f(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
     registry.register_data("msvcp140_codecvt_ids.dll", "?id@?$codecvt@_SDU_Mbstatet@@@std@@2V0locale@2@A", ServiceStatus::Partial, move |memory| handlers::codecvt_id_schar_data(&s, memory));
     let s = state.clone();
     registry.register_data("msvcp140_codecvt_ids.dll", "?id@?$codecvt@_S_QU_Mbstatet@@@std@@2V0locale@2@A", ServiceStatus::Partial, move |memory| handlers::codecvt_id_schar16_data(&s, memory));
@@ -8400,6 +8451,33 @@ pub fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
         let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
         let result: u64 = handlers::mtx_getconcrtcs(&mut context, a0)?;
         Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "WaitOnAddress", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u32(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::wait_on_address(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "WakeByAddressSingle", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let () = handlers::wake_by_address_single(&mut context, a0)?;
+        Ok(0)
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "WakeByAddressAll", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let () = handlers::wake_by_address_all(&mut context, a0)?;
+        Ok(0)
     });
     let s = state.clone();
     registry.register_with_status("kernel32.dll", "LocaleNameToLCID", ServiceStatus::Partial, move |args, cpu, memory| {
@@ -8965,42 +9043,6 @@ pub fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
         let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
         let result: u64 = handlers::get_wide_winmain(&mut context)?;
         Ok(result.place(cpu))
-    });
-    let s = state.clone();
-    registry.register_with_status("ucrtbase.dll", "nexttowardf", ServiceStatus::Partial, move |args, cpu, memory| {
-        let call = Call::new(args, cpu, memory);
-        let a0 = call.f32(0)?;
-        let a1 = call.f64(1)?;
-        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
-        let result: crate::runtime::Float32 = handlers::nexttowardf(&mut context, a0, a1)?;
-        Ok(result.place(cpu))
-    });
-    let s = state.clone();
-    registry.register_with_status("kernel32.dll", "WaitOnAddress", ServiceStatus::Partial, move |args, cpu, memory| {
-        let call = Call::new(args, cpu, memory);
-        let a0 = call.u64(0)?;
-        let a1 = call.u64(1)?;
-        let a2 = call.u64(2)?;
-        let a3 = call.u32(3)?;
-        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
-        let result: bool = handlers::wait_on_address(&mut context, a0, a1, a2, a3)?;
-        Ok(result.place(cpu))
-    });
-    let s = state.clone();
-    registry.register_with_status("kernel32.dll", "WakeByAddressSingle", ServiceStatus::Partial, move |args, cpu, memory| {
-        let call = Call::new(args, cpu, memory);
-        let a0 = call.u64(0)?;
-        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
-        let () = handlers::wake_by_address_single(&mut context, a0)?;
-        Ok(0)
-    });
-    let s = state.clone();
-    registry.register_with_status("kernel32.dll", "WakeByAddressAll", ServiceStatus::Partial, move |args, cpu, memory| {
-        let call = Call::new(args, cpu, memory);
-        let a0 = call.u64(0)?;
-        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
-        let () = handlers::wake_by_address_all(&mut context, a0)?;
-        Ok(0)
     });
     for service in &SERVICES {
         for alias in service.aliases {
