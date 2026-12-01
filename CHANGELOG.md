@@ -7,6 +7,7 @@ exact revision and known limitations.
 ## [Unreleased]
 
 ### Added
+- Paging-file-backed mappings now keep exact `FILE_MAP_COPY` view writes private across flush and unmap instead of writing them through to the shared backing. `PAGE_WRITECOPY` objects refuse write-access views in this model, and the snapshot approximation plus offset/placed-view refusals remain explicit (#2280).
 
 - A freestanding BMI acceptance guest now executes exact 32- and 64-bit vectors for ANDN, BEXTR, BLSI, BLSMSK, BLSR, TZCNT, LZCNT, MULX, PDEP, PEXT, RORX, SARX, SHLX and SHRX through normal loader startup and the ARM64 DBT. CPUID reporting and independent acceptance are unchanged (#2255).
 
