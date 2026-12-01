@@ -2475,6 +2475,66 @@ decoded = true
 llvm = "three-way passed"
 
 [[instruction]]
+form = "v_trunc_f16_e32"
+encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo or literal binary16 SRC0; D.f16 = trunc(S0.f16) toward zero on the pinned round and denormal modes (guide 12.8, printed page 148); the 16-bit result is zero-extended in VDST"
+representation = "`7E04BB01`"
+lowering = "per-thread integer rounding of the binary16 fields toward zero, with a lane merge under partial EXEC"
+reference = "implemented"
+cpu = "local known-answer test passed"
+gpu = "acceptance pending"
+recognized = true
+decoded = true
+llvm = "three-way passed"
+
+[[instruction]]
+form = "v_floor_f16_e32"
+encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo or literal binary16 SRC0; D.f16 = floor(S0.f16) toward -infinity (guide 12.8, printed page 148); the 16-bit result is zero-extended in VDST"
+representation = "`7E04B701`"
+lowering = "per-thread integer rounding of the binary16 fields toward -infinity, with a lane merge under partial EXEC"
+reference = "implemented"
+cpu = "local known-answer test passed"
+gpu = "acceptance pending"
+recognized = true
+decoded = true
+llvm = "three-way passed"
+
+[[instruction]]
+form = "v_ceil_f16_e32"
+encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo or literal binary16 SRC0; D.f16 = ceil(S0.f16) toward +infinity (guide 12.8, printed page 148); the 16-bit result is zero-extended in VDST"
+representation = "`7E04B901`"
+lowering = "per-thread integer rounding of the binary16 fields toward +infinity, with a lane merge under partial EXEC"
+reference = "implemented"
+cpu = "local known-answer test passed"
+gpu = "acceptance pending"
+recognized = true
+decoded = true
+llvm = "three-way passed"
+
+[[instruction]]
+form = "v_rndne_f16_e32"
+encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo or literal binary16 SRC0; D.f16 = round-to-nearest-even integral value (guide 12.8, printed page 148); the 16-bit result is zero-extended in VDST"
+representation = "`7E04BD01`"
+lowering = "per-thread integer round-to-nearest-even of the binary16 fields with sign-preserving zero, with a lane merge under partial EXEC"
+reference = "implemented"
+cpu = "local known-answer test passed"
+gpu = "acceptance pending"
+recognized = true
+decoded = true
+llvm = "three-way passed"
+
+[[instruction]]
+form = "v_sat_pk_u8_i16_e32"
+encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo, inline integer or literal SRC0 read as two packed signed 16-bit lanes; D.u32 = {16'b0, sat8(S0[31:16]), sat8(S0[15:0])} (guide 12.8, printed page 149); the 16-bit packed result is zero-extended in VDST"
+representation = "`7E04C501`"
+lowering = "per-thread signed saturation of each packed 16-bit lane to [-128, 127] and byte packing, with a lane merge under partial EXEC"
+reference = "implemented"
+cpu = "local known-answer test passed"
+gpu = "acceptance pending"
+recognized = true
+decoded = true
+llvm = "three-way passed"
+
+[[instruction]]
 form = "v_swap_b32"
 encoding = "VOP1, Wave32; VGPR VDST and SRC0; exchange the old values of VDST and SRC0"
 representation = "`7E02CB02`"

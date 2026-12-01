@@ -215,6 +215,18 @@ exact revision and known limitations.
 
 ### Added
 
+- The VOP1 binary16 rounding forms `V_TRUNC_F16`, `V_FLOOR_F16`, `V_CEIL_F16`
+  and `V_RNDNE_F16` and the packed saturation `V_SAT_PK_U8_I16` now work end to
+  end on Wave32. The rounding forms evaluate the printed pseudocode with exact
+  integer arithmetic (integral results, sign-preserving zero, guard/half/sticky
+  ties) and the packed form clamps two signed 16-bit lanes to [-128, 127]. Both
+  CPU references keep independent implementations, a new fixture joins the
+  LLVM three-way comparison (1,904 comparisons across 255 forms), and the
+  validation suite runs 101 CPU cases per interpreter (exhaustive binary16
+  sweeps, boundaries, packed words) with 67 controlled rejections and 101
+  native Metal readbacks in 101 programs on an Apple M1 Max. Independent
+  acceptance remains pending (#2219).
+
 - Nested-reentrancy fixture evidence: `fixtures/pe/nestedunload` locks the
   nested `FreeLibrary`-inside-detach ordering guest-side through armed
   probes, and `fixtures/pe/failattach` locks the honest null return and

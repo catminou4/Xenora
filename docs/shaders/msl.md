@@ -24,3 +24,11 @@ The binary16 kernels are emitted as dependency blocks and only the blocks an ope
 The six VOP1 half-precision conversions (`v_cvt_f32_f16`, `v_cvt_f16_f32`, `v_cvt_f16_u16`, `v_cvt_f16_i16`, `v_cvt_u16_f16`, `v_cvt_i16_f16`), the binary32/integer conversions (`v_cvt_u32_f32`, `v_cvt_i32_f32`, `v_cvt_off_f32_i4`) and the remaining integer conversions lower to integer-only kernels that read and write the raw bit patterns: exact exponent/significand rebasing, one guard/sticky round-to-nearest-even step, truncation and saturation with the guide's NaN-to-zero rule, and the exact 4-bit offset table. No host float conversion participates, and NaN inputs are refused where the guide leaves them outside the verified domain ([half-precision conversions](half-precision.md), [binary32 and integer conversions](float-integer-conversions.md)).
 
 The translated vertex and pixel stages share the same unary, binary and packed expression builders and the same helper blocks as the compute kernel: they accept the VOP1 unary operations, the VOP2 integer/bitwise operations, the half-precision conversions and the packed binary16, packed integer and dot forms with default fields, keeping every value in a dword temporary reinterpreted with `as_type`. Binary32 arithmetic remains vertex-only, pixel VGPRs 0 and 1 stay reserved, and non-default selection, clamp or negate fields fail at the instruction offset rather than being ignored ([interfaces](../interfaces.md#translated-offscreen-stages)).
+
+The four binary16 rounding-to-integral forms (`v_trunc_f16`, `v_floor_f16`,
+`v_ceil_f16`, `v_rndne_f16`) lower to one integer-only helper that decodes the
+sign, exponent and fraction, computes the integral magnitude for the selected
+mode with a guard/half/sticky tie decision, and re-encodes the result bits with
+sign-preserving zero. The packed saturation `v_sat_pk_u8_i16` is an inline
+signed clamp of each packed lane to [-128, 127] with byte packing. Neither form
+emits a host floating-point conversion ([binary16 rounding and packed saturation](half-rounding-and-packing.md)).
