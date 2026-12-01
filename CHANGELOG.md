@@ -8,14 +8,15 @@ exact revision and known limitations.
 
 ### Added
 
-- The VOP3 `_e64` encodings of `V_ADD_F16` (306), `V_SUB_F16` (307) and
-  `V_MUL_F16` (309) now work end to end with default modifier fields and the
-  narrowed VOP3 source domain, lowering through the same exact binary16 kernels
-  and zero-extending the result. A new fixture and three-way comparison cover
-  the encodings (1,961 comparisons across 272 forms); the f16 suite grows to
-  136 CPU cases per interpreter and 136 native Metal cases in 112 programs.
-  `V_SUBREV_F16` `_e64` stays outside until its graphics lowering is resolved.
-  Independent acceptance remains pending (#2231).
+- The VOP3 `_e64` encodings of `V_ADD_F16` (306), `V_SUB_F16` (307),
+  `V_SUBREV_F16` (308) and `V_MUL_F16` (309) now work end to end with default
+  modifier fields and the narrowed VOP3 source domain, lowering through the
+  same exact binary16 kernels and zero-extending the result. The reversed form's
+  sources are swapped once in the decoder so the lifting keeps a single operand
+  order while the assembly keeps the encoded order. A new fixture and three-way
+  comparison cover the encodings (1,963 comparisons across 273 forms); the f16
+  suite grows to 144 CPU cases per interpreter and 144 native Metal cases in
+  112 programs. Independent acceptance remains pending (#2231).
 
 - The translated graphics stages now accept non-default `OP_SEL`,
   `OP_SEL_HI`, `CLAMP` and per-half NEG/NEG_HI fields for the packed binary16
