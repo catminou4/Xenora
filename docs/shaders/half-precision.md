@@ -73,6 +73,28 @@ translates it. The MSL kernels canonicalize a NaN source to the quiet NaN
 guide's silence on payload propagation without claiming it. Infinities, signed
 zeros and binary16 subnormals are in the domain.
 
+## Graphics stages
+
+The translated vertex and pixel stages accept the three half-precision
+conversions (`V_CVT_F32_F16`, `V_CVT_F16_F32`, `V_CVT_OFF_F32_I4`) and the
+default-field packed forms `V_PK_ADD_F16`, `V_PK_MUL_F16`, `V_PK_MIN_F16`,
+`V_PK_MAX_F16` and `V_PK_FMA_F16`. The graphics compiler reuses the same
+integer-only helper block as the compute path and keeps every value in a
+float-typed SSA slot, reinterpreting packed dwords with `as_type` so no host
+floating-point operation participates. Only the default `OP_SEL`/`OP_SEL_HI`
+pairing (low halves selected, SRC2 high default), no clamp and no per-half
+negate are accepted; other field encodings fail at the instruction offset rather
+than being ignored. The synthetic ABI still supports one position buffer, one
+color buffer, one PARAM0 attribute and one RGBA8 target.
+
+The native render test `translated_half_precision_shader` draws a triangle
+through the converted pipeline: the vertex stage rounds each color component to
+binary16, multiplies by 0.5 in the packed form and widens the result, the pixel
+stage rounds the interpolated parameter to binary16, multiplies by 2.0 and
+widens it for the color export. The expected 77/77/77/255 pixel follows from the
+exact binary16 model and the RGBA8 rounding, not from the translated shader
+itself.
+
 ## Evidence and limits
 
 `tests/validation/tests/vop1_f16_conversions.rs` checks 108 CPU cases per
@@ -91,7 +113,9 @@ acceptance is pending.
 The fixture `vop1-f16-conversions` joins the LLVM three-way comparison, which now
 covers 1,863 instruction comparisons across 247 forms with LLVM 23.1.6.
 
-Still outside this batch: the normalized conversions
+Still outside the graphics stages: the integer conversions, the packed integer
+and dot forms, non-default packed fields and sampling beside the half math.
+Still outside this batch overall: the normalized conversions
 `V_CVT_NORM_{I16,U16}_F16` (their scaling and rounding contract is not pinned by
 the guide), `V_CVT_F16_F64`, SDWA and DPP, Wave64, and the upper 16 bits of a
 half-precision destination. No Xbox hardware, commercial game or

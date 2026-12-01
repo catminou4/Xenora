@@ -2249,10 +2249,15 @@ registers 0–3 and buffer 1 supplies colors to registers 4–7. The pixel
 stage can consume parameter zero through matching, adjacent interpolation
 phase pairs. This maps to center-perspective interpolation in Metal.
 The vertex stage supports a bounded set of 32-bit floating-point add and
-multiply forms. The graphics ABI also supports register and finite
-literal moves. Unsupported stage instructions or export combinations
-fail explicitly. The Xbox graphics ABI, hardware-specific floating-point
-modes, image instructions, and additional varyings remain unsupported.
+multiply forms, and both stages support the half-precision conversions
+`V_CVT_F32_F16`, `V_CVT_F16_F32` and `V_CVT_OFF_F32_I4` plus the default-field
+packed binary16 forms `V_PK_ADD_F16`, `V_PK_MUL_F16`, `V_PK_MIN_F16`,
+`V_PK_MAX_F16` and `V_PK_FMA_F16`, lowered through the same integer-only
+helpers as the compute path. The graphics ABI also supports register and
+finite literal moves. Non-default selection, clamp or negate fields and
+unsupported stage instructions or export combinations fail explicitly. The
+Xbox graphics ABI, hardware-specific floating-point modes, image instructions,
+and additional varyings remain unsupported.
 
 ## Graphics draw and blend contracts
 

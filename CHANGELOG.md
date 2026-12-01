@@ -19,6 +19,17 @@ exact revision and known limitations.
 
 ### Added
 
+- The translated gfx1030 vertex and pixel stages now accept the half-precision
+  conversions `V_CVT_F32_F16`, `V_CVT_F16_F32` and `V_CVT_OFF_F32_I4` and the
+  default-field packed forms `V_PK_ADD_F16`, `V_PK_MUL_F16`, `V_PK_MIN_F16`,
+  `V_PK_MAX_F16` and `V_PK_FMA_F16`. They lower through the same integer-only
+  binary16 helpers as the compute path, with values kept in float-typed SSA
+  slots and packed dwords reinterpreted with `as_type`; non-default selection,
+  clamp and negate fields fail at the instruction offset. A new native offscreen
+  render test drives an f16 color pipeline through both stages and checks the
+  packed half math against the exact model (77/77/77/255 in a 4x4 target).
+  Independent acceptance remains pending (#2213).
+
 - The VOP1 binary32/integer conversions now work end to end on Wave32:
   `V_CVT_U32_F32` and `V_CVT_I32_F32` truncate toward zero, saturate
   out-of-range values and infinity and convert NaN to zero as the guide states,
