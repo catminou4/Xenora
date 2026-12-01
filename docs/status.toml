@@ -2571,6 +2571,42 @@ decoded = true
 llvm = "three-way passed"
 
 [[instruction]]
+form = "v_fract_f32_e32"
+encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo or literal binary32 SRC0; D.f = S0.f + -floor(S0.f) with the DX fractional rule, denormals accepted (guide 12.8, printed page 148)"
+representation = "`7E044101`"
+lowering = "per-thread exact binary32 residual rounded once, with a lane merge under partial EXEC"
+reference = "implemented"
+cpu = "local known-answer test passed"
+gpu = "acceptance pending"
+recognized = true
+decoded = true
+llvm = "three-way passed"
+
+[[instruction]]
+form = "v_frexp_mant_f32_e32"
+encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo or literal binary32 SRC0; D.f = Mantissa(S0.f) normalized into (-1,-0.5] union [0.5,1), infinities pass through (guide 12.8, printed page 148)"
+representation = "`7E048101`"
+lowering = "per-thread normalization of the binary32 significand, with a lane merge under partial EXEC"
+reference = "implemented"
+cpu = "local known-answer test passed"
+gpu = "acceptance pending"
+recognized = true
+decoded = true
+llvm = "three-way passed"
+
+[[instruction]]
+form = "v_frexp_exp_i32_f32_e32"
+encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo or literal binary32 SRC0; D.i = TwosComplement(Exponent(S0.f) - 127 + 1), zero for zero, infinity and NaN (guide 12.8, printed page 148)"
+representation = "`7E047F01`"
+lowering = "per-thread normalized binary32 exponent in two's-complement 32-bit form, with a lane merge under partial EXEC"
+reference = "implemented"
+cpu = "local known-answer test passed"
+gpu = "acceptance pending"
+recognized = true
+decoded = true
+llvm = "three-way passed"
+
+[[instruction]]
 form = "v_swap_b32"
 encoding = "VOP1, Wave32; VGPR VDST and SRC0; exchange the old values of VDST and SRC0"
 representation = "`7E02CB02`"

@@ -41,3 +41,12 @@ significand into [0.5, 1) (passing zeros and infinities through), and
 `v_frexp_exp_i16_f16` returns the normalized exponent as the low 16
 two's-complement bits (zero for zero, infinity and NaN). No host
 floating-point operation participates ([binary16 rounding and packed saturation](half-rounding-and-packing.md)).
+
+
+The binary32 fractional-part and free-exponent forms use one integer-only
+helper block: `v_fract_f32` forms the exact residual and rounds it once through
+a binary32 round-to-nearest-even kernel (carry and subnormal handling included),
+`v_frexp_mant_f32` shifts the significand into [0.5, 1) (passing zeros and
+infinities through), and `v_frexp_exp_i32_f32` returns the normalized exponent
+as a two's-complement 32-bit value with zero for zero, infinity and NaN. No host
+floating-point operation participates ([binary32 fract and frexp](f32-fract-frexp.md)).

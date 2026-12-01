@@ -215,6 +215,18 @@ exact revision and known limitations.
 
 ### Added
 
+- The VOP1 binary32 forms `V_FRACT_F32`, `V_FREXP_MANT_F32` and
+  `V_FREXP_EXP_I32_F32` now work end to end on Wave32. The fractional part is
+  the exact residual `x - floor(x)` rounded once (negative magnitudes at or
+  below 2^-25 give 1.0), the mantissa normalizes the significand into
+  [0.5, 1) and passes zeros/infinities through, and the free exponent is the
+  normalized exponent as a two's-complement 32-bit value with zero for
+  zero/infinity/NaN. Both CPU references keep independent implementations; the
+  fixture and three-way comparison grow to 1,920 comparisons across 261 forms,
+  and the new suite runs 72 CPU cases per interpreter with 47 controlled
+  rejections and 72 native Metal programs on an Apple M1 Max. Independent
+  acceptance remains pending (#2223).
+
 - The VOP1 binary16 forms `V_FRACT_F16`, `V_FREXP_MANT_F16` and
   `V_FREXP_EXP_I16_F16` now work end to end on Wave32. The fractional part is
   the exact residual `x - floor(x)` rounded once (the DX rule, so negative
