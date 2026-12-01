@@ -8,8 +8,11 @@ exact revision and known limitations.
 
 ### Added
 
+- A freestanding BMI acceptance guest now executes exact 32- and 64-bit vectors for ANDN, BEXTR, BLSI, BLSMSK, BLSR, TZCNT, LZCNT, MULX, PDEP, PEXT, RORX, SARX, SHLX and SHRX through normal loader startup and the ARM64 DBT. CPUID reporting and independent acceptance are unchanged (#2255).
+
 - Bounded RDNA 2 2D texture swizzle addressing and linear detiling in `xenora-texture::tiling` (#2154): `SwizzleMode` (`Linear`, `Micro256BS`, `Block4KBS`, `Block64KBS`, `Block64KBZ`), `ElementLayout` (`1`/`2`/`4`/`8`/`16` bytes, including BC formats), `TiledSurfaceLayout`, `detile_to_linear`, and `tile_from_linear`, with explicit refusal of non-zero `pipe_bank_xor`, zero/overflowing layouts, out-of-bounds element access, and mismatched byte lengths.
 - Bounded RDNA 2 tiled BC mip-chain/array composition and Metal compute detiling (#2180): `TiledBcTextureLayout` covers independently tiled BC1-BC7 subresources, while `NativeCompute::detile_tiled_bc` copies logical 8/16-byte blocks on the GPU without tile-padding leakage and `upload_tiled_bc` populates matching native compressed mip chains and texture arrays. The bounds, synthetic layout model and non-zero-copy upload path are documented in `docs/interfaces.md`.
+- A freestanding locked-read-modify-write guest fixture now stresses byte/word/dword/qword increments, locked OR/AND/XOR bit state, XCHG spin-lock exclusion and CMPXCHG retries through four contending scheduler threads at multiple deterministic quanta. The evidence remains limited to Xenora's one-host-thread interleaving model (#2253).
 
 - Bounded Apple Silicon UMA zero-copy buffers in `xenora-metal::uma` (#2163): `UmaSharedBuffer`, `APPLE_VM_PAGE_SIZE` (`16 KiB`), `MAX_UMA_BUFFER_BYTES` (`64 MiB`), `NativeCompute::allocate_uma_buffer`, `NativeCompute::allocate_uma_exact_pages`, and synchronous `NativeCompute::dispatch_uma_words` backed by `newBufferWithBytesNoCopy:length:options:deallocator:`.
 
@@ -189,6 +192,13 @@ exact revision and known limitations.
 - Moved the startup-information and command-line services (`GetStartupInfoA/W`, `GetCommandLineA/W`, `_get_narrow_winmain_command_line`, `_get_wide_winmain_command_line`) into the runtime catalog, extending the validated kernel32 API-set list with the documented processthreads l1-1-3 through l1-1-7, kernel32-legacy and downlevel versions the handwritten registry already aliased.
 
 - The x86 MFENCE, LFENCE and SFENCE forms now lower in the ARM64 DBT to one conservative inner-shareable data memory barrier each instead of using interpreter fallbacks. Guest state is unchanged under the current single-host-thread scheduler; this is preparation for future concurrent execution, not multi-thread TSO validation (#2183).
+
+- Moved the UCRT probe string and conversion services — `atoll`, `strtof`,
+  `_wcsicoll`, `strcpy_s`, `strcat_s`, `strncpy_s`, `strtok_s`, `wcscat_s` and
+  `wcsncpy` — from handwritten registrations into the typed runtime-service
+  catalog, with new direct-invocation witness coverage written first. The
+  dead `strtok` static fallback is gone: the registration always passed the
+  caller-owned context the CRT documents. Guest-visible behavior is unchanged.
 
 - Documented repository-local noreply email setup and checks for public commit identities and DCO sign-offs. Existing history requires separate cleanup; configuration and `.mailmap` do not remove stored addresses (#2061).
 
@@ -432,6 +442,8 @@ exact revision and known limitations.
   programs on an Apple M1 Max with API and shader validation enabled. The
   fourteen forms are recorded as decoded, lowered and LLVM three-way checked,
   with independent acceptance still pending (#2160).
+- A freestanding tagged-counter guest fixture now stresses locked CMPXCHG16B through four contending scheduler threads at multiple deterministic quanta, validating exact 128-bit count/tag pairing and final totals. The evidence remains limited to Xenora's one-host-thread interleaving model (#2224).
+
 - The MSVCP codecvt locale::id data exports moved into the typed runtime-service catalog as partial-status entries: the four zero-initialized specialization cells, lazily allocated on first binding, with their lazy-slot state moving into the shared services state.
 
 - The MSVCP ios_base sparse-storage surface moved into the typed runtime-service catalog as five partial-status entries: the xalloc index allocation, the iword/pword slot references, the _Findarr node resolution with its bounded chain walk, and the _Index counter data export — the sparse storage state moving into the shared services state.
@@ -473,6 +485,10 @@ exact revision and known limitations.
   Local translated-service evidence only; no Windows, Xbox hardware, game
   execution or independent-acceptance claim is made (#2041).
 
+- `docs/diagnostics/import-audit/frozen-gap-classification.md` classifies the
+  frozen probe's unresolved imports as already bound, public contracts still
+  missing, or proprietary and unsupported, so offline registry coverage is not
+  presented as guest execution or hardware evidence.
 - Exact static imports for the five existing bounded Universal CRT string
   handlers now resolve through `api-ms-win-crt-string-l1-1-0.dll`, and
   `lstrcmpW` also resolves through the obsolete core-string API-set spelling
@@ -481,6 +497,22 @@ exact revision and known limitations.
 
 - `msvcp140.dll` now binds the thirteen public Microsoft x64 `basic_ostream<wchar_t>` formatted insertion exports as partial-status services. Narrow and wide insertion share flags, precision, width and put-area handling; the wide path reads the two-byte fill and writes UTF-16 units. Sentry, virtual overflow, tied streams, unit buffering and C++ unwinding remain explicitly unsupported. Unit tests and an original compiled guest check the decorated imports, two-byte fill, digits, width reset, short writes and exact UTF-16 output. Local Apple Silicon verification only: no Windows, Xbox, game-execution or independent-acceptance claim is made (#2036).
 
+- Live guest presentation: a **Guest Presentation** window presents the frames an
+  authored PE guest renders while it runs, instead of a saved transcript. A new
+  bounded `XPF1` binary transport (`xenora-pe-session --present`, documented in
+  [`docs/runtime/live-guest-presentation.md`](docs/runtime/live-guest-presentation.md))
+  streams each genuine RGBA8 frame with its sequence, dimensions, monotonic
+  presentation time and SHA-256. The Swift host verifies the stream, draws it
+  through a reusable shared Metal texture, waits for the first genuine frame
+  rather than substituting one, and forwards keyboard, mouse-button and
+  controller input one frame at a time so at most one frame is ever in flight.
+  The window reports guest cadence and frame intervals, pause/resume/stop and
+  clean shutdown, and the launcher's own diagnostics on failure. Because the
+  session ABI is request/response, at most 64 inputs and 256×256 pixels, this is
+  live display of genuine guest frames, not a free-running renderer, and no
+  commercial game or Xbox compatibility is claimed. Verified locally on Apple
+  Silicon with the original authored-session fixtures; independent acceptance is
+  not claimed.
 - Circular-import fixture evidence: `fixtures/pe/cycle` links two modules
   into a true import cycle and locks the designed honest refusal — the
   consumer's `LoadLibrary` returns null (`cycle_runtime_fixture` CLI test);
@@ -608,6 +640,10 @@ exact revision and known limitations.
 
 - The eight thread-local and fiber-local storage services (the TLS core five including `TlsGetValue2`, plus `FlsAlloc`, `FlsGetValue` and `FlsSetValue`) moved from hand-written registration into the typed runtime-service catalog as canonical kernel32 entries with generated processthreads and fibers api-set aliases; `FlsFree` stays hand-written because invoking its guest cleanup callback is beyond the catalog’s current typed dispatch.
 - `FreeLibrary` now runs a dynamically loaded module's detach notifications before teardown: TLS callbacks then `DllMain`, each with the detach reason and ignored return values as on Windows, with catalog removal and memory release only after the sequence completes; the original loadlib fixtures prove the ordering from the guest side through an armed probe that survives the image release, and the positive control still exits exactly 70 (#1978).
+- The eight critical-section services (the three initialize forms, enter, try-enter, leave, delete and the spin-count setter) moved from hand-written registration into the typed runtime-service catalog as canonical kernel32 entries with generated synch api-set aliases.
+
+- The seven slim reader/writer lock services (`InitializeSRWLock`, the exclusive and shared acquire, try-acquire and release triples) moved from hand-written registration into the typed runtime-service catalog as canonical kernel32 entries with generated synch api-set aliases, the blocking acquisition propagating through the typed adapter exactly as it did through the closures.
+
 - `WerRegisterFile` moved from a duplicated hand-written registration into the typed runtime-service catalog as the first catalog entry with honest `stub` status: a canonical kernel32 service with a generated windows-error-reporting api-set alias, documenting its bounded fail-safe-success contract instead of registering the same no-op closure twice.
 - The four search-and-sort services (`qsort`, `qsort_s`, `bsearch`, `bsearch_s`) moved into the typed runtime-service catalog as the first CRT callback-task consumers, their comparators entering through generated dispatch exactly as the handwritten tasks entered them; the catalog also relaxed its callback validation to admit void results, which the task machinery answers harmlessly.
 
