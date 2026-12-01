@@ -8,7 +8,7 @@ use crate::runtime::{Call, Parameter, Return, ServiceContext, ServiceMetadata};
 use crate::services::{ServicesState, handlers};
 use std::sync::Arc;
 
-pub static SERVICES: [ServiceMetadata; 732] = [
+pub static SERVICES: [ServiceMetadata; 769] = [
     ServiceMetadata {
         library: "kernel32.dll",
         symbol: "SetProcessPriorityBoost",
@@ -8002,6 +8002,413 @@ pub static SERVICES: [ServiceMetadata; 732] = [
         tests: &["advapi_safer_levels::the_level_lifecycle_validates_and_computes_the_one_token"],
     },
     ServiceMetadata {
+        library: "xgameruntime.dll",
+        symbol: "XTaskQueueDuplicateHandle",
+        parameters: &[Parameter { name: "handle", kind: "ptr" }, Parameter { name: "output", kind: "ptr" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "HRESULT 0x80070006 for a handle no live queue owns; the duplicate shares the object and its modes",
+        reference: "Microsoft GameCore XTaskQueueDuplicateHandle",
+        tests: &["runtime_x15::guest_gdk_manual_queue_handles_have_independent_lifetimes"],
+    },
+    ServiceMetadata {
+        library: "xgameruntime.dll",
+        symbol: "XTaskQueueCloseHandle",
+        parameters: &[Parameter { name: "handle", kind: "ptr" }],
+        result: "void",
+        status: ServiceStatus::Implemented,
+        aliases: &[],
+        failure: "never; closing is unconditional and waiters observe the change",
+        reference: "Microsoft GameCore XTaskQueueCloseHandle",
+        tests: &["runtime_x15::guest_gdk_manual_queue_handles_have_independent_lifetimes"],
+    },
+    ServiceMetadata {
+        library: "xgameruntime.dll",
+        symbol: "XTaskQueueGetPort",
+        parameters: &[Parameter { name: "handle", kind: "ptr" }, Parameter { name: "port_index", kind: "u32" }, Parameter { name: "output", kind: "ptr" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "HRESULT 0x80070006 for a dead handle, 0x80070057 for a port index outside the pair or a null output",
+        reference: "Microsoft GameCore XTaskQueueGetPort",
+        tests: &["runtime_x15::guest_gdk_manual_queue_handles_have_independent_lifetimes"],
+    },
+    ServiceMetadata {
+        library: "xgameruntime.dll",
+        symbol: "XTaskQueueCreateComposite",
+        parameters: &[Parameter { name: "work_port", kind: "ptr" }, Parameter { name: "completion_port", kind: "ptr" }, Parameter { name: "output", kind: "ptr" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "HRESULT 0x80070006 when either port belongs to no live queue",
+        reference: "Microsoft GameCore XTaskQueueCreateComposite — one queue forwarding onto two existing ports",
+        tests: &["runtime_x15::guest_gdk_manual_queue_handles_have_independent_lifetimes"],
+    },
+    ServiceMetadata {
+        library: "xgameruntime.dll",
+        symbol: "XTaskQueueGetCurrentProcessTaskQueue",
+        parameters: &[],
+        result: "ptr",
+        status: ServiceStatus::Implemented,
+        aliases: &[],
+        failure: "never; zero when nothing was set, as a null pointer answers there",
+        reference: "Microsoft GameCore XTaskQueueGetCurrentProcessTaskQueue — the machine-wide slot blockless XAsync operations fall back to",
+        tests: &["runtime_x15::guest_gdk_process_queue_slot_stores_and_answers_as_documented"],
+    },
+    ServiceMetadata {
+        library: "xgameruntime.dll",
+        symbol: "XTaskQueueSetCurrentProcessTaskQueue",
+        parameters: &[Parameter { name: "handle", kind: "ptr" }],
+        result: "void",
+        status: ServiceStatus::Implemented,
+        aliases: &[],
+        failure: "never; the handle is stored as given and a dead one simply fails the operations that later resolve through it",
+        reference: "Microsoft GameCore XTaskQueueSetCurrentProcessTaskQueue — void on Windows and validated by nothing",
+        tests: &["runtime_x15::guest_gdk_process_queue_slot_stores_and_answers_as_documented"],
+    },
+    ServiceMetadata {
+        library: "xgameruntime.dll",
+        symbol: "XNetworkingGetConnectivityHint",
+        parameters: &[Parameter { name: "output", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Implemented,
+        aliases: &[],
+        failure: "the invalid-parameter HRESULT for a null output or one the guest cannot write, exactly as documented",
+        reference: "xnetworking.h XNetworkingGetConnectivityHint",
+        tests: &["runtime_xnetworking::the_connectivity_hint_describes_the_bounded_loopback_machine"],
+    },
+    ServiceMetadata {
+        library: "xgameruntime.dll",
+        symbol: "XNetworkingQueryStatistics",
+        parameters: &[Parameter { name: "statistics_type", kind: "u32" }, Parameter { name: "output", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Implemented,
+        aliases: &[],
+        failure: "the invalid-parameter HRESULT for a type beyond the documented range, a null output or one the guest cannot write, exactly as documented",
+        reference: "xnetworking.h XNetworkingQueryStatistics",
+        tests: &["runtime_xnetworking::the_statistics_configuration_and_port_queries_answer_the_machine_truth"],
+    },
+    ServiceMetadata {
+        library: "xgameruntime.dll",
+        symbol: "XNetworkingQueryConfigurationSetting",
+        parameters: &[Parameter { name: "setting", kind: "u32" }, Parameter { name: "output", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Implemented,
+        aliases: &[],
+        failure: "the invalid-parameter HRESULT for a setting beyond the documented range, a null output or one the guest cannot write, exactly as documented",
+        reference: "xnetworking.h XNetworkingQueryConfigurationSetting",
+        tests: &["runtime_xnetworking::the_statistics_configuration_and_port_queries_answer_the_machine_truth"],
+    },
+    ServiceMetadata {
+        library: "xgameruntime.dll",
+        symbol: "XNetworkingQueryPreferredLocalUdpMultiplayerPort",
+        parameters: &[Parameter { name: "output", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Implemented,
+        aliases: &[],
+        failure: "the invalid-parameter HRESULT for a null output or one the guest cannot write, exactly as documented",
+        reference: "xnetworking.h XNetworkingQueryPreferredLocalUdpMultiplayerPort",
+        tests: &["runtime_xnetworking::the_statistics_configuration_and_port_queries_answer_the_machine_truth"],
+    },
+    ServiceMetadata {
+        library: "ucrtbase.dll",
+        symbol: "strrchr",
+        parameters: &[Parameter { name: "text", kind: "ptr" }, Parameter { name: "wanted", kind: "u64" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-crt-string-l1-1-0.dll", "msvcrt.dll", "api-ms-win-crt-private-l1-1-0.dll"],
+        failure: "never of its own: the scan includes the terminator, so a zero wanted answers the end exactly as documented; an unmappable guest pointer stops the guest with the memory fault",
+        reference: "string.h strrchr",
+        tests: &["runtime_crt_utils::the_string_utilities_transform_and_find"],
+    },
+    ServiceMetadata {
+        library: "ucrtbase.dll",
+        symbol: "_strlwr",
+        parameters: &[Parameter { name: "text", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-crt-string-l1-1-0.dll", "msvcrt.dll"],
+        failure: "never of its own: the ASCII fold writes in place and the answer is the input; an unmappable guest pointer stops the guest with the memory fault",
+        reference: "string.h strlwr",
+        tests: &["runtime_crt_utils::the_string_utilities_transform_and_find"],
+    },
+    ServiceMetadata {
+        library: "ucrtbase.dll",
+        symbol: "_strupr",
+        parameters: &[Parameter { name: "text", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-crt-string-l1-1-0.dll", "msvcrt.dll"],
+        failure: "never of its own: the ASCII fold writes in place and the answer is the input; an unmappable guest pointer stops the guest with the memory fault",
+        reference: "string.h strupr",
+        tests: &["runtime_crt_utils::the_string_utilities_transform_and_find"],
+    },
+    ServiceMetadata {
+        library: "ucrtbase.dll",
+        symbol: "_strrev",
+        parameters: &[Parameter { name: "text", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-crt-string-l1-1-0.dll", "msvcrt.dll"],
+        failure: "never of its own: the reversal writes in place and the answer is the input; an unmappable guest pointer stops the guest with the memory fault",
+        reference: "string.h strrev",
+        tests: &["runtime_crt_utils::the_string_utilities_transform_and_find"],
+    },
+    ServiceMetadata {
+        library: "ucrtbase.dll",
+        symbol: "strcoll",
+        parameters: &[Parameter { name: "left", kind: "ptr" }, Parameter { name: "right", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-crt-string-l1-1-0.dll"],
+        failure: "never of its own: the C locale collates byte-wise, so the answer is the strcmp ordering exactly as documented; an unmappable guest pointer stops the guest with the memory fault",
+        reference: "string.h strcoll",
+        tests: &["runtime_crt_utils::collation_is_byte_wise_in_the_c_locale"],
+    },
+    ServiceMetadata {
+        library: "ucrtbase.dll",
+        symbol: "wcscoll",
+        parameters: &[Parameter { name: "left", kind: "ptr" }, Parameter { name: "right", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-crt-string-l1-1-0.dll"],
+        failure: "never of its own: the C locale collates unit-wise, so the answer is the wcscmp ordering exactly as documented; an unmappable guest pointer stops the guest with the memory fault",
+        reference: "string.h wcscoll",
+        tests: &["runtime_crt_utils::collation_is_byte_wise_in_the_c_locale"],
+    },
+    ServiceMetadata {
+        library: "ucrtbase.dll",
+        symbol: "strxfrm",
+        parameters: &[Parameter { name: "dest", kind: "ptr" }, Parameter { name: "source", kind: "ptr" }, Parameter { name: "count", kind: "u64" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-crt-string-l1-1-0.dll"],
+        failure: "never of its own: the C locale transformation is the identity copy with the documented length answer; an unmappable guest pointer stops the guest with the memory fault",
+        reference: "string.h strxfrm",
+        tests: &["runtime_crt_utils::collation_is_byte_wise_in_the_c_locale"],
+    },
+    ServiceMetadata {
+        library: "ucrtbase.dll",
+        symbol: "wcsxfrm",
+        parameters: &[Parameter { name: "dest", kind: "ptr" }, Parameter { name: "source", kind: "ptr" }, Parameter { name: "count", kind: "u64" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-crt-string-l1-1-0.dll"],
+        failure: "never of its own: the C locale transformation is the wide identity copy with the documented length answer; an unmappable guest pointer stops the guest with the memory fault",
+        reference: "string.h wcsxfrm",
+        tests: &["runtime_crt_utils::collation_is_byte_wise_in_the_c_locale"],
+    },
+    ServiceMetadata {
+        library: "ucrtbase.dll",
+        symbol: "memcpy_s",
+        parameters: &[Parameter { name: "dest", kind: "ptr" }, Parameter { name: "dest_size", kind: "u64" }, Parameter { name: "source", kind: "ptr" }, Parameter { name: "count", kind: "u64" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-crt-string-l1-1-0.dll"],
+        failure: "never of its own: a null pointer answers EINVAL, a count over the destination size zeroes the destination and answers ERANGE, and overlap answers EINVAL, exactly as documented; an unmappable guest pointer stops the guest with the memory fault",
+        reference: "string.h memcpy_s",
+        tests: &["runtime_crt_utils::the_annex_k_copies_enforce_their_constraints"],
+    },
+    ServiceMetadata {
+        library: "ucrtbase.dll",
+        symbol: "memmove_s",
+        parameters: &[Parameter { name: "dest", kind: "ptr" }, Parameter { name: "dest_size", kind: "u64" }, Parameter { name: "source", kind: "ptr" }, Parameter { name: "count", kind: "u64" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-crt-string-l1-1-0.dll"],
+        failure: "never of its own: a null pointer answers EINVAL and a count over the destination size zeroes the destination and answers ERANGE; overlap copies correctly, exactly as documented; an unmappable guest pointer stops the guest with the memory fault",
+        reference: "string.h memmove_s",
+        tests: &["runtime_crt_utils::the_annex_k_copies_enforce_their_constraints"],
+    },
+    ServiceMetadata {
+        library: "ucrtbase.dll",
+        symbol: "_itoa",
+        parameters: &[Parameter { name: "value", kind: "u64" }, Parameter { name: "buffer", kind: "ptr" }, Parameter { name: "radix", kind: "u64" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-crt-convert-l1-1-0.dll"],
+        failure: "never of its own: radix 2 through 36, lowercase digits, the minus sign in radix ten only, exactly as documented; an unmappable guest pointer stops the guest with the memory fault",
+        reference: "string.h itoa",
+        tests: &["runtime_crt_utils::the_integer_formatting_family_covers_radices_and_signs"],
+    },
+    ServiceMetadata {
+        library: "ucrtbase.dll",
+        symbol: "_ltoa",
+        parameters: &[Parameter { name: "value", kind: "u64" }, Parameter { name: "buffer", kind: "ptr" }, Parameter { name: "radix", kind: "u64" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-crt-convert-l1-1-0.dll"],
+        failure: "never of its own: the long spelling of the 32-bit signed format; an unmappable guest pointer stops the guest with the memory fault",
+        reference: "string.h ltoa",
+        tests: &["runtime_crt_utils::the_integer_formatting_family_covers_radices_and_signs"],
+    },
+    ServiceMetadata {
+        library: "ucrtbase.dll",
+        symbol: "_i64toa",
+        parameters: &[Parameter { name: "value", kind: "u64" }, Parameter { name: "buffer", kind: "ptr" }, Parameter { name: "radix", kind: "u64" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-crt-convert-l1-1-0.dll"],
+        failure: "never of its own: the 64-bit signed format; an unmappable guest pointer stops the guest with the memory fault",
+        reference: "string.h i64toa",
+        tests: &["runtime_crt_utils::the_integer_formatting_family_covers_radices_and_signs"],
+    },
+    ServiceMetadata {
+        library: "ucrtbase.dll",
+        symbol: "_ultoa",
+        parameters: &[Parameter { name: "value", kind: "u64" }, Parameter { name: "buffer", kind: "ptr" }, Parameter { name: "radix", kind: "u64" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-crt-convert-l1-1-0.dll"],
+        failure: "never of its own: the 32-bit unsigned format never writes a sign; an unmappable guest pointer stops the guest with the memory fault",
+        reference: "string.h ultoa",
+        tests: &["runtime_crt_utils::the_integer_formatting_family_covers_radices_and_signs"],
+    },
+    ServiceMetadata {
+        library: "ucrtbase.dll",
+        symbol: "_ui64toa",
+        parameters: &[Parameter { name: "value", kind: "u64" }, Parameter { name: "buffer", kind: "ptr" }, Parameter { name: "radix", kind: "u64" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-crt-convert-l1-1-0.dll"],
+        failure: "never of its own: the 64-bit unsigned format never writes a sign; an unmappable guest pointer stops the guest with the memory fault",
+        reference: "string.h ui64toa",
+        tests: &["runtime_crt_utils::the_integer_formatting_family_covers_radices_and_signs"],
+    },
+    ServiceMetadata {
+        library: "ucrtbase.dll",
+        symbol: "_itoa_s",
+        parameters: &[Parameter { name: "value", kind: "u64" }, Parameter { name: "buffer", kind: "ptr" }, Parameter { name: "size", kind: "u64" }, Parameter { name: "radix", kind: "u64" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-crt-convert-l1-1-0.dll"],
+        failure: "never of its own: the Annex K form checks the buffer size and answers EINVAL with the buffer zeroed when the text does not fit; an unmappable guest pointer stops the guest with the memory fault",
+        reference: "string.h itoa_s",
+        tests: &["runtime_crt_utils::the_integer_formatting_family_covers_radices_and_signs"],
+    },
+    ServiceMetadata {
+        library: "ucrtbase.dll",
+        symbol: "strcpy",
+        parameters: &[Parameter { name: "dest", kind: "ptr" }, Parameter { name: "source", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-crt-string-l1-1-0.dll", "msvcrt.dll", "api-ms-win-crt-private-l1-1-0.dll"],
+        failure: "never of its own: the copy includes the terminator and the answer is the destination; an unmappable guest pointer stops the guest with the memory fault",
+        reference: "string.h strcpy",
+        tests: &["runtime_crt_utils::the_copy_and_concatenation_forms_answer_the_destination"],
+    },
+    ServiceMetadata {
+        library: "ucrtbase.dll",
+        symbol: "strncpy",
+        parameters: &[Parameter { name: "dest", kind: "ptr" }, Parameter { name: "source", kind: "ptr" }, Parameter { name: "count", kind: "u64" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-crt-string-l1-1-0.dll", "msvcrt.dll", "api-ms-win-crt-private-l1-1-0.dll"],
+        failure: "never of its own: the copy zero-pads to the count and the answer is the destination; an unmappable guest pointer stops the guest with the memory fault",
+        reference: "string.h strncpy",
+        tests: &["runtime_crt_utils::the_copy_and_concatenation_forms_answer_the_destination"],
+    },
+    ServiceMetadata {
+        library: "ucrtbase.dll",
+        symbol: "strcat",
+        parameters: &[Parameter { name: "dest", kind: "ptr" }, Parameter { name: "source", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-crt-string-l1-1-0.dll", "msvcrt.dll", "api-ms-win-crt-private-l1-1-0.dll"],
+        failure: "never of its own: the append starts at the destination terminator and the answer is the destination; an unmappable guest pointer stops the guest with the memory fault",
+        reference: "string.h strcat",
+        tests: &["runtime_crt_utils::the_copy_and_concatenation_forms_answer_the_destination"],
+    },
+    ServiceMetadata {
+        library: "ucrtbase.dll",
+        symbol: "strncat",
+        parameters: &[Parameter { name: "dest", kind: "ptr" }, Parameter { name: "source", kind: "ptr" }, Parameter { name: "count", kind: "u64" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-crt-string-l1-1-0.dll", "msvcrt.dll", "api-ms-win-crt-private-l1-1-0.dll"],
+        failure: "never of its own: the append copies at most the count, always terminates, and the answer is the destination; an unmappable guest pointer stops the guest with the memory fault",
+        reference: "string.h strncat",
+        tests: &["runtime_crt_utils::the_copy_and_concatenation_forms_answer_the_destination"],
+    },
+    ServiceMetadata {
+        library: "ucrtbase.dll",
+        symbol: "strstr",
+        parameters: &[Parameter { name: "haystack", kind: "ptr" }, Parameter { name: "needle", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &["msvcrt.dll"],
+        failure: "never of its own: the empty needle answers the haystack itself exactly as documented; an unmappable guest pointer stops the guest with the memory fault",
+        reference: "string.h strstr",
+        tests: &["runtime_file_types::string_search_and_tokenizing_through_the_legacy_aliases"],
+    },
+    ServiceMetadata {
+        library: "ucrtbase.dll",
+        symbol: "strcspn",
+        parameters: &[Parameter { name: "text", kind: "ptr" }, Parameter { name: "reject_set", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-crt-string-l1-1-0.dll", "msvcrt.dll"],
+        failure: "never of its own: the answer is the leading run of bytes outside the reject set; an unmappable guest pointer stops the guest with the memory fault",
+        reference: "string.h strcspn",
+        tests: &["runtime_file_types::string_search_and_tokenizing_through_the_legacy_aliases"],
+    },
+    ServiceMetadata {
+        library: "ucrtbase.dll",
+        symbol: "strspn",
+        parameters: &[Parameter { name: "text", kind: "ptr" }, Parameter { name: "accept_set", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &["msvcrt.dll"],
+        failure: "never of its own: the answer is the leading run of bytes inside the accept set; an unmappable guest pointer stops the guest with the memory fault",
+        reference: "string.h strspn",
+        tests: &["runtime_file_types::string_search_and_tokenizing_through_the_legacy_aliases"],
+    },
+    ServiceMetadata {
+        library: "ucrtbase.dll",
+        symbol: "strpbrk",
+        parameters: &[Parameter { name: "text", kind: "ptr" }, Parameter { name: "accept_set", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-crt-string-l1-1-0.dll", "msvcrt.dll"],
+        failure: "never of its own: the answer is the first byte inside the accept set or null; an unmappable guest pointer stops the guest with the memory fault",
+        reference: "string.h strpbrk",
+        tests: &["runtime_file_types::string_search_and_tokenizing_through_the_legacy_aliases"],
+    },
+    ServiceMetadata {
+        library: "ucrtbase.dll",
+        symbol: "strtok",
+        parameters: &[Parameter { name: "text", kind: "ptr" }, Parameter { name: "delimiters", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-crt-string-l1-1-0.dll", "msvcrt.dll"],
+        failure: "never of its own: the scan position is the CRT-instance state shared by every thread exactly as documented, and the delimiter is overwritten with the terminator; an unmappable guest pointer stops the guest with the memory fault",
+        reference: "string.h strtok",
+        tests: &["runtime_file_types::string_search_and_tokenizing_through_the_legacy_aliases"],
+    },
+    ServiceMetadata {
+        library: "ucrtbase.dll",
+        symbol: "_stricmp",
+        parameters: &[Parameter { name: "left", kind: "ptr" }, Parameter { name: "right", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-crt-string-l1-1-0.dll", "msvcrt.dll"],
+        failure: "never of its own: the ASCII case fold compares byte-wise; bytes outside ASCII compare as themselves; an unmappable guest pointer stops the guest with the memory fault",
+        reference: "string.h stricmp",
+        tests: &["runtime_file_types::string_search_and_tokenizing_through_the_legacy_aliases"],
+    },
+    ServiceMetadata {
+        library: "ucrtbase.dll",
+        symbol: "_strnicmp",
+        parameters: &[Parameter { name: "left", kind: "ptr" }, Parameter { name: "right", kind: "ptr" }, Parameter { name: "count", kind: "u64" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-crt-string-l1-1-0.dll", "msvcrt.dll"],
+        failure: "never of its own: the ASCII case fold compares byte-wise up to the count; an unmappable guest pointer stops the guest with the memory fault",
+        reference: "string.h strnicmp",
+        tests: &["runtime_file_types::string_search_and_tokenizing_through_the_legacy_aliases"],
+    },
+    ServiceMetadata {
         library: "ucrtbase.dll",
         symbol: "memchr",
         parameters: &[Parameter { name: "start", kind: "ptr" }, Parameter { name: "byte", kind: "u32" }, Parameter { name: "count", kind: "u64" }],
@@ -14427,6 +14834,348 @@ pub fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
         let a0 = call.u64(0)?;
         let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
         let result: u64 = handlers::safer_close_level(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("xgameruntime.dll", "XTaskQueueDuplicateHandle", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::xtask_queue_duplicate_handle(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("xgameruntime.dll", "XTaskQueueCloseHandle", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let () = handlers::xtask_queue_close_handle(&mut context, a0)?;
+        Ok(0)
+    });
+    let s = state.clone();
+    registry.register_with_status("xgameruntime.dll", "XTaskQueueGetPort", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u32(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::xtask_queue_get_port(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("xgameruntime.dll", "XTaskQueueCreateComposite", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::xtask_queue_create_composite(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("xgameruntime.dll", "XTaskQueueGetCurrentProcessTaskQueue", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let _ = args;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::xtask_queue_get_current_process(&mut context)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("xgameruntime.dll", "XTaskQueueSetCurrentProcessTaskQueue", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let () = handlers::xtask_queue_set_current_process(&mut context, a0)?;
+        Ok(0)
+    });
+    let s = state.clone();
+    registry.register_with_status("xgameruntime.dll", "XNetworkingGetConnectivityHint", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::xnetworking_get_connectivity_hint(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("xgameruntime.dll", "XNetworkingQueryStatistics", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u32(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::xnetworking_query_statistics(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("xgameruntime.dll", "XNetworkingQueryConfigurationSetting", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u32(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::xnetworking_query_configuration_setting(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("xgameruntime.dll", "XNetworkingQueryPreferredLocalUdpMultiplayerPort", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::xnetworking_query_preferred_local_udp_multiplayer_port(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("ucrtbase.dll", "strrchr", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::crt_strrchr(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("ucrtbase.dll", "_strlwr", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::crt_strlwr(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("ucrtbase.dll", "_strupr", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::crt_strupr(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("ucrtbase.dll", "_strrev", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::crt_strrev(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("ucrtbase.dll", "strcoll", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::crt_strcoll(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("ucrtbase.dll", "wcscoll", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::crt_wcscoll(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("ucrtbase.dll", "strxfrm", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::crt_strxfrm(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("ucrtbase.dll", "wcsxfrm", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::crt_wcsxfrm(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("ucrtbase.dll", "memcpy_s", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::crt_memcpy_s(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("ucrtbase.dll", "memmove_s", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::crt_memmove_s(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("ucrtbase.dll", "_itoa", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::crt_itoa(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("ucrtbase.dll", "_ltoa", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::crt_ltoa(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("ucrtbase.dll", "_i64toa", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::crt_i64toa(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("ucrtbase.dll", "_ultoa", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::crt_ultoa(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("ucrtbase.dll", "_ui64toa", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::crt_ui64toa(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("ucrtbase.dll", "_itoa_s", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::crt_itoa_s(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("ucrtbase.dll", "strcpy", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::crt_strcpy(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("ucrtbase.dll", "strncpy", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::crt_strncpy(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("ucrtbase.dll", "strcat", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::crt_strcat(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("ucrtbase.dll", "strncat", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::crt_strncat(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("ucrtbase.dll", "strstr", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::crt_strstr(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("ucrtbase.dll", "strcspn", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::crt_strcspn(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("ucrtbase.dll", "strspn", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::crt_strspn(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("ucrtbase.dll", "strpbrk", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::crt_strpbrk(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("ucrtbase.dll", "strtok", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::crt_strtok(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("ucrtbase.dll", "_stricmp", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::crt_stricmp(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("ucrtbase.dll", "_strnicmp", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::crt_strnicmp(&mut context, a0, a1, a2)?;
         Ok(result.place(cpu))
     });
     let s = state.clone();
