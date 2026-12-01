@@ -836,7 +836,7 @@ impl ServicesState {
     /// one machine clock. The environment and the current directory copy at
     /// spawn time, as they do on Windows; either process changing its own
     /// afterwards does not move the other's.
-    pub(crate) fn child_for_spawn(self: &Arc<Self>) -> Arc<Self> {
+    pub(crate) fn child_for_spawn(&self) -> Arc<Self> {
         // The machine-wide filesystem and object table is the parent's own:
         // files the parent wrote are visible to the child and vice versa.
         Arc::new(ServicesState {
@@ -1165,7 +1165,6 @@ pub fn register_standard_services(registry: &mut ImportRegistry, state: Arc<Serv
     msvc_stl::register(registry, &state);
     msvc_thread::register(registry, &state);
     msvc_mutex::register(registry, &state);
-    msvc_yarn::register(registry);
     msvc_condition::register(registry, &state);
     msvc_thread_create::register(registry, &state);
     msvc_xnotify::register(registry, &state);
@@ -1175,13 +1174,10 @@ pub fn register_standard_services(registry: &mut ImportRegistry, state: Arc<Serv
     msvc_ios_lifecycle::register_vftables(registry, &ios_storage);
     msvc_locale::register(registry, Arc::clone(&locale_state));
     msvc_ostream_lifecycle::register(registry, Arc::clone(&locale_state), &ios_storage);
-    msvc_ostream_insert::register(registry);
-    crt_probe_strings::register(registry);
     msvc_streambuf::register(registry, locale_state);
     msvc_stl::register_atomic_deadlines(registry, &state);
     crate::exceptions::register(registry);
     crt_jump::register(registry);
-    xnetworking::register(registry);
 
     let s = state.clone();
     registry.register(KERNEL32, "GetThreadId", move |args, cpu, mem| {
@@ -1310,17 +1306,14 @@ pub fn register_standard_services(registry: &mut ImportRegistry, state: Arc<Serv
     files::register(registry, &state);
     console::register(registry, &state);
     graphics::register(registry, &state);
-    crt::register(registry);
     msvc_stl::register_vcruntime_memory(registry);
     crt::register_heap(registry, &state);
     crt::register_errno(registry);
     crt::register_conversions(registry);
-    crt_float::register(registry);
     crt::register_conio(registry);
-    crt::register_spawn(registry, &state);
+
     crt::register_spawn_wait(registry, &state);
     crt::register_utilities(registry);
-    crt_fpenv::register(registry);
     crt::register_directories(registry, &state);
     crt_callbacks::register(registry, &state);
     environment::register(registry, &state);
@@ -1666,7 +1659,6 @@ pub fn register_standard_services(registry: &mut ImportRegistry, state: Arc<Serv
     platform_fixture::register(registry, &state);
     gdk_queue::register(registry, &state);
     xasync::register(registry, &state);
-    startup_info::register(registry, &state);
     process::register(registry, &state);
     threadpool::register(registry, &state);
     // Last: the module catalog lists every service registered before it.
@@ -1676,11 +1668,25 @@ pub fn register_standard_services(registry: &mut ImportRegistry, state: Arc<Serv
 /// Implementations behind the generated adapters. A failure the guest can
 /// observe sets its last error; `Err` stops the guest.
 pub(crate) mod handlers {
+
+    // The probe string and conversion services; `crt_probe_strings.rs`
+    // documents the secure-copy and tokenizing contracts.
+    pub use super::crt_probe_strings::{
+        atoll_s, strcat_s_s, strcpy_s_s, strncpy_s_s, strtof_s, strtok_s_s, wcscat_s_s, wcsicoll_s,
+        wcsncpy_s,
+    };
     use super::*;
     use crate::runtime::{Float32, Float64, OutPtr, ServiceContext};
     use crate::softfloat::{Control, F32, F64, square_root};
 
     type Outcome<T> = Result<T, ExitReason>;
+
+    // The startup-information forms live in `services/startup_info.rs` next
+    // to the command-line storage they expose.
+    pub(crate) use super::startup_info::{
+        get_command_line_a, get_command_line_w, get_narrow_winmain, get_startup_info_a,
+        get_startup_info_w, get_wide_winmain,
+    };
 
     // The COM base surface lives in `services/com.rs` so its state and its
     // handlers stay together; the generated adapters still reach them here.
@@ -1826,6 +1832,25 @@ pub(crate) mod handlers {
         )
     }
 
+    /// __std_smf_hypot3: the three-argument double-precision norm.
+    pub fn std_smf_hypot3(
+        context: &mut ServiceContext<'_>,
+        x: Float64,
+        y: Float64,
+        z: Float64,
+    ) -> Outcome<Float64> {
+        super::crt_math::hypot3(context, x, y, z)
+    }
+
+    /// __std_smf_hypot3f: the three-argument single-precision norm.
+    pub fn std_smf_hypot3f(
+        context: &mut ServiceContext<'_>,
+        x: Float32,
+        y: Float32,
+        z: Float32,
+    ) -> Outcome<Float32> {
+        super::crt_math::hypot3f(context, x, y, z)
+    }
     /// operator<< for a boolean value.
     pub fn ostream_insert_bool(
         context: &mut ServiceContext<'_>,
@@ -2024,85 +2049,16 @@ pub(crate) mod handlers {
         super::msvc_mutex::mtx_getconcrtcs_typed(context.memory, mtx)
     }
 
-    /// InitializeSRWLock: zero the caller's cell unless live state makes the
-    /// reinitialization the documented unsupported case.
-    pub fn initialize_srw_lock(context: &mut ServiceContext<'_>, lock: u64) -> Outcome<()> {
-        super::synch::initialize_srw(context.state, context.memory, lock)
-    }
-
-    /// AcquireSRWLockExclusive: one writer, blocking inside the guest wait
-    /// machinery exactly as the handwritten service did.
-    pub fn acquire_srw_lock_exclusive(context: &mut ServiceContext<'_>, lock: u64) -> Outcome<()> {
-        super::synch::acquire_srw(
-            context.state,
-            context.memory,
-            lock,
-            context.teb,
-            super::synch::SrwMode::Exclusive,
-        )
-        .map(|_| ())
-    }
-
-    /// AcquireSRWLockShared: many readers, the same blocking contract.
-    pub fn acquire_srw_lock_shared(context: &mut ServiceContext<'_>, lock: u64) -> Outcome<()> {
-        super::synch::acquire_srw(
-            context.state,
-            context.memory,
-            lock,
-            context.teb,
-            super::synch::SrwMode::Shared,
-        )
-        .map(|_| ())
-    }
-
-    /// TryAcquireSRWLockExclusive: the non-blocking Boolean twin.
-    pub fn try_acquire_srw_lock_exclusive(
-        context: &mut ServiceContext<'_>,
-        lock: u64,
-    ) -> Outcome<u32> {
-        Ok(u32::from(super::synch::try_acquire_srw(
-            context.state,
-            context.memory,
-            lock,
-            context.teb,
-            super::synch::SrwMode::Exclusive,
-        )?))
-    }
-
-    /// TryAcquireSRWLockShared: the non-blocking Boolean twin.
-    pub fn try_acquire_srw_lock_shared(
-        context: &mut ServiceContext<'_>,
-        lock: u64,
-    ) -> Outcome<u32> {
-        Ok(u32::from(super::synch::try_acquire_srw(
-            context.state,
-            context.memory,
-            lock,
-            context.teb,
-            super::synch::SrwMode::Shared,
-        )?))
-    }
-
-    /// ReleaseSRWLockExclusive: drop one writer entry.
-    pub fn release_srw_lock_exclusive(context: &mut ServiceContext<'_>, lock: u64) -> Outcome<()> {
-        super::synch::release_srw(
-            context.state,
-            context.memory,
-            lock,
-            context.teb,
-            super::synch::SrwMode::Exclusive,
-        )
-    }
-
-    /// ReleaseSRWLockShared: drop one reader entry.
-    pub fn release_srw_lock_shared(context: &mut ServiceContext<'_>, lock: u64) -> Outcome<()> {
-        super::synch::release_srw(
-            context.state,
-            context.memory,
-            lock,
-            context.teb,
-            super::synch::SrwMode::Shared,
-        )
+    /// WerRegisterFile: bounded fail-safe success; no host WER integration
+    /// exists, so registration is accepted and forgotten exactly as the
+    /// handwritten service documented.
+    pub fn wer_register_file(
+        _context: &mut ServiceContext<'_>,
+        _file: u64,
+        _kind: u32,
+        _flags: u32,
+    ) -> Outcome<i32> {
+        Ok(0)
     }
 
     /// istream extraction operator, Ptr output form.
@@ -2533,6 +2489,79 @@ pub(crate) mod handlers {
         codecvt_id_data(state, memory, 3)
     }
 
+    /// _Thrd_start: launch the guest thread with the documented handoff.
+    pub fn thrd_start(
+        context: &mut ServiceContext<'_>,
+        out: u64,
+        function: u64,
+        argument: u64,
+    ) -> Outcome<u64> {
+        super::msvc_thread::thrd_start_typed(
+            context.state,
+            context.memory,
+            context.teb,
+            out,
+            function,
+            argument,
+        )
+    }
+
+    /// _Thrd_join: wait for the thread and collect its exit code.
+    pub fn thrd_join(context: &mut ServiceContext<'_>, descriptor: u64, out: u64) -> Outcome<u64> {
+        super::msvc_thread::thrd_join_typed(
+            context.state,
+            context.memory,
+            context.teb,
+            descriptor,
+            out,
+        )
+    }
+
+    /// _Thrd_detach: close the waitable handle without joining.
+    pub fn thrd_detach(context: &mut ServiceContext<'_>, descriptor: u64) -> Outcome<u64> {
+        super::msvc_thread::thrd_detach_typed(context.state, context.memory, descriptor)
+    }
+
+    /// _Thrd_exit: record the exit code and unwind the guest thread.
+    pub fn thrd_exit(context: &mut ServiceContext<'_>, code: u32) -> Outcome<u64> {
+        super::msvc_thread::thrd_exit_typed(context.state, context.teb, code)
+    }
+
+    /// _Thrd_equal: the documented thread-identity comparison.
+    pub fn thrd_equal(context: &mut ServiceContext<'_>, left: u64, right: u64) -> Outcome<u64> {
+        super::msvc_thread::thrd_equal_typed(context.memory, left, right)
+    }
+
+    /// _Thrd_current: write the calling thread's descriptor.
+    pub fn thrd_current(context: &mut ServiceContext<'_>, out: u64) -> Outcome<u64> {
+        super::msvc_thread::thrd_current_typed(context.state, context.memory, context.teb, out)
+    }
+
+    /// _Thrd_id: the calling thread's identifier.
+    pub fn thrd_id(context: &mut ServiceContext<'_>) -> Outcome<u64> {
+        super::msvc_thread::thrd_id_typed(context.state, context.teb)
+    }
+
+    /// _Thrd_yield: offer the turn when another thread is ready.
+    pub fn thrd_yield(context: &mut ServiceContext<'_>) -> Outcome<u64> {
+        super::msvc_thread::thrd_yield_typed(context.state, context.teb)
+    }
+
+    /// _Thrd_sleep: park the calling thread for the requested duration.
+    pub fn thrd_sleep(context: &mut ServiceContext<'_>, duration: u64) -> Outcome<u64> {
+        super::msvc_thread::thrd_sleep_typed(context.state, context.memory, context.teb, duration)
+    }
+
+    /// _Thrd_abort: terminate the process with the documented abort status.
+    pub fn thrd_abort(context: &mut ServiceContext<'_>) -> Outcome<u64> {
+        super::msvc_thread::thrd_abort_typed(context.state)
+    }
+
+    /// _Thrd_hardware_concurrency: the documented processor-count answer.
+    pub fn thrd_hardware_concurrency(context: &mut ServiceContext<'_>) -> Outcome<u64> {
+        super::msvc_thread::thrd_hardware_concurrency_typed(context.state)
+    }
+
     // The Itanium C++ ABI guard protocol lives in `services/cxx_abi.rs`.
     pub(crate) use super::cxx_abi::{cxx_guard_abort, cxx_guard_acquire, cxx_guard_release};
 
@@ -2583,25 +2612,6 @@ pub(crate) mod handlers {
         )
     }
 
-    /// LocaleNameToLCID: the locale identifier of the wide-string name, or the
-    /// one modeled user-default locale when the name is null.
-    pub fn locale_name_to_lcid(
-        context: &mut ServiceContext<'_>,
-        name: u64,
-        _flags: u32,
-    ) -> Outcome<u32> {
-        super::sysinfo::locale_name_to_lcid_service(context.memory, name)
-    }
-
-    /// GetUserDefaultGeoName: the two-letter geo name of the modeled region.
-    pub fn get_user_default_geo_name(
-        context: &mut ServiceContext<'_>,
-        buffer: u64,
-        count: i32,
-    ) -> Outcome<i32> {
-        super::sysinfo::get_user_default_geo_name(context.memory, buffer, count)
-    }
-
     /// WaitOnAddress: TRUE once the address no longer holds the compared
     /// value; FALSE with the last error when the wait expires or never starts.
     pub fn wait_on_address(
@@ -2632,6 +2642,66 @@ pub(crate) mod handlers {
     pub fn wake_by_address_all(context: &mut ServiceContext<'_>, address: u64) -> Outcome<()> {
         super::synch::wake_by_address(context.state, address, true);
         Ok(())
+    }
+
+    /// `_spawnve`: run the program's own image synchronously as the child,
+    /// narrow command line. Returns the child status or -1 with `errno`.
+    pub fn spawnve(
+        context: &mut ServiceContext<'_>,
+        mode: i32,
+        path: u64,
+        argv: u64,
+        envp: u64,
+    ) -> Outcome<u64> {
+        super::crt::spawnve(
+            context.state,
+            context.memory,
+            context.teb,
+            mode,
+            path,
+            argv,
+            envp,
+            false,
+        )
+    }
+
+    /// `_wspawnve`: the wide-character spelling of the same contract.
+    pub fn wspawnve(
+        context: &mut ServiceContext<'_>,
+        mode: i32,
+        path: u64,
+        argv: u64,
+        envp: u64,
+    ) -> Outcome<u64> {
+        super::crt::spawnve(
+            context.state,
+            context.memory,
+            context.teb,
+            mode,
+            path,
+            argv,
+            envp,
+            true,
+        )
+    }
+
+    /// LocaleNameToLCID: the locale identifier of the wide-string name, or the
+    /// one modeled user-default locale when the name is null.
+    pub fn locale_name_to_lcid(
+        context: &mut ServiceContext<'_>,
+        name: u64,
+        _flags: u32,
+    ) -> Outcome<u32> {
+        super::sysinfo::locale_name_to_lcid_service(context.memory, name)
+    }
+
+    /// GetUserDefaultGeoName: the two-letter geo name of the modeled region.
+    pub fn get_user_default_geo_name(
+        context: &mut ServiceContext<'_>,
+        buffer: u64,
+        count: i32,
+    ) -> Outcome<i32> {
+        super::sysinfo::get_user_default_geo_name(context.memory, buffer, count)
     }
 
     // Data-export providers for the legacy CRT variables a msvcrt.dll-linked
@@ -5761,4 +5831,76 @@ pub(crate) mod handlers {
         nextafterf, nexttowardf, pow, powf, remainder, remainderf, rint, round, roundf, sin, sinf,
         sinh, tan, tanf, tanh, tgamma, trunc,
     };
+
+    pub fn release_srw_lock_shared(context: &mut ServiceContext<'_>, lock: u64) -> Outcome<()> {
+        super::synch::release_srw(
+            context.state,
+            context.memory,
+            lock,
+            context.teb,
+            super::synch::SrwMode::Shared,
+        )
+    }
+
+    pub fn try_acquire_srw_lock_exclusive(
+        context: &mut ServiceContext<'_>,
+        lock: u64,
+    ) -> Outcome<u32> {
+        Ok(u32::from(super::synch::try_acquire_srw(
+            context.state,
+            context.memory,
+            lock,
+            context.teb,
+            super::synch::SrwMode::Exclusive,
+        )?))
+    }
+
+    pub fn acquire_srw_lock_exclusive(context: &mut ServiceContext<'_>, lock: u64) -> Outcome<()> {
+        super::synch::acquire_srw(
+            context.state,
+            context.memory,
+            lock,
+            context.teb,
+            super::synch::SrwMode::Exclusive,
+        )
+        .map(|_| ())
+    }
+
+    pub fn initialize_srw_lock(context: &mut ServiceContext<'_>, lock: u64) -> Outcome<()> {
+        super::synch::initialize_srw(context.state, context.memory, lock)
+    }
+
+    pub fn acquire_srw_lock_shared(context: &mut ServiceContext<'_>, lock: u64) -> Outcome<()> {
+        super::synch::acquire_srw(
+            context.state,
+            context.memory,
+            lock,
+            context.teb,
+            super::synch::SrwMode::Shared,
+        )
+        .map(|_| ())
+    }
+
+    pub fn try_acquire_srw_lock_shared(
+        context: &mut ServiceContext<'_>,
+        lock: u64,
+    ) -> Outcome<u32> {
+        Ok(u32::from(super::synch::try_acquire_srw(
+            context.state,
+            context.memory,
+            lock,
+            context.teb,
+            super::synch::SrwMode::Shared,
+        )?))
+    }
+
+    pub fn release_srw_lock_exclusive(context: &mut ServiceContext<'_>, lock: u64) -> Outcome<()> {
+        super::synch::release_srw(
+            context.state,
+            context.memory,
+            lock,
+            context.teb,
+            super::synch::SrwMode::Exclusive,
+        )
+    }
 }
