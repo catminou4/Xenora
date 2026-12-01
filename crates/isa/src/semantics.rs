@@ -88,6 +88,8 @@ pub enum Operation {
     MaxF16,
     /// Binary16 fused multiply-add accumulating into the destination.
     FmacF16,
+    /// Packed binary32 to binary16 conversion with round-toward-zero.
+    CvtPkrtzF16F32,
     /// S0 when SCC is set, otherwise S1.
     Select,
     /// `((1 << S0[4:0]) - 1) << S1[4:0]`.
@@ -357,6 +359,9 @@ pub enum VectorBinary {
     MaxF16,
     /// Binary16 fused multiply-add: the old destination is the addend.
     FmacF16,
+    /// Packed binary16 conversion of two binary32 values with
+    /// round-toward-zero (guide 12.7, printed page 135).
+    CvtPkrtzF16F32,
 }
 
 impl VectorBinary {
@@ -390,6 +395,12 @@ impl VectorBinary {
     /// Whether the operation reads the old destination as its addend.
     pub fn is_accumulator(self) -> bool {
         self == Self::FmacF16
+    }
+
+    /// Whether the operation is the packed binary32-to-binary16 RTZ
+    /// conversion, which consumes two binary32 bit patterns.
+    pub fn is_pkrtz(self) -> bool {
+        self == Self::CvtPkrtzF16F32
     }
 }
 

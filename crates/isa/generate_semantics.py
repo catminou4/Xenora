@@ -127,6 +127,7 @@ OPERATIONS = {
     "min_f16": "MinF16",
     "max_f16": "MaxF16",
     "fmac_f16": "FmacF16",
+    "cvt_pkrtz_f16_f32": "CvtPkrtzF16F32",
 }
 # MIMG image operations. Their operand rule has kind "image"; behaviour comes
 # from the MIMG contract (docs/shaders/mimg.md), not from a primitive function.
@@ -200,7 +201,7 @@ FLOAT_RULE_OPERATIONS = {
         "fract_f16", "frexp_mant_f16", "frexp_exp_i16_f16",
     },
     "vop1_half_from_f32": {"cvt_f16_f32"},
-    "vop2_f32": VOP2_FLOAT_ARITHMETIC,
+    "vop2_f32": VOP2_FLOAT_ARITHMETIC | {"cvt_pkrtz_f16_f32"},
     "vop2_f16": {
         "add_f16", "sub_f16", "mul_f16", "min_f16", "max_f16", "fmac_f16",
     },
@@ -418,6 +419,7 @@ VECTOR_PRIMITIVES = {
     ("min_f16", "float"): "MinF16",
     ("max_f16", "float"): "MaxF16",
     ("fmac_f16", "float"): "FmacF16",
+    ("cvt_pkrtz_f16_f32", "float"): "CvtPkrtzF16F32",
     ("min", "signed"): "MinSigned",
     ("min", "unsigned"): "MinUnsigned",
     ("max", "signed"): "MaxSigned",

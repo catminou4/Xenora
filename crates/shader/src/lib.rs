@@ -615,6 +615,7 @@ impl Binary {
                     VectorBinary::MinF16 => "min.f16",
                     VectorBinary::MaxF16 => "max.f16",
                     VectorBinary::FmacF16 => "fmac.f16",
+                    VectorBinary::CvtPkrtzF16F32 => "cvt.pkrtz.f16.f32",
                     VectorBinary::AddF32
                     | VectorBinary::SubF32
                     | VectorBinary::MulF32
@@ -702,6 +703,9 @@ fn vector_expression(operation: VectorBinary, left: &str, right: &str) -> String
         VectorBinary::MaxF16 => {
             return format!("xenora_f16_max({}, {})", f16(left), f16(right));
         }
+        VectorBinary::CvtPkrtzF16F32 => {
+            return format!("xenora_pkrtz_f16({left}, {right})");
+        }
         _ => {}
     }
     let int = |value: &str| format!("as_type<int>({value})");
@@ -713,7 +717,8 @@ fn vector_expression(operation: VectorBinary, left: &str, right: &str) -> String
         | VectorBinary::MulF16
         | VectorBinary::MinF16
         | VectorBinary::MaxF16
-        | VectorBinary::FmacF16 => unreachable!("binary16 operations are handled above"),
+        | VectorBinary::FmacF16
+        | VectorBinary::CvtPkrtzF16F32 => unreachable!("binary16 operations are handled above"),
         VectorBinary::Add => format!("{left} + {right}"),
         VectorBinary::Sub => format!("{left} - {right}"),
         VectorBinary::Xnor => format!("~({left} ^ {right})"),
@@ -1156,6 +1161,12 @@ pub fn compile_with(
         Op::Ternary(VectorTernary::FmaF16, _, _, _) => true,
         _ => false,
     });
+    let pkrtz = operations.iter().any(|(_, operation)| {
+        matches!(
+            operation,
+            Op::Binary(Binary::Vector(operation), _, _) if operation.is_pkrtz()
+        )
+    });
     let half_fract = operations.iter().any(|(_, operation)| {
         matches!(
             operation,
@@ -1197,6 +1208,9 @@ pub fn compile_with(
     }
     if half_fract {
         helpers.push_str(F16_FRACT_HELPERS);
+    }
+    if pkrtz {
+        helpers.push_str(PKRTZ_HELPERS);
     }
     let f32_fract = operations.iter().any(|(_, operation)| {
         matches!(
@@ -1886,6 +1900,34 @@ static inline uint xenora_f16_integral(uint h, uint mode) {
     }
     uint result_sign = negative ? 0x8000u : 0u;
     return xenora_f16_from_integer(result_sign, magnitude);
+}
+";
+
+/// MSL helper for the packed binary32-to-binary16 conversion with
+/// round-toward-zero (guide 12.7, printed page 135).
+const PKRTZ_HELPERS: &str = "static inline uint xenora_f32_to_f16_rtz(uint bits) {
+    uint sign = bits >> 31u;
+    uint e = (bits >> 23u) & 0xffu;
+    uint f = bits & 0x7fffffu;
+    if (e == 255u) {
+        if (f != 0u) { return 0x7e00u; }
+        return (sign << 15u) | 0x7c00u;
+    }
+    if (e == 0u) { return sign << 15u; }
+    int eu = int(e) - 127;
+    if (eu > 15) { return (sign << 15u) | 0x7c00u; }
+    uint sig = f | 0x800000u;
+    if (eu >= -14) {
+        uint e16 = uint(eu + 15);
+        uint mant = (sig >> 13u) & 0x3ffu;
+        return (sign << 15u) | (e16 << 10u) | mant;
+    }
+    int shift = -eu - 1;
+    uint value = shift >= 32 ? 0u : (sig >> uint(shift));
+    return (sign << 15u) | (value & 0xffffu);
+}
+static inline uint xenora_pkrtz_f16(uint first, uint second) {
+    return xenora_f32_to_f16_rtz(first) | (xenora_f32_to_f16_rtz(second) << 16u);
 }
 ";
 
@@ -4148,7 +4190,10 @@ fn eval_vector_binary(operation: VectorBinary, left: u32, right: u32) -> u32 {
         | VectorBinary::MulF16
         | VectorBinary::MinF16
         | VectorBinary::MaxF16
-        | VectorBinary::FmacF16 => unreachable!("binary16 operations are not constant-folded"),
+        | VectorBinary::FmacF16
+        | VectorBinary::CvtPkrtzF16F32 => {
+            unreachable!("binary16 operations are not constant-folded")
+        }
         VectorBinary::Add => left.wrapping_add(right),
         VectorBinary::Sub => left.wrapping_sub(right),
         VectorBinary::Xnor => !(left ^ right),

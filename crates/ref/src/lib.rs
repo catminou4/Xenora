@@ -1205,6 +1205,8 @@ pub enum VectorFloat {
     Minimum,
     /// 16: the page 133 maximum.
     Maximum,
+    /// 47: convert both sources to packed binary16 with round toward zero.
+    PackedConvert,
 }
 
 impl VectorFloat {
@@ -1218,6 +1220,7 @@ impl VectorFloat {
             8 => Self::Multiply,
             15 => Self::Minimum,
             16 => Self::Maximum,
+            47 => Self::PackedConvert,
             _ => return None,
         })
     }
@@ -1228,6 +1231,11 @@ impl VectorFloat {
     /// an arithmetic result that is NaN or whose exact value is nonzero and
     /// below 2^-126 in magnitude.
     fn apply(self, a: u32, b: u32) -> Option<u32> {
+        if self == Self::PackedConvert {
+            return Some(
+                u32::from(f32_to_f16_rtz_bits(a)?) | (u32::from(f32_to_f16_rtz_bits(b)?) << 16),
+            );
+        }
         const SIGN: u32 = 0x8000_0000;
         // The DX9 zero rule is tested before the arithmetic denormal domain:
         // an exact zero operand wins even when the other input is subnormal.
@@ -1247,6 +1255,7 @@ impl VectorFloat {
             Self::Subtract => f32_add(a, b ^ SIGN),
             Self::SubtractReverse => f32_add(b, a ^ SIGN),
             Self::Multiply => f32_multiply(a, b),
+            Self::PackedConvert => unreachable!("packed conversion returned before the domain"),
         }
     }
 }
@@ -1640,6 +1649,33 @@ impl VectorUnary {
 }
 
 /// Exact binary16 to binary32 conversion of the low 16 bits (guide 12.8).
+/// Exact binary32 to binary16 conversion with round-toward-zero (guide 12.7,
+/// printed page 135). NaN is outside the verified domain.
+fn f32_to_f16_rtz_bits(bits: u32) -> Option<u16> {
+    let sign = ((bits >> 16) & 0x8000) as u16;
+    let raw_exp = (bits >> 23) & 0xff;
+    let fraction = bits & 0x7f_ffff;
+    if raw_exp == 0xff {
+        return (fraction == 0).then_some(sign | 0x7c00);
+    }
+    if raw_exp == 0 {
+        return Some(sign);
+    }
+    let exponent = raw_exp as i32 - 127;
+    if exponent > 15 {
+        return Some(sign | 0x7c00);
+    }
+    let significand = fraction | 0x80_0000;
+    if exponent >= -14 {
+        let e16 = (exponent + 15) as u16;
+        let mantissa = ((significand >> 13) & 0x3ff) as u16;
+        return Some(sign | (e16 << 10) | mantissa);
+    }
+    let shift = (-exponent - 1) as u32;
+    let value = if shift >= 32 { 0 } else { significand >> shift };
+    Some(sign | (value & 0xffff) as u16)
+}
+
 fn f16_to_f32_bits(half: u16) -> u32 {
     let sign = u32::from(half & 0x8000) << 16;
     let raw_exp = u32::from((half >> 10) & 0x1f);

@@ -150,6 +150,8 @@ enum Insn {
     VInt(u32, u8, CmpSrc, u8),
     /// VOP2 binary16 arithmetic: destination, SRC0 and VSRC1.
     VF16(u32, u8, CmpSrc, u8),
+    /// VOP2 packed binary32 to binary16 round-toward-zero conversion.
+    VPkrtz(u8, CmpSrc, u8),
     /// VOP3 binary32 opcode 7 (legacy multiply): VDST, SRC0, SRC1, ABS and NEG.
     /// The narrowed sources are VGPR, SGPR/vcc_lo or one literal.
     VFloatVop3(u32, u8, CmpSrc, CmpSrc, u8, u8),
@@ -1574,6 +1576,20 @@ fn lane_step(
             .map_err(|()| format!("{offset:#x}: binary16 operand or result outside domain"))?;
             (dst, value)
         }
+        Insn::VPkrtz(dst, src0, src1) => {
+            check_destination(dst, pending_read, offset)?;
+            let a = match src0 {
+                CmpSrc::Sgpr(reg) => read_s(reg)?,
+                CmpSrc::Vcc => read_vcc()?,
+                CmpSrc::Imm(value) => value,
+                CmpSrc::Vgpr(reg) => read_v(reg)?,
+            };
+            let b = read_v(src1)?;
+            let value = pack_rtz_independent(a, b).ok_or_else(|| {
+                format!("{offset:#x}: NaN conversion input is outside the domain")
+            })?;
+            (dst, value)
+        }
         Insn::VF16(opcode, dst, src0, src1) => {
             check_destination(dst, pending_read, offset)?;
             let a = match src0 {
@@ -2292,6 +2308,45 @@ fn vector_unary(opcode: u32, value: u32) -> u32 {
         58 => found((0..32).find(|&i| bit(i))),
         _ => found((1..32).find(|&i| bit(31 - i) != bit(31))),
     }
+}
+
+/// Independent binary32 to binary16 round-toward-zero conversion, using
+/// integer division for the subnormal truncation. `None` for a NaN input.
+fn f32_to_f16_rtz_independent(bits: u32) -> Option<u16> {
+    let sign = (bits >> 31) as u16;
+    let raw_exp = (bits >> 23) & 0xff;
+    let fraction = bits & 0x7f_ffff;
+    if raw_exp == 0xff {
+        return (fraction == 0).then_some((sign << 15) | 0x7c00);
+    }
+    if raw_exp == 0 {
+        return Some(sign << 15);
+    }
+    let exponent = raw_exp as i32 - 127;
+    if exponent > 15 {
+        return Some((sign << 15) | 0x7c00);
+    }
+    let significand = fraction | 0x80_0000;
+    if exponent >= -14 {
+        let e16 = (exponent + 15) as u16;
+        let mantissa = ((significand / 8192) % 1024) as u16;
+        return Some((sign << 15) | (e16 << 10) | mantissa);
+    }
+    let shift = (-exponent - 1) as u32;
+    let value = if shift >= 32 {
+        0
+    } else {
+        significand / 2u32.pow(shift)
+    };
+    Some((sign << 15) | (value as u16))
+}
+
+/// Pack the two converted halves; `None` if either source is NaN.
+fn pack_rtz_independent(first: u32, second: u32) -> Option<u32> {
+    Some(
+        u32::from(f32_to_f16_rtz_independent(first)?)
+            | (u32::from(f32_to_f16_rtz_independent(second)?) << 16),
+    )
 }
 
 /// D of a VOP2 binary16 opcode (guide 12.7, printed page 135) for the low
@@ -3140,6 +3195,18 @@ fn decode_one(code: &[u8], offset: usize) -> Result<(Insn, usize), String> {
         let (src0, len) = vector_src0(code, offset, first, "VOP2")?;
         return Ok((
             Insn::VF16(vop2_op, (first >> 17) as u8, src0, (first >> 9) as u8),
+            len,
+        ));
+    }
+    // VOP2 packed binary16 conversion: integer inline constants are refused
+    // for the binary32 sources.
+    if first >> 31 == 0 && vop2_op == 47 && (128..=208).contains(&(first & 0x1ff)) {
+        return Err(fail("integer inline constant as a binary32 source"));
+    }
+    if first >> 31 == 0 && vop2_op == 47 {
+        let (src0, len) = vector_src0(code, offset, first, "VOP2")?;
+        return Ok((
+            Insn::VPkrtz((first >> 17) as u8, src0, (first >> 9) as u8),
             len,
         ));
     }

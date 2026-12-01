@@ -57,8 +57,8 @@ impl ImageSampleOp {
     /// The validated registry row.
     pub fn semantics(self) -> &'static FormSemantics {
         &FORMS[match self {
-            Self::ImageSampleLz => 259,
-            Self::ImageSampleL => 260,
+            Self::ImageSampleLz => 260,
+            Self::ImageSampleL => 261,
         }]
     }
 }
@@ -1892,12 +1892,12 @@ impl SoppControlOp {
     /// The validated registry row.
     pub fn semantics(self) -> &'static FormSemantics {
         &FORMS[match self {
-            Self::EndProgram => 218,
-            Self::Branch => 219,
-            Self::BranchSccZero => 220,
-            Self::BranchVccZero => 221,
-            Self::BranchExecZero => 222,
-            Self::WaitLoad => 223,
+            Self::EndProgram => 219,
+            Self::Branch => 220,
+            Self::BranchSccZero => 221,
+            Self::BranchVccZero => 222,
+            Self::BranchExecZero => 223,
+            Self::WaitLoad => 224,
         }]
     }
 
@@ -2872,6 +2872,8 @@ pub enum VectorAluOp {
     MaxF16,
     /// `v_fmac_f16` (VOP2 opcode 54): float fmac_f16, SCC = unchanged.
     FmacF16,
+    /// `v_cvt_pkrtz_f16_f32` (VOP2 opcode 47): float cvt_pkrtz_f16_f32, SCC = unchanged.
+    CvtPkrtzF16F32,
 }
 
 /// VectorAluOp by VOP2 OP field value; `None` for undeclared opcodes.
@@ -2923,7 +2925,7 @@ const VECTOR_ALU_OP_BY_OPCODE: [Option<VectorAluOp>; 64] = [
     None,
     None,
     None,
-    None,
+    Some(VectorAluOp::CvtPkrtzF16F32),
     None,
     None,
     Some(VectorAluOp::AddF16),
@@ -2944,7 +2946,7 @@ const VECTOR_ALU_OP_BY_OPCODE: [Option<VectorAluOp>; 64] = [
 
 impl VectorAluOp {
     /// Every operation, in registry order.
-    pub const ALL: [Self; 36] = [
+    pub const ALL: [Self; 37] = [
         Self::MulI32I24,
         Self::MulHiI32I24,
         Self::MulU32U24,
@@ -2981,6 +2983,7 @@ impl VectorAluOp {
         Self::MinF16,
         Self::MaxF16,
         Self::FmacF16,
+        Self::CvtPkrtzF16F32,
     ];
 
     /// Selects the operation from a first instruction word: the VOP2 encoding
@@ -3031,6 +3034,7 @@ impl VectorAluOp {
             Self::MinF16 => "v_min_f16",
             Self::MaxF16 => "v_max_f16",
             Self::FmacF16 => "v_fmac_f16",
+            Self::CvtPkrtzF16F32 => "v_cvt_pkrtz_f16_f32",
         }
     }
 
@@ -3073,6 +3077,7 @@ impl VectorAluOp {
             Self::MinF16 => 154,
             Self::MaxF16 => 155,
             Self::FmacF16 => 156,
+            Self::CvtPkrtzF16F32 => 157,
         }]
     }
 
@@ -3115,6 +3120,7 @@ impl VectorAluOp {
             Self::MinF16 => "v_min_f16_e32",
             Self::MaxF16 => "v_max_f16_e32",
             Self::FmacF16 => "v_fmac_f16_e32",
+            Self::CvtPkrtzF16F32 => "v_cvt_pkrtz_f16_f32_e32",
         }
     }
 
@@ -3157,6 +3163,7 @@ impl VectorAluOp {
             Self::MinF16 => VectorLowering::Binary(VectorBinary::MinF16),
             Self::MaxF16 => VectorLowering::Binary(VectorBinary::MaxF16),
             Self::FmacF16 => VectorLowering::Binary(VectorBinary::FmacF16),
+            Self::CvtPkrtzF16F32 => VectorLowering::Binary(VectorBinary::CvtPkrtzF16F32),
         }
     }
 
@@ -3199,6 +3206,7 @@ impl VectorAluOp {
             Self::MinF16 => false,
             Self::MaxF16 => false,
             Self::FmacF16 => false,
+            Self::CvtPkrtzF16F32 => false,
         }
     }
 
@@ -3241,6 +3249,7 @@ impl VectorAluOp {
             Self::MinF16 => OperandRule::Vop2F16,
             Self::MaxF16 => OperandRule::Vop2F16,
             Self::FmacF16 => OperandRule::Vop2F16,
+            Self::CvtPkrtzF16F32 => OperandRule::Vop2F32,
         }
     }
 }
@@ -4305,7 +4314,7 @@ impl VectorTernaryVop3Op {
     /// The validated registry row.
     pub fn semantics(self) -> &'static FormSemantics {
         &FORMS[match self {
-            Self::Med3F32 => 217,
+            Self::Med3F32 => 218,
         }]
     }
 
@@ -4591,31 +4600,31 @@ impl VectorPackedOp {
     /// The validated registry row.
     pub fn semantics(self) -> &'static FormSemantics {
         &FORMS[match self {
-            Self::MultiplyAddI16 => 261,
-            Self::MultiplyLowU16 => 262,
-            Self::AddI16 => 263,
-            Self::SubI16 => 264,
-            Self::ShiftLeftB16 => 265,
-            Self::ShiftRightB16 => 266,
-            Self::ArithmeticShiftRightI16 => 267,
-            Self::MaxI16 => 268,
-            Self::MinI16 => 269,
-            Self::MultiplyAddU16 => 270,
-            Self::AddU16 => 271,
-            Self::SubU16 => 272,
-            Self::MaxU16 => 273,
-            Self::MinU16 => 274,
-            Self::Dot2I16 => 275,
-            Self::Dot2U16 => 276,
-            Self::Dot4I8 => 277,
-            Self::Dot4U8 => 278,
-            Self::Dot8I4 => 279,
-            Self::Dot8U4 => 280,
-            Self::FmaF16 => 281,
-            Self::AddF16 => 282,
-            Self::MulF16 => 283,
-            Self::MinF16 => 284,
-            Self::MaxF16 => 285,
+            Self::MultiplyAddI16 => 262,
+            Self::MultiplyLowU16 => 263,
+            Self::AddI16 => 264,
+            Self::SubI16 => 265,
+            Self::ShiftLeftB16 => 266,
+            Self::ShiftRightB16 => 267,
+            Self::ArithmeticShiftRightI16 => 268,
+            Self::MaxI16 => 269,
+            Self::MinI16 => 270,
+            Self::MultiplyAddU16 => 271,
+            Self::AddU16 => 272,
+            Self::SubU16 => 273,
+            Self::MaxU16 => 274,
+            Self::MinU16 => 275,
+            Self::Dot2I16 => 276,
+            Self::Dot2U16 => 277,
+            Self::Dot4I8 => 278,
+            Self::Dot4U8 => 279,
+            Self::Dot8I4 => 280,
+            Self::Dot8U4 => 281,
+            Self::FmaF16 => 282,
+            Self::AddF16 => 283,
+            Self::MulF16 => 284,
+            Self::MinF16 => 285,
+            Self::MaxF16 => 286,
         }]
     }
 
@@ -5242,66 +5251,66 @@ impl VectorCompareOp {
     /// The validated registry row.
     pub fn semantics(self) -> &'static FormSemantics {
         &FORMS[match self {
-            Self::CmpLtI32 => 157,
-            Self::CmpEqI32 => 158,
-            Self::CmpLeI32 => 159,
-            Self::CmpGtI32 => 160,
-            Self::CmpNeI32 => 161,
-            Self::CmpGeI32 => 162,
-            Self::CmpLtU32 => 163,
-            Self::CmpEqU32 => 164,
-            Self::CmpLeU32 => 165,
-            Self::CmpGtU32 => 166,
-            Self::CmpNeU32 => 167,
-            Self::CmpGeU32 => 168,
-            Self::CmpFI32 => 169,
-            Self::CmpTI32 => 170,
-            Self::CmpFU32 => 171,
-            Self::CmpTU32 => 172,
-            Self::CmpLtI64 => 173,
-            Self::CmpEqI64 => 174,
-            Self::CmpLeI64 => 175,
-            Self::CmpGtI64 => 176,
-            Self::CmpNeI64 => 177,
-            Self::CmpGeI64 => 178,
-            Self::CmpLtU64 => 179,
-            Self::CmpEqU64 => 180,
-            Self::CmpLeU64 => 181,
-            Self::CmpGtU64 => 182,
-            Self::CmpNeU64 => 183,
-            Self::CmpGeU64 => 184,
-            Self::CmpFI64 => 185,
-            Self::CmpTI64 => 186,
-            Self::CmpFU64 => 187,
-            Self::CmpTU64 => 188,
-            Self::CmpLtI16 => 189,
-            Self::CmpEqI16 => 190,
-            Self::CmpLeI16 => 191,
-            Self::CmpGtI16 => 192,
-            Self::CmpNeI16 => 193,
-            Self::CmpGeI16 => 194,
-            Self::CmpLtU16 => 195,
-            Self::CmpEqU16 => 196,
-            Self::CmpLeU16 => 197,
-            Self::CmpGtU16 => 198,
-            Self::CmpNeU16 => 199,
-            Self::CmpGeU16 => 200,
-            Self::CmpFF32 => 201,
-            Self::CmpLtF32 => 202,
-            Self::CmpEqF32 => 203,
-            Self::CmpLeF32 => 204,
-            Self::CmpGtF32 => 205,
-            Self::CmpLgF32 => 206,
-            Self::CmpGeF32 => 207,
-            Self::CmpOF32 => 208,
-            Self::CmpUF32 => 209,
-            Self::CmpNgeF32 => 210,
-            Self::CmpNlgF32 => 211,
-            Self::CmpNgtF32 => 212,
-            Self::CmpNleF32 => 213,
-            Self::CmpNeqF32 => 214,
-            Self::CmpNltF32 => 215,
-            Self::CmpTruF32 => 216,
+            Self::CmpLtI32 => 158,
+            Self::CmpEqI32 => 159,
+            Self::CmpLeI32 => 160,
+            Self::CmpGtI32 => 161,
+            Self::CmpNeI32 => 162,
+            Self::CmpGeI32 => 163,
+            Self::CmpLtU32 => 164,
+            Self::CmpEqU32 => 165,
+            Self::CmpLeU32 => 166,
+            Self::CmpGtU32 => 167,
+            Self::CmpNeU32 => 168,
+            Self::CmpGeU32 => 169,
+            Self::CmpFI32 => 170,
+            Self::CmpTI32 => 171,
+            Self::CmpFU32 => 172,
+            Self::CmpTU32 => 173,
+            Self::CmpLtI64 => 174,
+            Self::CmpEqI64 => 175,
+            Self::CmpLeI64 => 176,
+            Self::CmpGtI64 => 177,
+            Self::CmpNeI64 => 178,
+            Self::CmpGeI64 => 179,
+            Self::CmpLtU64 => 180,
+            Self::CmpEqU64 => 181,
+            Self::CmpLeU64 => 182,
+            Self::CmpGtU64 => 183,
+            Self::CmpNeU64 => 184,
+            Self::CmpGeU64 => 185,
+            Self::CmpFI64 => 186,
+            Self::CmpTI64 => 187,
+            Self::CmpFU64 => 188,
+            Self::CmpTU64 => 189,
+            Self::CmpLtI16 => 190,
+            Self::CmpEqI16 => 191,
+            Self::CmpLeI16 => 192,
+            Self::CmpGtI16 => 193,
+            Self::CmpNeI16 => 194,
+            Self::CmpGeI16 => 195,
+            Self::CmpLtU16 => 196,
+            Self::CmpEqU16 => 197,
+            Self::CmpLeU16 => 198,
+            Self::CmpGtU16 => 199,
+            Self::CmpNeU16 => 200,
+            Self::CmpGeU16 => 201,
+            Self::CmpFF32 => 202,
+            Self::CmpLtF32 => 203,
+            Self::CmpEqF32 => 204,
+            Self::CmpLeF32 => 205,
+            Self::CmpGtF32 => 206,
+            Self::CmpLgF32 => 207,
+            Self::CmpGeF32 => 208,
+            Self::CmpOF32 => 209,
+            Self::CmpUF32 => 210,
+            Self::CmpNgeF32 => 211,
+            Self::CmpNlgF32 => 212,
+            Self::CmpNgtF32 => 213,
+            Self::CmpNleF32 => 214,
+            Self::CmpNeqF32 => 215,
+            Self::CmpNltF32 => 216,
+            Self::CmpTruF32 => 217,
         }]
     }
 
@@ -5744,28 +5753,28 @@ impl VectorCompareVop3Op {
     /// The validated registry row of this encoding.
     pub fn semantics(self) -> &'static FormSemantics {
         &FORMS[match self {
-            Self::CmpLtF32 => 224,
-            Self::CmpEqF32 => 225,
-            Self::CmpLeF32 => 226,
-            Self::CmpGtF32 => 227,
-            Self::CmpLgF32 => 228,
-            Self::CmpGeF32 => 229,
-            Self::CmpLtI32 => 230,
-            Self::CmpEqI32 => 231,
-            Self::CmpLeI32 => 232,
-            Self::CmpGtI32 => 233,
-            Self::CmpNeI32 => 234,
-            Self::CmpGeI32 => 235,
-            Self::CmpLtU32 => 236,
-            Self::CmpEqU32 => 237,
-            Self::CmpLeU32 => 238,
-            Self::CmpGtU32 => 239,
-            Self::CmpNeU32 => 240,
-            Self::CmpGeU32 => 241,
-            Self::CmpFI32 => 242,
-            Self::CmpTI32 => 243,
-            Self::CmpFU32 => 244,
-            Self::CmpTU32 => 245,
+            Self::CmpLtF32 => 225,
+            Self::CmpEqF32 => 226,
+            Self::CmpLeF32 => 227,
+            Self::CmpGtF32 => 228,
+            Self::CmpLgF32 => 229,
+            Self::CmpGeF32 => 230,
+            Self::CmpLtI32 => 231,
+            Self::CmpEqI32 => 232,
+            Self::CmpLeI32 => 233,
+            Self::CmpGtI32 => 234,
+            Self::CmpNeI32 => 235,
+            Self::CmpGeI32 => 236,
+            Self::CmpLtU32 => 237,
+            Self::CmpEqU32 => 238,
+            Self::CmpLeU32 => 239,
+            Self::CmpGtU32 => 240,
+            Self::CmpNeU32 => 241,
+            Self::CmpGeU32 => 242,
+            Self::CmpFI32 => 243,
+            Self::CmpTI32 => 244,
+            Self::CmpFU32 => 245,
+            Self::CmpTU32 => 246,
         }]
     }
 }
@@ -5813,7 +5822,7 @@ impl VectorFloatAluVop3Op {
     /// The validated registry row of this encoding.
     pub fn semantics(self) -> &'static FormSemantics {
         &FORMS[match self {
-            Self::MulLegacyF32 => 258,
+            Self::MulLegacyF32 => 259,
         }]
     }
 }
@@ -5927,18 +5936,18 @@ impl VectorAluVop3Op {
     /// The validated registry row of this encoding.
     pub fn semantics(self) -> &'static FormSemantics {
         &FORMS[match self {
-            Self::AddNcU32 => 246,
-            Self::MulI32I24 => 247,
-            Self::MulHiI32I24 => 248,
-            Self::MulU32U24 => 249,
-            Self::MulHiU32U24 => 250,
-            Self::MinI32 => 251,
-            Self::MaxI32 => 252,
-            Self::MinU32 => 253,
-            Self::MaxU32 => 254,
-            Self::XnorB32 => 255,
-            Self::SubNcU32 => 256,
-            Self::SubrevNcU32 => 257,
+            Self::AddNcU32 => 247,
+            Self::MulI32I24 => 248,
+            Self::MulHiI32I24 => 249,
+            Self::MulU32U24 => 250,
+            Self::MulHiU32U24 => 251,
+            Self::MinI32 => 252,
+            Self::MaxI32 => 253,
+            Self::MinU32 => 254,
+            Self::MaxU32 => 255,
+            Self::XnorB32 => 256,
+            Self::SubNcU32 => 257,
+            Self::SubrevNcU32 => 258,
         }]
     }
 }
@@ -5946,7 +5955,7 @@ impl VectorAluVop3Op {
 /// Identity of every registry form and encoding variant; a family named in
 /// append_after_variants follows the encoding variants to keep existing
 /// positions stable, and the rest keep registry order.
-pub const FORM_IDS: [(&str, EncodingFamily); 286] = [
+pub const FORM_IDS: [(&str, EncodingFamily); 287] = [
     ("S_ADD_U32", EncodingFamily::Sop2),
     ("S_SUB_U32", EncodingFamily::Sop2),
     ("S_ADD_I32", EncodingFamily::Sop2),
@@ -6104,6 +6113,7 @@ pub const FORM_IDS: [(&str, EncodingFamily); 286] = [
     ("V_MIN_F16", EncodingFamily::Vop2),
     ("V_MAX_F16", EncodingFamily::Vop2),
     ("V_FMAC_F16", EncodingFamily::Vop2),
+    ("V_CVT_PKRTZ_F16_F32", EncodingFamily::Vop2),
     ("V_CMP_LT_I32", EncodingFamily::Vopc),
     ("V_CMP_EQ_I32", EncodingFamily::Vopc),
     ("V_CMP_LE_I32", EncodingFamily::Vopc),
@@ -6236,7 +6246,7 @@ pub const FORM_IDS: [(&str, EncodingFamily); 286] = [
 ];
 
 /// One validated row per registry form, in registry order.
-pub static FORMS: [FormSemantics; 286] = [
+pub static FORMS: [FormSemantics; 287] = [
     FormSemantics {
         name: "S_ADD_U32",
         family: EncodingFamily::Sop2,
@@ -9531,6 +9541,27 @@ pub static FORMS: [FormSemantics; 286] = [
         exec: MaskEffect::Unchanged,
         wave: Wave::Any,
         operands: OperandRule::Vop2F16,
+        spec: &[SpecRef { document: Document::Guide, section: "12.7", page: 135 }, SpecRef { document: Document::Guide, section: "6.4", page: 47 }],
+        verify: &[Evidence::Reference, Evidence::Independent, Evidence::Metal, Evidence::LlvmEncoding],
+    },
+    FormSemantics {
+        name: "V_CVT_PKRTZ_F16_F32",
+        family: EncodingFamily::Vop2,
+        opcode: 47,
+        operation: Operation::CvtPkrtzF16F32,
+        signedness: Signedness::Float,
+        carry_in: CarryIn::None,
+        width: 32,
+        shift_count_bits: 0,
+        shift_amount: 0,
+        swap_sources: false,
+        source_bits: 32,
+        relation: None,
+        scc: SccEffect::Unchanged,
+        vcc: MaskEffect::Unchanged,
+        exec: MaskEffect::Unchanged,
+        wave: Wave::Any,
+        operands: OperandRule::Vop2F32,
         spec: &[SpecRef { document: Document::Guide, section: "12.7", page: 135 }, SpecRef { document: Document::Guide, section: "6.4", page: 47 }],
         verify: &[Evidence::Reference, Evidence::Independent, Evidence::Metal, Evidence::LlvmEncoding],
     },

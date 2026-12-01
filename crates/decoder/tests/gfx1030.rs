@@ -993,6 +993,21 @@ fn reference_op(instruction: Instruction) -> Op {
             src1,
         ),
         Instruction::VectorAlu {
+            op: VectorAluOp::CvtPkrtzF16F32,
+            dst,
+            src0,
+            src1,
+        } => Op::VectorFloat(
+            VectorFloat::PackedConvert,
+            dst,
+            match src0 {
+                VectorSource::Register(reg) => CompareSource::Vector(reg),
+                VectorSource::Scalar(reg) => CompareSource::Scalar(reg),
+                VectorSource::Immediate(bits) => CompareSource::Immediate(bits),
+            },
+            src1,
+        ),
+        Instruction::VectorAlu {
             op:
                 op @ (VectorAluOp::AddF16
                 | VectorAluOp::SubF16
@@ -1347,6 +1362,7 @@ fn compares_fixture_instructions_against_llvm() {
         include_bytes!("../../../fixtures/rdna2/vop1-half-rounding.bin"),
         include_bytes!("../../../fixtures/rdna2/vop1-f32-fract-frexp.bin"),
         include_bytes!("../../../fixtures/rdna2/vop2-f16.bin"),
+        include_bytes!("../../../fixtures/rdna2/vop2-pkrtz.bin"),
         include_bytes!("../../../fixtures/rdna2/scalar-memory.bin"),
         include_bytes!("../../../fixtures/rdna2/runtime-branch.bin"),
         include_bytes!("../../../fixtures/rdna2/image-sample-lz-dmask1.bin"),
@@ -1360,7 +1376,7 @@ fn compares_fixture_instructions_against_llvm() {
     ] {
         count += compare_against_llvm(fixture, &mut forms);
     }
-    assert_eq!(forms.len(), 268, "forms compared: {forms:?}");
+    assert_eq!(forms.len(), 269, "forms compared: {forms:?}");
     eprintln!(
         "{count} three-way instruction comparisons across {} forms",
         forms.len()

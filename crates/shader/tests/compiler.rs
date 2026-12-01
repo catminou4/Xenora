@@ -160,6 +160,23 @@ const VOP1_HALF_ROUNDING: &[u8] = include_bytes!("../../../fixtures/rdna2/vop1-h
 const VOP1_F32_FRACT_FREXP: &[u8] =
     include_bytes!("../../../fixtures/rdna2/vop1-f32-fract-frexp.bin");
 const VOP2_F16: &[u8] = include_bytes!("../../../fixtures/rdna2/vop2-f16.bin");
+const VOP2_PKRTZ: &[u8] = include_bytes!("../../../fixtures/rdna2/vop2-pkrtz.bin");
+
+#[test]
+fn compiles_the_vop2_packed_rtz_conversion() {
+    let result = compile(Architecture::Gfx1030, VOP2_PKRTZ).unwrap();
+    assert_eq!(
+        result.ir,
+        include_str!("../../../fixtures/golden/vop2-pkrtz.ir")
+    );
+    assert_eq!(
+        result.msl,
+        include_str!("../../../fixtures/golden/vop2-pkrtz.metal")
+    );
+    assert!(result.ir.contains("cvt.pkrtz.f16.f32"));
+    assert!(result.msl.contains("xenora_pkrtz_f16"));
+    assert!(result.msl.contains("xenora_f32_to_f16_rtz"));
+}
 
 #[test]
 fn compiles_the_vop2_f16_arithmetic_forms() {
