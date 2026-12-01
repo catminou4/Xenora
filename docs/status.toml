@@ -2439,6 +2439,42 @@ decoded = true
 llvm = "three-way passed"
 
 [[instruction]]
+form = "v_cvt_u32_f32_e32"
+encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo or literal binary32 SRC0; D.u = (unsigned)S0.f with truncation, saturation of out-of-range values and infinity, and NaN converted to zero (guide 12.8, printed page 138)"
+representation = "`7E040F01`"
+lowering = "per-thread integer decode of the binary32 exponent and significand, truncation toward zero and saturation to 0..4294967295, with a lane merge under partial EXEC"
+reference = "implemented"
+cpu = "local known-answer test passed"
+gpu = "acceptance pending"
+recognized = true
+decoded = true
+llvm = "three-way passed"
+
+[[instruction]]
+form = "v_cvt_i32_f32_e32"
+encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo or literal binary32 SRC0; D.i = (int)S0.f with truncation, saturation of out-of-range values and infinity, and NaN converted to zero (guide 12.8, printed page 138)"
+representation = "`7E041101`"
+lowering = "per-thread integer decode of the binary32 exponent and significand, truncation toward zero with the sign preserved and saturation to -2147483648..2147483647, with a lane merge under partial EXEC"
+reference = "implemented"
+cpu = "local known-answer test passed"
+gpu = "acceptance pending"
+recognized = true
+decoded = true
+llvm = "three-way passed"
+
+[[instruction]]
+form = "v_cvt_off_f32_i4_e32"
+encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo, inline integer or literal SRC0 read as a signed 4-bit value in S0[3:0]; D.f = the guide's exact table from -0.5 to +0.4375 in steps of 0.0625 (guide 12.8, printed pages 139 and 148)"
+representation = "`7E041D01`"
+lowering = "per-thread exact binary32 constant selected by the signed low nibble, with a lane merge under partial EXEC"
+reference = "implemented"
+cpu = "local known-answer test passed"
+gpu = "acceptance pending"
+recognized = true
+decoded = true
+llvm = "three-way passed"
+
+[[instruction]]
 form = "v_swap_b32"
 encoding = "VOP1, Wave32; VGPR VDST and SRC0; exchange the old values of VDST and SRC0"
 representation = "`7E02CB02`"

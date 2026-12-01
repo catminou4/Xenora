@@ -19,6 +19,19 @@ exact revision and known limitations.
 
 ### Added
 
+- The VOP1 binary32/integer conversions now work end to end on Wave32:
+  `V_CVT_U32_F32` and `V_CVT_I32_F32` truncate toward zero, saturate
+  out-of-range values and infinity and convert NaN to zero as the guide states,
+  and `V_CVT_OFF_F32_I4` returns the exact printed 4-bit offset table from
+  -0.5 to +0.4375. All three lower to integer-only MSL helpers, the production
+  reference and the independent interpreter keep their own conversion code, and
+  a new fixture joins the LLVM three-way comparison (1,886 comparisons across
+  250 forms). The validation suite runs 61 CPU cases per interpreter (sixteen
+  binary32 pattern sweeps per integer form plus boundaries and the exhaustive
+  nibble table), 43 controlled rejections, and 61 native Metal readbacks in 61
+  programs on an Apple M1 Max with API and shader validation. Independent
+  acceptance remains pending (#2209).
+
 - The four VOP1 half-precision conversions now work end to end on Wave32:
   `V_CVT_F32_F16` widens binary16 to binary32 exactly, `V_CVT_F16_F32` rounds
   binary32 to binary16 once with round-to-nearest-even and allow-denormals
