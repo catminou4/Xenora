@@ -328,8 +328,13 @@ kernel32 dynamic-module catalog — process-resident and pinned, since
 unloading does not exist — and then the initializers run as a bounded
 callback-task sequence on the calling thread: TLS callbacks first, then
 `DllMain(DLL_PROCESS_ATTACH)`, in dependency order. A zero `DllMain` result
-fails the load with `ERROR_DLL_INIT_FAILED`; the mapped images stay resident,
-which is the documented deviation from Windows' failed-attach unwind.
+fails the load with `ERROR_DLL_INIT_FAILED` and unwinds the batch completely:
+modules whose own attach already completed receive their detach sequences in
+reverse initialization order — Windows delivers `DLL_PROCESS_DETACH` for a
+failure-to-load unload — then every module leaves the catalog, its reference
+traces drop and its image memory releases. The refusing module itself never
+initialized, so it is not detached. A later load of the same name maps and
+initializes a fresh copy. Static TLS indexes are never reused.
 `GetProcAddress` answers direct guest addresses for dynamic-module exports.
 `FreeLibrary` unloads a dynamically loaded module when its count reaches
 zero and it is neither pinned nor resident. The module's detach sequence
@@ -2201,6 +2206,25 @@ BC1 RGBA texture. A fixed Metal compute kernel reads each texel and returns
 row-major RGBA8 words. The texture path uses authored MSL and takes its
 input from the host fixture.
 
+### Bounded RDNA 2 2D surface tiling (`xenora_texture::tiling`)
+
+`SwizzleMode` (`Linear`, `Micro256BS`, `Block4KBS`, `Block64KBS`, `Block64KBZ`),
+`ElementLayout` (`1`, `2`, `4`, `8`, or `16` bytes per element, including
+compressed BC1/BC4 and BC2/BC3/BC5/BC6H/BC7 block sizes), and
+`TiledSurfaceLayout` model single-subresource 2D software swizzle addressing:
+
+- Tile extents partition the log2 tile byte size (`8`, `12`, or `16`) minus
+  `log2(element_bytes)` into `x_bits = ceil(elem_bits / 2)` and
+  `y_bits = floor(elem_bits / 2)`, with macro-tiles laid out row-major and
+  intra-tile offsets using bit-interleaved Morton order (`x` LSB first for
+  `*_S`, `y` LSB first for `Block64KBZ`).
+- `detile_to_linear` and `tile_from_linear` validate non-zero dimensions,
+  checked byte-count arithmetic, and exact backing slice lengths, and zero edge
+  padding when packing partial macro-tiles.
+- `TiledSurfaceDesc::pipe_bank_xor` requires `0`: hardware pipe/bank XOR seeds
+  and `GB_ADDR_CONFIG` fuse permutations remain unimplemented and fail
+  explicitly with `TextureError::InvalidLayout`.
+
 ## Persistent guest graphics resources (X9)
 
 A separate fixed-base PE32+ test profile exposes `xenora_resource`. RCX
@@ -2573,6 +2597,18 @@ that every backend performs every check in the same place.
   vertices and 4096 indices, and reject index or resolved vertex ranges that
   leave their buffers. These are bounded fixture paths, not a general
   Direct3D implementation.
+- Placement `MTLHeap` arenas (`xenora_metal::HeapArena`) allocate at most
+  64 MiB (`MAX_HEAP_BYTES`) and 1,024 concurrent resources
+  (`MAX_HEAP_ALLOCATIONS`) using `MTLHeapType::Placement` in `Shared` or
+  `Private` storage. Every `MTLBuffer` and `MTLTexture` uses device-reported
+  `heapBufferSizeAndAlign` / `heapTextureSizeAndAlign` intervals, binds a
+  nonzero 4-byte-aligned non-overlapping caller `GuestGpuAddress` (never treated
+  as a host pointer), attaches the heap to a committed `MTLResidencySet` used
+  via `MTLCommandBuffer::useResidencySet:`, frees and coalesces intervals
+  deterministically on drop while rejecting use-after-release, and explicitly
+  refuses sparse/automatic heaps, `Managed`/`Memoryless` storage, console-ABI
+  memory contracts, and Metal runtimes lacking residency sets. Verified locally on
+  Apple Silicon only; no Xbox, DRM, or game execution is claimed.
 
 ### Texture staging and transfer limits
 
