@@ -54,6 +54,10 @@ enum Op {
     /// A VOP2 binary16 fused multiply-add whose addend is the old
     /// destination value.
     F16Fma(Value, Value, Value),
+    /// A VOP3 three-source binary16 minimum.
+    F16Min3(Value, Value, Value),
+    /// A VOP3 three-source binary16 maximum.
+    F16Max3(Value, Value, Value),
     /// A packed 16-bit integer operation with default selection and clamp
     /// fields; the third operand is the multiply-add addend when present.
     PackedInteger {
@@ -364,7 +368,7 @@ fn uses_half_ldexp(stage: &StageIr) -> bool {
 fn uses_half_binary(stage: &StageIr) -> bool {
     stage.values.iter().any(|(_, op)| match op {
         Op::Binary(Binary::Vector(operation), _, _) => operation.is_f16(),
-        Op::F16Fma(..) => true,
+        Op::F16Fma(..) | Op::F16Min3(..) | Op::F16Max3(..) => true,
         _ => false,
     })
 }
@@ -490,19 +494,28 @@ fn lift(
                 registers[usize::from(dst)] = Some(value);
             }
             Instruction::VectorF16TernaryVop3 {
-                op: VectorF16TernaryVop3Op::FmaF16,
+                op,
                 dst,
                 src0: VectorSource::Register(src0),
                 src1: VectorSource::Register(src1),
                 src2: VectorSource::Register(src2),
-            } if !exporting => {
+            } if !exporting
+                && matches!(
+                    op,
+                    VectorF16TernaryVop3Op::FmaF16
+                        | VectorF16TernaryVop3Op::Min3F16
+                        | VectorF16TernaryVop3Op::Max3F16
+                ) =>
+            {
                 if stage == Stage::Pixel && dst < 2 {
                     return Err(error("pixel VGPRs 0 and 1 are reserved for interpolation"));
                 }
-                let value = ir.push(
-                    Some(offset),
-                    Op::F16Fma(read(src0)?, read(src1)?, read(src2)?),
-                );
+                let node = match op {
+                    VectorF16TernaryVop3Op::Min3F16 => Op::F16Min3,
+                    VectorF16TernaryVop3Op::Max3F16 => Op::F16Max3,
+                    _ => Op::F16Fma,
+                };
+                let value = ir.push(Some(offset), node(read(src0)?, read(src1)?, read(src2)?));
                 registers[usize::from(dst)] = Some(value);
             }
             Instruction::VectorF16AluVop3 {
@@ -881,6 +894,18 @@ fn emit_values(stage: &StageIr, ir: &mut String, msl: &mut String) {
                 format!(
                     "as_type<float>({})",
                     unary_expression(operator, &format!("as_type<uint>({source})"))
+                ),
+            ),
+            Op::F16Min3(first, second, third) => (
+                format!("min3.f16 {first}, {second}, {third}"),
+                format!(
+                    "as_type<float>(xenora_f16_min(xenora_f16_min(as_type<uint>({first}), as_type<uint>({second})), as_type<uint>({third})))"
+                ),
+            ),
+            Op::F16Max3(first, second, third) => (
+                format!("max3.f16 {first}, {second}, {third}"),
+                format!(
+                    "as_type<float>(xenora_f16_max(xenora_f16_max(as_type<uint>({first}), as_type<uint>({second})), as_type<uint>({third})))"
                 ),
             ),
             Op::F16Fma(first, second, third) => (

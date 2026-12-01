@@ -13,7 +13,7 @@ esac
 
 fixtures='add bitwise-branch float-exact or shifts ashr
     x9-constant-vs x9-constant-ps x9-varying-vs x9-varying-ps x9-transform-vs
-    x9-half-vs x9-half-ps x9-int-ps x9-packed-ps x9-frexp-ps x9-f16-alu-ps x9-packed-sel-ps x9-vop3-f16-ps x9-vop3-fma-ps x9-vop3-ldexp-ps
+    x9-half-vs x9-half-ps x9-int-ps x9-packed-ps x9-frexp-ps x9-f16-alu-ps x9-packed-sel-ps x9-vop3-f16-ps x9-vop3-fma-ps x9-vop3-ldexp-ps x9-vop3-min3-ps
     scalar-alu vector-compare scalar-logic scalar-compare scalar-unary scalar-saveexec
     scalar-arith
     scalar-immediate vector-integer vector-compare-ft vector-vcc vop3-integer
