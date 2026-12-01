@@ -6,6 +6,10 @@ exact revision and known limitations.
 
 ## [Unreleased]
 
+### Fixed
+
+- Repaired the 2026-12-01 merge-batch corruption in `xenora-metal::compute` (#2273): interleaved conflict resolutions had shredded the zero-copy UMA buffer methods and the visibility the intact `timeline` and `texture_detile` consumers need, so the crate no longer compiled. The reconstruction restores the valid pre-batch base, re-applies the surviving UMA fragments with the signatures pinned by the intact GPU test, and passes the real-hardware `uma_nocopy` suite.
+
 ### Added
 
 - A freestanding BMI acceptance guest now executes exact 32- and 64-bit vectors for ANDN, BEXTR, BLSI, BLSMSK, BLSR, TZCNT, LZCNT, MULX, PDEP, PEXT, RORX, SARX, SHLX and SHRX through normal loader startup and the ARM64 DBT. CPUID reporting and independent acceptance are unchanged (#2255).
