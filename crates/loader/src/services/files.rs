@@ -820,62 +820,68 @@ fn read_filetime(memory: &GuestMemory, ptr: u64) -> Option<u64> {
     memory.read_u64(ptr).ok()
 }
 
-// ---- typed drive and handle-information services, one per catalog handler ----
+// ---- typed file-mode and type-query services, one per catalog handler ----
 
-/// GetLogicalDrives answers the one fixed disk's bitmask exactly as
-/// documented: drive C is bit 2.
-pub(super) fn get_logical_drives_typed() -> Result<u64, ExitReason> {
-    Ok(1 << 2)
+/// AreFileApisANSI answers the selected file API mode exactly as documented.
+pub(super) fn are_file_apis_ansi_typed(state: &ServicesState) -> Result<u64, ExitReason> {
+    Ok(u64::from(state.file_apis_use_ansi()))
 }
 
-/// GetDriveType answers DRIVE_FIXED for whatever path the caller asks
-/// about: the machine's drives are the one fixed disk.
-pub(super) fn get_drive_type_typed() -> Result<u64, ExitReason> {
-    Ok(3)
+/// SetFileApisToANSI selects the ANSI mode exactly as documented.
+pub(super) fn set_file_apis_to_ansi_typed(state: &ServicesState) -> Result<u64, ExitReason> {
+    state.set_file_apis_ansi(true);
+    Ok(0)
 }
 
-/// GetDiskFreeSpaceEx writes the one-gigabyte memory drive's counts into
-/// the outputs the caller supplied exactly as documented: free to the
-/// user, total, and total free, with no quota difference on a memory drive.
-pub(super) fn get_disk_free_space_ex_typed(
+/// SetFileApisToOEM selects the OEM mode exactly as documented.
+pub(super) fn set_file_apis_to_oem_typed(state: &ServicesState) -> Result<u64, ExitReason> {
+    state.set_file_apis_ansi(false);
+    Ok(0)
+}
+
+/// IsDBCSLeadByteEx answers 0: the machine carries no double-byte codepage.
+pub(super) fn is_dbcs_lead_byte_ex_typed() -> Result<u64, ExitReason> {
+    Ok(0)
+}
+
+/// LocalFileTimeToFileTime is the bounded UTC identity: the machine models
+/// no timezone database, so local time is UTC exactly as documented for a
+/// machine in the UTC zone.
+pub(super) fn local_filetime_to_filetime_typed(
     state: &ServicesState,
     memory: &mut GuestMemory,
     teb: u64,
-    free_to_user: u64,
-    total: u64,
-    total_free: u64,
+    input: u64,
+    output: u64,
 ) -> Result<u64, ExitReason> {
-    let gig = 1u64 << 30;
-    for pointer in [free_to_user, total, total_free] {
-        if pointer == 0 {
-            continue;
-        }
-        if memory.check_write(pointer, 8).is_err() {
-            return state.fail(teb, ERROR_NOACCESS, 0);
-        }
-        memory
-            .write_u64(pointer, gig)
-            .map_err(ExitReason::MemoryFault)?;
-    }
-    if free_to_user == 0 && total == 0 && total_free == 0 {
+    let Some(value) = read_filetime(memory, input) else {
         return state.fail(teb, ERROR_INVALID_PARAMETER, 0);
+    };
+    if output != 0 && memory.write_u64(output, value).is_err() {
+        return state.fail(teb, ERROR_NOACCESS, 0);
     }
     Ok(1)
 }
 
-/// SetHandleInformation accepts the inheritance and protect-from-close
-/// flags without storing them - there is no child process to inherit into -
-/// and refuses an unknown handle exactly as documented.
-pub(super) fn set_handle_information_typed(
+/// GetFileType answers the documented type of the handle: the console
+/// handles are character devices whether or not a mode was ever queried, a
+/// NUL file is a character device, and a handle the file API does not know
+/// has no type.
+pub(super) fn get_file_type_typed(
     state: &ServicesState,
     teb: u64,
     handle: u64,
 ) -> Result<u64, ExitReason> {
+    if matches!(handle, 0x101..=0x103) {
+        return Ok(2); // FILE_TYPE_CHAR
+    }
     let objects = state.objects.lock().expect("guest object state");
-    if objects.handles.contains_key(&handle) {
-        Ok(1)
-    } else {
-        state.fail(teb, ERROR_INVALID_HANDLE, 0)
+    match objects.handles.get(&handle) {
+        Some(GuestObject::File(file)) if is_nul_path(&file.path) => Ok(2), // FILE_TYPE_CHAR
+        Some(GuestObject::File(_)) => Ok(1),                               // FILE_TYPE_DISK
+        Some(GuestObject::Pipe { .. }) => Ok(3),                           // FILE_TYPE_PIPE
+        Some(_) => Ok(0),                                                  // FILE_TYPE_UNKNOWN
+        None => state.fail(teb, ERROR_INVALID_HANDLE, 0),
     }
 }
 
@@ -1900,22 +1906,6 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
         Ok(1)
     });
 
-    // Record the selected file API mode. Narrow paths use UTF-8 in both modes.
-    let ansi_query = Arc::clone(state);
-    registry.register(KERNEL32, "AreFileApisANSI", move |_, _, _| {
-        Ok(u64::from(ansi_query.file_apis_use_ansi()))
-    });
-    let ansi_set = Arc::clone(state);
-    registry.register(KERNEL32, "SetFileApisToANSI", move |_, _, _| {
-        ansi_set.set_file_apis_ansi(true);
-        Ok(0)
-    });
-    let oem_set = Arc::clone(state);
-    registry.register(KERNEL32, "SetFileApisToOEM", move |_, _, _| {
-        oem_set.set_file_apis_ansi(false);
-        Ok(0)
-    });
-
     // Free space of the confined synthetic volume: the drive's byte budget
     // and the bytes its files hold, in clusters of one 4096-byte sector.
     // The volume is memory-backed, so the budget is the honest capacity.
@@ -2746,6 +2736,54 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
 
     // The drive the hosted machine has: one fixed disk, letter C, large and
     // empty enough that the exact numbers do not matter to a correct program.
+    registry.register(KERNEL32, "GetLogicalDrives", |_, _, _| Ok(1 << 2));
+    for symbol in ["GetDriveTypeA", "GetDriveTypeW"] {
+        registry.register(KERNEL32, symbol, |_, _, _| {
+            // Whatever the path, the machine's drives are the one fixed disk:
+            // DRIVE_FIXED is 3.
+            Ok(3)
+        });
+    }
+    for symbol in ["GetDiskFreeSpaceExA", "GetDiskFreeSpaceExW"] {
+        let space = Arc::clone(state);
+        registry.register(KERNEL32, symbol, move |args, cpu, memory| {
+            // The three output counts are 64-bit integers the caller reads as
+            // ULARGE_INTEGER: free to the user, total, free in total. A memory
+            // drive of one gigabyte with no quota difference.
+            let gig = 1u64 << 30;
+            // The three outputs are the register parameters rdx, r8 and r9:
+            // free to the caller, total bytes, total free bytes.
+            for pointer in [args.rdx, args.r8, args.r9] {
+                if pointer == 0 {
+                    continue;
+                }
+                if memory.check_write(pointer, 8).is_err() {
+                    return space.fail(cpu.gs_base, ERROR_NOACCESS, 0);
+                }
+                memory
+                    .write_u64(pointer, gig)
+                    .map_err(ExitReason::MemoryFault)?;
+            }
+            if args.rdx == 0 && args.r8 == 0 && args.r9 == 0 {
+                return space.fail(cpu.gs_base, ERROR_INVALID_PARAMETER, 0);
+            }
+            Ok(1)
+        });
+    }
+
+    let info = Arc::clone(state);
+    registry.register(KERNEL32, "SetHandleInformation", move |args, cpu, _| {
+        // The inheritance and protect-from-close flags are accepted and not
+        // stored: there is no child process to inherit into, and closing is
+        // the guest's own choice. What the call can still do is refuse an
+        // unknown handle, as documented.
+        let objects = info.objects.lock().expect("guest object state");
+        if objects.handles.contains_key(&args.rcx) {
+            Ok(1)
+        } else {
+            info.fail(cpu.gs_base, ERROR_INVALID_HANDLE, 0)
+        }
+    });
 
     let size = Arc::clone(state);
     registry.register(KERNEL32, "GetFileSize", move |args, cpu, memory| {
@@ -2816,28 +2854,6 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
         }
         // The drive is memory: a write has nowhere further to be flushed to.
         Ok(1)
-    });
-
-    let types = Arc::clone(state);
-    registry.register(KERNEL32, "GetFileType", move |args, cpu, _| {
-        // The console handles answer FILE_TYPE_CHAR whether or not a mode was
-        // ever queried, as a real console does.
-        if matches!(args.rcx, 0x101..=0x103) {
-            return Ok(2); // FILE_TYPE_CHAR
-        }
-        let objects = types.objects.lock().expect("guest object state");
-        match objects.handles.get(&args.rcx) {
-            Some(GuestObject::File(file)) if is_nul_path(&file.path) => Ok(2), // FILE_TYPE_CHAR
-            Some(GuestObject::File(_)) => Ok(1),                               // FILE_TYPE_DISK
-            Some(GuestObject::Pipe { .. }) => Ok(3),                           // FILE_TYPE_PIPE
-            Some(_) => {
-                // A handle that is not a file has no type the file API knows.
-                Ok(0) // FILE_TYPE_UNKNOWN
-            }
-            None => types
-                .fail(cpu.gs_base, ERROR_INVALID_HANDLE, 0u32)
-                .map(|_: u32| 0),
-        }
     });
 
     // GetFileAttributesEx packs the attributes with the times and size.
@@ -2922,19 +2938,6 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
         });
     }
 
-    // IsDBCSLeadByteEx: every code page the machine serves - UTF-8 and the
-    // documented Western pages 1252/437 - is either single-byte or UTF-8,
-    // neither of which has DBCS lead bytes. False is the correct answer for
-    // every byte, not a stub.
-    let lead_byte = Arc::clone(state);
-    registry.register(KERNEL32, "IsDBCSLeadByteEx", move |args, cpu, memory| {
-        let _ = memory;
-        let _ = args;
-        let _ = cpu;
-        let _ = &lead_byte;
-        Ok(0)
-    });
-
     // SetFileTime writes the times the drive now tracks: each non-null
     // FILETIME pointer replaces its slot of the file's creation, access and
     // write times, exactly as Windows does. SetSystemTime would move the
@@ -3010,23 +3013,6 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
         let _ = (args, memory);
         set_system_time.fail(cpu.gs_base, ERROR_NOT_SUPPORTED, 0)
     });
-
-    // LocalFileTimeToFileTime: bounded UTC identity (no timezone DB modeled).
-    let local_ft = Arc::clone(state);
-    registry.register(
-        KERNEL32,
-        "LocalFileTimeToFileTime",
-        move |args, cpu, memory| {
-            let Some(value) = read_filetime(memory, args.rcx) else {
-                return local_ft.fail(cpu.gs_base, ERROR_INVALID_PARAMETER, 0);
-            };
-            if args.rdx != 0 && memory.write_u64(args.rdx, value).is_err() {
-                return local_ft.fail(cpu.gs_base, ERROR_NOACCESS, 0);
-            }
-            Ok(1)
-        },
-    );
-    registry.alias(FILE_API, KERNEL32, "LocalFileTimeToFileTime");
 
     // DeviceIoControl needs device drivers the machine does not have -
     // except the one control code the file system itself answers:
@@ -3943,5 +3929,52 @@ mod tests {
         let mut drive = ObjectState::default();
         drive.drive_mkdir("u").expect("first mkdir");
         assert_eq!(drive.drive_mkdir("u"), Err(super::super::crt_files::EEXIST));
+    }
+}
+
+pub(super) fn get_drive_type_typed() -> Result<u64, ExitReason> {
+    Ok(3)
+}
+
+pub(super) fn get_disk_free_space_ex_typed(
+    state: &ServicesState,
+    memory: &mut GuestMemory,
+    teb: u64,
+    free_to_user: u64,
+    total: u64,
+    total_free: u64,
+) -> Result<u64, ExitReason> {
+    let gig = 1u64 << 30;
+    for pointer in [free_to_user, total, total_free] {
+        if pointer == 0 {
+            continue;
+        }
+        if memory.check_write(pointer, 8).is_err() {
+            return state.fail(teb, ERROR_NOACCESS, 0);
+        }
+        memory
+            .write_u64(pointer, gig)
+            .map_err(ExitReason::MemoryFault)?;
+    }
+    if free_to_user == 0 && total == 0 && total_free == 0 {
+        return state.fail(teb, ERROR_INVALID_PARAMETER, 0);
+    }
+    Ok(1)
+}
+
+pub(super) fn get_logical_drives_typed() -> Result<u64, ExitReason> {
+    Ok(1 << 2)
+}
+
+pub(super) fn set_handle_information_typed(
+    state: &ServicesState,
+    teb: u64,
+    handle: u64,
+) -> Result<u64, ExitReason> {
+    let objects = state.objects.lock().expect("guest object state");
+    if objects.handles.contains_key(&handle) {
+        Ok(1)
+    } else {
+        state.fail(teb, ERROR_INVALID_HANDLE, 0)
     }
 }
