@@ -10,6 +10,9 @@ mod compute;
 pub mod sampler;
 
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+pub mod texture_detile;
+
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 pub mod texture_pipeline;
 
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
@@ -22,6 +25,12 @@ pub use compute::{
 
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 pub use sampler::MetalSampler;
+
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+pub use texture_detile::{
+    MAX_DETILE_BLOCKS, MAX_DETILE_BYTES, MAX_DETILE_DIMENSION, MAX_DETILE_SUBRESOURCES,
+    MetalBcDetileReport, MetalBcTexture,
+};
 
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 pub use texture_pipeline::{

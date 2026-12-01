@@ -12,6 +12,7 @@ mod bc6h;
 mod bc7;
 mod footprint;
 pub mod sampler;
+mod tiled_bc;
 pub mod tiling;
 mod upload;
 pub use bc::{
@@ -25,6 +26,9 @@ pub use footprint::{
     BcCopyAlignment, BcFootprint, BcFormat, BcTextureDesc, BcTextureLayout, PackedBcUpload,
 };
 pub use sampler::{AddressMode, FilterMode, SamplerDesc, SamplerError, TextureMetadata};
+pub use tiled_bc::{
+    TiledBcFootprint, TiledBcSubresource, TiledBcTextureDesc, TiledBcTextureLayout, TiledBcUpload,
+};
 pub use tiling::{
     ElementLayout, SwizzleMode, TiledSurfaceDesc, TiledSurfaceLayout, detile_to_linear,
     tile_from_linear,
