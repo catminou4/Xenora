@@ -9,7 +9,8 @@ exact revision and known limitations.
 ### Added
 
 - Added native Metal framebuffer checks for all 15 texture component masks
-  with packed outputs that overlap the coordinates at v255 (#2151).
+  with packed outputs that overlap coordinates at v255, including dependent
+  samples that reuse updated coordinates (#2151).
 
 ### Changed
 

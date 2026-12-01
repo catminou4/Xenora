@@ -86,6 +86,26 @@ const PIXELS: [[u8; 4]; 15] = [
     [17, 53, 91, 137],
 ];
 
+// Both coordinates and packed outputs can overlap at v254/v255.
+fn high_register_sample_shader(mask: u8) -> Vec<u8> {
+    let selected = mask.count_ones() as usize;
+    let first = 256 - selected;
+    let mut pixel = pixel_shader(mask);
+    pixel[SAMPLE + 4] = 254;
+    pixel[SAMPLE + 5] = first as u8;
+    for j in 0..selected {
+        pixel[SAMPLE + 12 + j] = (first + j) as u8;
+    }
+    // Move the original coordinates into their high registers before sampling.
+    pixel.splice(
+        SAMPLE..SAMPLE,
+        [0x7ffc0302u32, 0x7ffe0303u32]
+            .into_iter()
+            .flat_map(u32::to_le_bytes),
+    );
+    pixel
+}
+
 #[test]
 fn each_mask_emits_one_texture_sample() {
     for mask in 1..=15 {
@@ -150,21 +170,51 @@ fn full_mask_overlap_control() {
 fn high_overlap_packed_masks_preserve_pixel_channels() {
     // Coordinates use v254/v255 and every packed destination ends at v255.
     readback((1u8..=15).map(|mask| {
-        let selected = mask.count_ones() as usize;
-        let first = 256 - selected;
-        let mut pixel = pixel_shader(mask);
-        pixel[SAMPLE + 4] = 254;
-        pixel[SAMPLE + 5] = first as u8;
-        for j in 0..selected {
-            pixel[SAMPLE + 12 + j] = (first + j) as u8;
+        (
+            high_register_sample_shader(mask),
+            PIXELS[usize::from(mask - 1)],
+        )
+    }));
+}
+
+fn dependent_sample_shader(mask: u8) -> Vec<u8> {
+    let mut pixel = high_register_sample_shader(mask);
+    let sample_start = SAMPLE + 8;
+    let sample_end = sample_start + 8;
+    let sample: [u8; 8] = pixel[sample_start..sample_end].try_into().unwrap();
+    pixel.splice(sample_end..sample_end, sample);
+    pixel
+}
+
+#[test]
+fn each_dependent_sample_emits_one_texture_read() {
+    for mask in 1..=15 {
+        let code = compile_graphics(Architecture::Gfx1030, VS, &dependent_sample_shader(mask))
+            .unwrap_or_else(|error| panic!("DMASK {mask:#x}: {error:?}"));
+        assert_eq!(code.msl.matches(".sample(").count(), 2, "DMASK {mask:#x}");
+    }
+}
+
+#[test]
+#[ignore = "requires a native Metal device with validation"]
+fn dependent_samples_use_updated_high_register_coordinates() {
+    readback((1u8..=15).map(|mask| {
+        // With one packed component, only v255 changes and x stays at 1.
+        // With more components, v254 receives a right-texel R, G or B
+        // value below 0.5 and the second sample reads the left texel.
+        let texel = if mask.count_ones() == 1 {
+            [17, 53, 91, 137]
+        } else {
+            [211, 213, 219, 223]
+        };
+        let mut expected = [255, 255, 0, 255];
+        let mut slot = 0;
+        for (channel, value) in texel.into_iter().enumerate() {
+            if mask & (1 << channel) != 0 {
+                expected[slot] = value;
+                slot += 1;
+            }
         }
-        // Move the original coordinates into their high registers before sampling.
-        pixel.splice(
-            SAMPLE..SAMPLE,
-            [0x7ffc0302u32, 0x7ffe0303u32]
-                .into_iter()
-                .flat_map(u32::to_le_bytes),
-        );
-        (pixel, PIXELS[usize::from(mask - 1)])
+        (dependent_sample_shader(mask), expected)
     }));
 }
