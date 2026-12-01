@@ -328,8 +328,13 @@ kernel32 dynamic-module catalog — process-resident and pinned, since
 unloading does not exist — and then the initializers run as a bounded
 callback-task sequence on the calling thread: TLS callbacks first, then
 `DllMain(DLL_PROCESS_ATTACH)`, in dependency order. A zero `DllMain` result
-fails the load with `ERROR_DLL_INIT_FAILED`; the mapped images stay resident,
-which is the documented deviation from Windows' failed-attach unwind.
+fails the load with `ERROR_DLL_INIT_FAILED` and unwinds the batch completely:
+modules whose own attach already completed receive their detach sequences in
+reverse initialization order — Windows delivers `DLL_PROCESS_DETACH` for a
+failure-to-load unload — then every module leaves the catalog, its reference
+traces drop and its image memory releases. The refusing module itself never
+initialized, so it is not detached. A later load of the same name maps and
+initializes a fresh copy. Static TLS indexes are never reused.
 `GetProcAddress` answers direct guest addresses for dynamic-module exports.
 `FreeLibrary` unloads a dynamically loaded module when its count reaches
 zero and it is neither pinned nor resident. The module's detach sequence
@@ -2592,6 +2597,18 @@ that every backend performs every check in the same place.
   vertices and 4096 indices, and reject index or resolved vertex ranges that
   leave their buffers. These are bounded fixture paths, not a general
   Direct3D implementation.
+- Placement `MTLHeap` arenas (`xenora_metal::HeapArena`) allocate at most
+  64 MiB (`MAX_HEAP_BYTES`) and 1,024 concurrent resources
+  (`MAX_HEAP_ALLOCATIONS`) using `MTLHeapType::Placement` in `Shared` or
+  `Private` storage. Every `MTLBuffer` and `MTLTexture` uses device-reported
+  `heapBufferSizeAndAlign` / `heapTextureSizeAndAlign` intervals, binds a
+  nonzero 4-byte-aligned non-overlapping caller `GuestGpuAddress` (never treated
+  as a host pointer), attaches the heap to a committed `MTLResidencySet` used
+  via `MTLCommandBuffer::useResidencySet:`, frees and coalesces intervals
+  deterministically on drop while rejecting use-after-release, and explicitly
+  refuses sparse/automatic heaps, `Managed`/`Memoryless` storage, console-ABI
+  memory contracts, and Metal runtimes lacking residency sets. Verified locally on
+  Apple Silicon only; no Xbox, DRM, or game execution is claimed.
 
 ### Texture staging and transfer limits
 
