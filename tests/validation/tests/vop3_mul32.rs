@@ -312,3 +312,114 @@ fn full_width_products_match_the_guide_on_native_metal() {
         cases.len()
     );
 }
+
+fn bit_pair_cases() -> Vec<Case> {
+    let mut cases = Vec::new();
+    for (column, (opcode, form)) in FORMS.iter().enumerate() {
+        for &dst in &[1, 255] {
+            for &exec in &[u32::MAX, 0xa5a5_a5a5] {
+                let mut code = program(*opcode, dst, 1, exec);
+                // Unpack two 5-bit indexes from v1 and form one-hot operands in v1 and v255.
+                code.splice(
+                    20..20,
+                    words(&[
+                        0x7e0e_029f,
+                        0x3606_0307,
+                        0x7e0c_0285,
+                        0x2c02_0306,
+                        0x7e04_0281,
+                        0x35fe_0503,
+                        0x3402_0501,
+                    ]),
+                );
+                let mut inputs = Vec::with_capacity(1029);
+                let mut expected = Vec::with_capacity(1029);
+                for lane in 0..1029 {
+                    let lhs_bit = (lane / 32).min(31);
+                    let rhs_bit = lane % 32;
+                    let lhs = 1u32 << lhs_bit;
+                    let rhs = 1u32 << rhs_bit;
+                    inputs.push(((lhs_bit << 5) | rhs_bit) as u32);
+                    let sum = lhs_bit + rhs_bit;
+                    let product = match column {
+                        0 => {
+                            if sum < 32 {
+                                1u32 << sum
+                            } else {
+                                0
+                            }
+                        }
+                        1 => {
+                            if sum >= 32 {
+                                1u32 << (sum - 32)
+                            } else {
+                                0
+                            }
+                        }
+                        2 => {
+                            let negative_product = (lhs_bit == 31) ^ (rhs_bit == 31);
+                            (if negative_product {
+                                (-(1i64 << sum)) >> 32
+                            } else {
+                                (1i64 << sum) >> 32
+                            }) as u32
+                        }
+                        _ => unreachable!("multiply column"),
+                    };
+                    let active = exec & (1u32 << (lane % 32)) != 0;
+                    let lane_expected = if active {
+                        product
+                    } else {
+                        if dst == 1 { lhs } else { rhs }
+                    };
+                    expected.push(lane_expected);
+                }
+                let label = format!("{form}: dst={dst}, exec={exec:#010x}");
+                cases.push(Case {
+                    form,
+                    family: "VOP3 full-width multiplication",
+                    label,
+                    code,
+                    input: inputs,
+                    expected,
+                });
+            }
+        }
+    }
+    cases
+}
+
+#[test]
+fn every_vop3_multiply_bit_pair_matches_on_cpu() {
+    let cases = bit_pair_cases();
+    assert_eq!(cases.len(), 12);
+    assert_eq!(
+        cases.iter().map(|case| case.input.len()).sum::<usize>(),
+        12348
+    );
+    harness::check_reference(&cases).assert_none("compiler and reference multiply bit pairs");
+    for case in &cases {
+        assert_eq!(
+            independent_ref::execute(&case.code, &case.input).unwrap(),
+            case.expected,
+            "{}",
+            case.label
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires a native Metal device with API and shader validation"]
+fn every_vop3_multiply_bit_pair_matches_on_native_metal() {
+    assert_eq!(std::env::var("MTL_DEBUG_LAYER").as_deref(), Ok("1"));
+    assert_eq!(std::env::var("MTL_SHADER_VALIDATION").as_deref(), Ok("1"));
+    let cases = bit_pair_cases();
+    assert_eq!(cases.len(), 12);
+    assert_eq!(
+        cases.iter().map(|case| case.input.len()).sum::<usize>(),
+        12348
+    );
+    let (failures, programs) = harness::check_metal(&cases);
+    failures.assert_none("native Metal multiply bit pairs");
+    eprintln!("native Metal multiply bit pair programs: {}", programs);
+}
