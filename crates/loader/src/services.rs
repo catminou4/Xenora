@@ -456,6 +456,13 @@ pub struct ServicesState {
     startup: Mutex<startup_info::StartupState>,
     synch: Mutex<synch::Synch>,
     crt_streams: Mutex<crt_streams::StandardStreams>,
+    /// Lazy guest cells for the four codecvt locale identifiers.
+    codecvt_ids: Mutex<[Option<u64>; 4]>,
+    /// Lazy guest lock slots shared by the MSVC lock services.
+    pub(crate) msvc_lockit_slots: Mutex<Option<u64>>,
+    /// Per-process locale and sparse iostream state.
+    pub(crate) msvc_locale_shared: msvc_locale::Shared,
+    pub(crate) msvc_ios_storage: Arc<msvc_ios_storage::Storage>,
     /// The MSVC classic ctype canonical table fallback, lazily allocated in
     /// guest memory exactly as the handwritten provider allocated it.
     pub(crate) msvc_ctype_canonical: Mutex<Option<u64>>,
@@ -631,6 +638,10 @@ impl ServicesState {
             startup: Mutex::default(),
             synch: Mutex::default(),
             crt_streams: Mutex::default(),
+            codecvt_ids: Mutex::new([None; 4]),
+            msvc_lockit_slots: Mutex::new(None),
+            msvc_locale_shared: msvc_locale::shared_state(),
+            msvc_ios_storage: msvc_ios_storage::Storage::new(),
             msvc_ctype_canonical: Mutex::new(None),
             ios_init_count: Mutex::new(None),
             msvc_standard_ostreams: Arc::new(Mutex::new([None; 2])),
@@ -825,7 +836,7 @@ impl ServicesState {
     /// one machine clock. The environment and the current directory copy at
     /// spawn time, as they do on Windows; either process changing its own
     /// afterwards does not move the other's.
-    pub(crate) fn child_for_spawn(self: &Arc<Self>) -> Arc<Self> {
+    pub(crate) fn child_for_spawn(&self) -> Arc<Self> {
         // The machine-wide filesystem and object table is the parent's own:
         // files the parent wrote are visible to the child and vice versa.
         Arc::new(ServicesState {
@@ -1153,26 +1164,20 @@ pub fn register_standard_services(registry: &mut ImportRegistry, state: Arc<Serv
     static_cxx::register(registry, &state);
     msvc_stl::register(registry, &state);
     msvc_thread::register(registry, &state);
-    msvc_lockit::register(registry, &state);
     msvc_mutex::register(registry, &state);
     msvc_yarn::register(registry);
     msvc_condition::register(registry, &state);
     msvc_thread_create::register(registry, &state);
     msvc_xnotify::register(registry, &state);
-    let locale_state = msvc_locale::shared_state();
-    let ios_storage = msvc_ios_storage::Storage::new();
+    let locale_state = Arc::clone(&state.msvc_locale_shared);
+    let ios_storage = Arc::clone(&state.msvc_ios_storage);
     msvc_ios_lifecycle::register(registry, Arc::clone(&locale_state), &ios_storage);
     msvc_ios_lifecycle::register_vftables(registry, &ios_storage);
-    msvc_istream_float_ptr::register(registry);
-    msvc_istream_extract::register(registry);
-    msvc_basic_ios::register(registry);
     msvc_locale::register(registry, Arc::clone(&locale_state));
     msvc_ostream_lifecycle::register(registry, Arc::clone(&locale_state), &ios_storage);
     msvc_ostream_insert::register(registry);
     crt_probe_strings::register(registry);
-    msvc_ios_storage::register(registry, &ios_storage);
     msvc_streambuf::register(registry, locale_state);
-    msvc_xtime::register(registry, &state);
     msvc_stl::register_atomic_deadlines(registry, &state);
     crate::exceptions::register(registry);
     crt_jump::register(registry);
@@ -1312,7 +1317,7 @@ pub fn register_standard_services(registry: &mut ImportRegistry, state: Arc<Serv
     crt::register_conversions(registry);
     crt_float::register(registry);
     crt::register_conio(registry);
-    crt::register_spawn(registry, &state);
+
     crt::register_spawn_wait(registry, &state);
     crt::register_utilities(registry);
     crt_fpenv::register(registry);
@@ -1661,7 +1666,6 @@ pub fn register_standard_services(registry: &mut ImportRegistry, state: Arc<Serv
     platform_fixture::register(registry, &state);
     gdk_queue::register(registry, &state);
     xasync::register(registry, &state);
-    startup_info::register(registry, &state);
     process::register(registry, &state);
     threadpool::register(registry, &state);
     // Last: the module catalog lists every service registered before it.
@@ -1677,6 +1681,13 @@ pub(crate) mod handlers {
 
     type Outcome<T> = Result<T, ExitReason>;
 
+    // The startup-information forms live in `services/startup_info.rs` next
+    // to the command-line storage they expose.
+    pub(crate) use super::startup_info::{
+        get_command_line_a, get_command_line_w, get_narrow_winmain, get_startup_info_a,
+        get_startup_info_w, get_wide_winmain,
+    };
+
     // The COM base surface lives in `services/com.rs` so its state and its
     // handlers stay together; the generated adapters still reach them here.
     pub(crate) use super::com::{
@@ -1684,6 +1695,13 @@ pub(crate) mod handlers {
         co_get_class_object, co_initialize, co_initialize_ex, co_task_mem_alloc, co_task_mem_free,
         co_task_mem_realloc, co_uninitialize, iid_from_string, prop_variant_clear,
         string_from_guid2,
+    };
+
+    /// The XInput controller-state services; ordinal 100 stays handwritten.
+    pub(crate) use super::xinput::{
+        xinput_enable, xinput_get_audio_device_ids, xinput_get_battery_information,
+        xinput_get_capabilities, xinput_get_dsound_audio_device_guids, xinput_get_keystroke,
+        xinput_get_state, xinput_set_state,
     };
 
     /// TlsAlloc: allocate a slot index, clearing leftovers of a recycled one.
@@ -2012,6 +2030,48 @@ pub(crate) mod handlers {
         super::msvc_mutex::mtx_getconcrtcs_typed(context.memory, mtx)
     }
 
+    /// istream extraction operator, Ptr output form.
+    pub fn istream_extract_ptr_fp(
+        context: &mut ServiceContext<'_>,
+        istream: u64,
+        out: u64,
+    ) -> Outcome<u64> {
+        super::msvc_istream_float_ptr::extract_ptr_typed(
+            context.state,
+            context.memory,
+            istream,
+            out,
+        )
+    }
+
+    /// istream extraction operator, F32 output form.
+    pub fn istream_extract_f32_fp(
+        context: &mut ServiceContext<'_>,
+        istream: u64,
+        out: u64,
+    ) -> Outcome<u64> {
+        super::msvc_istream_float_ptr::extract_f32_typed(
+            context.state,
+            context.memory,
+            istream,
+            out,
+        )
+    }
+
+    /// istream extraction operator, F64 output form.
+    pub fn istream_extract_f64_fp(
+        context: &mut ServiceContext<'_>,
+        istream: u64,
+        out: u64,
+    ) -> Outcome<u64> {
+        super::msvc_istream_float_ptr::extract_f64_typed(
+            context.state,
+            context.memory,
+            istream,
+            out,
+        )
+    }
+
     /// _Getctype: the documented ctype structure with a classic table.
     pub fn ctype_getctype(context: &mut ServiceContext<'_>, result: u64) -> Outcome<u64> {
         super::msvc_ctype::getctype_typed(context.state, context.memory, result)
@@ -2044,6 +2104,358 @@ pub(crate) mod handlers {
             out_b,
             out_c,
         )
+    }
+
+    /// istream extraction operator, I16 output form.
+    pub fn istream_extract_i16(
+        context: &mut ServiceContext<'_>,
+        istream: u64,
+        out: u64,
+    ) -> Outcome<u64> {
+        super::msvc_istream_extract::extract_i16_typed(context.state, context.memory, istream, out)
+    }
+
+    /// istream extraction operator, I32 output form.
+    pub fn istream_extract_i32(
+        context: &mut ServiceContext<'_>,
+        istream: u64,
+        out: u64,
+    ) -> Outcome<u64> {
+        super::msvc_istream_extract::extract_i32_typed(context.state, context.memory, istream, out)
+    }
+
+    /// istream extraction operator, I64 output form.
+    pub fn istream_extract_i64(
+        context: &mut ServiceContext<'_>,
+        istream: u64,
+        out: u64,
+    ) -> Outcome<u64> {
+        super::msvc_istream_extract::extract_i64_typed(context.state, context.memory, istream, out)
+    }
+
+    /// istream extraction operator, U16 output form.
+    pub fn istream_extract_u16(
+        context: &mut ServiceContext<'_>,
+        istream: u64,
+        out: u64,
+    ) -> Outcome<u64> {
+        super::msvc_istream_extract::extract_u16_typed(context.state, context.memory, istream, out)
+    }
+
+    /// istream extraction operator, U32 output form.
+    pub fn istream_extract_u32(
+        context: &mut ServiceContext<'_>,
+        istream: u64,
+        out: u64,
+    ) -> Outcome<u64> {
+        super::msvc_istream_extract::extract_u32_typed(context.state, context.memory, istream, out)
+    }
+
+    /// istream extraction operator, U64 output form.
+    pub fn istream_extract_u64(
+        context: &mut ServiceContext<'_>,
+        istream: u64,
+        out: u64,
+    ) -> Outcome<u64> {
+        super::msvc_istream_extract::extract_u64_typed(context.state, context.memory, istream, out)
+    }
+
+    /// istream extraction operator, bool output form.
+    pub fn istream_extract_bool(
+        context: &mut ServiceContext<'_>,
+        istream: u64,
+        out: u64,
+    ) -> Outcome<u64> {
+        super::msvc_istream_extract::extract_bool_typed(context.state, context.memory, istream, out)
+    }
+
+    /// ios_base::flags replacement.
+    pub fn ios_flags(context: &mut ServiceContext<'_>, object: u64, new: u64) -> Outcome<u64> {
+        super::msvc_basic_ios::ios_flags_typed(context.state, context.memory, object, new)
+    }
+
+    /// ios_base::setf, two-argument form.
+    pub fn ios_setf(context: &mut ServiceContext<'_>, object: u64, new: u64) -> Outcome<u64> {
+        super::msvc_basic_ios::ios_setf_typed(context.state, context.memory, object, new)
+    }
+
+    /// ios_base::setf, three-argument masked form.
+    pub fn ios_setf_masked(
+        context: &mut ServiceContext<'_>,
+        object: u64,
+        new: u64,
+        mask: u64,
+    ) -> Outcome<u64> {
+        super::msvc_basic_ios::ios_setf_masked_typed(
+            context.state,
+            context.memory,
+            object,
+            new,
+            mask,
+        )
+    }
+
+    /// ios_base::unsetf mask clearing.
+    pub fn ios_unsetf(context: &mut ServiceContext<'_>, object: u64, mask: u64) -> Outcome<u64> {
+        super::msvc_basic_ios::ios_unsetf_typed(context.state, context.memory, object, mask)
+    }
+
+    /// ios_base::precision replacement.
+    pub fn ios_precision(context: &mut ServiceContext<'_>, object: u64, new: u64) -> Outcome<u64> {
+        super::msvc_basic_ios::ios_precision_typed(context.state, context.memory, object, new)
+    }
+
+    /// ios_base::width replacement.
+    pub fn ios_width(context: &mut ServiceContext<'_>, object: u64, new: u64) -> Outcome<u64> {
+        super::msvc_basic_ios::ios_width_typed(context.state, context.memory, object, new)
+    }
+
+    /// basic_ios::fill replacement.
+    pub fn ios_fill(context: &mut ServiceContext<'_>, object: u64, new: u64) -> Outcome<u64> {
+        super::msvc_basic_ios::ios_fill_typed(context.state, context.memory, object, new)
+    }
+
+    /// ios_base::xalloc sparse-index allocation.
+    pub fn ios_xalloc(context: &mut ServiceContext<'_>) -> Outcome<u64> {
+        super::msvc_ios_storage::xalloc_typed(context.state, context.memory)
+    }
+
+    /// ios_base::_Findarr sparse-array node resolution.
+    pub fn ios_findarr(context: &mut ServiceContext<'_>, ios: u64, index: u64) -> Outcome<u64> {
+        super::msvc_ios_storage::findarr_typed(context.state, context.memory, ios, index)
+    }
+
+    /// ios_base::iword integer-slot reference.
+    pub fn ios_iword(context: &mut ServiceContext<'_>, ios: u64, index: u64) -> Outcome<u64> {
+        super::msvc_ios_storage::iword_typed(context.state, context.memory, ios, index)
+    }
+
+    /// ios_base::pword pointer-slot reference.
+    pub fn ios_pword(context: &mut ServiceContext<'_>, ios: u64, index: u64) -> Outcome<u64> {
+        super::msvc_ios_storage::pword_typed(context.state, context.memory, ios, index)
+    }
+
+    /// The ios_base::_Index data provider.
+    pub fn ios_index_data(
+        state: &Arc<ServicesState>,
+        memory: &mut GuestMemory,
+    ) -> Result<u64, MemoryError> {
+        super::msvc_ios_storage::index_data(state, memory)
+    }
+
+    /// _Xtime_get_ticks: the current time in documented tick units.
+    pub fn xtime_get_ticks(context: &mut ServiceContext<'_>) -> Outcome<u64> {
+        super::msvc_xtime::xtime_get_ticks_typed(context.state)
+    }
+
+    /// _Xtime_diff_to_millis: milliseconds from now to the target timespec.
+    pub fn xtime_diff_to_millis(context: &mut ServiceContext<'_>, target: u64) -> Outcome<u64> {
+        super::msvc_xtime::xtime_diff_to_millis_typed(context.state, context.memory, target)
+    }
+
+    /// _Xtime_diff_to_millis2: milliseconds between two caller-supplied timespecs.
+    pub fn xtime_diff_to_millis2(
+        context: &mut ServiceContext<'_>,
+        target: u64,
+        now: u64,
+    ) -> Outcome<u64> {
+        super::msvc_xtime::xtime_diff_to_millis2_typed(context.memory, target, now)
+    }
+
+    /// xtime_get: write the current timespec, honoring the TIME_UTC contract.
+    pub fn xtime_get(context: &mut ServiceContext<'_>, out: u64, base: u32) -> Outcome<u64> {
+        super::msvc_xtime::xtime_get_typed(context.state, context.memory, out, base)
+    }
+
+    /// _Query_perf_counter: the current performance-counter value.
+    pub fn query_perf_counter(context: &mut ServiceContext<'_>) -> Outcome<u64> {
+        super::msvc_xtime::query_perf_counter_typed(context.state)
+    }
+
+    /// _Query_perf_frequency: the documented performance-counter frequency.
+    pub fn query_perf_frequency(_context: &mut ServiceContext<'_>) -> Outcome<u64> {
+        super::msvc_xtime::query_perf_frequency_typed()
+    }
+
+    /// _Mtxinit: initialize the guest-owned critical-section storage.
+    pub fn mtx_legacy_init(context: &mut ServiceContext<'_>, object: u64) -> Outcome<u64> {
+        super::msvc_lockit::mtx_init_typed(context.state, context.memory, object)
+    }
+
+    /// _Mtxdst: delete the guest-owned critical-section storage.
+    pub fn mtx_dst(context: &mut ServiceContext<'_>, object: u64) -> Outcome<u64> {
+        super::msvc_lockit::mtx_dst_typed(context.state, object)
+    }
+
+    /// _Mtxlock: enter the section, parking through the cooperative machinery
+    /// when it is contended.
+    pub fn mtx_legacy_lock(context: &mut ServiceContext<'_>, object: u64) -> Outcome<u64> {
+        super::msvc_lockit::mtx_lock_typed(context.state, context.memory, context.teb, object)
+    }
+
+    /// _Mtxunlock: leave the section.
+    pub fn mtx_legacy_unlock(context: &mut ServiceContext<'_>, object: u64) -> Outcome<u64> {
+        super::msvc_lockit::mtx_unlock_typed(context.state, context.memory, context.teb, object)
+    }
+
+    /// _lock_locales: the shared CRT locale lock.
+    pub fn lock_locales(context: &mut ServiceContext<'_>) -> Outcome<u64> {
+        super::msvc_lockit::lock_locales_typed(context.state, context.memory, context.teb)
+    }
+
+    /// _unlock_locales: release the shared CRT locale lock.
+    pub fn unlock_locales(context: &mut ServiceContext<'_>) -> Outcome<u64> {
+        super::msvc_lockit::unlock_locales_typed(context.state, context.memory, context.teb)
+    }
+
+    /// ??0_Lockit@std@@QEAA@XZ: the default guard constructor.
+    pub fn lockit_ctor_default(context: &mut ServiceContext<'_>, object: u64) -> Outcome<u64> {
+        super::msvc_lockit::lockit_ctor_default_typed(
+            context.state,
+            context.memory,
+            context.teb,
+            object,
+        )
+    }
+
+    /// ??0_Lockit@std@@QEAA@H@Z: the kind constructor.
+    pub fn lockit_ctor_kind(
+        context: &mut ServiceContext<'_>,
+        object: u64,
+        kind: u32,
+    ) -> Outcome<u64> {
+        super::msvc_lockit::lockit_ctor_kind_typed(
+            context.state,
+            context.memory,
+            context.teb,
+            object,
+            kind,
+        )
+    }
+
+    /// ??1_Lockit@std@@QEAA@XZ: the guard destructor.
+    pub fn lockit_dtor(context: &mut ServiceContext<'_>, object: u64) -> Outcome<u64> {
+        super::msvc_lockit::lockit_dtor_typed(context.state, context.memory, context.teb, object)
+    }
+
+    /// ?_Lockit_ctor@_Lockit@std@@SAXH@Z: the legacy static lock by kind.
+    pub fn lockit_legacy_ctor_kind(context: &mut ServiceContext<'_>, kind: u32) -> Outcome<u64> {
+        super::msvc_lockit::lockit_legacy_ctor_kind_typed(
+            context.state,
+            context.memory,
+            context.teb,
+            kind,
+        )
+    }
+
+    /// ?_Lockit_dtor@_Lockit@std@@SAXH@Z: the legacy static unlock by kind.
+    pub fn lockit_legacy_dtor_kind(context: &mut ServiceContext<'_>, kind: u32) -> Outcome<u64> {
+        super::msvc_lockit::lockit_legacy_dtor_kind_typed(
+            context.state,
+            context.memory,
+            context.teb,
+            kind,
+        )
+    }
+
+    /// ?_Lockit_ctor@_Lockit@std@@SAXPEAV12@@Z: the object form, slot zero.
+    pub fn lockit_static_ctor_object(context: &mut ServiceContext<'_>) -> Outcome<u64> {
+        super::msvc_lockit::lockit_static_ctor_object_typed(
+            context.state,
+            context.memory,
+            context.teb,
+        )
+    }
+
+    /// ?_Lockit_ctor@_Lockit@std@@SAXPEAV12@H@Z: the object-and-kind form.
+    pub fn lockit_static_ctor_object_kind(
+        context: &mut ServiceContext<'_>,
+        object: u64,
+        kind: u32,
+    ) -> Outcome<u64> {
+        super::msvc_lockit::lockit_static_ctor_object_kind_typed(
+            context.state,
+            context.memory,
+            context.teb,
+            object,
+            kind,
+        )
+    }
+
+    /// ?_Lockit_dtor@_Lockit@std@@SAXPEAV12@@Z: the object form destructor.
+    pub fn lockit_static_dtor_object(
+        context: &mut ServiceContext<'_>,
+        object: u64,
+    ) -> Outcome<u64> {
+        super::msvc_lockit::lockit_static_dtor_object_typed(
+            context.state,
+            context.memory,
+            context.teb,
+            object,
+        )
+    }
+
+    /// ??0_Locinfo@std@@QEAA@HPEBD@Z: the locale object constructor.
+    pub fn locinfo_ctor(
+        context: &mut ServiceContext<'_>,
+        this: u64,
+        category: u32,
+        name: u64,
+    ) -> Outcome<u64> {
+        super::msvc_lockit::locinfo_ctor_typed(context.memory, this, category, name)
+    }
+
+    /// ??1_Locinfo@std@@QEAA@XZ: the locale object destructor.
+    pub fn locinfo_dtor(context: &mut ServiceContext<'_>, this: u64) -> Outcome<u64> {
+        super::msvc_lockit::locinfo_dtor_typed(context.memory, this)
+    }
+
+    /// codecvt id provider: the lazy zero-initialized cell for one specialization.
+    fn codecvt_id_data(
+        state: &Arc<ServicesState>,
+        memory: &mut GuestMemory,
+        index: usize,
+    ) -> Result<u64, MemoryError> {
+        let mut slots = state.codecvt_ids.lock().expect("codecvt id slots");
+        if let Some(existing) = slots[index] {
+            return Ok(existing);
+        }
+        let value = memory.map_heap_allocation(crate::memory::PROCESS_HEAP, 8)?;
+        memory.write_u64(value, 0)?;
+        slots[index] = Some(value);
+        Ok(value)
+    }
+
+    /// The signed-char codecvt locale::id cell.
+    pub fn codecvt_id_schar_data(
+        state: &Arc<ServicesState>,
+        memory: &mut GuestMemory,
+    ) -> Result<u64, MemoryError> {
+        codecvt_id_data(state, memory, 0)
+    }
+
+    /// The signed-char char16 codecvt locale::id cell.
+    pub fn codecvt_id_schar16_data(
+        state: &Arc<ServicesState>,
+        memory: &mut GuestMemory,
+    ) -> Result<u64, MemoryError> {
+        codecvt_id_data(state, memory, 1)
+    }
+
+    /// The unsigned-char codecvt locale::id cell.
+    pub fn codecvt_id_uchar_data(
+        state: &Arc<ServicesState>,
+        memory: &mut GuestMemory,
+    ) -> Result<u64, MemoryError> {
+        codecvt_id_data(state, memory, 2)
+    }
+
+    /// The unsigned-char char16 codecvt locale::id cell.
+    pub fn codecvt_id_uchar16_data(
+        state: &Arc<ServicesState>,
+        memory: &mut GuestMemory,
+    ) -> Result<u64, MemoryError> {
+        codecvt_id_data(state, memory, 3)
     }
 
     // The Itanium C++ ABI guard protocol lives in `services/cxx_abi.rs`.
@@ -2094,6 +2506,130 @@ pub(crate) mod handlers {
             buffer,
             capacity,
         )
+    }
+
+    /// WaitOnAddress: TRUE once the address no longer holds the compared
+    /// value; FALSE with the last error when the wait expires or never starts.
+    pub fn wait_on_address(
+        context: &mut ServiceContext<'_>,
+        address: u64,
+        compare: u64,
+        size: u64,
+        timeout: u32,
+    ) -> Outcome<bool> {
+        super::synch::wait_on_address(
+            context.state,
+            context.memory,
+            context.teb,
+            address,
+            compare,
+            size,
+            timeout,
+        )
+    }
+
+    /// WakeByAddressSingle: wake one wait parked on the address.
+    pub fn wake_by_address_single(context: &mut ServiceContext<'_>, address: u64) -> Outcome<()> {
+        super::synch::wake_by_address(context.state, address, false);
+        Ok(())
+    }
+
+    /// WakeByAddressAll: wake every wait parked on the address.
+    pub fn wake_by_address_all(context: &mut ServiceContext<'_>, address: u64) -> Outcome<()> {
+        super::synch::wake_by_address(context.state, address, true);
+        Ok(())
+    }
+
+    /// `_spawnve`: run the program's own image synchronously as the child,
+    /// narrow command line. Returns the child status or -1 with `errno`.
+    pub fn spawnve(
+        context: &mut ServiceContext<'_>,
+        mode: i32,
+        path: u64,
+        argv: u64,
+        envp: u64,
+    ) -> Outcome<u64> {
+        super::crt::spawnve(
+            context.state,
+            context.memory,
+            context.teb,
+            mode,
+            path,
+            argv,
+            envp,
+            false,
+        )
+    }
+
+    /// `_wspawnve`: the wide-character spelling of the same contract.
+    pub fn wspawnve(
+        context: &mut ServiceContext<'_>,
+        mode: i32,
+        path: u64,
+        argv: u64,
+        envp: u64,
+    ) -> Outcome<u64> {
+        super::crt::spawnve(
+            context.state,
+            context.memory,
+            context.teb,
+            mode,
+            path,
+            argv,
+            envp,
+            true,
+        )
+    }
+
+    /// LocaleNameToLCID: the locale identifier of the wide-string name, or the
+    /// one modeled user-default locale when the name is null.
+    pub fn locale_name_to_lcid(
+        context: &mut ServiceContext<'_>,
+        name: u64,
+        _flags: u32,
+    ) -> Outcome<u32> {
+        super::sysinfo::locale_name_to_lcid_service(context.memory, name)
+    }
+
+    /// GetUserDefaultGeoName: the two-letter geo name of the modeled region.
+    pub fn get_user_default_geo_name(
+        context: &mut ServiceContext<'_>,
+        buffer: u64,
+        count: i32,
+    ) -> Outcome<i32> {
+        super::sysinfo::get_user_default_geo_name(context.memory, buffer, count)
+    }
+
+    /// WaitOnAddress: TRUE once the address no longer holds the compared
+    /// value; FALSE with the last error when the wait expires or never starts.
+    pub fn wait_on_address(
+        context: &mut ServiceContext<'_>,
+        address: u64,
+        compare: u64,
+        size: u64,
+        timeout: u32,
+    ) -> Outcome<bool> {
+        super::synch::wait_on_address(
+            context.state,
+            context.memory,
+            context.teb,
+            address,
+            compare,
+            size,
+            timeout,
+        )
+    }
+
+    /// WakeByAddressSingle: wake one wait parked on the address.
+    pub fn wake_by_address_single(context: &mut ServiceContext<'_>, address: u64) -> Outcome<()> {
+        super::synch::wake_by_address(context.state, address, false);
+        Ok(())
+    }
+
+    /// WakeByAddressAll: wake every wait parked on the address.
+    pub fn wake_by_address_all(context: &mut ServiceContext<'_>, address: u64) -> Outcome<()> {
+        super::synch::wake_by_address(context.state, address, true);
+        Ok(())
     }
 
     // Data-export providers for the legacy CRT variables a msvcrt.dll-linked
@@ -5220,7 +5756,7 @@ pub(crate) mod handlers {
         acos, asin, atan, atan2, atan2f, cbrt, ceil, ceilf, copysign, cos, cosf, cosh, erf, exp,
         exp2, expf, expm1, fdim, floor, floorf, fmax, fmin, fmod, fmodf, frexp, hypot, ldexp,
         llround, log, log1p, log2, log10, logf, lround, lroundf, modf, modff, nearbyint,
-        nextafterf, pow, powf, remainder, remainderf, rint, round, roundf, sin, sinf, sinh, tan,
-        tanf, tanh, tgamma, trunc,
+        nextafterf, nexttowardf, pow, powf, remainder, remainderf, rint, round, roundf, sin, sinf,
+        sinh, tan, tanf, tanh, tgamma, trunc,
     };
 }

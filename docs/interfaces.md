@@ -328,8 +328,13 @@ kernel32 dynamic-module catalog — process-resident and pinned, since
 unloading does not exist — and then the initializers run as a bounded
 callback-task sequence on the calling thread: TLS callbacks first, then
 `DllMain(DLL_PROCESS_ATTACH)`, in dependency order. A zero `DllMain` result
-fails the load with `ERROR_DLL_INIT_FAILED`; the mapped images stay resident,
-which is the documented deviation from Windows' failed-attach unwind.
+fails the load with `ERROR_DLL_INIT_FAILED` and unwinds the batch completely:
+modules whose own attach already completed receive their detach sequences in
+reverse initialization order — Windows delivers `DLL_PROCESS_DETACH` for a
+failure-to-load unload — then every module leaves the catalog, its reference
+traces drop and its image memory releases. The refusing module itself never
+initialized, so it is not detached. A later load of the same name maps and
+initializes a fresh copy. Static TLS indexes are never reused.
 `GetProcAddress` answers direct guest addresses for dynamic-module exports.
 `FreeLibrary` unloads a dynamically loaded module when its count reaches
 zero and it is neither pinned nor resident. The module's detach sequence
@@ -2249,10 +2254,21 @@ registers 0–3 and buffer 1 supplies colors to registers 4–7. The pixel
 stage can consume parameter zero through matching, adjacent interpolation
 phase pairs. This maps to center-perspective interpolation in Metal.
 The vertex stage supports a bounded set of 32-bit floating-point add and
-multiply forms. The graphics ABI also supports register and finite
-literal moves. Unsupported stage instructions or export combinations
-fail explicitly. The Xbox graphics ABI, hardware-specific floating-point
-modes, image instructions, and additional varyings remain unsupported.
+multiply forms. Both stages support the VOP1 unary operations whose semantics
+the compute path implements (the bitwise complement, bit reverse, bit scans,
+binary32 rounding to an integral value, the binary32/integer and half-precision
+conversions) and the VOP2 integer and bitwise operations, all lowered through
+the same expression builders as the compute path with values kept in dword SSA
+slots and reinterpreted with `as_type`. Both stages also support the
+default-field packed binary16 forms `V_PK_ADD_F16`, `V_PK_MUL_F16`,
+`V_PK_MIN_F16`, `V_PK_MAX_F16` and `V_PK_FMA_F16`, plus the default-field
+packed integer forms and the six integer dot products, all lowered through the
+compute path's packed expression builders and dot helper kernels. The graphics
+ABI also supports register and finite literal moves. Non-default selection, clamp or
+negate fields, binary32 arithmetic in the pixel stage and unsupported stage
+instructions or export combinations fail explicitly. The
+Xbox graphics ABI, hardware-specific floating-point modes, image instructions,
+and additional varyings remain unsupported.
 
 ## Graphics draw and blend contracts
 
@@ -2405,7 +2421,7 @@ run.
 | `create_descriptor_heap` | Shader-visible `CBV_SRV_UAV` (0) or `SAMPLER` (1) heaps of 1–64 descriptors. RTV, DSV and CPU-only heaps are unsupported. |
 | `create_committed_texture2d` | One level of `R8G8B8A8_UNORM` (28) or `BC1_UNORM` (71), 1–64 texels per side. BC1 sizes must be multiples of four. Rows are linear: 4 bytes per texel, or 8 bytes per 4×4 block. Xbox tiling is not handled. |
 | `create_shader_resource_view` | A `Texture2D` view of mip 0 of a single-level, single-slice 2D texture, in the resource's own format. |
-| `create_sampler` | Point filtering (`MIN_MAG_MIP_POINT`), wrap, mirror or clamp addressing on U, V and W, no LOD bias and a minimum LOD of 0. Every other address mode, including `BORDER` (4) and `MIRROR_ONCE` (5), is refused. |
+| `create_sampler` | Point filtering (`MIN_MAG_MIP_POINT`), wrap, mirror, mirror-once or clamp addressing on U, V and W, no LOD bias and a minimum LOD of 0. Every other address mode, including `BORDER` (4), is refused. |
 | `create_root_signature` | Exactly two pixel-visibility descriptor tables, in either order: one with a single SRV range for `t0`, and one with a single sampler range for `s0` (one descriptor each, space 0). Root constants, root descriptors, CBV and UAV ranges, extra tables or ranges and static samplers are unsupported. |
 | `cmd_set_descriptor_heaps` | At most one heap of each type. |
 | `cmd_set_graphics_root_descriptor_table` | The base must be a GPU handle to a slot of the bound heap of the table's type. The slot must hold a descriptor when a draw reads it. Changing the heaps or binding a different root signature clears every table. Setting the same heaps or the same root signature again keeps them. |
@@ -2425,16 +2441,18 @@ bind it to fragment texture 0 and sampler 0, which are the `tex0` and `samp0` ar
 the translated `image_sample_lz` pixel stage. The shared hosted Metal adapter
 installs that renderer for both the CLI and XTRE: it uploads RGBA8 levels with
 `NativeCompute::render_rgba8_sampled` and BC1 levels with
-`NativeCompute::render_rgba8_sampled_bc1`, using the guest's point-sampler address modes (clamp, wrap or mirror). The software reference has no
+`NativeCompute::render_rgba8_sampled_bc1`, using the guest's point-sampler address modes (clamp, wrap, mirror or mirror-once). The software reference has no
 clipping or depth test. A pixel is covered when its centre lies inside or on
 an edge of the triangle. The texture coordinate is interpolated affinely, so
 `w = 1` is required, and point sampled with the sampler's address mode applied
 to the texel index `floor(coord × size)`, where `size` is the texture width
 along U and its height along V: wrap repeats the index with the period of the
 texture, mirror reflects it with the period of twice the texture size, and
-clamp limits it to `0 … size − 1`. An unsupported sampler is refused instead
-of being sampled as if it were clamped. It decodes BC1 with the
-spec-exact `xenora_texture::decode_bc1`. Apple's hardware rounds BC1's two
+clamp limits it to `0 … size − 1`. Mirror-once takes the absolute value of
+the coordinate, so the index is `floor(|coord| × size)`, and then applies the
+same clamp. An unsupported sampler is refused instead of being sampled as if
+it were clamped. It decodes BC1 with the spec-exact
+`xenora_texture::decode_bc1`. Apple's hardware rounds BC1's two
 interpolated palette entries differently (171/84 against 170/85, measured
 on an M5 Pro), so the tests use endpoint colours only. Pipeline
 state objects do not exist yet, so the backend, not the guest, chooses the
@@ -2715,10 +2733,25 @@ table, a real file fails honestly with ERROR_NOT_SUPPORTED rather than
 serving content writes could not reach. `MapViewOfFile` allocates the
 zero-filled view fresh pages document; views from offsets or at chosen
 addresses are not modelled. `UnmapViewOfFile` releases the view.
-`CreateProcessA/W` fail honestly with ERROR_NOT_SUPPORTED and zero the
-process information structure, because the guest is the only process.
-This is implemented behaviour verified through the unit tests. Nothing
-here was compared with Windows or with an Xbox console.
+
+`CreateProcessA/W` support one bounded re-execution shape. The child image
+must name the retained root executable; another image fails honestly rather
+than inventing a second program. The call captures the command line, selected
+standard handles and environment, returns process and thread handles, and
+does not run the child immediately. Execution is deferred until the parent
+waits on the child or consumes a pipe it feeds. `STARTF_USESTDHANDLES`
+selects redirected standard handles; otherwise the parent's defaults are
+used. `CREATE_UNICODE_ENVIRONMENT` selects UTF-16 for an explicit
+environment block independently of the narrow or wide entry point, while a
+narrow block is used when the flag is clear. An explicit block replaces the
+child's inherited environment; a null block pointer preserves inheritance.
+Xenora reads at most 32,768 bytes of that block, including terminators, and
+rejects an unterminated or oversized block. The original portable guests in
+`crates/loader/tests/guest_createprocess.rs` and
+`crates/xtre/tests/self_spawn.rs` verify redirected pipes, child status,
+explicit environment selection and null-block inheritance. This remains a
+synthetic process model, not general Windows process creation. Nothing here
+was compared with Windows or with an Xbox console.
 
 ## XNetworking connectivity, statistics, configuration and preferred-port queries
 
