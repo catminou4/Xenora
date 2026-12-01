@@ -4,7 +4,7 @@ use std::fmt::Write;
 
 use xenora_decoder::{
     DecodedInstruction, ExportTarget, Instruction, InterpolationPhase, PackedSelect,
-    VectorPackedOp, VectorSource, VectorUnaryOp,
+    VectorF16Vop3Op, VectorPackedOp, VectorSource, VectorUnaryOp,
 };
 
 use super::{
@@ -454,6 +454,33 @@ fn lift(
                 }
                 registers[usize::from(dst)] =
                     Some(ir.push(Some(offset), Op::Unary(op.lowering(), read(src)?)));
+            }
+            Instruction::VectorF16AluVop3 {
+                op,
+                dst,
+                src0: VectorSource::Register(src0),
+                src1: VectorSource::Register(src1),
+            } if !exporting => {
+                if stage == Stage::Pixel && dst < 2 {
+                    return Err(error("pixel VGPRs 0 and 1 are reserved for interpolation"));
+                }
+                let first = read(src0)?;
+                let second = read(src1)?;
+                let value = if op == VectorF16Vop3Op::FmacF16 {
+                    let accumulator = read(dst)?;
+                    ir.push(Some(offset), Op::F16Fma(first, second, accumulator))
+                } else {
+                    let VectorLowering::Binary(binary) = op.base().lowering() else {
+                        return Err(error(
+                            "VOP3 binary16 form with a lane condition is unsupported",
+                        ));
+                    };
+                    ir.push(
+                        Some(offset),
+                        Op::Binary(Binary::Vector(binary), first, second),
+                    )
+                };
+                registers[usize::from(dst)] = Some(value);
             }
             Instruction::VectorPackedFloatVop3 {
                 op:
