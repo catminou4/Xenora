@@ -116,14 +116,21 @@ fn each_mask_emits_one_texture_sample() {
 }
 
 fn readback(programs: impl IntoIterator<Item = (Vec<u8>, [u8; 4])>) {
+    readback_texture([2, 1], &[211, 213, 219, 223, 17, 53, 91, 137], programs);
+}
+
+fn readback_texture(
+    [width, height]: [usize; 2],
+    texels: &[u8],
+    programs: impl IntoIterator<Item = (Vec<u8>, [u8; 4])>,
+) {
     assert_eq!(std::env::var("MTL_DEBUG_LAYER").as_deref(), Ok("1"));
     assert_eq!(std::env::var("MTL_SHADER_VALIDATION").as_deref(), Ok("1"));
     let gpu = NativeCompute::new().unwrap();
-    let texels = [211, 213, 219, 223, 17, 53, 91, 137];
     let texture = MetalRgba8Texture::upload(
         gpu.device(),
-        MetalRgba8TextureDesc::new(2, 1, 1).unwrap(),
-        &[Rgba8MipLevel::new_packed(0, 2, 1, &texels)],
+        MetalRgba8TextureDesc::new(width, height, 1).unwrap(),
+        &[Rgba8MipLevel::new_packed(0, width, height, texels)],
     )
     .unwrap();
     let sampler = MetalSampler::new(gpu.device(), SamplerDesc::nearest_clamp()).unwrap();
@@ -198,23 +205,35 @@ fn each_dependent_sample_emits_one_texture_read() {
 #[test]
 #[ignore = "requires a native Metal device with validation"]
 fn dependent_samples_use_updated_high_register_coordinates() {
-    readback((1u8..=15).map(|mask| {
-        // With one packed component, only v255 changes and x stays at 1.
-        // With more components, v254 receives a right-texel R, G or B
-        // value below 0.5 and the second sample reads the left texel.
-        let texel = if mask.count_ones() == 1 {
-            [17, 53, 91, 137]
-        } else {
-            [211, 213, 219, 223]
-        };
-        let mut expected = [255, 255, 0, 255];
-        let mut slot = 0;
-        for (channel, value) in texel.into_iter().enumerate() {
-            if mask & (1 << channel) != 0 {
-                expected[slot] = value;
-                slot += 1;
+    // Row-major 2x2: top-left, top-right, bottom-left, bottom-right.
+    // The first sample reads bottom-right, whose channels are all below 0.5.
+    // One packed component should update only y (stale y reads bottom row),
+    // while more components should update x and y (stale x or y reads the
+    // wrong texel).
+    let texels: [[u8; 4]; 4] = [
+        [23, 37, 71, 107],
+        [149, 163, 181, 199],
+        [211, 223, 227, 233],
+        [17, 53, 91, 113],
+    ];
+    readback_texture(
+        [2, 2],
+        texels.as_flattened(),
+        (1u8..=15).map(|mask| {
+            let texel = if mask.count_ones() == 1 {
+                texels[1]
+            } else {
+                texels[0]
+            };
+            let mut expected = [255, 255, 0, 255];
+            let mut slot = 0;
+            for (channel, value) in texel.into_iter().enumerate() {
+                if mask & (1 << channel) != 0 {
+                    expected[slot] = value;
+                    slot += 1;
+                }
             }
-        }
-        (dependent_sample_shader(mask), expected)
-    }));
+            (dependent_sample_shader(mask), expected)
+        }),
+    );
 }

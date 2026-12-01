@@ -10,7 +10,7 @@ exact revision and known limitations.
 
 - Added native Metal framebuffer checks for all 15 texture component masks
   with packed outputs that overlap coordinates at v255, including dependent
-  samples that reuse updated coordinates (#2151).
+  samples on a 2×2 texture that detect stale X or Y coordinates (#2151).
 - Move the XInput controller-state services to the runtime catalog. The named
   state, vibration, capabilities, enable, keystroke, battery and audio-device
   boundaries across the four XInput library surfaces are generated entries,
