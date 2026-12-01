@@ -8,7 +8,7 @@ use crate::runtime::{Call, Parameter, Return, ServiceContext, ServiceMetadata};
 use crate::services::{ServicesState, handlers};
 use std::sync::Arc;
 
-pub static SERVICES: [ServiceMetadata; 461] = [
+pub static SERVICES: [ServiceMetadata; 499] = [
     ServiceMetadata {
         library: "kernel32.dll",
         symbol: "SetProcessPriorityBoost",
@@ -2031,7 +2031,7 @@ pub static SERVICES: [ServiceMetadata; 461] = [
         parameters: &[Parameter { name: "left", kind: "ptr" }, Parameter { name: "right", kind: "ptr" }],
         result: "i32",
         status: ServiceStatus::Partial,
-        aliases: &["api-ms-win-core-string-l1-1-0.dll"],
+        aliases: &["api-ms-win-core-string-l1-1-0.dll", "api-ms-win-core-string-obsolete-l1-1-0.dll"],
         failure: "never",
         reference: "winbase.h lstrcmpW",
         tests: &["the_string_comparison_services_answer_in_byte_order"],
@@ -5085,6 +5085,424 @@ pub static SERVICES: [ServiceMetadata; 461] = [
         failure: "1167 when the slot has no controller, 160 for bad outputs; GUID_NULL is the no-headset result",
         reference: "xinput.h XInputGetDSoundAudioDeviceGuids",
         tests: &["xinput_services::dsound_audio_device_guids_are_null_without_a_headset"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "InitializeSRWLock",
+        parameters: &[Parameter { name: "lock", kind: "ptr" }],
+        result: "void",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-core-synch-l1-1-0.dll"],
+        failure: "never for a free or absent lock; reinitializing live state is the documented unsupported case",
+        reference: "synchronization.h InitializeSRWLock",
+        tests: &["runtime_synch::srw_locks_allow_shared_readers_or_one_writer_and_condition_sleeps_time_out"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "AcquireSRWLockExclusive",
+        parameters: &[Parameter { name: "lock", kind: "ptr" }],
+        result: "void",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-core-synch-l1-1-0.dll"],
+        failure: "never: contention blocks inside the guest wait machinery rather than failing",
+        reference: "synchronization.h AcquireSRWLockExclusive",
+        tests: &["runtime_synch::srw_locks_allow_shared_readers_or_one_writer_and_condition_sleeps_time_out"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "AcquireSRWLockShared",
+        parameters: &[Parameter { name: "lock", kind: "ptr" }],
+        result: "void",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-core-synch-l1-1-0.dll"],
+        failure: "never: contention blocks inside the guest wait machinery rather than failing",
+        reference: "synchronization.h AcquireSRWLockShared",
+        tests: &["runtime_synch::srw_locks_allow_shared_readers_or_one_writer_and_condition_sleeps_time_out"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "TryAcquireSRWLockExclusive",
+        parameters: &[Parameter { name: "lock", kind: "ptr" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-core-synch-l1-1-0.dll"],
+        failure: "never: contention is the documented zero answer, not an error",
+        reference: "synchronization.h TryAcquireSRWLockExclusive",
+        tests: &["runtime_synch::srw_locks_allow_shared_readers_or_one_writer_and_condition_sleeps_time_out"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "TryAcquireSRWLockShared",
+        parameters: &[Parameter { name: "lock", kind: "ptr" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-core-synch-l1-1-0.dll"],
+        failure: "never: contention is the documented zero answer, not an error",
+        reference: "synchronization.h TryAcquireSRWLockShared",
+        tests: &["runtime_synch::srw_locks_allow_shared_readers_or_one_writer_and_condition_sleeps_time_out"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "ReleaseSRWLockExclusive",
+        parameters: &[Parameter { name: "lock", kind: "ptr" }],
+        result: "void",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-core-synch-l1-1-0.dll"],
+        failure: "never for a lock the caller holds; releasing unheld state is the documented unsupported case",
+        reference: "synchronization.h ReleaseSRWLockExclusive",
+        tests: &["runtime_synch::srw_locks_allow_shared_readers_or_one_writer_and_condition_sleeps_time_out"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "ReleaseSRWLockShared",
+        parameters: &[Parameter { name: "lock", kind: "ptr" }],
+        result: "void",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-core-synch-l1-1-0.dll"],
+        failure: "never for a lock the caller holds; releasing unheld state is the documented unsupported case",
+        reference: "synchronization.h ReleaseSRWLockShared",
+        tests: &["runtime_synch::srw_locks_allow_shared_readers_or_one_writer_and_condition_sleeps_time_out"],
+    },
+    ServiceMetadata {
+        library: "msvcp140_2.dll",
+        symbol: "__std_smf_hypot3",
+        parameters: &[Parameter { name: "x", kind: "f64" }, Parameter { name: "y", kind: "f64" }, Parameter { name: "z", kind: "f64" }],
+        result: "f64",
+        status: ServiceStatus::Implemented,
+        aliases: &[],
+        failure: "never: the scaled computation answers every finite or non-finite input, exactly as the contract requires",
+        reference: "smf.cpp __std_smf_hypot3",
+        tests: &["guest_msvc_hypot3::hypot3_follows_the_norm_contract_without_intermediate_overflow"],
+    },
+    ServiceMetadata {
+        library: "msvcp140_2.dll",
+        symbol: "__std_smf_hypot3f",
+        parameters: &[Parameter { name: "x", kind: "f32" }, Parameter { name: "y", kind: "f32" }, Parameter { name: "z", kind: "f32" }],
+        result: "f32",
+        status: ServiceStatus::Implemented,
+        aliases: &[],
+        failure: "never: the scaled computation answers every finite or non-finite input, exactly as the contract requires",
+        reference: "smf.cpp __std_smf_hypot3f",
+        tests: &["guest_msvc_hypot3::hypot3_follows_the_norm_contract_without_intermediate_overflow"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "GetStartupInfoA",
+        parameters: &[Parameter { name: "output", kind: "ptr" }],
+        result: "void",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-core-processthreads-l1-1-0.dll", "api-ms-win-core-processthreads-l1-1-1.dll", "api-ms-win-core-processthreads-l1-1-2.dll", "api-ms-win-core-processthreads-l1-1-3.dll", "api-ms-win-core-processthreads-l1-1-4.dll", "api-ms-win-core-processthreads-l1-1-5.dll", "api-ms-win-core-processthreads-l1-1-6.dll", "api-ms-win-core-processthreads-l1-1-7.dll", "api-ms-win-core-processthreads-l1-1-8.dll", "api-ms-win-core-kernel32-legacy-l1-1-0.dll", "api-ms-win-core-kernel32-legacy-l1-1-1.dll", "api-ms-win-core-kernel32-legacy-l1-1-2.dll", "api-ms-win-core-kernel32-legacy-l1-1-3.dll", "api-ms-win-core-kernel32-legacy-l1-1-4.dll", "api-ms-win-core-kernel32-legacy-l1-1-5.dll", "api-ms-win-downlevel-kernel32-l1-1-0.dll", "api-ms-win-downlevel-kernel32-l2-1-0.dll"],
+        failure: "never; the structure that cannot be written stops the guest — no window, console or handle follows from it",
+        reference: "Microsoft Learn, GetStartupInfoA and STARTUPINFOA",
+        tests: &["startup_info::a_c_program_reads_the_startup_information_it_was_given"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "GetStartupInfoW",
+        parameters: &[Parameter { name: "output", kind: "ptr" }],
+        result: "void",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-core-processthreads-l1-1-0.dll", "api-ms-win-core-processthreads-l1-1-1.dll", "api-ms-win-core-processthreads-l1-1-2.dll", "api-ms-win-core-processthreads-l1-1-3.dll", "api-ms-win-core-processthreads-l1-1-4.dll", "api-ms-win-core-processthreads-l1-1-5.dll", "api-ms-win-core-processthreads-l1-1-6.dll", "api-ms-win-core-processthreads-l1-1-7.dll", "api-ms-win-core-processthreads-l1-1-8.dll", "api-ms-win-core-kernel32-legacy-l1-1-0.dll", "api-ms-win-core-kernel32-legacy-l1-1-1.dll", "api-ms-win-core-kernel32-legacy-l1-1-2.dll", "api-ms-win-core-kernel32-legacy-l1-1-3.dll", "api-ms-win-core-kernel32-legacy-l1-1-4.dll", "api-ms-win-core-kernel32-legacy-l1-1-5.dll", "api-ms-win-downlevel-kernel32-l1-1-0.dll", "api-ms-win-downlevel-kernel32-l2-1-0.dll"],
+        failure: "never; the structure that cannot be written stops the guest — no window, console or handle follows from it",
+        reference: "Microsoft Learn, GetStartupInfoW and STARTUPINFOW",
+        tests: &["startup_info::a_c_program_reads_the_startup_information_it_was_given"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "GetCommandLineA",
+        parameters: &[],
+        result: "ptr",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-core-processenvironment-l1-1-0.dll", "api-ms-win-core-processenvironment-l1-2-0.dll", "api-ms-win-downlevel-kernel32-l1-1-0.dll"],
+        failure: "never; the process code page is always UTF-8",
+        reference: "Microsoft Learn, GetCommandLineA",
+        tests: &["startup_info::the_command_line_splits_into_the_programs_arguments"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "GetCommandLineW",
+        parameters: &[],
+        result: "ptr",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-core-processenvironment-l1-1-0.dll", "api-ms-win-core-processenvironment-l1-2-0.dll", "api-ms-win-downlevel-kernel32-l1-1-0.dll"],
+        failure: "never",
+        reference: "Microsoft Learn, GetCommandLineW",
+        tests: &["startup_info::the_command_line_splits_into_the_programs_arguments"],
+    },
+    ServiceMetadata {
+        library: "ucrtbase.dll",
+        symbol: "_get_narrow_winmain_command_line",
+        parameters: &[],
+        result: "ptr",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-crt-runtime-l1-1-0.dll"],
+        failure: "never; the argument tail of the narrow command line, as the CRT winmain startup consumes it",
+        reference: "Microsoft CRT startup source, _get_narrow_winmain_command_line",
+        tests: &["startup_info::the_command_line_splits_into_the_programs_arguments"],
+    },
+    ServiceMetadata {
+        library: "ucrtbase.dll",
+        symbol: "_get_wide_winmain_command_line",
+        parameters: &[],
+        result: "ptr",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-crt-runtime-l1-1-0.dll"],
+        failure: "never; the argument tail of the wide command line",
+        reference: "Microsoft CRT startup source, _get_wide_winmain_command_line",
+        tests: &["startup_info::the_command_line_splits_into_the_programs_arguments"],
+    },
+    ServiceMetadata {
+        library: "msvcp140.dll",
+        symbol: "_Thrd_start",
+        parameters: &[Parameter { name: "out", kind: "ptr" }, Parameter { name: "function", kind: "ptr" }, Parameter { name: "argument", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Implemented,
+        aliases: &[],
+        failure: "with the documented error answer when the launch cannot complete",
+        reference: "thread.cpp _Thrd_start",
+        tests: &["guest_msvc_thread_create::thrd_create_handoff_and_completion_follow_the_microsoft_contract"],
+    },
+    ServiceMetadata {
+        library: "msvcp140.dll",
+        symbol: "_Thrd_join",
+        parameters: &[Parameter { name: "descriptor", kind: "ptr" }, Parameter { name: "out", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Implemented,
+        aliases: &[],
+        failure: "with the documented error answer for a descriptor the table does not carry",
+        reference: "thread.cpp _Thrd_join",
+        tests: &["guest_msvc_thread::thread_services_follow_the_microsoft_contract"],
+    },
+    ServiceMetadata {
+        library: "msvcp140.dll",
+        symbol: "_Thrd_detach",
+        parameters: &[Parameter { name: "descriptor", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Implemented,
+        aliases: &[],
+        failure: "never of its own: THRD_ERROR for an invalid handle is the documented answer, not a failure",
+        reference: "thread.cpp _Thrd_detach",
+        tests: &["guest_msvc_thread::thread_services_follow_the_microsoft_contract"],
+    },
+    ServiceMetadata {
+        library: "msvcp140.dll",
+        symbol: "_Thrd_exit",
+        parameters: &[Parameter { name: "code", kind: "u32" }],
+        result: "u64",
+        status: ServiceStatus::Implemented,
+        aliases: &[],
+        failure: "never of its own: the service never returns, unwinding the guest thread exactly as the contract requires",
+        reference: "thread.cpp _Thrd_exit",
+        tests: &["guest_msvc_thread::thread_services_follow_the_microsoft_contract"],
+    },
+    ServiceMetadata {
+        library: "msvcp140.dll",
+        symbol: "_Thrd_equal",
+        parameters: &[Parameter { name: "left", kind: "ptr" }, Parameter { name: "right", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Implemented,
+        aliases: &[],
+        failure: "with the memory fault unmapped descriptor storage answers",
+        reference: "thread.cpp _Thrd_equal",
+        tests: &["guest_msvc_thread::thread_services_follow_the_microsoft_contract"],
+    },
+    ServiceMetadata {
+        library: "msvcp140.dll",
+        symbol: "_Thrd_current",
+        parameters: &[Parameter { name: "out", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Implemented,
+        aliases: &[],
+        failure: "with the memory fault unwritable descriptor storage answers",
+        reference: "thread.cpp _Thrd_current",
+        tests: &["guest_msvc_thread::thread_services_follow_the_microsoft_contract"],
+    },
+    ServiceMetadata {
+        library: "msvcp140.dll",
+        symbol: "_Thrd_id",
+        parameters: &[],
+        result: "u64",
+        status: ServiceStatus::Implemented,
+        aliases: &[],
+        failure: "never: the calling thread always has an identifier",
+        reference: "thread.cpp _Thrd_id",
+        tests: &["guest_msvc_thread::thread_services_follow_the_microsoft_contract"],
+    },
+    ServiceMetadata {
+        library: "msvcp140.dll",
+        symbol: "_Thrd_yield",
+        parameters: &[],
+        result: "u64",
+        status: ServiceStatus::Implemented,
+        aliases: &[],
+        failure: "never: the cooperation hint always succeeds",
+        reference: "thread.cpp _Thrd_yield",
+        tests: &["guest_msvc_thread::thread_services_follow_the_microsoft_contract"],
+    },
+    ServiceMetadata {
+        library: "msvcp140.dll",
+        symbol: "_Thrd_sleep",
+        parameters: &[Parameter { name: "duration", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Implemented,
+        aliases: &[],
+        failure: "with the memory fault unmapped timespec storage answers",
+        reference: "thread.cpp _Thrd_sleep",
+        tests: &["guest_msvc_thread::thread_services_follow_the_microsoft_contract"],
+    },
+    ServiceMetadata {
+        library: "msvcp140.dll",
+        symbol: "_Thrd_abort",
+        parameters: &[],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "never of its own: the service never returns, ending the process exactly as the contract requires",
+        reference: "thread.cpp _Thrd_abort",
+        tests: &["guest_msvc_thread_compat::thread_compat_topology_and_abort_follow_the_microsoft_contract"],
+    },
+    ServiceMetadata {
+        library: "msvcp140.dll",
+        symbol: "_Thrd_hardware_concurrency",
+        parameters: &[],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "never: the clamped processor count is always available",
+        reference: "thread.cpp _Thrd_hardware_concurrency",
+        tests: &["guest_msvc_thread_compat::thread_compat_topology_and_abort_follow_the_microsoft_contract"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "WerRegisterFile",
+        parameters: &[Parameter { name: "file", kind: "ptr" }, Parameter { name: "kind", kind: "u32" }, Parameter { name: "flags", kind: "u32" }],
+        result: "i32",
+        status: ServiceStatus::Stub,
+        aliases: &["api-ms-win-core-windowserrorreporting-l1-1-0.dll"],
+        failure: "never: registration is accepted and forgotten, since no host WER integration exists",
+        reference: "werapi.h WerRegisterFile",
+        tests: &[],
+    },
+    ServiceMetadata {
+        library: "ucrtbase.dll",
+        symbol: "_spawnve",
+        parameters: &[Parameter { name: "mode", kind: "i32" }, Parameter { name: "path", kind: "ptr" }, Parameter { name: "argv", kind: "ptr" }, Parameter { name: "envp", kind: "ptr" }],
+        result: "ptr",
+        status: ServiceStatus::Partial,
+        aliases: &["msvcrt.dll", "api-ms-win-crt-process-l1-1-0.dll"],
+        failure: "-1 with errno ENOSYS for modes other than _P_WAIT and _P_NOWAIT, ENOENT when the path is not the program's own image or no image is kept, EINVAL for non-UTF-8 vector entries or a failed child startup",
+        reference: "process.h _spawnve",
+        tests: &["guest_spawn::a_spawned_child_runs_shares_the_drive_and_returns_its_status", "guest_spawn_environment::compiled_spawn_copies_or_replaces_the_child_environment"],
+    },
+    ServiceMetadata {
+        library: "ucrtbase.dll",
+        symbol: "_wspawnve",
+        parameters: &[Parameter { name: "mode", kind: "i32" }, Parameter { name: "path", kind: "ptr" }, Parameter { name: "argv", kind: "ptr" }, Parameter { name: "envp", kind: "ptr" }],
+        result: "ptr",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-crt-process-l1-1-0.dll"],
+        failure: "-1 with errno ENOSYS for modes other than _P_WAIT and _P_NOWAIT, ENOENT when the path is not the program's own image or no image is kept, EINVAL for non-UTF-8 vector entries or a failed child startup",
+        reference: "process.h _wspawnve",
+        tests: &["guest_spawn::a_spawned_child_runs_shares_the_drive_and_returns_its_status", "guest_spawn_environment::compiled_spawn_copies_or_replaces_the_child_environment"],
+    },
+    ServiceMetadata {
+        library: "ucrtbase.dll",
+        symbol: "atoll",
+        parameters: &[Parameter { name: "input", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Implemented,
+        aliases: &["api-ms-win-crt-convert-l1-1-0.dll"],
+        failure: "never of its own: a non-numeric input answers zero; stops the guest for memory it cannot read",
+        reference: "stdlib.h atoll",
+        tests: &["crt_probe_strings::atoll_parses_digits_signs_and_saturation_edges"],
+    },
+    ServiceMetadata {
+        library: "ucrtbase.dll",
+        symbol: "strtof",
+        parameters: &[Parameter { name: "input", kind: "ptr" }, Parameter { name: "endptr", kind: "ptr" }],
+        result: "f32",
+        status: ServiceStatus::Implemented,
+        aliases: &["api-ms-win-crt-convert-l1-1-0.dll"],
+        failure: "zero for a non-numeric input; stops the guest for memory it cannot read or write",
+        reference: "stdlib.h strtof",
+        tests: &["crt_probe_strings::strtof_answers_in_xmm0_and_reports_the_end"],
+    },
+    ServiceMetadata {
+        library: "ucrtbase.dll",
+        symbol: "_wcsicoll",
+        parameters: &[Parameter { name: "a", kind: "ptr" }, Parameter { name: "b", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Implemented,
+        aliases: &["api-ms-win-crt-string-l1-1-0.dll"],
+        failure: "never of its own; stops the guest for memory it cannot read",
+        reference: "string.h _wcsicoll",
+        tests: &["crt_probe_strings::wcsicoll_compares_case_insensitively_with_length_fallback"],
+    },
+    ServiceMetadata {
+        library: "ucrtbase.dll",
+        symbol: "strcpy_s",
+        parameters: &[Parameter { name: "dst", kind: "ptr" }, Parameter { name: "dstsz", kind: "u64" }, Parameter { name: "src", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Implemented,
+        aliases: &["api-ms-win-crt-string-l1-1-0.dll"],
+        failure: "EINVAL for a null argument, ERANGE with the destination emptied when the text does not fit",
+        reference: "string.h strcpy_s",
+        tests: &["crt_probe_strings::strcpy_s_copies_or_empty_string_on_range"],
+    },
+    ServiceMetadata {
+        library: "ucrtbase.dll",
+        symbol: "strcat_s",
+        parameters: &[Parameter { name: "dst", kind: "ptr" }, Parameter { name: "dstsz", kind: "u64" }, Parameter { name: "src", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Implemented,
+        aliases: &["api-ms-win-crt-string-l1-1-0.dll"],
+        failure: "EINVAL for a null argument, ERANGE with the destination emptied when the concatenation does not fit",
+        reference: "string.h strcat_s",
+        tests: &["crt_probe_strings::strcat_s_appends_within_the_declared_size"],
+    },
+    ServiceMetadata {
+        library: "ucrtbase.dll",
+        symbol: "strncpy_s",
+        parameters: &[Parameter { name: "dst", kind: "ptr" }, Parameter { name: "dstsz", kind: "u64" }, Parameter { name: "src", kind: "ptr" }, Parameter { name: "reserved", kind: "u64" }, Parameter { name: "count", kind: "u64" }],
+        result: "u64",
+        status: ServiceStatus::Implemented,
+        aliases: &["api-ms-win-crt-string-l1-1-0.dll"],
+        failure: "EINVAL for a null argument, ERANGE with the destination emptied when the counted copy does not fit",
+        reference: "string.h strncpy_s — the probe binaries pass the count as the fifth argument, on the stack",
+        tests: &["crt_probe_strings::strncpy_s_counts_from_the_fifth_stack_argument"],
+    },
+    ServiceMetadata {
+        library: "ucrtbase.dll",
+        symbol: "strtok_s",
+        parameters: &[Parameter { name: "s", kind: "ptr" }, Parameter { name: "delim", kind: "ptr" }, Parameter { name: "ctx", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Implemented,
+        aliases: &["api-ms-win-crt-string-l1-1-0.dll"],
+        failure: "null when the input is exhausted; stops the guest for memory it cannot read or write",
+        reference: "string.h strtok_s",
+        tests: &["crt_probe_strings::strtok_s_sequences_tokens_through_the_caller_context"],
+    },
+    ServiceMetadata {
+        library: "ucrtbase.dll",
+        symbol: "wcscat_s",
+        parameters: &[Parameter { name: "dst", kind: "ptr" }, Parameter { name: "dstsz", kind: "u64" }, Parameter { name: "src", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Implemented,
+        aliases: &["api-ms-win-crt-string-l1-1-0.dll"],
+        failure: "EINVAL for a null argument, ERANGE with the destination emptied when the concatenation does not fit",
+        reference: "wchar.h wcscat_s",
+        tests: &["crt_probe_strings::wcscat_s_appends_wide_within_the_declared_size"],
+    },
+    ServiceMetadata {
+        library: "ucrtbase.dll",
+        symbol: "wcsncpy",
+        parameters: &[Parameter { name: "dst", kind: "ptr" }, Parameter { name: "src", kind: "ptr" }, Parameter { name: "count", kind: "u64" }],
+        result: "u64",
+        status: ServiceStatus::Implemented,
+        aliases: &["api-ms-win-crt-string-l1-1-0.dll"],
+        failure: "never of its own: the copy zero-pads the remaining width exactly as the CRT documents; stops the guest for memory it cannot read or write",
+        reference: "wchar.h wcsncpy",
+        tests: &["crt_probe_strings::wcsncpy_pads_the_remaining_width_with_zeroes"],
     },
 ];
 
@@ -9046,6 +9464,334 @@ pub fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
         let a2 = call.out::<16>(2)?;
         let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
         let result: u32 = handlers::xinput_get_dsound_audio_device_guids(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "InitializeSRWLock", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let () = handlers::initialize_srw_lock(&mut context, a0)?;
+        Ok(0)
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "AcquireSRWLockExclusive", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let () = handlers::acquire_srw_lock_exclusive(&mut context, a0)?;
+        Ok(0)
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "AcquireSRWLockShared", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let () = handlers::acquire_srw_lock_shared(&mut context, a0)?;
+        Ok(0)
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "TryAcquireSRWLockExclusive", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::try_acquire_srw_lock_exclusive(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "TryAcquireSRWLockShared", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::try_acquire_srw_lock_shared(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "ReleaseSRWLockExclusive", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let () = handlers::release_srw_lock_exclusive(&mut context, a0)?;
+        Ok(0)
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "ReleaseSRWLockShared", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let () = handlers::release_srw_lock_shared(&mut context, a0)?;
+        Ok(0)
+    });
+    let s = state.clone();
+    registry.register_with_status("msvcp140_2.dll", "__std_smf_hypot3", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.f64(0)?;
+        let a1 = call.f64(1)?;
+        let a2 = call.f64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: crate::runtime::Float64 = handlers::std_smf_hypot3(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msvcp140_2.dll", "__std_smf_hypot3f", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.f32(0)?;
+        let a1 = call.f32(1)?;
+        let a2 = call.f32(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: crate::runtime::Float32 = handlers::std_smf_hypot3f(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "GetStartupInfoA", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let () = handlers::get_startup_info_a(&mut context, a0)?;
+        Ok(0)
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "GetStartupInfoW", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let () = handlers::get_startup_info_w(&mut context, a0)?;
+        Ok(0)
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "GetCommandLineA", ServiceStatus::Partial, move |args, cpu, memory| {
+        let _ = args;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::get_command_line_a(&mut context)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "GetCommandLineW", ServiceStatus::Partial, move |args, cpu, memory| {
+        let _ = args;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::get_command_line_w(&mut context)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("ucrtbase.dll", "_get_narrow_winmain_command_line", ServiceStatus::Partial, move |args, cpu, memory| {
+        let _ = args;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::get_narrow_winmain(&mut context)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("ucrtbase.dll", "_get_wide_winmain_command_line", ServiceStatus::Partial, move |args, cpu, memory| {
+        let _ = args;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::get_wide_winmain(&mut context)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msvcp140.dll", "_Thrd_start", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::thrd_start(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msvcp140.dll", "_Thrd_join", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::thrd_join(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msvcp140.dll", "_Thrd_detach", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::thrd_detach(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msvcp140.dll", "_Thrd_exit", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u32(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::thrd_exit(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msvcp140.dll", "_Thrd_equal", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::thrd_equal(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msvcp140.dll", "_Thrd_current", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::thrd_current(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msvcp140.dll", "_Thrd_id", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let _ = args;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::thrd_id(&mut context)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msvcp140.dll", "_Thrd_yield", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let _ = args;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::thrd_yield(&mut context)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msvcp140.dll", "_Thrd_sleep", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::thrd_sleep(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msvcp140.dll", "_Thrd_abort", ServiceStatus::Partial, move |args, cpu, memory| {
+        let _ = args;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::thrd_abort(&mut context)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msvcp140.dll", "_Thrd_hardware_concurrency", ServiceStatus::Partial, move |args, cpu, memory| {
+        let _ = args;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::thrd_hardware_concurrency(&mut context)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "WerRegisterFile", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u32(1)?;
+        let a2 = call.u32(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: i32 = handlers::wer_register_file(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("ucrtbase.dll", "_spawnve", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.i32(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::spawnve(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("ucrtbase.dll", "_wspawnve", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.i32(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::wspawnve(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("ucrtbase.dll", "atoll", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::atoll_s(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("ucrtbase.dll", "strtof", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: crate::runtime::Float32 = handlers::strtof_s(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("ucrtbase.dll", "_wcsicoll", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::wcsicoll_s(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("ucrtbase.dll", "strcpy_s", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::strcpy_s_s(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("ucrtbase.dll", "strcat_s", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::strcat_s_s(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("ucrtbase.dll", "strncpy_s", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let a4 = call.u64(4)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::strncpy_s_s(&mut context, a0, a1, a2, a3, a4)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("ucrtbase.dll", "strtok_s", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::strtok_s_s(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("ucrtbase.dll", "wcscat_s", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::wcscat_s_s(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("ucrtbase.dll", "wcsncpy", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::wcsncpy_s(&mut context, a0, a1, a2)?;
         Ok(result.place(cpu))
     });
     for service in &SERVICES {
