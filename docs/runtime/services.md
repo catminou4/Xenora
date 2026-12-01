@@ -6,15 +6,15 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 
 | Measure | Count |
 | --- | ---: |
-| Services with a declared ABI | 741 |
+| Services with a declared ABI | 785 |
 | Data exports (variables, not functions) | 15 |
-| Generated adapters | 726 |
-| Unique handler implementations | 656 |
-| Implemented | 171 |
-| Partial | 566 |
+| Generated adapters | 770 |
+| Unique handler implementations | 700 |
+| Implemented | 181 |
+| Partial | 600 |
 | Stub | 4 |
-| Conformance-tested through guest dispatch | 740 |
-| API-set aliases (not services) | 587 |
+| Conformance-tested through guest dispatch | 784 |
+| API-set aliases (not services) | 654 |
 | Independently accepted | 0 |
 
 | Service | Signature | Status | Failure |
@@ -755,6 +755,50 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 | `xgameruntime.dll!XNetworkingQueryStatistics` | `(statistics_type: u32, output: ptr) -> u64` | implemented | the invalid-parameter HRESULT for a type beyond the documented range, a null output or one the guest cannot write, exactly as documented |
 | `xgameruntime.dll!XNetworkingQueryConfigurationSetting` | `(setting: u32, output: ptr) -> u64` | implemented | the invalid-parameter HRESULT for a setting beyond the documented range, a null output or one the guest cannot write, exactly as documented |
 | `xgameruntime.dll!XNetworkingQueryPreferredLocalUdpMultiplayerPort` | `(output: ptr) -> u64` | implemented | the invalid-parameter HRESULT for a null output or one the guest cannot write, exactly as documented |
+| `ucrtbase.dll!strrchr` | `(text: ptr, wanted: u64) -> u64` | partial | never of its own: the scan includes the terminator, so a zero wanted answers the end exactly as documented; an unmappable guest pointer stops the guest with the memory fault |
+| `ucrtbase.dll!_strlwr` | `(text: ptr) -> u64` | partial | never of its own: the ASCII fold writes in place and the answer is the input; an unmappable guest pointer stops the guest with the memory fault |
+| `ucrtbase.dll!_strupr` | `(text: ptr) -> u64` | partial | never of its own: the ASCII fold writes in place and the answer is the input; an unmappable guest pointer stops the guest with the memory fault |
+| `ucrtbase.dll!_strrev` | `(text: ptr) -> u64` | partial | never of its own: the reversal writes in place and the answer is the input; an unmappable guest pointer stops the guest with the memory fault |
+| `ucrtbase.dll!strcoll` | `(left: ptr, right: ptr) -> u64` | partial | never of its own: the C locale collates byte-wise, so the answer is the strcmp ordering exactly as documented; an unmappable guest pointer stops the guest with the memory fault |
+| `ucrtbase.dll!wcscoll` | `(left: ptr, right: ptr) -> u64` | partial | never of its own: the C locale collates unit-wise, so the answer is the wcscmp ordering exactly as documented; an unmappable guest pointer stops the guest with the memory fault |
+| `ucrtbase.dll!strxfrm` | `(dest: ptr, source: ptr, count: u64) -> u64` | partial | never of its own: the C locale transformation is the identity copy with the documented length answer; an unmappable guest pointer stops the guest with the memory fault |
+| `ucrtbase.dll!wcsxfrm` | `(dest: ptr, source: ptr, count: u64) -> u64` | partial | never of its own: the C locale transformation is the wide identity copy with the documented length answer; an unmappable guest pointer stops the guest with the memory fault |
+| `ucrtbase.dll!memcpy_s` | `(dest: ptr, dest_size: u64, source: ptr, count: u64) -> u64` | partial | never of its own: a null pointer answers EINVAL, a count over the destination size zeroes the destination and answers ERANGE, and overlap answers EINVAL, exactly as documented; an unmappable guest pointer stops the guest with the memory fault |
+| `ucrtbase.dll!memmove_s` | `(dest: ptr, dest_size: u64, source: ptr, count: u64) -> u64` | partial | never of its own: a null pointer answers EINVAL and a count over the destination size zeroes the destination and answers ERANGE; overlap copies correctly, exactly as documented; an unmappable guest pointer stops the guest with the memory fault |
+| `ucrtbase.dll!_itoa` | `(value: u64, buffer: ptr, radix: u64) -> u64` | partial | never of its own: radix 2 through 36, lowercase digits, the minus sign in radix ten only, exactly as documented; an unmappable guest pointer stops the guest with the memory fault |
+| `ucrtbase.dll!_ltoa` | `(value: u64, buffer: ptr, radix: u64) -> u64` | partial | never of its own: the long spelling of the 32-bit signed format; an unmappable guest pointer stops the guest with the memory fault |
+| `ucrtbase.dll!_i64toa` | `(value: u64, buffer: ptr, radix: u64) -> u64` | partial | never of its own: the 64-bit signed format; an unmappable guest pointer stops the guest with the memory fault |
+| `ucrtbase.dll!_ultoa` | `(value: u64, buffer: ptr, radix: u64) -> u64` | partial | never of its own: the 32-bit unsigned format never writes a sign; an unmappable guest pointer stops the guest with the memory fault |
+| `ucrtbase.dll!_ui64toa` | `(value: u64, buffer: ptr, radix: u64) -> u64` | partial | never of its own: the 64-bit unsigned format never writes a sign; an unmappable guest pointer stops the guest with the memory fault |
+| `ucrtbase.dll!_itoa_s` | `(value: u64, buffer: ptr, size: u64, radix: u64) -> u64` | partial | never of its own: the Annex K form checks the buffer size and answers EINVAL with the buffer zeroed when the text does not fit; an unmappable guest pointer stops the guest with the memory fault |
+| `ucrtbase.dll!strcpy` | `(dest: ptr, source: ptr) -> u64` | partial | never of its own: the copy includes the terminator and the answer is the destination; an unmappable guest pointer stops the guest with the memory fault |
+| `ucrtbase.dll!strncpy` | `(dest: ptr, source: ptr, count: u64) -> u64` | partial | never of its own: the copy zero-pads to the count and the answer is the destination; an unmappable guest pointer stops the guest with the memory fault |
+| `ucrtbase.dll!strcat` | `(dest: ptr, source: ptr) -> u64` | partial | never of its own: the append starts at the destination terminator and the answer is the destination; an unmappable guest pointer stops the guest with the memory fault |
+| `ucrtbase.dll!strncat` | `(dest: ptr, source: ptr, count: u64) -> u64` | partial | never of its own: the append copies at most the count, always terminates, and the answer is the destination; an unmappable guest pointer stops the guest with the memory fault |
+| `ucrtbase.dll!strstr` | `(haystack: ptr, needle: ptr) -> u64` | partial | never of its own: the empty needle answers the haystack itself exactly as documented; an unmappable guest pointer stops the guest with the memory fault |
+| `ucrtbase.dll!strcspn` | `(text: ptr, reject_set: ptr) -> u64` | partial | never of its own: the answer is the leading run of bytes outside the reject set; an unmappable guest pointer stops the guest with the memory fault |
+| `ucrtbase.dll!strspn` | `(text: ptr, accept_set: ptr) -> u64` | partial | never of its own: the answer is the leading run of bytes inside the accept set; an unmappable guest pointer stops the guest with the memory fault |
+| `ucrtbase.dll!strpbrk` | `(text: ptr, accept_set: ptr) -> u64` | partial | never of its own: the answer is the first byte inside the accept set or null; an unmappable guest pointer stops the guest with the memory fault |
+| `ucrtbase.dll!strtok` | `(text: ptr, delimiters: ptr) -> u64` | partial | never of its own: the scan position is the CRT-instance state shared by every thread exactly as documented, and the delimiter is overwritten with the terminator; an unmappable guest pointer stops the guest with the memory fault |
+| `ucrtbase.dll!_stricmp` | `(left: ptr, right: ptr) -> u64` | partial | never of its own: the ASCII case fold compares byte-wise; bytes outside ASCII compare as themselves; an unmappable guest pointer stops the guest with the memory fault |
+| `ucrtbase.dll!_strnicmp` | `(left: ptr, right: ptr, count: u64) -> u64` | partial | never of its own: the ASCII case fold compares byte-wise up to the count; an unmappable guest pointer stops the guest with the memory fault |
+| `ucrtbase.dll!memchr` | `(start: ptr, byte: u32, count: u64) -> ptr` | implemented | never; the byte absent within count answers zero |
+| `ucrtbase.dll!strchr` | `(start: ptr, character: u32) -> ptr` | implemented | never; the terminator itself matches, as the documentation requires |
+| `ucrtbase.dll!getenv` | `(name: ptr) -> ptr` | partial | never; undefined, empty and null names answer zero |
+| `ucrtbase.dll!_putenv` | `(text: ptr) -> u32` | partial | -1 with errno EINVAL for a missing equals sign or an empty name; insertion copies the string into CRT-owned memory and rebuilds the _environ table |
+| `ucrtbase.dll!getenv_s` | `(size_at: ptr, buffer: ptr, buffer_size: u64, name: ptr) -> u32` | partial | EINVAL for a null size or name pointer; ERANGE honestly when the buffer cannot hold the value; undefined is the documented empty answer |
+| `ucrtbase.dll!rand_s` | `(output: ptr) -> u32` | partial | EINVAL for a null pointer with errno set, as when the invalid-parameter handler returns; an entropy failure zeroes the output before reporting EIO |
+| `vcruntime140.dll!wcsrchr` | `(input: ptr, wanted: u32) -> ptr` | partial | null when the character does not occur; stops the guest when the scan budget ends without a terminator, as the string is invalid |
+| `msvcrt.dll!__iob_func` | `() -> ptr` | implemented | stops the guest when the streams cannot be allocated |
+| `msvcrt.dll!_time64` | `(destination: ptr) -> u64` | implemented | never: the hosted clock is UTC and always readable |
+| `ucrtbase.dll!_time64` | `(destination: ptr) -> u64` | implemented | never: a time past the documented maximum clamps to -1 rather than failing |
+| `ucrtbase.dll!_mkgmtime64` | `(time: ptr) -> u64` | partial | -1 with errno EINVAL for a null pointer or an out-of-range field; the hosted clock is UTC so no zone conversion applies |
+| `msvcrt.dll!_tzset` | `() -> u64` | implemented | never: the hosted environment is UTC, so there is nothing to compute |
+| `msvcrt.dll!_getpid` | `() -> u64` | implemented | never: the process identity always exists |
+| `kernel32.dll!SetErrorMode` | `(mode: u64) -> u64` | partial | never: every mode value exchanges and answers the previous one, the stored value faithfully propagating to programs that pass it on, exactly as documented |
+| `kernel32.dll!IsDebuggerPresent` | `() -> u64` | implemented | never: the answer is false because no debugger is attached to a Xenora guest, exactly as documented |
+| `kernel32.dll!OutputDebugStringA` | `(text: ptr) -> u64` | implemented | never with a last error: the output goes nowhere without a debugger exactly as documented, and a bad pointer stops the probe in a memory fault the way it would with one attached |
+| `kernel32.dll!OutputDebugStringW` | `(text: ptr) -> u64` | implemented | never with a last error: the output goes nowhere without a debugger exactly as documented, and a bad pointer stops the probe in a memory fault the way it would with one attached |
 | `advapi32.dll!CryptAcquireContextA` | `(output: ptr, container: ptr, provider: ptr, provider_type: u64, flags: u64) -> u64` | partial | 0 with ERROR_INVALID_PARAMETER for a provider type other than RSA full, flags beyond the documented machine-default forms or a null output, and with ERROR_NOT_SUPPORTED beyond the process table exactly as documented |
 | `advapi32.dll!CryptReleaseContext` | `(provider: ptr) -> u64` | partial | 0 with ERROR_INVALID_HANDLE for a token this process never acquired exactly as documented |
 | `advapi32.dll!CryptGenRandom` | `(provider: ptr, length: u64, buffer: ptr) -> u64` | partial | 0 with ERROR_INVALID_HANDLE for a foreign provider token, ERROR_INVALID_PARAMETER beyond the legacy length limit and ERROR_NOT_SUPPORTED when the host entropy source fails, exactly as documented |
