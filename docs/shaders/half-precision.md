@@ -183,6 +183,20 @@ The suite extends to 212 CPU cases per interpreter (100 VOP3 cases) and 212
 native Metal cases in 156 programs; the fixture and three-way comparison reach
 1,983 comparisons across 281 forms.
 
+## Three-source median
+
+`V_MED3_F16` (855) returns the middle of three narrowed binary16 values: the
+maximum of the two values that are not the overall maximum. The compiler uses
+a dedicated helper built on the exact minimum/maximum kernels, so signed zeros
+and infinities follow the same rules as the pairwise forms; NaN stays outside
+the verified domain. The translated graphics stages accept the form through the
+same helper, and the render test `translated_vop3_med3_pixel_shader` computes
+med3(0.25, 1.0, 0.5) = 0.5 (128 pixels).
+
+The suite extends to 220 CPU cases per interpreter (108 VOP3 cases) and 220
+native Metal cases in 164 programs; the fixture and three-way comparison reach
+1,985 comparisons across 282 forms.
+
 ## Graphics stages
 
 The translated vertex and pixel stages accept the three half-precision

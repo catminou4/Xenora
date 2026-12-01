@@ -8,6 +8,14 @@ exact revision and known limitations.
 
 ### Added
 
+- `V_MED3_F16` (855) now works end to end: the median of three binary16 values
+  is computed as the maximum of the two non-maximum values through the exact
+  min/max kernels, with a dedicated MSL helper. The compute and translated
+  graphics paths both accept it; a new pixel fixture computes
+  med3(0.25, 1.0, 0.5) = 0.5 and checks 128/128/128/255 pixels. The f16 suite is
+  220 CPU cases per interpreter and 220 native Metal cases in 164 programs; the
+  three-way comparison is 1,985 comparisons across 282 forms (#2242).
+
 - The translated graphics stages now accept the three-source `V_MIN3_F16`
   (849) and `V_MAX3_F16` (852) in both vertex and pixel stages, chaining the
   exact binary16 minimum/maximum helpers. A new pixel fixture computes

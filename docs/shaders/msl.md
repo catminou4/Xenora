@@ -96,3 +96,8 @@ to nearest-even only when a subnormal result loses bits
 The three-source `v_min3_f16`/`v_max3_f16` forms lower to nested calls of the
 exact binary16 minimum/maximum helpers; the graphics stages do not accept them
 yet ([half-precision conversions](half-precision.md)).
+
+
+The three-source `v_med3_f16` form uses a dedicated helper built on the exact
+binary16 minimum/maximum helpers; the graphics stages emit the same helper
+([half-precision conversions](half-precision.md)).
