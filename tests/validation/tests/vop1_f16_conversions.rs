@@ -498,13 +498,13 @@ fn unsupported_half_conversion_encodings_are_refused() {
         }
     }
     // Unsupported VOP1 opcodes.
-    for op in [3u32, 4, 7, 12, 13, 14, 15, 16, 21, 32] {
+    for op in [3u32, 4, 9, 12, 13, 15, 16, 21, 32] {
         reject(
             format!("unsupported VOP1 opcode {op}"),
             vop1(op, 2, vgpr(1)),
         );
     }
-    assert_eq!(count, 4 * 4 + 8 * 6 + 10);
+    assert_eq!(count, 4 * 4 + 8 * 6 + 9);
     eprintln!("vop1_f16_conversions: {count} controlled rejections");
 }
 

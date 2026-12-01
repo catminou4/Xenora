@@ -102,6 +102,10 @@ OPERATIONS = {
     # VOP1 FP16 to 16-bit integer conversions (#2201 extension).
     "cvt_u16_f16": "ConvertF16ToU16",
     "cvt_i16_f16": "ConvertF16ToI16",
+    # VOP1 binary32 to integer and 4-bit offset conversions (#2209).
+    "cvt_u32_f32": "ConvertF32ToU32",
+    "cvt_i32_f32": "ConvertF32ToI32",
+    "cvt_off_f32_i4": "ConvertI4ToF32",
 }
 # MIMG image operations. Their operand rule has kind "image"; behaviour comes
 # from the MIMG contract (docs/shaders/mimg.md), not from a primitive function.
@@ -112,7 +116,7 @@ UNARY = {
     "trunc", "ceil", "rndne", "floor",
     *CONVERSIONS,
     "cvt_f32_f16", "cvt_f16_f32", "cvt_f16_u16", "cvt_f16_i16",
-    "cvt_u16_f16", "cvt_i16_f16",
+    "cvt_u16_f16", "cvt_i16_f16", "cvt_u32_f32", "cvt_i32_f32", "cvt_off_f32_i4",
 }
 # Binary32 rounding to an integral value (guide 12.8). They take float operands only.
 FLOAT_ROUNDING = {"trunc", "ceil", "rndne", "floor"}
@@ -161,7 +165,8 @@ VOPC_F32_RULE = "vopc_vcc_f32"
 # an integer add shares the operation name `add` with the binary32 one, and
 # only the `vop2_f32` rule takes it.
 FLOAT_RULE_OPERATIONS = {
-    "vop1_f32": FLOAT_ROUNDING | {"cvt_f16_f32"},
+    "vop1_f32": FLOAT_ROUNDING
+    | {"cvt_f16_f32", "cvt_u32_f32", "cvt_i32_f32"},
     "vop1_half_to_f32": {"cvt_f32_f16"},
     "vop1_half_from_f32": {"cvt_f16_f32"},
     "vop2_f32": VOP2_FLOAT_ARITHMETIC,
@@ -479,6 +484,9 @@ VECTOR_UNARY_PRIMITIVES = {
     ("cvt_f16_i16", "signed"): "ConvertI16ToF16",
     ("cvt_u16_f16", "unsigned"): "ConvertF16ToU16",
     ("cvt_i16_f16", "signed"): "ConvertF16ToI16",
+    ("cvt_u32_f32", "float"): "ConvertF32ToU32",
+    ("cvt_i32_f32", "float"): "ConvertF32ToI32",
+    ("cvt_off_f32_i4", "signed"): "ConvertI4ToF32",
 }
 
 OPERAND_RULES = {

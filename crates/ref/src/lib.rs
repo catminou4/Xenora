@@ -1426,6 +1426,12 @@ pub enum VectorUnary {
     ConvertF16ToU16,
     /// 83: D.i16 = (short)S0.f16, truncation and saturation.
     ConvertF16ToI16,
+    /// 7: D.u = (unsigned)S0.f, truncation with saturation, NaN to zero.
+    ConvertF32ToU32,
+    /// 8: D.i = (int)S0.f, truncation with saturation, NaN to zero.
+    ConvertF32ToI32,
+    /// 14: D.f = the exact 4-bit signed offset of S0[3:0].
+    ConvertI4ToF32,
 }
 
 impl VectorUnary {
@@ -1450,6 +1456,9 @@ impl VectorUnary {
             81 => Self::ConvertI16ToF16,
             82 => Self::ConvertF16ToU16,
             83 => Self::ConvertF16ToI16,
+            7 => Self::ConvertF32ToU32,
+            8 => Self::ConvertF32ToI32,
+            14 => Self::ConvertI4ToF32,
             _ => return None,
         })
     }
@@ -1467,6 +1476,8 @@ impl VectorUnary {
                 | Self::ConvertF32ToF16
                 | Self::ConvertF16ToU16
                 | Self::ConvertF16ToI16
+                | Self::ConvertF32ToU32
+                | Self::ConvertF32ToI32
         )
     }
 
@@ -1485,6 +1496,12 @@ impl VectorUnary {
             Self::ConvertI16ToF16 => Some(u32::from(i16_to_f16_bits((s0 & 0xffff) as i16))),
             Self::ConvertF16ToU16 => f16_to_u16_bits((s0 & 0xffff) as u16).map(u32::from),
             Self::ConvertF16ToI16 => f16_to_i16_bits((s0 & 0xffff) as u16).map(u32::from),
+            // Guide 12.8 (page 138): truncate toward zero, saturate out-of-range
+            // values and infinity, convert NaN to zero. Host casts implement
+            // exactly that contract on IEEE hardware.
+            Self::ConvertF32ToU32 => Some(f32::from_bits(s0) as u32),
+            Self::ConvertF32ToI32 => Some(f32::from_bits(s0) as i32 as u32),
+            Self::ConvertI4ToF32 => Some(i4_to_f32_bits(s0)),
             _ if self.is_float() => round_f32(self, s0),
             _ => Some(self.apply_integer(s0)),
         }
@@ -1658,6 +1675,30 @@ fn f16_to_i16_bits(half: u16) -> Option<u16> {
     };
     let value = if negative { -value } else { value };
     Some(value.clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as i16 as u16)
+}
+
+/// The guide's exact 4-bit signed offset table (page 139): the signed low
+/// nibble scaled by 1/16.
+fn i4_to_f32_bits(value: u32) -> u32 {
+    const TABLE: [u32; 16] = [
+        0x0000_0000,
+        0x3d80_0000,
+        0x3e00_0000,
+        0x3e40_0000,
+        0x3e80_0000,
+        0x3ea0_0000,
+        0x3ec0_0000,
+        0x3ee0_0000,
+        0xbf00_0000,
+        0xbee0_0000,
+        0xbec0_0000,
+        0xbea0_0000,
+        0xbe80_0000,
+        0xbe40_0000,
+        0xbe00_0000,
+        0xbd80_0000,
+    ];
+    TABLE[(value & 0xf) as usize]
 }
 
 fn u16_to_f16_bits(value: u16) -> u16 {

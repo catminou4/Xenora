@@ -165,6 +165,14 @@ pub enum Operation {
     ConvertF16ToU16,
     /// Binary16 to signed 16-bit integer with truncation and saturation.
     ConvertF16ToI16,
+    /// Binary32 to unsigned 32-bit integer with truncation and saturation;
+    /// NaN converts to zero (guide 12.8).
+    ConvertF32ToU32,
+    /// Binary32 to signed 32-bit integer with truncation and saturation;
+    /// NaN converts to zero (guide 12.8).
+    ConvertF32ToI32,
+    /// Signed low nibble of S0 to binary32 through the guide's exact table.
+    ConvertI4ToF32,
 }
 
 /// Per-lane operation with one input and one result: integer and bit forms,
@@ -216,6 +224,15 @@ pub enum VectorUnary {
     /// Convert binary16 bits to a signed 16-bit integer with truncation and
     /// saturation, zero-extended into the dword.
     ConvertF16ToI16,
+    /// Convert binary32 bits to a 32-bit unsigned integer with truncation and
+    /// saturation and the guide's NaN-to-zero rule.
+    ConvertF32ToU32,
+    /// Convert binary32 bits to a 32-bit signed integer with truncation and
+    /// saturation and the guide's NaN-to-zero rule.
+    ConvertF32ToI32,
+    /// Convert the signed low nibble of S0 to binary32 through the exact
+    /// offset table.
+    ConvertI4ToF32,
 }
 
 /// The per-lane integer operation a vector form lowers to. One reusable MSL

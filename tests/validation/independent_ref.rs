@@ -24,7 +24,9 @@
 //! widened input; NaN inputs and integer inline constants are refused), the
 //! integer to binary32 conversions CVT_F32_I32, CVT_F32_U32 and
 //! CVT_F32_UBYTE0-3 (a power-of-two search and integer division with
-//! round-to-nearest-even on the remainder), the VOP1 half-precision
+//! round-to-nearest-even on the remainder), the VOP1 binary32/integer
+//! conversions CVT_U32_F32, CVT_I32_F32 and CVT_OFF_F32_I4 (exponent shifts
+//! with saturation and the printed 4-bit table), the VOP1 half-precision
 //! conversions CVT_F32_F16, CVT_F16_F32, CVT_F16_U16 and CVT_F16_I16 (exact
 //! integer exponent/significand paths with one guard/sticky rounding step;
 //! NaN sources are refused) and SWAP_B32 (VGPR SRC0),
@@ -1582,6 +1584,12 @@ fn lane_step(
                 u32::from(f32_to_f16_independent(a).ok_or_else(|| {
                     format!("{offset:#x}: NaN conversion input is outside the domain")
                 })?)
+            } else if opcode == 7 {
+                f32_to_int_independent(a, false)
+            } else if opcode == 8 {
+                f32_to_int_independent(a, true)
+            } else if opcode == 14 {
+                i4_to_f32_independent(a)
             } else if opcode == 82 {
                 u32::from(
                     f16_to_int_independent((a & 0xffff) as u16, false).ok_or_else(|| {
@@ -1741,6 +1749,77 @@ fn f32_to_f16_independent(bits: u32) -> Option<u16> {
         u128::from(fraction | 0x80_0000),
         raw_exp as i32 - 127 - 23,
     ))
+}
+
+/// Truncating binary32 to 32-bit integer conversion with saturation and the
+/// guide's NaN-to-zero rule (12.8, page 138), using exact integer shifts and
+/// division rather than a host float cast.
+fn f32_to_int_independent(bits: u32, signed: bool) -> u32 {
+    let negative = bits & 0x8000_0000 != 0;
+    let raw_exp = (bits >> 23) & 0xff;
+    let fraction = u64::from(bits & 0x7f_ffff);
+    if raw_exp == 0xff {
+        return if fraction != 0 {
+            0
+        } else if signed {
+            if negative { 0x8000_0000 } else { 0x7fff_ffff }
+        } else if negative {
+            0
+        } else {
+            0xffff_ffff
+        };
+    }
+    if raw_exp == 0 || (negative && !signed) {
+        return 0;
+    }
+    let exponent = raw_exp as i32 - 127;
+    if exponent < 0 {
+        return 0;
+    }
+    // Every value at or above the destination limit saturates before the exact
+    // integer shift could leave the 64-bit magnitude.
+    let limit = if signed { 31 } else { 32 };
+    if exponent >= limit {
+        return if signed {
+            if negative { 0x8000_0000 } else { 0x7fff_ffff }
+        } else {
+            0xffff_ffff
+        };
+    }
+    let magnitude = fraction + (1u64 << 23);
+    let value = if exponent >= 23 {
+        magnitude << (exponent - 23) as u32
+    } else {
+        magnitude >> (23 - exponent) as u32
+    };
+    if signed {
+        if negative {
+            if value >= 0x8000_0000 {
+                0x8000_0000
+            } else {
+                (0x1_0000_0000u64 - value) as u32
+            }
+        } else {
+            value.min(0x7fff_ffff) as u32
+        }
+    } else {
+        value.min(0xffff_ffff) as u32
+    }
+}
+
+/// The exact 4-bit signed offset table of guide 12.8 (page 139), encoded from
+/// the printed values as sign, integer and fraction bits.
+fn i4_to_f32_independent(value: u32) -> u32 {
+    let nibble = value & 0xf;
+    let negative = nibble & 0x8 != 0;
+    let magnitude = if negative { 16 - nibble } else { nibble };
+    if magnitude == 0 {
+        return 0;
+    }
+    let top = 31 - magnitude.leading_zeros();
+    let exponent = 123 + top;
+    let fraction = (magnitude << (23 - top)) & 0x7f_ffff;
+    (u32::from(negative) << 31) | (exponent << 23) | fraction
 }
 
 /// Truncating binary16 to 16-bit integer conversion with saturation (guide
@@ -2573,9 +2652,9 @@ fn decode_one(code: &[u8], offset: usize) -> Result<(Insn, usize), String> {
     if first >> 25 == 0b011_1111 {
         let dst = (first >> 17) as u8;
         match (first >> 9) & 0xff {
-            opcode @ (5 | 6 | 10 | 11 | 17..=20 | 33..=36 | 55..=59 | 80..=83) => {
+            opcode @ (5..=8 | 10 | 11 | 14 | 17..=20 | 33..=36 | 55..=59 | 80..=83) => {
                 let float_source =
-                    (33..=36).contains(&opcode) || matches!(opcode, 10 | 11 | 82 | 83);
+                    (33..=36).contains(&opcode) || matches!(opcode, 7 | 8 | 10 | 11 | 82 | 83);
                 if float_source && (128..=208).contains(&(first & 0x1ff)) {
                     return Err(fail("integer inline constant as a floating-point source"));
                 }

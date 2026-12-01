@@ -490,3 +490,64 @@ spec = [
   { document = "guide", section = "6.4", page = 47 },
 ]
 verify = ["reference", "independent", "metal", "llvm_encoding"]
+
+# ---- Binary32-to-integer and 4-bit offset conversions (guide 12.8) ----
+#
+# V_CVT_U32_F32 and V_CVT_I32_F32 truncate toward zero, saturate out-of-range
+# values including infinity and convert NaN to zero (printed page 138).
+# V_CVT_OFF_F32_I4 maps the signed low nibble of S0 to the printed exact table
+# from -0.5 to +0.4375 in steps of 0.0625 (printed page 139).
+
+[[form]]
+name = "V_CVT_U32_F32"
+family = "VOP1"
+opcode = 7
+variant = "ConvertF32ToU32"
+operation = "cvt_u32_f32"
+signedness = "float"
+carry_in = "none"
+width = 32
+scc = "unchanged"
+vcc = "unchanged"
+exec = "unchanged"
+wave = "wave32"
+operands = "vop1_f32"
+spec = [{ document = "guide", section = "12.8", page = 138 }]
+verify = ["reference", "independent", "metal", "llvm_encoding"]
+
+[[form]]
+name = "V_CVT_I32_F32"
+family = "VOP1"
+opcode = 8
+variant = "ConvertF32ToI32"
+operation = "cvt_i32_f32"
+signedness = "float"
+carry_in = "none"
+width = 32
+scc = "unchanged"
+vcc = "unchanged"
+exec = "unchanged"
+wave = "wave32"
+operands = "vop1_f32"
+spec = [{ document = "guide", section = "12.8", page = 138 }]
+verify = ["reference", "independent", "metal", "llvm_encoding"]
+
+[[form]]
+name = "V_CVT_OFF_F32_I4"
+family = "VOP1"
+opcode = 14
+variant = "ConvertI4ToF32"
+operation = "cvt_off_f32_i4"
+signedness = "signed"
+carry_in = "none"
+width = 32
+scc = "unchanged"
+vcc = "unchanged"
+exec = "unchanged"
+wave = "wave32"
+operands = "vop1_vgpr"
+spec = [
+  { document = "guide", section = "12.8", page = 139 },
+  { document = "guide", section = "12.8", page = 148 },
+]
+verify = ["reference", "independent", "metal", "llvm_encoding"]

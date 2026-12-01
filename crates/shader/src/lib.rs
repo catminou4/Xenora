@@ -353,6 +353,9 @@ impl Op {
                     VectorUnary::ConvertI16ToF16 => format!("xenora_i16_to_f16({src})"),
                     VectorUnary::ConvertF16ToU16 => format!("xenora_f16_to_u16({src})"),
                     VectorUnary::ConvertF16ToI16 => format!("xenora_f16_to_i16({src})"),
+                    VectorUnary::ConvertF32ToU32 => format!("xenora_f32_to_u32({src})"),
+                    VectorUnary::ConvertF32ToI32 => format!("xenora_f32_to_i32({src})"),
+                    VectorUnary::ConvertI4ToF32 => format!("xenora_i4_to_f32({src})"),
                 }
             }
             Self::Binary(operator, left, right) => {
@@ -1086,6 +1089,20 @@ pub fn compile_with(
     if f16 {
         helpers.push_str(F16_HELPERS);
     }
+    let float_int = operations.iter().any(|(_, operation)| {
+        matches!(
+            operation,
+            Op::Unary(
+                VectorUnary::ConvertF32ToU32
+                    | VectorUnary::ConvertF32ToI32
+                    | VectorUnary::ConvertI4ToF32,
+                _
+            )
+        )
+    });
+    if float_int {
+        helpers.push_str(FLOAT_INT_HELPERS);
+    }
     let saturating = operations.iter().any(|(_, operation)| {
         matches!(
             operation,
@@ -1170,6 +1187,9 @@ pub fn compile_with(
                     VectorUnary::ConvertI16ToF16 => "cvt.f16.i16",
                     VectorUnary::ConvertF16ToU16 => "cvt.u16.f16",
                     VectorUnary::ConvertF16ToI16 => "cvt.i16.f16",
+                    VectorUnary::ConvertF32ToU32 => "cvt.u32.f32",
+                    VectorUnary::ConvertF32ToI32 => "cvt.i32.f32",
+                    VectorUnary::ConvertI4ToF32 => "cvt.f32.i4",
                 };
                 (
                     format!("{dest} = {mnemonic} {source}"),
@@ -1681,6 +1701,63 @@ static inline uint xenora_dot8_u4(uint a, uint b, uint c) {
         + ((a >> 20u) & 0xfu) * ((b >> 20u) & 0xfu)
         + ((a >> 24u) & 0xfu) * ((b >> 24u) & 0xfu)
         + ((a >> 28u) & 0xfu) * ((b >> 28u) & 0xfu) + c;
+}
+";
+
+/// MSL helpers for the binary32-to-integer and 4-bit offset conversions
+/// (guide 12.8, printed pages 138-139): truncation toward zero, saturation of
+/// out-of-range values and infinity, NaN to zero, and the exact 4-bit table.
+const FLOAT_INT_HELPERS: &str = "static inline uint xenora_f32_to_i32(uint bits) {
+    uint sign = bits >> 31u;
+    uint raw_exp = (bits >> 23u) & 0xffu;
+    uint fraction = bits & 0x7fffffu;
+    if (raw_exp == 255u) {
+        if (fraction != 0u) { return 0u; }
+        return sign != 0u ? 0x80000000u : 0x7fffffffu;
+    }
+    if (raw_exp == 0u) { return 0u; }
+    int exponent = int(raw_exp) - 127;
+    if (exponent < 0) { return 0u; }
+    // Every value with this weight is at or beyond the signed limit.
+    if (exponent >= 31) { return sign != 0u ? 0x80000000u : 0x7fffffffu; }
+    ulong magnitude = ulong(fraction | 0x800000u);
+    ulong value = exponent >= 23
+        ? magnitude << uint(exponent - 23)
+        : magnitude >> uint(23 - exponent);
+    if (sign != 0u) {
+        if (value >= 0x80000000ul) { return 0x80000000u; }
+        return uint(0x100000000ul - value);
+    }
+    if (value > 0x7ffffffful) { return 0x7fffffffu; }
+    return uint(value);
+}
+static inline uint xenora_f32_to_u32(uint bits) {
+    uint sign = bits >> 31u;
+    uint raw_exp = (bits >> 23u) & 0xffu;
+    uint fraction = bits & 0x7fffffu;
+    if (raw_exp == 255u) {
+        if (fraction != 0u) { return 0u; }
+        return sign != 0u ? 0u : 0xffffffffu;
+    }
+    if (raw_exp == 0u || sign != 0u) { return 0u; }
+    int exponent = int(raw_exp) - 127;
+    if (exponent < 0) { return 0u; }
+    if (exponent >= 32) { return 0xffffffffu; }
+    ulong magnitude = ulong(fraction | 0x800000u);
+    ulong value = exponent >= 23
+        ? magnitude << uint(exponent - 23)
+        : magnitude >> uint(23 - exponent);
+    return value > 0xfffffffful ? 0xffffffffu : uint(value);
+}
+static inline uint xenora_i4_to_f32(uint v) {
+    uint nibble = v & 0xfu;
+    if (nibble == 0u) { return 0u; }
+    uint sign = (nibble & 0x8u) << 28u;
+    uint magnitude = (nibble & 0x8u) != 0u ? (0x10u - nibble) : nibble;
+    uint top = 31u - clz(magnitude);
+    uint exponent = uint(123 + int(top));
+    uint fraction = (magnitude << (23u - top)) & 0x7fffffu;
+    return sign | (exponent << 23u) | fraction;
 }
 ";
 
@@ -3668,7 +3745,10 @@ fn eval_unary(operator: VectorUnary, source: u32) -> Option<u32> {
         | VectorUnary::ConvertU16ToF16
         | VectorUnary::ConvertI16ToF16
         | VectorUnary::ConvertF16ToU16
-        | VectorUnary::ConvertF16ToI16 => return None,
+        | VectorUnary::ConvertF16ToI16
+        | VectorUnary::ConvertF32ToU32
+        | VectorUnary::ConvertF32ToI32
+        | VectorUnary::ConvertI4ToF32 => return None,
         VectorUnary::Not => !source,
         VectorUnary::ReverseBits => source.reverse_bits(),
         VectorUnary::FindHighUnsigned => {

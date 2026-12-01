@@ -154,6 +154,27 @@ const VOP3P_F16: &[u8] = include_bytes!("../../../fixtures/rdna2/vop3p-f16.bin")
 const VOP3P_SELECT: &[u8] = include_bytes!("../../../fixtures/rdna2/vop3p-select.bin");
 const VOP1_F16_CONVERSIONS: &[u8] =
     include_bytes!("../../../fixtures/rdna2/vop1-f16-conversions.bin");
+const VOP1_INT_CONVERSIONS: &[u8] =
+    include_bytes!("../../../fixtures/rdna2/vop1-int-conversions.bin");
+
+#[test]
+fn compiles_the_vop1_binary32_integer_conversions() {
+    let result = compile(Architecture::Gfx1030, VOP1_INT_CONVERSIONS).unwrap();
+    assert_eq!(
+        result.ir,
+        include_str!("../../../fixtures/golden/vop1-int-conversions.ir")
+    );
+    assert_eq!(
+        result.msl,
+        include_str!("../../../fixtures/golden/vop1-int-conversions.metal")
+    );
+    for snippet in ["cvt.u32.f32", "cvt.i32.f32", "cvt.f32.i4"] {
+        assert!(result.ir.contains(snippet), "missing IR mnemonic {snippet}");
+    }
+    for helper in ["xenora_f32_to_u32", "xenora_f32_to_i32", "xenora_i4_to_f32"] {
+        assert!(result.msl.contains(helper), "missing helper {helper}");
+    }
+}
 
 #[test]
 fn compiles_the_vop1_half_conversions() {
