@@ -328,8 +328,13 @@ kernel32 dynamic-module catalog — process-resident and pinned, since
 unloading does not exist — and then the initializers run as a bounded
 callback-task sequence on the calling thread: TLS callbacks first, then
 `DllMain(DLL_PROCESS_ATTACH)`, in dependency order. A zero `DllMain` result
-fails the load with `ERROR_DLL_INIT_FAILED`; the mapped images stay resident,
-which is the documented deviation from Windows' failed-attach unwind.
+fails the load with `ERROR_DLL_INIT_FAILED` and unwinds the batch completely:
+modules whose own attach already completed receive their detach sequences in
+reverse initialization order — Windows delivers `DLL_PROCESS_DETACH` for a
+failure-to-load unload — then every module leaves the catalog, its reference
+traces drop and its image memory releases. The refusing module itself never
+initialized, so it is not detached. A later load of the same name maps and
+initializes a fresh copy. Static TLS indexes are never reused.
 `GetProcAddress` answers direct guest addresses for dynamic-module exports.
 `FreeLibrary` unloads a dynamically loaded module when its count reaches
 zero and it is neither pinned nor resident. The module's detach sequence
@@ -1119,7 +1124,6 @@ The same modules expose `memset`, `memcpy`, `memmove`, and `memcmp` for spans
 up to 1 MiB. Each nonempty span must be fully mapped with the required permissions.
 A span may cross adjacent guest regions. Writes validate the full destination before changing
 bytes, and moves preserve the original source bytes when ranges overlap.
-
 
 The registry also provides the small CRT utilities of the survey under UCRT,
 the CRT string, convert and environment API sets and - for the copying forms
@@ -2201,6 +2205,25 @@ BC1 RGBA texture. A fixed Metal compute kernel reads each texel and returns
 row-major RGBA8 words. The texture path uses authored MSL and takes its
 input from the host fixture.
 
+### Bounded RDNA 2 2D surface tiling (`xenora_texture::tiling`)
+
+`SwizzleMode` (`Linear`, `Micro256BS`, `Block4KBS`, `Block64KBS`, `Block64KBZ`),
+`ElementLayout` (`1`, `2`, `4`, `8`, or `16` bytes per element, including
+compressed BC1/BC4 and BC2/BC3/BC5/BC6H/BC7 block sizes), and
+`TiledSurfaceLayout` model single-subresource 2D software swizzle addressing:
+
+- Tile extents partition the log2 tile byte size (`8`, `12`, or `16`) minus
+  `log2(element_bytes)` into `x_bits = ceil(elem_bits / 2)` and
+  `y_bits = floor(elem_bits / 2)`, with macro-tiles laid out row-major and
+  intra-tile offsets using bit-interleaved Morton order (`x` LSB first for
+  `*_S`, `y` LSB first for `Block64KBZ`).
+- `detile_to_linear` and `tile_from_linear` validate non-zero dimensions,
+  checked byte-count arithmetic, and exact backing slice lengths, and zero edge
+  padding when packing partial macro-tiles.
+- `TiledSurfaceDesc::pipe_bank_xor` requires `0`: hardware pipe/bank XOR seeds
+  and `GB_ADDR_CONFIG` fuse permutations remain unimplemented and fail
+  explicitly with `TextureError::InvalidLayout`.
+
 ## Persistent guest graphics resources (X9)
 
 A separate fixed-base PE32+ test profile exposes `xenora_resource`. RCX
@@ -2573,6 +2596,18 @@ that every backend performs every check in the same place.
   vertices and 4096 indices, and reject index or resolved vertex ranges that
   leave their buffers. These are bounded fixture paths, not a general
   Direct3D implementation.
+- Placement `MTLHeap` arenas (`xenora_metal::HeapArena`) allocate at most
+  64 MiB (`MAX_HEAP_BYTES`) and 1,024 concurrent resources
+  (`MAX_HEAP_ALLOCATIONS`) using `MTLHeapType::Placement` in `Shared` or
+  `Private` storage. Every `MTLBuffer` and `MTLTexture` uses device-reported
+  `heapBufferSizeAndAlign` / `heapTextureSizeAndAlign` intervals, binds a
+  nonzero 4-byte-aligned non-overlapping caller `GuestGpuAddress` (never treated
+  as a host pointer), attaches the heap to a committed `MTLResidencySet` used
+  via `MTLCommandBuffer::useResidencySet:`, frees and coalesces intervals
+  deterministically on drop while rejecting use-after-release, and explicitly
+  refuses sparse/automatic heaps, `Managed`/`Memoryless` storage, console-ABI
+  memory contracts, and Metal runtimes lacking residency sets. Verified locally on
+  Apple Silicon only; no Xbox, DRM, or game execution is claimed.
 
 ### Texture staging and transfer limits
 
@@ -2929,3 +2964,28 @@ the runtime owner's lane. The XTRE fixture uses valid guest pointers and does
 not mask that defect. No Xbox startup, hardware execution, authenticated SDK
 material, commercial title, independent acceptance or game compatibility is
 claimed.
+## Apple Silicon UMA zero-copy buffers (`xenora_metal::uma`)
+
+`UmaSharedBuffer` wraps 16 KiB VM-page-aligned host memory directly as a
+`StorageModeShared` `MTLBuffer` via
+`newBufferWithBytesNoCopy:length:options:deallocator:` (`deallocator = nil`):
+
+- Requires `MTLDevice::hasUnifiedMemory()`, non-zero size within
+  `MAX_UMA_BUFFER_BYTES` (`64 MiB`), and exact multiples of
+  `APPLE_VM_PAGE_SIZE` (`16 KiB`) for `allocate_exact_pages`.
+- Owns both the `Retained<MTLBuffer>` (dropped first) and the host
+  `PageAlignedBacking` allocation (freed second) so Metal never outlives the
+  mapped host pages.
+- `NativeCompute::dispatch_uma_words` enforces bounds and executes synchronously
+  with `waitUntilCompleted` so host and GPU accesses are cleanly ordered without
+  staging copies or readback blits. Asynchronous guest-timeline pipelining and
+  arbitrary caller-owned raw pointer borrowing remain outside this interface.
+
+## Persistent compute pipeline binary archives (`xenora_metal::archive`)
+
+`PipelineBinaryArchive` wraps Apple `MTLBinaryArchive` with bounded host persistence:
+
+- File hygiene: rejects empty paths, symlinks at the target path, non-regular files, and archives exceeding `MAX_ARCHIVE_BYTES` (`64 MiB`), and writes via an atomic sibling temporary file rename (`serializeToURL_error` + `fs::rename`).
+- Validation isolation: archives record whether `MTL_SHADER_VALIDATION=1` was active when opened or created, and `NativeCompute::attach_binary_archive` / `prepare_compute_pipeline` fail explicitly if the attached archive does not match the active validation state.
+- Scope: accelerates compute pipeline builds on `NativeCompute` (`create_binary_archive`, `open_binary_archive`, `attach_binary_archive`, `save_binary_archive`, `detach_binary_archive`, `binary_archive_stats`). Render pipelines, dynamic libraries, and unkeyed cross-validation archive sharing are outside this interface.
+

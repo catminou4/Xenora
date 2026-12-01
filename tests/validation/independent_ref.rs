@@ -116,6 +116,10 @@ enum Insn {
     SAlu(u32, u8, Src, Src),
     /// SOPC opcode 0-11: `s_cmp_{eq,lg,gt,ge,lt,le}_i32` then `_u32`.
     SCmp(u32, Src, Src),
+    /// SOPC opcode 12-15: `s_bitcmp{0,1}_b{32,64}`.
+    SBitCmp(u32, u8, u8),
+    /// SOPC opcode 18-19: `s_cmp_{eq,lg}_u64`.
+    SCmp64(u32, u8, u8),
     /// SOPK opcode 0 or 2-16 on SGPR `SDST` (s0-s105) with the raw SIMM16.
     SImm(u32, u8, u16),
     BranchScc0(usize),
@@ -162,6 +166,9 @@ enum Insn {
     /// VOP3 binary32 opcode 7 (legacy multiply): VDST, SRC0, SRC1, ABS and NEG.
     /// The narrowed sources are VGPR, SGPR/vcc_lo or one literal.
     VFloatVop3(u32, u8, CmpSrc, CmpSrc, u8, u8),
+    /// Native VOP3 integer opcode 328-330, 334-335, 338-339, 341-342, 344-345, 838-839, 877, 879, 881 or 882:
+    /// VDST and three VGPR sources.
+    VInt3(u32, u8, u8, u8, u8),
     /// VOP3 binary16 arithmetic opcode 306-309: VDST and two narrowed sources.
     VF16Vop3(u32, u8, CmpSrc, CmpSrc),
     /// VOP3 three-source binary16 reduction opcode 843/849/852.
@@ -193,8 +200,8 @@ enum Insn {
     VUnary(u32, u8, CmpSrc),
     /// `v_swap_b32 vD, vS` (VOP1 opcode 101).
     VSwap(u8, u8),
-    Load(u8),
-    Store(u8),
+    Load(u8, LoadWidth),
+    Store(u8, StoreWidth),
     WaitRead,
     WaitWrite,
     /// SMEM `s_buffer_load_dword`, `_x2` or `_x4` from the synthetic input
@@ -241,7 +248,7 @@ pub fn execute(code: &[u8], input: &[u32]) -> Result<Vec<u32>, String> {
 struct Lane {
     input: u32,
     vgpr: [Option<u32>; 256],
-    pending_read: Option<u8>,
+    pending_read: Option<(u8, LoadWidth)>,
     pending_write: Option<u32>,
     written: Option<u32>,
     /// A lane-local failure; the lane stops executing.
@@ -446,6 +453,39 @@ fn run_wave(program: &[(usize, Insn)], wave: &[u32], buffer: &[u32]) -> Result<V
                     None
                 })
             }),
+            Insn::SBitCmp(opcode, src0, src1) => {
+                let lo = sgpr[usize::from(src0)]
+                    .ok_or_else(|| format!("{offset:#x}: uninitialized SGPR"))?;
+                let hi = if opcode >= 14 {
+                    sgpr[usize::from(src0) + 1]
+                        .ok_or_else(|| format!("{offset:#x}: uninitialized SGPR"))?
+                } else {
+                    0
+                };
+                let index = sgpr[usize::from(src1)]
+                    .ok_or_else(|| format!("{offset:#x}: uninitialized SGPR"))?;
+                let word = if opcode >= 14 && (index % 64) >= 32 {
+                    hi
+                } else {
+                    lo
+                };
+                let bit_is_one = (word / (1u32 << (index % 32))) % 2 == 1;
+                scc = Some(bit_is_one == (opcode % 2 == 1));
+                Ok(None)
+            }
+            Insn::SCmp64(opcode, src0, src1) => {
+                let l0 = sgpr[usize::from(src0)]
+                    .ok_or_else(|| format!("{offset:#x}: uninitialized SGPR"))?;
+                let l1 = sgpr[usize::from(src0) + 1]
+                    .ok_or_else(|| format!("{offset:#x}: uninitialized SGPR"))?;
+                let r0 = sgpr[usize::from(src1)]
+                    .ok_or_else(|| format!("{offset:#x}: uninitialized SGPR"))?;
+                let r1 = sgpr[usize::from(src1) + 1]
+                    .ok_or_else(|| format!("{offset:#x}: uninitialized SGPR"))?;
+                let equal = l0 == r0 && l1 == r1;
+                scc = Some(if opcode == 19 { !equal } else { equal });
+                Ok(None)
+            }
             Insn::SImm(opcode, dst, simm16) => {
                 scalar_immediate(&mut sgpr, &mut scc, (opcode, dst, simm16), offset).map(|()| None)
             }
@@ -1082,7 +1122,7 @@ fn read_vgpr(lane: &Lane, reg: u8, offset: usize) -> Result<u32, String> {
     if reg == 0 {
         return Err(format!("{offset:#x}: v0 is the resource index"));
     }
-    if lane.pending_read == Some(reg) {
+    if lane.pending_read.is_some_and(|(pending, _)| pending == reg) {
         return Err(format!("{offset:#x}: read before load wait"));
     }
     lane.vgpr[reg as usize].ok_or_else(|| format!("{offset:#x}: uninitialized v{reg}"))
@@ -1317,7 +1357,7 @@ fn lane_step(
     let read_vcc = || sgpr[106].ok_or_else(|| format!("{offset:#x}: uninitialized vcc_lo"));
     if execution_mask.count_ones() < 32 {
         match insn {
-            Insn::Load(_) | Insn::Store(_) => {
+            Insn::Load(..) | Insn::Store(..) => {
                 return Err(format!(
                     "{offset:#x}: incomplete EXEC on a buffer instruction"
                 ));
@@ -1333,6 +1373,9 @@ fn lane_step(
             | Insn::VShiftRight(dst, ..)
             | Insn::VShiftRightArithmetic(dst, ..)
             | Insn::VInt(_, dst, ..)
+            | Insn::VFloatVop3(_, dst, ..)
+            | Insn::VTernaryVop3(dst, ..)
+            | Insn::VInt3(_, dst, ..)
             | Insn::VUnary(_, dst, _)
             | Insn::VPacked(_, dst, ..)
             | Insn::VPackedMad(_, dst, ..)
@@ -1367,6 +1410,43 @@ fn lane_step(
                             }
                             read_vgpr(lane, src1, offset)?;
                         }
+                        Insn::VFloatVop3(_, _, src0, src1, ..) => {
+                            for source in [src0, src1] {
+                                match source {
+                                    CmpSrc::Sgpr(reg) => {
+                                        read_s(reg)?;
+                                    }
+                                    CmpSrc::Vcc => {
+                                        read_vcc()?;
+                                    }
+                                    CmpSrc::Vgpr(reg) => {
+                                        read_vgpr(lane, reg, offset)?;
+                                    }
+                                    CmpSrc::Imm(_) => {}
+                                }
+                            }
+                        }
+                        Insn::VTernaryVop3(_, src0, src1, src2, ..) => {
+                            for source in [src0, src1, src2] {
+                                match source {
+                                    CmpSrc::Sgpr(reg) => {
+                                        read_s(reg)?;
+                                    }
+                                    CmpSrc::Vcc => {
+                                        read_vcc()?;
+                                    }
+                                    CmpSrc::Vgpr(reg) => {
+                                        read_vgpr(lane, reg, offset)?;
+                                    }
+                                    CmpSrc::Imm(_) => {}
+                                }
+                            }
+                        }
+                        Insn::VInt3(_, _, src0, src1, src2) => {
+                            for reg in [src0, src1, src2] {
+                                read_vgpr(lane, reg, offset)?;
+                            }
+                        }
                         Insn::VUnary(_, _, src0) => match src0 {
                             CmpSrc::Sgpr(reg) => {
                                 read_s(reg)?;
@@ -1397,24 +1477,24 @@ fn lane_step(
     let read_v = |reg: u8| read_vgpr(lane, reg, offset);
     let pending_read = lane.pending_read;
     let value = match insn {
-        Insn::Load(data) => {
+        Insn::Load(data, width) => {
             if data == 0 || pending_read.is_some() {
                 return Err(format!("{offset:#x}: invalid or overlapping load"));
             }
-            lane.pending_read = Some(data);
+            lane.pending_read = Some((data, width));
             return Ok(());
         }
-        Insn::Store(data) => {
+        Insn::Store(data, width) => {
             let value = read_v(data)?;
             if lane.pending_write.is_some() || lane.written.is_some() {
                 return Err(format!("{offset:#x}: multiple output writes"));
             }
-            lane.pending_write = Some(value);
+            lane.pending_write = Some(store_part(width, OUTPUT_POISON, value));
             return Ok(());
         }
         Insn::WaitRead => {
-            if let Some(dst) = lane.pending_read.take() {
-                lane.vgpr[dst as usize] = Some(lane.input);
+            if let Some((dst, width)) = lane.pending_read.take() {
+                lane.vgpr[dst as usize] = Some(load_part(width, lane.input));
             }
             return Ok(());
         }
@@ -1493,6 +1573,13 @@ fn lane_step(
                 vector_integer(opcode, a, b)
             };
             (dst, d)
+        }
+        Insn::VInt3(opcode, dst, src0, src1, src2) => {
+            check_destination(dst, pending_read, offset)?;
+            let a = read_v(src0)?;
+            let b = read_v(src1)?;
+            let c = read_v(src2)?;
+            (dst, vector_int3(opcode, a, b, c))
         }
         Insn::VF16Vop3(opcode, dst, src0, src1) => {
             check_destination(dst, pending_read, offset)?;
@@ -4010,4 +4097,121 @@ fn vector_f16_independent(opcode: u32, a: u16, b: u16, accumulator: u16) -> Opti
         58 => f16_lane(17, a, b),
         _ => unreachable!("not a VOP2 binary16 opcode"),
     }
+}
+
+/// Width and extension behavior of a sub-dword or dword buffer load.
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+
+enum LoadWidth {
+    U8,
+    S8,
+    U16,
+    S16,
+    Dword,
+}
+
+/// Width of a byte-granular buffer store.
+
+enum StoreWidth {
+    Byte,
+    Short,
+    Dword,
+}
+
+const OUTPUT_POISON: u32 = 0xa5a5_a5a5;
+
+fn load_part(width: LoadWidth, word: u32) -> u32 {
+    match width {
+        LoadWidth::U8 => word % 0x100,
+        LoadWidth::S8 => {
+            let low = word % 0x100;
+            if low >= 0x80 { low + 0xffff_ff00 } else { low }
+        }
+        LoadWidth::U16 => word % 0x1_0000,
+        LoadWidth::S16 => {
+            let low = word % 0x1_0000;
+            if low >= 0x8000 {
+                low + 0xffff_0000
+            } else {
+                low
+            }
+        }
+        LoadWidth::Dword => word,
+    }
+}
+
+fn store_part(width: StoreWidth, old: u32, value: u32) -> u32 {
+    match width {
+        StoreWidth::Byte => (old / 0x100 * 0x100) + value % 0x100,
+        StoreWidth::Short => (old / 0x1_0000 * 0x1_0000) + value % 0x1_0000,
+        StoreWidth::Dword => value,
+    }
+}
+
+/// Native VOP3 three-input integer operation (guide 12.12). Shifts use
+
+/// multiplication or division by a power of two, addition uses the independent
+
+/// ripple adder, and the signed extract reconstructs the sign bit explicitly.
+
+fn vector_int3(opcode: u32, a: u32, b: u32, c: u32) -> u32 {
+    let shl = |value: u32, count: u32| {
+        ((u64::from(value) * (1_u64 << (count & 31))) & u64::from(u32::MAX)) as u32
+    };
+    match opcode {
+        877 => ripple(ripple(a, b, false).0, c, false).0,
+        879 => shl(a, b) | c,
+        881 => (a & b) | c,
+        882 => a | b | c,
+        334 => ((((u64::from(a)) << 32) | u64::from(b)) >> (c & 31)) as u32,
+        335 => {
+            let shift = 8 * (c & 31);
+            if shift >= 64 {
+                0
+            } else {
+                ((((u64::from(a)) << 32) | u64::from(b)) >> shift) as u32
+            }
+        }
+        338 => (a as i32).min(b as i32).min(c as i32) as u32,
+        339 => a.min(b).min(c),
+        341 => (a as i32).max(b as i32).max(c as i32) as u32,
+        342 => a.max(b).max(c),
+        344 => {
+            let (x, y) = ((a as i32).min(b as i32), (a as i32).max(b as i32));
+            x.max(y.min(c as i32)) as u32
+        }
+        345 => {
+            let (x, y) = (a.min(b), a.max(b));
+            x.max(y.min(c))
+        }
+        328 => {
+            let divisor = 1_u32 << (b & 31);
+            (a / divisor) & ((1_u32 << (c & 31)) - 1)
+        }
+        329 => {
+            let width = c & 31;
+            if width == 0 {
+                return 0;
+            }
+            let divisor = 1_i64 << (b & 31);
+            let shifted = i64::from(a as i32).div_euclid(divisor);
+            let field = (shifted as u32) & ((1_u32 << width) - 1);
+            if field & (1_u32 << (width - 1)) == 0 {
+                field
+            } else {
+                field | (u32::MAX << width)
+            }
+        }
+        330 => (a & b) | (!a & c),
+        838 => ripple(shl(a, b), c, false).0,
+        _ => shl(ripple(a, b, false).0, c),
+    }
+}
+
+fn check_destination(dst: u8, load: Option<(u8, LoadWidth)>, offset: usize) -> Result<(), String> {
+    if dst == 0 || load.is_some_and(|(pending, _)| pending == dst) {
+        return Err(format!("{offset:#x}: write to the index or pending VGPR"));
+    }
+    Ok(())
 }
