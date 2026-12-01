@@ -86,6 +86,8 @@ pub enum Operation {
     MinF16,
     /// Binary16 maximum on the low halves.
     MaxF16,
+    /// Binary16 fused multiply-add accumulating into the destination.
+    FmacF16,
     /// S0 when SCC is set, otherwise S1.
     Select,
     /// `((1 << S0[4:0]) - 1) << S1[4:0]`.
@@ -353,6 +355,8 @@ pub enum VectorBinary {
     MinF16,
     /// Binary16 maximum by the guide's signed-zero rules.
     MaxF16,
+    /// Binary16 fused multiply-add: the old destination is the addend.
+    FmacF16,
 }
 
 impl VectorBinary {
@@ -374,8 +378,18 @@ impl VectorBinary {
     pub fn is_f16(self) -> bool {
         matches!(
             self,
-            Self::AddF16 | Self::SubF16 | Self::MulF16 | Self::MinF16 | Self::MaxF16
+            Self::AddF16
+                | Self::SubF16
+                | Self::MulF16
+                | Self::MinF16
+                | Self::MaxF16
+                | Self::FmacF16
         )
+    }
+
+    /// Whether the operation reads the old destination as its addend.
+    pub fn is_accumulator(self) -> bool {
+        self == Self::FmacF16
     }
 }
 
@@ -384,6 +398,8 @@ impl VectorBinary {
 pub enum VectorTernary {
     /// Binary32 median under the guide 12.12 V_MED3_F32 pseudocode.
     Med3F32,
+    /// Binary16 fused multiply-add: `a * b + c` on the low halves.
+    FmaF16,
 }
 
 /// Per-lane packed 16-bit operation selected by the VOP3P registry forms.

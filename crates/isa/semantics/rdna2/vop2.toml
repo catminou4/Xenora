@@ -731,3 +731,24 @@ spec = [
   { document = "guide", section = "6.4", page = 47 },
 ]
 verify = ["reference", "independent", "metal", "llvm_encoding"]
+
+
+[[form]]
+name = "V_FMAC_F16"
+family = "VOP2"
+opcode = 54
+variant = "FmacF16"
+operation = "fmac_f16"
+signedness = "float"
+carry_in = "none"
+width = 16
+scc = "unchanged"
+vcc = "unchanged"
+exec = "unchanged"
+wave = "any"
+operands = "vop2_f16"
+spec = [
+  { document = "guide", section = "12.7", page = 135 },
+  { document = "guide", section = "6.4", page = 47 },
+]
+verify = ["reference", "independent", "metal", "llvm_encoding"]

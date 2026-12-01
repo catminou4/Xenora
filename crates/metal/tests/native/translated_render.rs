@@ -59,6 +59,24 @@ fn translated_half_precision_shader() {
 }
 
 #[test]
+fn translated_f16_alu_pixel_shader() {
+    let compiled = compile_graphics(
+        Architecture::Gfx1030,
+        include_bytes!("../../../../fixtures/rdna2/x9-varying-vs.bin"),
+        include_bytes!("../../../../fixtures/rdna2/x9-f16-alu-ps.bin"),
+    )
+    .expect("compile f16 ALU graphics fixture");
+    // The pixel stage rounds 0.25 to binary16, computes 0.25 * 0.5 + 0.5 =
+    // 0.625 with the fused accumulate form and widens the result.
+    let colors = [[0.25, 0.25, 0.25, 1.0]; 3];
+    let gpu = context();
+    let actual = gpu
+        .render_rgba8(&compiled.msl, ENTRIES, &POSITIONS, &colors, [4, 4], CLEAR)
+        .expect("draw translated f16 ALU shader");
+    assert_eq!(actual, [159, 159, 159, 255].repeat(16));
+}
+
+#[test]
 fn translated_frexp_pixel_shader() {
     let compiled = compile_graphics(
         Architecture::Gfx1030,

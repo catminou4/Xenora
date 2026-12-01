@@ -426,13 +426,14 @@ fn oracle_fma_packed(
 }
 
 /// VOP2 binary16 arithmetic forms (guide 12.7, printed page 135).
-const VOP2_F16: [(u32, &str); 6] = [
+const VOP2_F16: [(u32, &str); 7] = [
     (50, "v_add_f16"),
     (51, "v_sub_f16"),
     (52, "v_subrev_f16"),
     (53, "v_mul_f16"),
     (57, "v_max_f16"),
     (58, "v_min_f16"),
+    (54, "v_fmac_f16"),
 ];
 
 /// VOP2 encoding: OP bits 25-30, VDST 24:17, VSRC1 16:9, SRC0 8:0.
@@ -645,6 +646,9 @@ fn all_cases() -> Vec<Case> {
         0x3c00u32, 0xbc00, 0x3800, 0xb800, 0x7bff, 0xfbff, 0x0001, 0x8001,
     ];
     for (op, name) in VOP2_F16 {
+        if op == 54 {
+            continue;
+        }
         for constant in constants {
             let setup = [vmov(3, constant)];
             let input: Vec<u32> = (0..4096u32)
@@ -685,6 +689,40 @@ fn all_cases() -> Vec<Case> {
             });
         }
     }
+    // V_FMAC_F16 reads the old destination as the addend.
+    let accumulators = [
+        0x0000u32, 0x8000, 0x3c00, 0xbc00, 0x3800, 0xb800, 0x7bff, 0x0001,
+    ];
+    for accumulator in accumulators {
+        let setup = [vmov(2, accumulator), vmov(3, 0x3c00)];
+        let input: Vec<u32> = (0..4096u32)
+            .map(|lane| {
+                let half = lane as u16;
+                u32::from(if half & 0x7c00 == 0x7c00 && half & 0x03ff != 0 {
+                    0x7c00
+                } else {
+                    half
+                })
+            })
+            .collect();
+        let expected: Vec<u32> = input
+            .iter()
+            .map(|&lane| {
+                let a = (lane & 0xffff) as u16;
+                let b = 0x3c00u16;
+                let c = (accumulator & 0xffff) as u16;
+                u32::from(oracle_lane(14, a, b, c, false, false).expect("finite fmac domain"))
+            })
+            .collect();
+        cases.push(Case {
+            form: "v_fmac_f16",
+            family: "vop2 f16",
+            label: format!("v_fmac_f16 accumulator {accumulator:#06x}"),
+            code: program_word(&setup, vop2(54, 2, vgpr(1), 3)),
+            input,
+            expected,
+        });
+    }
     cases
 }
 
@@ -722,7 +760,7 @@ fn check_cpu_interpreters(cases: &[Case]) {
 #[test]
 fn packed_f16_forms_match_the_exact_oracle_on_both_cpu_interpreters() {
     let cases = all_cases();
-    assert_eq!(cases.len(), 5 * 3 + 4 * 3 + 4 + 5 * 4 + 5 + 6 * 8);
+    assert_eq!(cases.len(), 5 * 3 + 4 * 3 + 4 + 5 * 4 + 5 + 6 * 8 + 8);
     check_cpu_interpreters(&cases);
     eprintln!("vop3p_f16: {} CPU cases per interpreter", cases.len());
 }

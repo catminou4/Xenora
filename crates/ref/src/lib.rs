@@ -1151,6 +1151,8 @@ pub enum VectorF16 {
     Minimum,
     /// 57: binary16 maximum.
     Maximum,
+    /// 54: fused multiply-add accumulating into the old destination.
+    MultiplyAdd,
 }
 
 impl VectorF16 {
@@ -1162,6 +1164,7 @@ impl VectorF16 {
             53 => Self::Multiply,
             58 => Self::Minimum,
             57 => Self::Maximum,
+            54 => Self::MultiplyAdd,
             _ => return None,
         })
     }
@@ -1179,6 +1182,7 @@ impl VectorF16 {
             Self::Multiply => f16_mul_parts(Half::parse(a), Half::parse(b)),
             Self::Minimum => f16_min_parts(Half::parse(a), Half::parse(b)),
             Self::Maximum => f16_max_parts(Half::parse(a), Half::parse(b)),
+            Self::MultiplyAdd => unreachable!("the accumulator is read by the caller"),
         }
     }
 }
@@ -3440,11 +3444,18 @@ fn execute_wave(
                         CompareSource::Scalar(register) => read_scalar(Source::Register(register))?,
                         CompareSource::Immediate(bits) => bits,
                     };
-                    let value = kind
-                        .apply((s0 & 0xffff) as u16, (read(lane, src1)? & 0xffff) as u16)
-                        .ok_or_else(|| {
-                            error(offset, "binary16 operand or result outside domain")
-                        })?;
+                    let second = (read(lane, src1)? & 0xffff) as u16;
+                    let value = if kind == VectorF16::MultiplyAdd {
+                        let accumulator = (read(lane, dst)? & 0xffff) as u16;
+                        f16_fma_parts(
+                            Half::parse((s0 & 0xffff) as u16),
+                            Half::parse(second),
+                            Half::parse(accumulator),
+                        )
+                    } else {
+                        kind.apply((s0 & 0xffff) as u16, second)
+                    }
+                    .ok_or_else(|| error(offset, "binary16 operand or result outside domain"))?;
                     results[lane] = Some((dst, u32::from(value)));
                 }
             }

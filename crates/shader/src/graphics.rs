@@ -51,6 +51,9 @@ enum Op {
     /// A VOP2 integer or bitwise operation on the raw dword bits of two
     /// values, kept in a dword SSA slot like `Unary`.
     IntegerBinary(VectorBinary, Value, Value),
+    /// A VOP2 binary16 fused multiply-add whose addend is the old
+    /// destination value.
+    F16Fma(Value, Value, Value),
     /// A packed 16-bit integer operation with default selection and clamp
     /// fields; the third operand is the multiply-add addend when present.
     PackedInteger {
@@ -160,12 +163,16 @@ pub fn compile_graphics(
     let packed_f16 = uses_packed_f16(&vertex) || uses_packed_f16(&pixel);
     let integer_to_half = uses_integer_to_half(&vertex) || uses_integer_to_half(&pixel);
     let half_fract = uses_half_fract(&vertex) || uses_half_fract(&pixel);
-    if packed_f16 || integer_to_half || half_fract {
+    let half_binary = uses_half_binary(&vertex) || uses_half_binary(&pixel);
+    if packed_f16 || integer_to_half || half_fract || half_binary {
         msl.push_str(super::F16_CLASSIFY_HELPERS);
         msl.push('\n');
     }
-    if packed_f16 {
+    if packed_f16 || half_binary {
         msl.push_str(super::F16_ARITHMETIC_HELPERS);
+        msl.push('\n');
+    }
+    if packed_f16 {
         msl.push_str(super::F16_PACKED_HELPERS);
         msl.push('\n');
     }
@@ -332,6 +339,15 @@ fn uses_dots(stage: &StageIr) -> bool {
         .values
         .iter()
         .any(|(_, op)| matches!(op, Op::PackedDot(..)))
+}
+
+/// Whether any emitted value needs the binary16 arithmetic helpers.
+fn uses_half_binary(stage: &StageIr) -> bool {
+    stage.values.iter().any(|(_, op)| match op {
+        Op::Binary(Binary::Vector(operation), _, _) => operation.is_f16(),
+        Op::F16Fma(..) => true,
+        _ => false,
+    })
 }
 
 /// Whether any emitted value needs the binary16 integral-rounding helpers.
@@ -591,7 +607,37 @@ fn lift(
                 src0: VectorSource::Register(src0),
                 src1,
             } if !exporting
-                && matches!(op.lowering(), VectorLowering::Binary(operation) if !operation.is_float()) =>
+                && matches!(op.lowering(), VectorLowering::Binary(operation) if operation.is_f16()) =>
+            {
+                if stage == Stage::Pixel && dst < 2 {
+                    return Err(error("pixel VGPRs 0 and 1 are reserved for interpolation"));
+                }
+                let VectorLowering::Binary(operation) = op.lowering() else {
+                    unreachable!("the guard selected a binary lowering");
+                };
+                let (left, right) = if op.swaps_sources() {
+                    (read(src1)?, read(src0)?)
+                } else {
+                    (read(src0)?, read(src1)?)
+                };
+                let value = if operation.is_accumulator() {
+                    let accumulator = read(dst)?;
+                    ir.push(Some(offset), Op::F16Fma(left, right, accumulator))
+                } else {
+                    ir.push(
+                        Some(offset),
+                        Op::Binary(Binary::Vector(operation), left, right),
+                    )
+                };
+                registers[usize::from(dst)] = Some(value);
+            }
+            Instruction::VectorAlu {
+                op,
+                dst,
+                src0: VectorSource::Register(src0),
+                src1,
+            } if !exporting
+                && matches!(op.lowering(), VectorLowering::Binary(operation) if !operation.is_float() && !operation.is_f16()) =>
             {
                 if stage == Stage::Pixel && dst < 2 {
                     return Err(error("pixel VGPRs 0 and 1 are reserved for interpolation"));
@@ -745,6 +791,12 @@ fn emit_values(stage: &StageIr, ir: &mut String, msl: &mut String) {
                     unary_expression(operator, &format!("as_type<uint>({source})"))
                 ),
             ),
+            Op::F16Fma(first, second, third) => (
+                format!("fmac.f16 {first}, {second}, {third}"),
+                format!(
+                    "as_type<float>(xenora_f16_fma(as_type<uint>({first}), as_type<uint>({second}), as_type<uint>({third})))"
+                ),
+            ),
             Op::IntegerBinary(operator, left, right) => (
                 format!("binary.{operator:?} {left}, {right}"),
                 format!(
@@ -822,10 +874,26 @@ fn emit_values(stage: &StageIr, ir: &mut String, msl: &mut String) {
             }
             Op::Binary(operator, left, right) => {
                 let (mnemonic, symbol) = operator.operator();
-                (
-                    format!("{mnemonic} {left}, {right}"),
-                    format!("{left} {symbol} {right}"),
-                )
+                if let Binary::Vector(operation) = operator
+                    && operation.is_f16()
+                {
+                    (
+                        format!("{mnemonic} {left}, {right}"),
+                        format!(
+                            "as_type<float>({})",
+                            vector_expression(
+                                operation,
+                                &format!("as_type<uint>({left})"),
+                                &format!("as_type<uint>({right})")
+                            )
+                        ),
+                    )
+                } else {
+                    (
+                        format!("{mnemonic} {left}, {right}"),
+                        format!("{left} {symbol} {right}"),
+                    )
+                }
             }
             Op::Interpolate(component) => (
                 format!("interpolate.center_perspective.f32 attr0[{component}]"),

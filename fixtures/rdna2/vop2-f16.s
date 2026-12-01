@@ -12,11 +12,14 @@ v_subrev_f16 v5, v1, v2
 v_mul_f16 v6, v1, v2
 v_min_f16 v7, v1, v2
 v_max_f16 v8, v1, v2
+v_mov_b32_e32 v10, 0x38003800             // Accumulator 0.5 in both halves.
+v_fmac_f16 v10, v1, v2
 v_xor_b32_e32 v9, v3, v4                  // Start the XOR fold of every result.
 v_xor_b32_e32 v9, v5, v9
 v_xor_b32_e32 v9, v6, v9
 v_xor_b32_e32 v9, v7, v9
 v_xor_b32_e32 v9, v8, v9
+v_xor_b32_e32 v9, v10, v9
 buffer_store_dword v9, v0, s[4:7], 0 idxen // Store the folded word.
 s_waitcnt_vscnt null, 0                     // Wait for the store.
 s_endpgm                                    // End the program.

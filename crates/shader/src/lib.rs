@@ -336,6 +336,9 @@ impl Op {
                     VectorTernary::Med3F32 => {
                         format!("xenora_med3_f32({first}, {second}, {third})")
                     }
+                    VectorTernary::FmaF16 => format!(
+                        "xenora_f16_fma(({first}) & 0xffffu, ({second}) & 0xffffu, ({third}) & 0xffffu)"
+                    ),
                 }
             }
             Self::Packed {
@@ -611,6 +614,7 @@ impl Binary {
                     VectorBinary::MulF16 => "mul.f16",
                     VectorBinary::MinF16 => "min.f16",
                     VectorBinary::MaxF16 => "max.f16",
+                    VectorBinary::FmacF16 => "fmac.f16",
                     VectorBinary::AddF32
                     | VectorBinary::SubF32
                     | VectorBinary::MulF32
@@ -708,7 +712,8 @@ fn vector_expression(operation: VectorBinary, left: &str, right: &str) -> String
         | VectorBinary::SubF16
         | VectorBinary::MulF16
         | VectorBinary::MinF16
-        | VectorBinary::MaxF16 => unreachable!("binary16 operations are handled above"),
+        | VectorBinary::MaxF16
+        | VectorBinary::FmacF16 => unreachable!("binary16 operations are handled above"),
         VectorBinary::Add => format!("{left} + {right}"),
         VectorBinary::Sub => format!("{left} - {right}"),
         VectorBinary::Xnor => format!("~({left} ^ {right})"),
@@ -1146,8 +1151,10 @@ pub fn compile_with(
     if dots {
         helpers.push_str(DOT_HELPERS);
     }
-    let half_binary = operations.iter().any(|(_, operation)| {
-        matches!(operation, Op::Binary(Binary::Vector(operation), _, _) if operation.is_f16())
+    let half_binary = operations.iter().any(|(_, operation)| match operation {
+        Op::Binary(Binary::Vector(operation), _, _) => operation.is_f16(),
+        Op::Ternary(VectorTernary::FmaF16, _, _, _) => true,
+        _ => false,
     });
     let half_fract = operations.iter().any(|(_, operation)| {
         matches!(
@@ -1326,7 +1333,13 @@ pub fn compile_with(
                 format!("uint {dest} = {};", operation.expression(&thread, "", "")),
             ),
             Op::Ternary(kind, first, second, third) => (
-                format!("{dest} = ternary.{kind:?} {first}, {second}, {third}"),
+                format!(
+                    "{dest} = {} {first}, {second}, {third}",
+                    match kind {
+                        VectorTernary::Med3F32 => "ternary.Med3F32",
+                        VectorTernary::FmaF16 => "fmac.f16",
+                    }
+                ),
                 format!("uint {dest} = {};", operation.expression(&thread, "", "")),
             ),
             Op::Packed {
@@ -3489,6 +3502,13 @@ fn lift(decoded: &[DecodedInstruction], code_len: usize) -> Result<Vec<(usize, O
                     (src0, src1)
                 };
                 match op.lowering() {
+                    VectorLowering::Binary(binary) if binary.is_accumulator() => {
+                        let accumulator = read(dst)?;
+                        (
+                            Some(dst),
+                            Op::Ternary(VectorTernary::FmaF16, left, right, accumulator),
+                        )
+                    }
                     VectorLowering::Binary(binary) => {
                         (Some(dst), Op::Binary(Binary::Vector(binary), left, right))
                     }
@@ -4127,7 +4147,8 @@ fn eval_vector_binary(operation: VectorBinary, left: u32, right: u32) -> u32 {
         | VectorBinary::SubF16
         | VectorBinary::MulF16
         | VectorBinary::MinF16
-        | VectorBinary::MaxF16 => unreachable!("binary16 operations are not constant-folded"),
+        | VectorBinary::MaxF16
+        | VectorBinary::FmacF16 => unreachable!("binary16 operations are not constant-folded"),
         VectorBinary::Add => left.wrapping_add(right),
         VectorBinary::Sub => left.wrapping_sub(right),
         VectorBinary::Xnor => !(left ^ right),

@@ -172,7 +172,9 @@ fn compiles_the_vop2_f16_arithmetic_forms() {
         result.msl,
         include_str!("../../../fixtures/golden/vop2-f16.metal")
     );
-    for snippet in ["add.f16", "sub.f16", "mul.f16", "min.f16", "max.f16"] {
+    for snippet in [
+        "add.f16", "sub.f16", "mul.f16", "min.f16", "max.f16", "fmac.f16",
+    ] {
         assert!(result.ir.contains(snippet), "missing IR mnemonic {snippet}");
     }
     for helper in [
@@ -180,6 +182,7 @@ fn compiles_the_vop2_f16_arithmetic_forms() {
         "xenora_f16_mul",
         "xenora_f16_min",
         "xenora_f16_max",
+        "xenora_f16_fma",
     ] {
         assert!(result.msl.contains(helper), "missing helper {helper}");
     }

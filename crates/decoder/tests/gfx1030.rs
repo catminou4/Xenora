@@ -612,6 +612,7 @@ fn reference_vector_f16(op: VectorAluOp) -> VectorF16 {
         VectorAluOp::MulF16 => VectorF16::Multiply,
         VectorAluOp::MinF16 => VectorF16::Minimum,
         VectorAluOp::MaxF16 => VectorF16::Maximum,
+        VectorAluOp::FmacF16 => VectorF16::MultiplyAdd,
         _ => panic!("{op:?} is not a VOP2 binary16 form"),
     }
 }
@@ -998,7 +999,8 @@ fn reference_op(instruction: Instruction) -> Op {
                 | VectorAluOp::SubrevF16
                 | VectorAluOp::MulF16
                 | VectorAluOp::MinF16
-                | VectorAluOp::MaxF16),
+                | VectorAluOp::MaxF16
+                | VectorAluOp::FmacF16),
             dst,
             src0,
             src1,
@@ -1358,7 +1360,7 @@ fn compares_fixture_instructions_against_llvm() {
     ] {
         count += compare_against_llvm(fixture, &mut forms);
     }
-    assert_eq!(forms.len(), 267, "forms compared: {forms:?}");
+    assert_eq!(forms.len(), 268, "forms compared: {forms:?}");
     eprintln!(
         "{count} three-way instruction comparisons across {} forms",
         forms.len()

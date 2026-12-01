@@ -1583,8 +1583,14 @@ fn lane_step(
                 CmpSrc::Vgpr(reg) => read_v(reg)?,
             };
             let b = read_v(src1)?;
-            let value = vector_f16_independent(opcode, (a & 0xffff) as u16, (b & 0xffff) as u16)
-                .ok_or_else(|| format!("{offset:#x}: binary16 operand or result outside domain"))?;
+            let accumulator = if opcode == 54 { read_v(dst)? } else { 0 };
+            let value = vector_f16_independent(
+                opcode,
+                (a & 0xffff) as u16,
+                (b & 0xffff) as u16,
+                (accumulator & 0xffff) as u16,
+            )
+            .ok_or_else(|| format!("{offset:#x}: binary16 operand or result outside domain"))?;
             (dst, u32::from(value))
         }
         Insn::VUnary(opcode, dst, src0) => {
@@ -2290,12 +2296,13 @@ fn vector_unary(opcode: u32, value: u32) -> u32 {
 
 /// D of a VOP2 binary16 opcode (guide 12.7, printed page 135) for the low
 /// halves of S0 and S1, or `None` outside the verified domain.
-fn vector_f16_independent(opcode: u32, a: u16, b: u16) -> Option<u16> {
+fn vector_f16_independent(opcode: u32, a: u16, b: u16, accumulator: u16) -> Option<u16> {
     match opcode {
         50 => f16_lane(15, a, b),
         51 => f16_lane(15, a, b ^ 0x8000),
         52 => f16_lane(15, b, a ^ 0x8000),
         53 => f16_lane(16, a, b),
+        54 => f16_fma_lane(a, b, accumulator),
         57 => f16_lane(18, a, b),
         58 => f16_lane(17, a, b),
         _ => unreachable!("not a VOP2 binary16 opcode"),
@@ -3124,12 +3131,12 @@ fn decode_one(code: &[u8], offset: usize) -> Result<(Insn, usize), String> {
     // VOP2 binary16 forms: same fields as the integer forms; inline integer
     // constants are refused for the float source.
     if first >> 31 == 0
-        && matches!(vop2_op, 50..=53 | 57 | 58)
+        && matches!(vop2_op, 50..=54 | 57 | 58)
         && (128..=208).contains(&(first & 0x1ff))
     {
         return Err(fail("integer inline constant as a binary16 source"));
     }
-    if first >> 31 == 0 && matches!(vop2_op, 50..=53 | 57 | 58) {
+    if first >> 31 == 0 && matches!(vop2_op, 50..=54 | 57 | 58) {
         let (src0, len) = vector_src0(code, offset, first, "VOP2")?;
         return Ok((
             Insn::VF16(vop2_op, (first >> 17) as u8, src0, (first >> 9) as u8),
