@@ -6,15 +6,15 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 
 | Measure | Count |
 | --- | ---: |
-| Services with a declared ABI | 456 |
+| Services with a declared ABI | 460 |
 | Data exports (variables, not functions) | 15 |
-| Generated adapters | 441 |
-| Unique handler implementations | 397 |
+| Generated adapters | 445 |
+| Unique handler implementations | 401 |
 | Implemented | 142 |
-| Partial | 314 |
+| Partial | 318 |
 | Stub | 0 |
-| Conformance-tested through guest dispatch | 456 |
-| API-set aliases (not services) | 396 |
+| Conformance-tested through guest dispatch | 460 |
+| API-set aliases (not services) | 400 |
 | Independently accepted | 0 |
 
 | Service | Signature | Status | Failure |
@@ -475,3 +475,7 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 | `advapi32.dll!AccessCheck` | `(descriptor: ptr, token: ptr, desired: u64, mapping: ptr, privilege_set: ptr, privilege_length: ptr, granted_out: ptr, status_out: ptr) -> u64` | partial | 0 with ERROR_INVALID_PARAMETER for a null structural pointer, ERROR_INVALID_HANDLE for a token other than the machine's one and ERROR_INSUFFICIENT_BUFFER for a short privilege set with the required size written first, exactly as documented |
 | `advapi32.dll!CheckTokenMembership` | `(token: ptr, sid: ptr, output: ptr) -> u64` | partial | 0 with ERROR_INVALID_HANDLE for a token other than null or the machine's one and ERROR_INVALID_PARAMETER for a null SID or output, exactly as documented |
 | `advapi32.dll!SetTokenInformation` | `(token: ptr, class: u64, info: ptr, length: u64) -> u64` | implemented | 0 with ERROR_INVALID_HANDLE for a foreign token and ERROR_NOT_SUPPORTED always: reprogramming the machine's one fixed identity is honestly refused rather than silently accepted |
+| `ucrtbase.dll!nexttowardf` | `(from: f32, toward: f64) -> f32` | partial | finite overflow returns signed infinity and sets errno to ERANGE; the direction is binary64 because Microsoft x64 represents long double as double. Floating-point exception flags remain unsupported |
+| `kernel32.dll!WaitOnAddress` | `(address: ptr, compare: ptr, size: u64, timeout: u32) -> bool32` | partial | FALSE with ERROR_INVALID_PARAMETER for a width outside 1, 2, 4 or 8; FALSE with ERROR_TIMEOUT when the deadline expires; FALSE with ERROR_NOT_SUPPORTED when no scheduler is attached |
+| `kernel32.dll!WakeByAddressSingle` | `(address: ptr) -> void` | partial | never; waking an address nobody waits on is a documented no-op |
+| `kernel32.dll!WakeByAddressAll` | `(address: ptr) -> void` | partial | never; waking an address nobody waits on is a documented no-op |
