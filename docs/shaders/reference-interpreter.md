@@ -31,6 +31,15 @@ The encoding and instruction semantics are based on AMD's RDNA 2 ISA reference g
 
 Run `cargo test -p xenora-ref` for fixture results, both conditional paths, invalid targets, the exact FP32 domain, truncation, wait enforcement and register-index boundaries. This author-run suite is development evidence. Independent validation and three-way decode agreement are separately tracked release gates.
 
+Both compute and graphics paths are evaluated by the same reference semantics:
+the translated vertex and pixel stages lower the accepted VOP1 unary
+operations, VOP2 integer/bitwise operations, half-precision conversions and
+packed binary16, packed integer and dot forms through the same expression
+builders and helper blocks as the compute kernel, with the graphics stage
+values kept in dword temporaries and reinterpreted with `as_type`. The native
+offscreen render tests provide the graphics evidence; the production reference
+covers the compute path ([interfaces](../interfaces.md#translated-offscreen-stages)).
+
 ## Second independent interpreter (semantic review)
 
 `tests/validation/independent_ref.rs` is a second interpreter for the same subset, written for the semantic-review suite. It imports neither `xenora-decoder`, `xenora-isa` nor `xenora-ref`; it re-decodes the RDNA 2 encoding fields and executes a program-counter machine. The review test `second_interpreter_agrees_with_reference_on_boundary_and_random_inputs` compares the two interpreters on all three demo fixtures over boundary-dense and pseudorandom inputs (about 3,268 inputs per fixture, including the 2^32 addition wrap, the FP32 selection bit and signed/unsigned extremes). The CPU implementations agree under the bounded synthetic gfx1030 fixture contract. Xbox applicability is unknown. This is R2-owned validation and is distinct from the production reference.
