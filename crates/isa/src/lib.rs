@@ -674,8 +674,20 @@ impl fmt::Display for Instruction {
                 )
             }
             Self::VectorF16AluVop3 {
-                dst, src0, src1, ..
-            } => write!(formatter, " v{dst}, {src0}, {src1}"),
+                op,
+                dst,
+                src0,
+                src1,
+            } => {
+                // The decoder swaps the sources of the reversed form so the
+                // lifting has one operand order; the assembly keeps the
+                // encoded order.
+                if op == VectorF16Vop3Op::SubrevF16 {
+                    write!(formatter, " v{dst}, {src1}, {src0}")
+                } else {
+                    write!(formatter, " v{dst}, {src0}, {src1}")
+                }
+            }
             Self::VectorFloatAluVop3 {
                 dst,
                 src0,

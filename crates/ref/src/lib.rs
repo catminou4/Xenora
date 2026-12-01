@@ -2722,7 +2722,7 @@ pub fn decode(code: &[u8]) -> Result<Vec<DecodedInstruction>, ReferenceError> {
             [
                 dst,
                 modifier_byte,
-                op_low @ (0x32..=0x33 | 0x35),
+                op_low @ (0x32..=0x35),
                 0xd5,
                 lo,
                 middle,
@@ -2736,6 +2736,7 @@ pub fn decode(code: &[u8]) -> Result<Vec<DecodedInstruction>, ReferenceError> {
                 let kind = match op_low {
                     0x32 => VectorF16::Add,
                     0x33 => VectorF16::Subtract,
+                    0x34 => VectorF16::SubtractReverse,
                     _ => VectorF16::Multiply,
                 };
                 let selectors = [

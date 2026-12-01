@@ -1166,8 +1166,13 @@ fn vop3_f16(
     if (second >> 18) & 0x1ff != 128 {
         return Err(unsupported(mnemonic, "expected SRC2 inline zero"));
     }
-    let src0_bits = second & 0x1ff;
-    let src1_bits = (second >> 9) & 0x1ff;
+    let mut src0_bits = second & 0x1ff;
+    let mut src1_bits = (second >> 9) & 0x1ff;
+    // The reversed-subtract form computes S1 - S0: swap the decoded sources so
+    // the lifting keeps one operand order for every binary16 form.
+    if matches!(op, VectorF16Vop3Op::SubrevF16) {
+        std::mem::swap(&mut src0_bits, &mut src1_bits);
+    }
     if src0_bits == 255 && src1_bits == 255 {
         return Err(unsupported(
             mnemonic,

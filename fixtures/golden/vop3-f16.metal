@@ -160,8 +160,10 @@ static inline uint xenora_f16_max(uint a, uint b) {
     uint t1 = 0x3c003c00u;
     uint t2 = xenora_f16_add(((t0) & 0xffffu), ((t1) & 0xffffu));
     uint t3 = xenora_f16_add(((t0) & 0xffffu), (((t1) & 0xffffu)) ^ 0x8000u);
-    uint t4 = xenora_f16_mul(((t0) & 0xffffu), ((t1) & 0xffffu));
-    uint t5 = t2 ^ t3;
-    uint t6 = t4 ^ t5;
-    output[index] = t6;
+    uint t4 = xenora_f16_add(((t1) & 0xffffu), (((t0) & 0xffffu)) ^ 0x8000u);
+    uint t5 = xenora_f16_mul(((t0) & 0xffffu), ((t1) & 0xffffu));
+    uint t6 = t2 ^ t3;
+    uint t7 = t4 ^ t6;
+    uint t8 = t5 ^ t7;
+    output[index] = t8;
 }

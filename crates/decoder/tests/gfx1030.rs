@@ -608,6 +608,7 @@ fn reference_vector_f16_vop3(op: VectorF16Vop3Op) -> VectorF16 {
     match op {
         VectorF16Vop3Op::AddF16 => VectorF16::Add,
         VectorF16Vop3Op::SubF16 => VectorF16::Subtract,
+        VectorF16Vop3Op::SubrevF16 => VectorF16::SubtractReverse,
         VectorF16Vop3Op::MulF16 => VectorF16::Multiply,
     }
 }
@@ -1053,6 +1054,25 @@ fn reference_op(instruction: Instruction) -> Op {
             src1,
         ),
         Instruction::VectorF16AluVop3 {
+            op: VectorF16Vop3Op::SubrevF16,
+            dst,
+            src0,
+            src1,
+        } => Op::VectorF16Vop3(
+            VectorF16::SubtractReverse,
+            dst,
+            match src1 {
+                VectorSource::Register(reg) => CompareSource::Vector(reg),
+                VectorSource::Scalar(reg) => CompareSource::Scalar(reg),
+                VectorSource::Immediate(bits) => CompareSource::Immediate(bits),
+            },
+            match src0 {
+                VectorSource::Register(reg) => CompareSource::Vector(reg),
+                VectorSource::Scalar(reg) => CompareSource::Scalar(reg),
+                VectorSource::Immediate(bits) => CompareSource::Immediate(bits),
+            },
+        ),
+        Instruction::VectorF16AluVop3 {
             op,
             dst,
             src0,
@@ -1404,7 +1424,7 @@ fn compares_fixture_instructions_against_llvm() {
     ] {
         count += compare_against_llvm(fixture, &mut forms);
     }
-    assert_eq!(forms.len(), 272, "forms compared: {forms:?}");
+    assert_eq!(forms.len(), 273, "forms compared: {forms:?}");
     eprintln!(
         "{count} three-way instruction comparisons across {} forms",
         forms.len()

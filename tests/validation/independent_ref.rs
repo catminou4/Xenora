@@ -1460,6 +1460,7 @@ fn lane_step(
             let value = match opcode {
                 306 => f16_lane(15, a, b),
                 307 => f16_lane(15, a, b ^ 0x8000),
+                308 => f16_lane(15, b, a ^ 0x8000),
                 309 => f16_lane(16, a, b),
                 _ => unreachable!("not a VOP3 binary16 opcode"),
             }
@@ -3398,7 +3399,7 @@ fn decode_one(code: &[u8], offset: usize) -> Result<(Insn, usize), String> {
                 if literals == 0 { 8 } else { 12 },
             ));
         }
-        if matches!(opcode, 306 | 307 | 309) {
+        if matches!(opcode, 306..=309) {
             if first & 0xff00 != 0 || second & 0xf800_0000 != 0 || (second >> 18) & 0x1ff != 128 {
                 return Err(fail("unsupported VOP3A binary16 modifiers"));
             }

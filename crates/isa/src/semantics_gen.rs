@@ -57,8 +57,8 @@ impl ImageSampleOp {
     /// The validated registry row.
     pub fn semantics(self) -> &'static FormSemantics {
         &FORMS[match self {
-            Self::ImageSampleLz => 263,
-            Self::ImageSampleL => 264,
+            Self::ImageSampleLz => 264,
+            Self::ImageSampleL => 265,
         }]
     }
 }
@@ -4600,31 +4600,31 @@ impl VectorPackedOp {
     /// The validated registry row.
     pub fn semantics(self) -> &'static FormSemantics {
         &FORMS[match self {
-            Self::MultiplyAddI16 => 265,
-            Self::MultiplyLowU16 => 266,
-            Self::AddI16 => 267,
-            Self::SubI16 => 268,
-            Self::ShiftLeftB16 => 269,
-            Self::ShiftRightB16 => 270,
-            Self::ArithmeticShiftRightI16 => 271,
-            Self::MaxI16 => 272,
-            Self::MinI16 => 273,
-            Self::MultiplyAddU16 => 274,
-            Self::AddU16 => 275,
-            Self::SubU16 => 276,
-            Self::MaxU16 => 277,
-            Self::MinU16 => 278,
-            Self::Dot2I16 => 279,
-            Self::Dot2U16 => 280,
-            Self::Dot4I8 => 281,
-            Self::Dot4U8 => 282,
-            Self::Dot8I4 => 283,
-            Self::Dot8U4 => 284,
-            Self::FmaF16 => 285,
-            Self::AddF16 => 286,
-            Self::MulF16 => 287,
-            Self::MinF16 => 288,
-            Self::MaxF16 => 289,
+            Self::MultiplyAddI16 => 266,
+            Self::MultiplyLowU16 => 267,
+            Self::AddI16 => 268,
+            Self::SubI16 => 269,
+            Self::ShiftLeftB16 => 270,
+            Self::ShiftRightB16 => 271,
+            Self::ArithmeticShiftRightI16 => 272,
+            Self::MaxI16 => 273,
+            Self::MinI16 => 274,
+            Self::MultiplyAddU16 => 275,
+            Self::AddU16 => 276,
+            Self::SubU16 => 277,
+            Self::MaxU16 => 278,
+            Self::MinU16 => 279,
+            Self::Dot2I16 => 280,
+            Self::Dot2U16 => 281,
+            Self::Dot4I8 => 282,
+            Self::Dot4U8 => 283,
+            Self::Dot8I4 => 284,
+            Self::Dot8U4 => 285,
+            Self::FmaF16 => 286,
+            Self::AddF16 => 287,
+            Self::MulF16 => 288,
+            Self::MinF16 => 289,
+            Self::MaxF16 => 290,
         }]
     }
 
@@ -5786,15 +5786,18 @@ pub enum VectorF16Vop3Op {
     AddF16,
     /// `v_sub_f16_e64` (VOP3 opcode 307).
     SubF16,
+    /// `v_subrev_f16_e64` (VOP3 opcode 308).
+    SubrevF16,
     /// `v_mul_f16_e64` (VOP3 opcode 309).
     MulF16,
 }
 
 impl VectorF16Vop3Op {
     /// Every variant, in registry order.
-    pub const ALL: [Self; 3] = [
+    pub const ALL: [Self; 4] = [
         Self::AddF16,
         Self::SubF16,
+        Self::SubrevF16,
         Self::MulF16,
     ];
 
@@ -5808,6 +5811,7 @@ impl VectorF16Vop3Op {
         match (word >> 16) & 0x3ff {
             306 => Some(Self::AddF16),
             307 => Some(Self::SubF16),
+            308 => Some(Self::SubrevF16),
             309 => Some(Self::MulF16),
             _ => None,
         }
@@ -5818,6 +5822,7 @@ impl VectorF16Vop3Op {
         match self {
             Self::AddF16 => VectorAluOp::AddF16,
             Self::SubF16 => VectorAluOp::SubF16,
+            Self::SubrevF16 => VectorAluOp::SubrevF16,
             Self::MulF16 => VectorAluOp::MulF16,
         }
     }
@@ -5827,6 +5832,7 @@ impl VectorF16Vop3Op {
         match self {
             Self::AddF16 => "v_add_f16_e64",
             Self::SubF16 => "v_sub_f16_e64",
+            Self::SubrevF16 => "v_subrev_f16_e64",
             Self::MulF16 => "v_mul_f16_e64",
         }
     }
@@ -5836,7 +5842,8 @@ impl VectorF16Vop3Op {
         &FORMS[match self {
             Self::AddF16 => 260,
             Self::SubF16 => 261,
-            Self::MulF16 => 262,
+            Self::SubrevF16 => 262,
+            Self::MulF16 => 263,
         }]
     }
 }
@@ -6017,7 +6024,7 @@ impl VectorAluVop3Op {
 /// Identity of every registry form and encoding variant; a family named in
 /// append_after_variants follows the encoding variants to keep existing
 /// positions stable, and the rest keep registry order.
-pub const FORM_IDS: [(&str, EncodingFamily); 290] = [
+pub const FORM_IDS: [(&str, EncodingFamily); 291] = [
     ("S_ADD_U32", EncodingFamily::Sop2),
     ("S_SUB_U32", EncodingFamily::Sop2),
     ("S_ADD_I32", EncodingFamily::Sop2),
@@ -6280,6 +6287,7 @@ pub const FORM_IDS: [(&str, EncodingFamily); 290] = [
     ("V_MUL_LEGACY_F32", EncodingFamily::Vop3),
     ("V_ADD_F16", EncodingFamily::Vop3),
     ("V_SUB_F16", EncodingFamily::Vop3),
+    ("V_SUBREV_F16", EncodingFamily::Vop3),
     ("V_MUL_F16", EncodingFamily::Vop3),
     ("IMAGE_SAMPLE_LZ", EncodingFamily::Mimg),
     ("IMAGE_SAMPLE_L", EncodingFamily::Mimg),
@@ -6311,7 +6319,7 @@ pub const FORM_IDS: [(&str, EncodingFamily); 290] = [
 ];
 
 /// One validated row per registry form, in registry order.
-pub static FORMS: [FormSemantics; 290] = [
+pub static FORMS: [FormSemantics; 291] = [
     FormSemantics {
         name: "S_ADD_U32",
         family: EncodingFamily::Sop2,
@@ -11804,6 +11812,27 @@ pub static FORMS: [FormSemantics; 290] = [
         shift_count_bits: 0,
         shift_amount: 0,
         swap_sources: false,
+        source_bits: 16,
+        relation: None,
+        scc: SccEffect::Unchanged,
+        vcc: MaskEffect::Unchanged,
+        exec: MaskEffect::Unchanged,
+        wave: Wave::Any,
+        operands: OperandRule::Vop3F16,
+        spec: &[SpecRef { document: Document::Guide, section: "12.12", page: 167 }, SpecRef { document: Document::Guide, section: "12.7", page: 135 }],
+        verify: &[Evidence::Reference, Evidence::Independent, Evidence::Metal, Evidence::LlvmEncoding],
+    },
+    FormSemantics {
+        name: "V_SUBREV_F16",
+        family: EncodingFamily::Vop3,
+        opcode: 308,
+        operation: Operation::SubF16,
+        signedness: Signedness::Float,
+        carry_in: CarryIn::None,
+        width: 16,
+        shift_count_bits: 0,
+        shift_amount: 0,
+        swap_sources: true,
         source_bits: 16,
         relation: None,
         scc: SccEffect::Unchanged,

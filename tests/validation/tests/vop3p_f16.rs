@@ -737,6 +737,7 @@ fn all_cases() -> Vec<Case> {
     for (op, name) in [
         (306u32, "v_add_f16_e64"),
         (307, "v_sub_f16_e64"),
+        (308, "v_subrev_f16_e64"),
         (309, "v_mul_f16_e64"),
     ] {
         for constant in constants {
@@ -759,6 +760,7 @@ fn all_cases() -> Vec<Case> {
                     let value = match op {
                         306 => oracle_lane(15, a, b, 0, false, false),
                         307 => oracle_lane(15, a, b ^ 0x8000, 0, false, false),
+                        308 => oracle_lane(15, b, a ^ 0x8000, 0, false, false),
                         _ => oracle_lane(16, a, b, 0, false, false),
                     }
                     .expect("finite constants keep the VOP3 binary16 domain");
@@ -814,7 +816,7 @@ fn packed_f16_forms_match_the_exact_oracle_on_both_cpu_interpreters() {
     let cases = all_cases();
     assert_eq!(
         cases.len(),
-        5 * 3 + 4 * 3 + 4 + 5 * 4 + 5 + 6 * 8 + 8 + 3 * 8
+        5 * 3 + 4 * 3 + 4 + 5 * 4 + 5 + 6 * 8 + 8 + 4 * 8
     );
     check_cpu_interpreters(&cases);
     eprintln!("vop3p_f16: {} CPU cases per interpreter", cases.len());
