@@ -70,6 +70,24 @@ validation enabled; independent acceptance is pending.
 The fixture `vop1-int-conversions` joins the LLVM three-way comparison, which now
 covers 1,886 instruction comparisons across 250 forms with LLVM 23.1.6.
 
+## Graphics stages
+
+The translated vertex and pixel stages accept the VOP1 unary operations the
+compute path implements: `V_NOT_B32`, `V_BFREV_B32`, `V_FFBH_U32`,
+`V_FFBL_B32`, `V_FFBH_I32`, the binary32 rounding forms (`V_TRUNC_F32`,
+`V_CEIL_F32`, `V_RNDNE_F32`, `V_FLOOR_F32`), all integer/binary32 and half
+conversions, and the VOP2 integer/bitwise operations (add/subtract without
+carry, the bitwise forms, shifts and the 24-bit multiplies). The graphics
+compiler shares the compute path's unary and binary expression builders, so the
+semantics have one implementation, and keeps every value in a dword SSA slot
+reinterpreted with `as_type`. Binary32 arithmetic remains vertex-only.
+
+The native render test `translated_integer_pixel_shader` exercises the path: the
+pixel stage flips the sign bit of an interpolated 0.5 attribute with `V_XOR_B32`
+(exporting -0.5, which clamps to zero), converts the integer constant 1 to
+binary32 with `V_CVT_F32_I32` for the green channel, and passes the blue 0.25
+and alpha 1.0 through, producing the expected 0/255/64/255 pixels.
+
 ## Limits
 
 Wave32 only. SDWA and DPP, Wave64, the 64-bit conversions, the normalized and

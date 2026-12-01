@@ -19,6 +19,18 @@ exact revision and known limitations.
 
 ### Added
 
+- The translated gfx1030 graphics stages now accept the VOP1 unary operations
+  the compute path implements (bitwise complement, bit reverse, bit scans,
+  binary32 rounding, integer/binary32 and half conversions) and the VOP2
+  integer/bitwise operations (add/subtract without carry, bitwise, shifts and
+  24-bit multiplies). The graphics compiler shares the compute expression
+  builders, keeping one semantic implementation and dword SSA slots with
+  `as_type` reinterpretation; binary32 arithmetic stays vertex-only and
+  non-default packed fields still fail at the instruction offset. A new native
+  render test flips a sign bit with XOR and converts an integer constant to
+  binary32 in the pixel stage, matching the expected 0/255/64/255 pixels.
+  Independent acceptance remains pending (#2214).
+
 - The translated gfx1030 vertex and pixel stages now accept the half-precision
   conversions `V_CVT_F32_F16`, `V_CVT_F16_F32` and `V_CVT_OFF_F32_I4` and the
   default-field packed forms `V_PK_ADD_F16`, `V_PK_MUL_F16`, `V_PK_MIN_F16`,
