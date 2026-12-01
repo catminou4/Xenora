@@ -659,6 +659,13 @@ fn unary_expression(operation: VectorUnary, src: &str) -> String {
         VectorUnary::ConvertF32ToU32 => format!("xenora_f32_to_u32({src})"),
         VectorUnary::ConvertF32ToI32 => format!("xenora_f32_to_i32({src})"),
         VectorUnary::ConvertI4ToF32 => format!("xenora_i4_to_f32({src})"),
+        VectorUnary::TruncateF16 => format!("xenora_f16_integral({src}, 0u)"),
+        VectorUnary::FloorF16 => format!("xenora_f16_integral({src}, 1u)"),
+        VectorUnary::CeilingF16 => format!("xenora_f16_integral({src}, 2u)"),
+        VectorUnary::RoundNearestEvenF16 => format!("xenora_f16_integral({src}, 3u)"),
+        VectorUnary::SatPackU8I16 => format!(
+            "(uint(as_type<uchar>(char(clamp(int(as_type<short>(ushort({src} & 0xffffu))), -128, 127)))) | (uint(as_type<uchar>(char(clamp(int(as_type<short>(ushort({src} >> 16u))), -128, 127)))) << 8u))"
+        ),
     }
 }
 
@@ -1117,6 +1124,21 @@ pub fn compile_with(
     if half_conversion {
         helpers.push_str(F16_CONVERSION_HELPERS);
     }
+    let half_rounding = operations.iter().any(|(_, operation)| {
+        matches!(
+            operation,
+            Op::Unary(
+                VectorUnary::TruncateF16
+                    | VectorUnary::FloorF16
+                    | VectorUnary::CeilingF16
+                    | VectorUnary::RoundNearestEvenF16,
+                _
+            )
+        )
+    });
+    if half_rounding {
+        helpers.push_str(F16_ROUNDING_HELPERS);
+    }
     let float_int = operations.iter().any(|(_, operation)| {
         matches!(
             operation,
@@ -1218,6 +1240,11 @@ pub fn compile_with(
                     VectorUnary::ConvertF32ToU32 => "cvt.u32.f32",
                     VectorUnary::ConvertF32ToI32 => "cvt.i32.f32",
                     VectorUnary::ConvertI4ToF32 => "cvt.f32.i4",
+                    VectorUnary::TruncateF16 => "trunc.f16",
+                    VectorUnary::FloorF16 => "floor.f16",
+                    VectorUnary::CeilingF16 => "ceil.f16",
+                    VectorUnary::RoundNearestEvenF16 => "rndne.f16",
+                    VectorUnary::SatPackU8I16 => "sat.pk.u8.i16",
                 };
                 (
                     format!("{dest} = {mnemonic} {source}"),
@@ -1729,6 +1756,53 @@ static inline uint xenora_dot8_u4(uint a, uint b, uint c) {
         + ((a >> 20u) & 0xfu) * ((b >> 20u) & 0xfu)
         + ((a >> 24u) & 0xfu) * ((b >> 24u) & 0xfu)
         + ((a >> 28u) & 0xfu) * ((b >> 28u) & 0xfu) + c;
+}
+";
+
+/// MSL helpers for the binary16 rounding-to-integral forms (guide 12.8,
+/// printed page 148): the printed trunc/floor/ceil/round-to-nearest-even
+/// pseudocode evaluated exactly on the binary16 fields.
+const F16_ROUNDING_HELPERS: &str =
+    "static inline uint xenora_f16_from_integer(uint sign, uint magnitude) {
+    if (magnitude == 0u) { return sign; }
+    uint top = 31u - clz(magnitude);
+    uint fraction = top <= 10u ? ((magnitude << (10u - top)) & 0x3ffu) : 0u;
+    return sign | ((top + 15u) << 10u) | fraction;
+}
+static inline uint xenora_f16_integral(uint h, uint mode) {
+    uint bits = h & 0xffffu;
+    uint sign = bits & 0x8000u;
+    uint e = (bits >> 10u) & 0x1fu;
+    uint f = bits & 0x3ffu;
+    if (e == 31u) { return f != 0u ? 0x7e00u : bits; }
+    if (e == 0u) {
+        if (f == 0u) { return bits; }
+        if (mode == 0u) { return sign; }
+        if (mode == 1u) { return sign != 0u ? 0xbc00u : 0x0000u; }
+        if (mode == 2u) { return sign != 0u ? 0x8000u : 0x3c00u; }
+        return sign;
+    }
+    int eu = int(e) - 15;
+    if (eu >= 11) { return bits; }
+    uint drop = uint(10 - eu);
+    uint mag = f | 0x400u;
+    uint whole = mag >> drop;
+    uint frac = mag & ((1u << drop) - 1u);
+    if (frac == 0u) { return bits; }
+    uint negative = sign != 0u;
+    uint magnitude;
+    if (mode == 0u) {
+        magnitude = whole;
+    } else if (mode == 1u) {
+        magnitude = negative ? whole + 1u : whole;
+    } else if (mode == 2u) {
+        magnitude = negative ? whole : whole + 1u;
+    } else {
+        uint mid = 1u << (drop - 1u);
+        magnitude = whole + ((frac > mid || (frac == mid && (whole & 1u) == 1u)) ? 1u : 0u);
+    }
+    uint result_sign = negative ? 0x8000u : 0u;
+    return xenora_f16_from_integer(result_sign, magnitude);
 }
 ";
 
@@ -3783,7 +3857,12 @@ fn eval_unary(operator: VectorUnary, source: u32) -> Option<u32> {
         | VectorUnary::ConvertF16ToI16
         | VectorUnary::ConvertF32ToU32
         | VectorUnary::ConvertF32ToI32
-        | VectorUnary::ConvertI4ToF32 => return None,
+        | VectorUnary::ConvertI4ToF32
+        | VectorUnary::TruncateF16
+        | VectorUnary::FloorF16
+        | VectorUnary::CeilingF16
+        | VectorUnary::RoundNearestEvenF16
+        | VectorUnary::SatPackU8I16 => return None,
         VectorUnary::Not => !source,
         VectorUnary::ReverseBits => source.reverse_bits(),
         VectorUnary::FindHighUnsigned => {

@@ -1432,6 +1432,16 @@ pub enum VectorUnary {
     ConvertF32ToI32,
     /// 14: D.f = the exact 4-bit signed offset of S0[3:0].
     ConvertI4ToF32,
+    /// 93: D.f16 = trunc(S0.f16), toward zero.
+    TruncateF16,
+    /// 91: D.f16 = floor(S0.f16), toward -infinity.
+    FloorF16,
+    /// 92: D.f16 = ceil(S0.f16), toward +infinity.
+    CeilingF16,
+    /// 94: D.f16 = round-to-nearest-even integral value.
+    RoundNearestEvenF16,
+    /// 98: D.u32 = {16'b0, sat8(S0[31:16]), sat8(S0[15:0])}.
+    SatPackU8I16,
 }
 
 impl VectorUnary {
@@ -1459,6 +1469,11 @@ impl VectorUnary {
             7 => Self::ConvertF32ToU32,
             8 => Self::ConvertF32ToI32,
             14 => Self::ConvertI4ToF32,
+            93 => Self::TruncateF16,
+            91 => Self::FloorF16,
+            92 => Self::CeilingF16,
+            94 => Self::RoundNearestEvenF16,
+            98 => Self::SatPackU8I16,
             _ => return None,
         })
     }
@@ -1478,6 +1493,10 @@ impl VectorUnary {
                 | Self::ConvertF16ToI16
                 | Self::ConvertF32ToU32
                 | Self::ConvertF32ToI32
+                | Self::TruncateF16
+                | Self::FloorF16
+                | Self::CeilingF16
+                | Self::RoundNearestEvenF16
         )
     }
 
@@ -1502,6 +1521,11 @@ impl VectorUnary {
             Self::ConvertF32ToU32 => Some(f32::from_bits(s0) as u32),
             Self::ConvertF32ToI32 => Some(f32::from_bits(s0) as i32 as u32),
             Self::ConvertI4ToF32 => Some(i4_to_f32_bits(s0)),
+            Self::TruncateF16 => f16_integral((s0 & 0xffff) as u16, 0).map(u32::from),
+            Self::FloorF16 => f16_integral((s0 & 0xffff) as u16, 1).map(u32::from),
+            Self::CeilingF16 => f16_integral((s0 & 0xffff) as u16, 2).map(u32::from),
+            Self::RoundNearestEvenF16 => f16_integral((s0 & 0xffff) as u16, 3).map(u32::from),
+            Self::SatPackU8I16 => Some(sat_pack_u8_i16(s0)),
             _ if self.is_float() => round_f32(self, s0),
             _ => Some(self.apply_integer(s0)),
         }
@@ -1679,6 +1703,81 @@ fn f16_to_i16_bits(half: u16) -> Option<u16> {
 
 /// The guide's exact 4-bit signed offset table (page 139): the signed low
 /// nibble scaled by 1/16.
+/// Guide 12.8 rounding of a binary16 value to an integral binary16 value
+/// (printed page 148). Mode 0 truncates, 1 floors, 2 ceilings and 3 rounds to
+/// nearest even on the printed pseudocode. NaN is outside the domain.
+fn f16_integral(half: u16, mode: u8) -> Option<u16> {
+    let sign = half & 0x8000;
+    let raw_exp = (half >> 10) & 0x1f;
+    let fraction = u32::from(half & 0x3ff);
+    if raw_exp == 0x1f {
+        return if fraction != 0 { None } else { Some(half) };
+    }
+    if raw_exp == 0 {
+        if fraction == 0 {
+            return Some(half);
+        }
+        return Some(match mode {
+            0 => sign,
+            1 if sign != 0 => 0xbc00,
+            1 => 0x0000,
+            2 if sign != 0 => 0x8000,
+            2 => 0x3c00,
+            _ => sign,
+        });
+    }
+    let exponent = i32::from(raw_exp) - 15;
+    if exponent >= 11 {
+        return Some(half);
+    }
+    let drop = (10 - exponent) as u32;
+    let magnitude = fraction | 0x400;
+    let whole = magnitude >> drop;
+    let remainder = magnitude & ((1 << drop) - 1);
+    if remainder == 0 {
+        return Some(half);
+    }
+    let negative = sign != 0;
+    let magnitude = match mode {
+        0 => whole,
+        1 if negative => whole + 1,
+        1 => whole,
+        2 if negative => whole,
+        2 => whole + 1,
+        _ => {
+            let half = 1u32 << (drop - 1);
+            whole + u32::from(remainder > half || (remainder == half && whole & 1 == 1))
+        }
+    };
+    Some(f16_from_integer(negative, magnitude))
+}
+
+/// Encode a sign and an integral magnitude as binary16, preserving a negative
+/// zero result. The magnitude is at most 2049.
+fn f16_from_integer(negative: bool, magnitude: u32) -> u16 {
+    let sign = if negative { 0x8000u16 } else { 0 };
+    if magnitude == 0 {
+        return sign;
+    }
+    let top = 31 - magnitude.leading_zeros();
+    let fraction = if top <= 10 {
+        (magnitude << (10 - top)) & 0x3ff
+    } else {
+        0
+    };
+    sign | (((top as u16) + 15) << 10) | fraction as u16
+}
+
+/// Guide 12.8 packed saturation: each signed 16-bit lane clamped to
+/// [-128, 127] and stored as a byte, with the upper destination half zero.
+fn sat_pack_u8_i16(source: u32) -> u32 {
+    let saturate = |lane: u32| -> u32 {
+        let value = i32::from(lane as u16 as i16).clamp(-128, 127) as i8 as u8;
+        u32::from(value)
+    };
+    saturate(source & 0xffff) | (saturate(source >> 16) << 8)
+}
+
 fn i4_to_f32_bits(value: u32) -> u32 {
     const TABLE: [u32; 16] = [
         0x0000_0000,

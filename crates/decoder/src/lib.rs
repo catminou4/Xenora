@@ -338,6 +338,7 @@ fn decode_gfx1030(bytes: &[u8], offset: usize) -> Result<(Instruction, u8), Deco
             OperandRule::Vop1HalfToF32
             | OperandRule::Vop1HalfFromF32
             | OperandRule::Vop1HalfToInt
+            | OperandRule::Vop1HalfRound
                 if matches!(first & 0x1ff, 128..=208) =>
             {
                 return Err(unsupported(

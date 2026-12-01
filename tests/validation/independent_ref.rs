@@ -26,7 +26,9 @@
 //! CVT_F32_UBYTE0-3 (a power-of-two search and integer division with
 //! round-to-nearest-even on the remainder), the VOP1 binary32/integer
 //! conversions CVT_U32_F32, CVT_I32_F32 and CVT_OFF_F32_I4 (exponent shifts
-//! with saturation and the printed 4-bit table), the VOP1 half-precision
+//! with saturation and the printed 4-bit table), the VOP1 binary16
+//! rounding-to-integral forms and packed saturation (exact rational values with
+//! floor/ceil division and an independent lane clamp), the VOP1 half-precision
 //! conversions CVT_F32_F16, CVT_F16_F32, CVT_F16_U16 and CVT_F16_I16 (exact
 //! integer exponent/significand paths with one guard/sticky rounding step;
 //! NaN sources are refused) and SWAP_B32 (VGPR SRC0),
@@ -1602,6 +1604,20 @@ fn lane_step(
                         format!("{offset:#x}: NaN conversion input is outside the domain")
                     })?,
                 )
+            } else if matches!(opcode, 91..=94) {
+                let mode = match opcode {
+                    91 => 1,
+                    92 => 2,
+                    93 => 0,
+                    _ => 3,
+                };
+                u32::from(
+                    f16_integral_independent((a & 0xffff) as u16, mode).ok_or_else(|| {
+                        format!("{offset:#x}: NaN rounding input is outside the domain")
+                    })?,
+                )
+            } else if opcode == 98 {
+                sat_pack_u8_i16_independent(a)
             } else if opcode == 80 {
                 u32::from(f16_round_independent(false, u128::from(a & 0xffff), 0))
             } else if opcode == 81 {
@@ -1820,6 +1836,82 @@ fn i4_to_f32_independent(value: u32) -> u32 {
     let exponent = 123 + top;
     let fraction = (magnitude << (23 - top)) & 0x7f_ffff;
     (u32::from(negative) << 31) | (exponent << 23) | fraction
+}
+
+/// Independent binary16 rounding to an integral value (guide 12.8, printed
+/// page 148): the exact rational value is formed over a power-of-two
+/// denominator and floor/ceil/trunc are integer divisions. Mode 0 truncates,
+/// 1 floors, 2 ceilings and 3 follows the printed round-to-nearest-even
+/// pseudocode. NaN is outside the verified domain.
+fn f16_integral_independent(half: u16, mode: u8) -> Option<u16> {
+    let negative = half & 0x8000 != 0;
+    let raw_exp = (half >> 10) & 0x1f;
+    let fraction = u32::from(half & 0x3ff);
+    if raw_exp == 0x1f {
+        return if fraction != 0 { None } else { Some(half) };
+    }
+    if raw_exp == 0 && fraction == 0 {
+        return Some(half);
+    }
+    // Exact magnitude = numerator / 2^denominator_bits.
+    let (numerator, denominator_bits) = if raw_exp == 0 {
+        (i128::from(fraction), 24u32)
+    } else {
+        let exponent = raw_exp as i32 - 15;
+        if exponent >= 11 {
+            return Some(half);
+        }
+        (i128::from(fraction + 1024), (10 - exponent) as u32)
+    };
+    let denominator = 1i128 << denominator_bits;
+    // Round the magnitude, then reapply the sign (including on a zero result).
+    let magnitude = match mode {
+        0 => numerator / denominator,
+        1 if negative => -((-numerator).div_euclid(denominator)),
+        1 => numerator.div_euclid(denominator),
+        2 if negative => numerator.div_euclid(denominator),
+        2 => -((-numerator).div_euclid(denominator)),
+        _ => {
+            let whole = numerator.div_euclid(denominator);
+            let rem = numerator - whole * denominator;
+            let half = denominator / 2;
+            let up = denominator_bits > 0 && (rem > half || (rem == half && whole % 2 == 1));
+            whole + i128::from(up)
+        }
+    };
+    Some(f16_encode_integer_independent(negative, magnitude as u64))
+}
+
+/// Independent encoding of a sign and a small integral magnitude as binary16,
+/// preserving a negative zero.
+fn f16_encode_integer_independent(negative: bool, magnitude: u64) -> u16 {
+    let sign = if negative { 0x8000u16 } else { 0 };
+    if magnitude == 0 {
+        return sign;
+    }
+    let mut top = 0u32;
+    while magnitude / (1u64 << (top + 1)) != 0 {
+        top += 1;
+    }
+    let fraction = if top <= 10 {
+        ((magnitude << (10 - top)) % 1024) as u16
+    } else {
+        0
+    };
+    sign | (((top as u16) + 15) << 10) | fraction
+}
+
+/// Independent packed saturation (guide 12.8, printed page 149): the two
+/// signed 16-bit lanes are extracted with integer division and clamped to
+/// [-128, 127] before packing.
+fn sat_pack_u8_i16_independent(source: u32) -> u32 {
+    let low = (source % 65536) as u16 as i16;
+    let high = (source / 65536) as u16 as i16;
+    let saturate = |lane: i16| -> u32 {
+        let clamped = (lane as i32).clamp(-128, 127);
+        (clamped & 0xff) as u32
+    };
+    saturate(low) | (saturate(high) << 8)
 }
 
 /// Truncating binary16 to 16-bit integer conversion with saturation (guide
@@ -2652,9 +2744,18 @@ fn decode_one(code: &[u8], offset: usize) -> Result<(Insn, usize), String> {
     if first >> 25 == 0b011_1111 {
         let dst = (first >> 17) as u8;
         match (first >> 9) & 0xff {
-            opcode @ (5..=8 | 10 | 11 | 14 | 17..=20 | 33..=36 | 55..=59 | 80..=83) => {
-                let float_source =
-                    (33..=36).contains(&opcode) || matches!(opcode, 7 | 8 | 10 | 11 | 82 | 83);
+            opcode @ (5..=8
+            | 10
+            | 11
+            | 14
+            | 17..=20
+            | 33..=36
+            | 55..=59
+            | 80..=83
+            | 91..=94
+            | 98) => {
+                let float_source = (33..=36).contains(&opcode)
+                    || matches!(opcode, 7 | 8 | 10 | 11 | 82 | 83 | 91..=94);
                 if float_source && (128..=208).contains(&(first & 0x1ff)) {
                     return Err(fail("integer inline constant as a floating-point source"));
                 }

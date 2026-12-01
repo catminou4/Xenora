@@ -551,3 +551,131 @@ spec = [
   { document = "guide", section = "12.8", page = 148 },
 ]
 verify = ["reference", "independent", "metal", "llvm_encoding"]
+
+# ---- Binary16 rounding-to-integral and packed saturation (guide 12.8) ----
+#
+# V_TRUNC/FLOOR/CEIL/RNDNE_F16 (printed pages 147-148) round a binary16 value
+# to an integral value on the pinned round and denormal modes. V_SAT_PK_U8_I16
+# (printed page 149) saturates two packed signed 16-bit lanes to 8-bit and
+# packs them into the low 16 bits of the destination.
+
+[operand_rules.vop1_half_round]
+family = "VOP1"
+dst = { field = "VDST", class = "vgpr", min = 0, max = 255 }
+src = [{ field = "SRC0", class = "vector_source" }]
+max_literals = 1
+unsupported = [
+  "src_vcc_hi", "src_exec", "src_m0", "src_ttmp", "src_null", "src_inline",
+  "src_float_inline", "src_special", "src_nan",
+]
+
+[operand_rules.vop1_packed_sat]
+family = "VOP1"
+dst = { field = "VDST", class = "vgpr", min = 0, max = 255 }
+src = [{ field = "SRC0", class = "vector_source" }]
+max_literals = 1
+unsupported = [
+  "src_vcc_hi", "src_exec", "src_m0", "src_ttmp", "src_null", "src_float_inline",
+  "src_special",
+]
+
+[[form]]
+name = "V_TRUNC_F16"
+family = "VOP1"
+opcode = 93
+variant = "TruncateF16"
+operation = "trunc_f16"
+signedness = "float"
+carry_in = "none"
+width = 16
+scc = "unchanged"
+vcc = "unchanged"
+exec = "unchanged"
+wave = "wave32"
+operands = "vop1_half_round"
+spec = [
+  { document = "guide", section = "12.8", page = 148 },
+  { document = "guide", section = "6.4", page = 47 },
+]
+verify = ["reference", "independent", "metal", "llvm_encoding"]
+
+[[form]]
+name = "V_FLOOR_F16"
+family = "VOP1"
+opcode = 91
+variant = "FloorF16"
+operation = "floor_f16"
+signedness = "float"
+carry_in = "none"
+width = 16
+scc = "unchanged"
+vcc = "unchanged"
+exec = "unchanged"
+wave = "wave32"
+operands = "vop1_half_round"
+spec = [
+  { document = "guide", section = "12.8", page = 148 },
+  { document = "guide", section = "6.4", page = 47 },
+]
+verify = ["reference", "independent", "metal", "llvm_encoding"]
+
+[[form]]
+name = "V_CEIL_F16"
+family = "VOP1"
+opcode = 92
+variant = "CeilingF16"
+operation = "ceil_f16"
+signedness = "float"
+carry_in = "none"
+width = 16
+scc = "unchanged"
+vcc = "unchanged"
+exec = "unchanged"
+wave = "wave32"
+operands = "vop1_half_round"
+spec = [
+  { document = "guide", section = "12.8", page = 148 },
+  { document = "guide", section = "6.4", page = 47 },
+]
+verify = ["reference", "independent", "metal", "llvm_encoding"]
+
+[[form]]
+name = "V_RNDNE_F16"
+family = "VOP1"
+opcode = 94
+variant = "RoundNearestEvenF16"
+operation = "rndne_f16"
+signedness = "float"
+carry_in = "none"
+width = 16
+scc = "unchanged"
+vcc = "unchanged"
+exec = "unchanged"
+wave = "wave32"
+operands = "vop1_half_round"
+spec = [
+  { document = "guide", section = "12.8", page = 148 },
+  { document = "guide", section = "6.4", page = 47 },
+]
+verify = ["reference", "independent", "metal", "llvm_encoding"]
+
+[[form]]
+name = "V_SAT_PK_U8_I16"
+family = "VOP1"
+opcode = 98
+variant = "SatPackU8I16"
+operation = "sat_pk_u8_i16"
+signedness = "signed"
+carry_in = "none"
+width = 16
+source_bits = 32
+scc = "unchanged"
+vcc = "unchanged"
+exec = "unchanged"
+wave = "wave32"
+operands = "vop1_packed_sat"
+spec = [
+  { document = "guide", section = "12.8", page = 149 },
+  { document = "guide", section = "6.4", page = 47 },
+]
+verify = ["reference", "independent", "metal", "llvm_encoding"]

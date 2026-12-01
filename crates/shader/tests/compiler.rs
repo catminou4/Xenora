@@ -156,6 +156,34 @@ const VOP1_F16_CONVERSIONS: &[u8] =
     include_bytes!("../../../fixtures/rdna2/vop1-f16-conversions.bin");
 const VOP1_INT_CONVERSIONS: &[u8] =
     include_bytes!("../../../fixtures/rdna2/vop1-int-conversions.bin");
+const VOP1_HALF_ROUNDING: &[u8] = include_bytes!("../../../fixtures/rdna2/vop1-half-rounding.bin");
+
+#[test]
+fn compiles_the_vop1_half_rounding_and_packing_forms() {
+    let result = compile(Architecture::Gfx1030, VOP1_HALF_ROUNDING).unwrap();
+    assert_eq!(
+        result.ir,
+        include_str!("../../../fixtures/golden/vop1-half-rounding.ir")
+    );
+    assert_eq!(
+        result.msl,
+        include_str!("../../../fixtures/golden/vop1-half-rounding.metal")
+    );
+    for snippet in [
+        "trunc.f16",
+        "floor.f16",
+        "ceil.f16",
+        "rndne.f16",
+        "sat.pk.u8.i16",
+    ] {
+        assert!(result.ir.contains(snippet), "missing IR mnemonic {snippet}");
+    }
+    // The rounding kernels are integer-only and the packed saturation is an
+    // inline expression, so no host float conversion or dense helper block is
+    // needed.
+    assert!(result.msl.contains("xenora_f16_integral"));
+    assert!(result.msl.contains("as_type<short>"));
+}
 
 #[test]
 fn compiles_the_vop1_binary32_integer_conversions() {

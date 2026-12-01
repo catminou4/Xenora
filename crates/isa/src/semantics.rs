@@ -173,6 +173,17 @@ pub enum Operation {
     ConvertF32ToI32,
     /// Signed low nibble of S0 to binary32 through the guide's exact table.
     ConvertI4ToF32,
+    /// Binary16 rounding toward zero to an integral value (guide 12.8).
+    TruncateF16,
+    /// Binary16 rounding toward -infinity to an integral value.
+    FloorF16,
+    /// Binary16 rounding toward +infinity to an integral value.
+    CeilingF16,
+    /// Binary16 rounding to nearest, ties to even, to an integral value.
+    RoundNearestEvenF16,
+    /// Two packed signed 16-bit lanes saturated to 8 bits and packed into the
+    /// low 16 bits (guide 12.8, printed page 149).
+    SatPackU8I16,
 }
 
 /// Per-lane operation with one input and one result: integer and bit forms,
@@ -233,6 +244,16 @@ pub enum VectorUnary {
     /// Convert the signed low nibble of S0 to binary32 through the exact
     /// offset table.
     ConvertI4ToF32,
+    /// Round binary16 bits toward zero to an integral binary16 value.
+    TruncateF16,
+    /// Round binary16 bits toward -infinity to an integral binary16 value.
+    FloorF16,
+    /// Round binary16 bits toward +infinity to an integral binary16 value.
+    CeilingF16,
+    /// Round binary16 bits to nearest even to an integral binary16 value.
+    RoundNearestEvenF16,
+    /// Saturate two packed signed 16-bit lanes to 8 bits and pack them.
+    SatPackU8I16,
 }
 
 /// The per-lane integer operation a vector form lowers to. One reusable MSL
@@ -622,6 +643,13 @@ pub enum OperandRule {
     /// the low half of VGPR VDST and zero-extended; SRC0 uses the narrowed
     /// binary16 source domain.
     Vop1HalfToInt,
+    /// VOP1 binary16 rounding to an integral value: the 16-bit result is
+    /// written to the low half of VGPR VDST and zero-extended; SRC0 uses the
+    /// narrowed binary16 source domain.
+    Vop1HalfRound,
+    /// VOP1 packed saturation: a 32-bit packed source and a 16-bit result
+    /// zero-extended into VGPR VDST; SRC0 uses the normal integer domain.
+    Vop1PackedSat,
     /// VOP1 swap: VDST and SRC0 each read and write a VGPR.
     Vop1Swap,
     /// MIMG 2D sample (IMAGE_SAMPLE_LZ and IMAGE_SAMPLE_L): VDATA is the first

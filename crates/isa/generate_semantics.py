@@ -106,6 +106,12 @@ OPERATIONS = {
     "cvt_u32_f32": "ConvertF32ToU32",
     "cvt_i32_f32": "ConvertF32ToI32",
     "cvt_off_f32_i4": "ConvertI4ToF32",
+    # VOP1 binary16 rounding and packed saturation (#2219).
+    "trunc_f16": "TruncateF16",
+    "floor_f16": "FloorF16",
+    "ceil_f16": "CeilingF16",
+    "rndne_f16": "RoundNearestEvenF16",
+    "sat_pk_u8_i16": "SatPackU8I16",
 }
 # MIMG image operations. Their operand rule has kind "image"; behaviour comes
 # from the MIMG contract (docs/shaders/mimg.md), not from a primitive function.
@@ -117,6 +123,7 @@ UNARY = {
     *CONVERSIONS,
     "cvt_f32_f16", "cvt_f16_f32", "cvt_f16_u16", "cvt_f16_i16",
     "cvt_u16_f16", "cvt_i16_f16", "cvt_u32_f32", "cvt_i32_f32", "cvt_off_f32_i4",
+    "trunc_f16", "floor_f16", "ceil_f16", "rndne_f16", "sat_pk_u8_i16",
 }
 # Binary32 rounding to an integral value (guide 12.8). They take float operands only.
 FLOAT_ROUNDING = {"trunc", "ceil", "rndne", "floor"}
@@ -168,6 +175,7 @@ FLOAT_RULE_OPERATIONS = {
     "vop1_f32": FLOAT_ROUNDING
     | {"cvt_f16_f32", "cvt_u32_f32", "cvt_i32_f32"},
     "vop1_half_to_f32": {"cvt_f32_f16"},
+    "vop1_half_round": {"trunc_f16", "floor_f16", "ceil_f16", "rndne_f16"},
     "vop1_half_from_f32": {"cvt_f16_f32"},
     "vop2_f32": VOP2_FLOAT_ARITHMETIC,
     "vop2_f32_legacy": {"mul_legacy"},
@@ -222,6 +230,11 @@ SOURCE_FORMATS = {
 # from the destination width or from the form signedness (guide 12.8).
 SOURCE_FORMATS_BY_OPERATION = {
     "cvt_f32_f16": {"FMT_NUM_F16"},
+    "trunc_f16": {"FMT_NUM_F16"},
+    "floor_f16": {"FMT_NUM_F16"},
+    "ceil_f16": {"FMT_NUM_F16"},
+    "rndne_f16": {"FMT_NUM_F16"},
+    "sat_pk_u8_i16": {"FMT_NUM_PK2_I16"},
     "cvt_f16_u16": {"FMT_NUM_U16"},
     "cvt_f16_i16": {"FMT_NUM_I16"},
     "cvt_u16_f16": {"FMT_NUM_F16"},
@@ -487,6 +500,11 @@ VECTOR_UNARY_PRIMITIVES = {
     ("cvt_u32_f32", "float"): "ConvertF32ToU32",
     ("cvt_i32_f32", "float"): "ConvertF32ToI32",
     ("cvt_off_f32_i4", "signed"): "ConvertI4ToF32",
+    ("trunc_f16", "float"): "TruncateF16",
+    ("floor_f16", "float"): "FloorF16",
+    ("ceil_f16", "float"): "CeilingF16",
+    ("rndne_f16", "float"): "RoundNearestEvenF16",
+    ("sat_pk_u8_i16", "signed"): "SatPackU8I16",
 }
 
 OPERAND_RULES = {
@@ -596,6 +614,38 @@ OPERAND_RULES = {
     },
     "vop1_half_from_int": {
         "rust": "Vop1HalfFromInt",
+        "enum": "VectorUnaryOp",
+        "shape": {
+            "family": "VOP1",
+            "dst": {"field": "VDST", "class": "vgpr", "min": 0, "max": 255},
+            "src": [{"field": "SRC0", "class": "vector_source"}],
+            "max_literals": 1,
+        },
+        "unsupported": {
+            "src_vcc_hi", "src_exec", "src_m0", "src_ttmp", "src_null",
+            "src_float_inline", "src_special",
+        },
+        "kind": "vector_unary",
+        "width": 16,
+    },
+    "vop1_half_round": {
+        "rust": "Vop1HalfRound",
+        "enum": "VectorUnaryOp",
+        "shape": {
+            "family": "VOP1",
+            "dst": {"field": "VDST", "class": "vgpr", "min": 0, "max": 255},
+            "src": [{"field": "SRC0", "class": "vector_source"}],
+            "max_literals": 1,
+        },
+        "unsupported": {
+            "src_vcc_hi", "src_exec", "src_m0", "src_ttmp", "src_null", "src_inline",
+            "src_float_inline", "src_special", "src_nan",
+        },
+        "kind": "vector_unary",
+        "width": 16,
+    },
+    "vop1_packed_sat": {
+        "rust": "Vop1PackedSat",
         "enum": "VectorUnaryOp",
         "shape": {
             "family": "VOP1",
@@ -1541,7 +1591,7 @@ def validate(registry, snapshot):
             bits = form.get(SOURCE_BITS_KEY)
             if type(bits) is not int or bits not in SOURCE_BITS:
                 errors.append(f"{label}: {SOURCE_BITS_KEY} must be one of {sorted(SOURCE_BITS)}, got {bits!r}")
-        elif form["operation"] in ("cvt_f16_f32", "cvt_f32_f16"):
+        elif form["operation"] in ("cvt_f16_f32", "cvt_f32_f16", "sat_pk_u8_i16"):
             bits = form.get(SOURCE_BITS_KEY)
             if type(bits) is not int or bits not in (16, 32):
                 errors.append(

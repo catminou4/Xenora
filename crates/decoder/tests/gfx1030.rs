@@ -693,6 +693,11 @@ fn reference_op(instruction: Instruction) -> Op {
                 VectorUnaryOp::ConvertF32ToU32 => VectorUnary::ConvertF32ToU32,
                 VectorUnaryOp::ConvertF32ToI32 => VectorUnary::ConvertF32ToI32,
                 VectorUnaryOp::ConvertI4ToF32 => VectorUnary::ConvertI4ToF32,
+                VectorUnaryOp::TruncateF16 => VectorUnary::TruncateF16,
+                VectorUnaryOp::FloorF16 => VectorUnary::FloorF16,
+                VectorUnaryOp::CeilingF16 => VectorUnary::CeilingF16,
+                VectorUnaryOp::RoundNearestEvenF16 => VectorUnary::RoundNearestEvenF16,
+                VectorUnaryOp::SatPackU8I16 => VectorUnary::SatPackU8I16,
             },
             dst,
             match src {
@@ -1298,6 +1303,7 @@ fn compares_fixture_instructions_against_llvm() {
         include_bytes!("../../../fixtures/rdna2/vop3p-select.bin"),
         include_bytes!("../../../fixtures/rdna2/vop1-f16-conversions.bin"),
         include_bytes!("../../../fixtures/rdna2/vop1-int-conversions.bin"),
+        include_bytes!("../../../fixtures/rdna2/vop1-half-rounding.bin"),
         include_bytes!("../../../fixtures/rdna2/scalar-memory.bin"),
         include_bytes!("../../../fixtures/rdna2/runtime-branch.bin"),
         include_bytes!("../../../fixtures/rdna2/image-sample-lz-dmask1.bin"),
@@ -1311,7 +1317,7 @@ fn compares_fixture_instructions_against_llvm() {
     ] {
         count += compare_against_llvm(fixture, &mut forms);
     }
-    assert_eq!(forms.len(), 250, "forms compared: {forms:?}");
+    assert_eq!(forms.len(), 255, "forms compared: {forms:?}");
     eprintln!(
         "{count} three-way instruction comparisons across {} forms",
         forms.len()
