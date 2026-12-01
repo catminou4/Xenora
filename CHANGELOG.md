@@ -8,6 +8,13 @@ exact revision and known limitations.
 
 ### Added
 
+- The three-source `V_FMA_F16` VOP3 form (843) now works end to end: SRC0 and
+  SRC1 multiply with SRC2 as the addend on the low binary16 halves, round once
+  with denormals allowed and zero-extend the result. The fixture, three-way
+  comparison (1,970 comparisons across 275 forms) and f16 suite (160 CPU cases
+  per interpreter, 160 native Metal cases in 120 programs) cover it.
+  Independent acceptance remains pending (#2234).
+
 - The translated graphics stages now accept the VOP3 `_e64` binary16
   arithmetic encodings (add, subtract, reversed subtract, multiply and the
   fused accumulate) in both vertex and pixel stages, reusing the compute

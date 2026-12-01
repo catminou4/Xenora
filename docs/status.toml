@@ -2751,6 +2751,18 @@ decoded = true
 llvm = "three-way passed"
 
 [[instruction]]
+form = "v_fma_f16_e64"
+encoding = "VOP3, Wave32; VGPR VDST with three narrowed sources SRC0/SRC1/SRC2, default ABS/NEG/OP_SEL/CLAMP/OMOD fields; D.f16_lo = S0 * S1 + S2 with one fused round-to-nearest-even step and denormals allowed (guide 12.7 page 135, 12.12 page 170); the 16-bit result is zero-extended in VDST"
+representation = "`d74b000b 04120701`"
+lowering = "per-thread three-source fused binary16 multiply-add through the shared exact kernel, with a lane merge under partial EXEC"
+reference = "implemented"
+cpu = "local known-answer test passed"
+gpu = "acceptance pending"
+recognized = true
+decoded = true
+llvm = "three-way passed"
+
+[[instruction]]
 form = "v_mul_f16_e64"
 encoding = "VOP3, Wave32; VGPR VDST with the narrowed SRC0/SRC1 domain and default ABS/NEG/OP_SEL/CLAMP/OMOD fields and SRC2 inline zero; D.f16_lo = S0 * S1 on the pinned round and denormal modes (guide 12.7 page 135, 12.12 page 167); the 16-bit result is zero-extended in VDST"
 representation = "`01350002 02020501`"
