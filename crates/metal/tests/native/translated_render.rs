@@ -59,6 +59,25 @@ fn translated_half_precision_shader() {
 }
 
 #[test]
+fn translated_integer_pixel_shader() {
+    let compiled = compile_graphics(
+        Architecture::Gfx1030,
+        include_bytes!("../../../../fixtures/rdna2/x9-varying-vs.bin"),
+        include_bytes!("../../../../fixtures/rdna2/x9-int-ps.bin"),
+    )
+    .expect("compile integer graphics fixture");
+    // The pixel stage flips the red attribute's sign bit with XOR, so the
+    // exported -0.5 clamps to zero; the green channel converts the integer
+    // constant 1 to 1.0; blue keeps 0.25 and alpha keeps 1.0.
+    let colors = [[0.5, 0.5, 0.25, 1.0]; 3];
+    let gpu = context();
+    let actual = gpu
+        .render_rgba8(&compiled.msl, ENTRIES, &POSITIONS, &colors, [4, 4], CLEAR)
+        .expect("draw translated integer shader");
+    assert_eq!(actual, [0, 255, 64, 255].repeat(16));
+}
+
+#[test]
 fn translated_varying_pixel_shader() {
     let compiled = compile_graphics(
         Architecture::Gfx1030,

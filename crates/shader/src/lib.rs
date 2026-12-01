@@ -324,40 +324,7 @@ impl Op {
                 format!("{word}u < grid ? input[{word}u] : {}", name(old))
             }
             Self::Constant(value) => format!("0x{value:08x}u"),
-            Self::Unary(op, source) => {
-                let src = name(source);
-                // AMD guide 12.8: all three scans return -1 if no bit matches.
-                match op {
-                    VectorUnary::Not => format!("~{src}"),
-                    VectorUnary::ReverseBits => format!("reverse_bits({src})"),
-                    VectorUnary::FindHighUnsigned => {
-                        format!("{src} == 0u ? 0xffffffffu : clz({src})")
-                    }
-                    VectorUnary::FindLow => format!("{src} == 0u ? 0xffffffffu : ctz({src})"),
-                    VectorUnary::FindHighSigned => format!(
-                        "({src} == 0u || {src} == 0xffffffffu) ? 0xffffffffu : clz({src} ^ (0u - ({src} >> 31u)))"
-                    ),
-                    VectorUnary::TruncateF32
-                    | VectorUnary::CeilingF32
-                    | VectorUnary::RoundNearestEvenF32
-                    | VectorUnary::FloorF32 => float_rounding_expression(op, &src),
-                    VectorUnary::ConvertI32ToF32
-                    | VectorUnary::ConvertU32ToF32
-                    | VectorUnary::ConvertUbyte0ToF32
-                    | VectorUnary::ConvertUbyte1ToF32
-                    | VectorUnary::ConvertUbyte2ToF32
-                    | VectorUnary::ConvertUbyte3ToF32 => int_to_f32_expression(op, &src),
-                    VectorUnary::ConvertF16ToF32 => format!("xenora_f16_to_f32({src})"),
-                    VectorUnary::ConvertF32ToF16 => format!("xenora_f32_to_f16({src})"),
-                    VectorUnary::ConvertU16ToF16 => format!("xenora_u16_to_f16({src})"),
-                    VectorUnary::ConvertI16ToF16 => format!("xenora_i16_to_f16({src})"),
-                    VectorUnary::ConvertF16ToU16 => format!("xenora_f16_to_u16({src})"),
-                    VectorUnary::ConvertF16ToI16 => format!("xenora_f16_to_i16({src})"),
-                    VectorUnary::ConvertF32ToU32 => format!("xenora_f32_to_u32({src})"),
-                    VectorUnary::ConvertF32ToI32 => format!("xenora_f32_to_i32({src})"),
-                    VectorUnary::ConvertI4ToF32 => format!("xenora_i4_to_f32({src})"),
-                }
-            }
+            Self::Unary(op, source) => unary_expression(op, &name(source)),
             Self::Binary(operator, left, right) => {
                 let (left, right) = (name(left), name(right));
                 let Binary::Vector(operation) = operator;
@@ -655,6 +622,46 @@ impl Binary {
 /// The MSL template of each per-lane registry operation. Integer arithmetic is
 /// on `uint` (wrapping); signed forms reinterpret with `as_type`, and the
 /// 24-bit forms sign-extend bit 23 with a shift pair or mask to 24 bits first.
+/// The MSL expression of a one-source vector operation on the raw dword bits.
+///
+/// The compute and graphics emitters share this builder so the VOP1 unary
+/// semantics have a single implementation; callers keep the value in a dword
+/// slot and reinterpret it with `as_type` when a floating-point result is
+/// needed.
+fn unary_expression(operation: VectorUnary, src: &str) -> String {
+    // AMD guide 12.8: all three scans return -1 if no bit matches.
+    match operation {
+        VectorUnary::Not => format!("~{src}"),
+        VectorUnary::ReverseBits => format!("reverse_bits({src})"),
+        VectorUnary::FindHighUnsigned => {
+            format!("{src} == 0u ? 0xffffffffu : clz({src})")
+        }
+        VectorUnary::FindLow => format!("{src} == 0u ? 0xffffffffu : ctz({src})"),
+        VectorUnary::FindHighSigned => format!(
+            "({src} == 0u || {src} == 0xffffffffu) ? 0xffffffffu : clz({src} ^ (0u - ({src} >> 31u)))"
+        ),
+        VectorUnary::TruncateF32
+        | VectorUnary::CeilingF32
+        | VectorUnary::RoundNearestEvenF32
+        | VectorUnary::FloorF32 => float_rounding_expression(operation, src),
+        VectorUnary::ConvertI32ToF32
+        | VectorUnary::ConvertU32ToF32
+        | VectorUnary::ConvertUbyte0ToF32
+        | VectorUnary::ConvertUbyte1ToF32
+        | VectorUnary::ConvertUbyte2ToF32
+        | VectorUnary::ConvertUbyte3ToF32 => int_to_f32_expression(operation, src),
+        VectorUnary::ConvertF16ToF32 => format!("xenora_f16_to_f32({src})"),
+        VectorUnary::ConvertF32ToF16 => format!("xenora_f32_to_f16({src})"),
+        VectorUnary::ConvertU16ToF16 => format!("xenora_u16_to_f16({src})"),
+        VectorUnary::ConvertI16ToF16 => format!("xenora_i16_to_f16({src})"),
+        VectorUnary::ConvertF16ToU16 => format!("xenora_f16_to_u16({src})"),
+        VectorUnary::ConvertF16ToI16 => format!("xenora_f16_to_i16({src})"),
+        VectorUnary::ConvertF32ToU32 => format!("xenora_f32_to_u32({src})"),
+        VectorUnary::ConvertF32ToI32 => format!("xenora_f32_to_i32({src})"),
+        VectorUnary::ConvertI4ToF32 => format!("xenora_i4_to_f32({src})"),
+    }
+}
+
 fn vector_expression(operation: VectorBinary, left: &str, right: &str) -> String {
     let int = |value: &str| format!("as_type<int>({value})");
     let i24 = |value: &str| format!("(as_type<int>({value} << 8u) >> 8)");

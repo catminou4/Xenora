@@ -3,12 +3,13 @@
 use std::fmt::Write;
 
 use xenora_decoder::{
-    DecodedInstruction, ExportTarget, Instruction, InterpolationPhase, PackedSelect, VectorAluOp,
+    DecodedInstruction, ExportTarget, Instruction, InterpolationPhase, PackedSelect,
     VectorPackedOp, VectorSource, VectorUnaryOp,
 };
 
 use super::{
-    Architecture, Binary, CompileError, CompiledShader, Value, VectorBinary, decode_fixture,
+    Architecture, Binary, CompileError, CompiledShader, Value, VectorBinary, VectorLowering,
+    VectorUnary, decode_fixture, unary_expression, vector_expression,
 };
 
 /// Entry point of the translated vertex stage.
@@ -43,10 +44,13 @@ enum Op {
     Constant(u32),
     Interpolate(u8),
     Binary(Binary, Value, Value),
-    /// A half-precision conversion of one dword value: the result is the raw
-    /// bits of the converted value in a float-typed SSA slot, reinterpreted
-    /// with `as_type` where a later operation needs them.
-    Convert(ConvertKind, Value),
+    /// A VOP1 unary operation on the raw dword bits of one value. The result
+    /// stays in a dword SSA slot and is reinterpreted with `as_type` by the
+    /// operations that need a floating-point value.
+    Unary(VectorUnary, Value),
+    /// A VOP2 integer or bitwise operation on the raw dword bits of two
+    /// values, kept in a dword SSA slot like `Unary`.
+    IntegerBinary(VectorBinary, Value, Value),
     /// A packed binary16 operation on dword values with the default
     /// OP_SEL/OP_SEL_HI pairing, no clamp and no per-half negate.
     PackedF16 {
@@ -62,17 +66,6 @@ enum Op {
         texture_index: u8,
         sampler_index: u8,
     },
-}
-
-/// The half-precision conversions the graphics stages accept.
-#[derive(Clone, Copy)]
-enum ConvertKind {
-    /// `V_CVT_F32_F16`: binary16 in the low 16 bits to binary32.
-    F16ToF32,
-    /// `V_CVT_F16_F32`: binary32 to binary16 bits in the low 16 bits.
-    F32ToF16,
-    /// `V_CVT_OFF_F32_I4`: signed low nibble to the exact offset constant.
-    I4ToF32,
 }
 
 struct Export {
@@ -210,13 +203,51 @@ pub fn compile_graphics(
     })
 }
 
+/// Whether the graphics stages accept a VOP1 unary form. The half and
+/// binary32/integer conversions, the bit operations and the binary32 rounding
+/// forms are accepted; other unary forms are left to the compute path.
+fn graphics_unary(op: VectorUnaryOp) -> bool {
+    matches!(
+        op,
+        VectorUnaryOp::NotB32
+            | VectorUnaryOp::BfrevB32
+            | VectorUnaryOp::FfbhU32
+            | VectorUnaryOp::FfblB32
+            | VectorUnaryOp::FfbhI32
+            | VectorUnaryOp::TruncF32
+            | VectorUnaryOp::CeilF32
+            | VectorUnaryOp::RndneF32
+            | VectorUnaryOp::FloorF32
+            | VectorUnaryOp::CvtF32I32
+            | VectorUnaryOp::CvtF32U32
+            | VectorUnaryOp::CvtF32Ubyte0
+            | VectorUnaryOp::CvtF32Ubyte1
+            | VectorUnaryOp::CvtF32Ubyte2
+            | VectorUnaryOp::CvtF32Ubyte3
+            | VectorUnaryOp::ConvertF16ToF32
+            | VectorUnaryOp::ConvertF32ToF16
+            | VectorUnaryOp::ConvertU16ToF16
+            | VectorUnaryOp::ConvertI16ToF16
+            | VectorUnaryOp::ConvertF16ToU16
+            | VectorUnaryOp::ConvertF16ToI16
+            | VectorUnaryOp::ConvertF32ToU32
+            | VectorUnaryOp::ConvertF32ToI32
+            | VectorUnaryOp::ConvertI4ToF32
+    )
+}
+
 /// Whether any emitted value needs the binary16 helper block.
 fn uses_half(stage: &StageIr) -> bool {
     stage.values.iter().any(|(_, op)| {
         matches!(
             op,
-            Op::Convert(
-                ConvertKind::F16ToF32 | ConvertKind::F32ToF16 | ConvertKind::I4ToF32,
+            Op::Unary(
+                VectorUnary::ConvertF16ToF32
+                    | VectorUnary::ConvertF32ToF16
+                    | VectorUnary::ConvertU16ToF16
+                    | VectorUnary::ConvertI16ToF16
+                    | VectorUnary::ConvertF16ToU16
+                    | VectorUnary::ConvertF16ToI16,
                 _
             ) | Op::PackedF16 { .. }
         )
@@ -225,10 +256,17 @@ fn uses_half(stage: &StageIr) -> bool {
 
 /// Whether any emitted value needs the binary32/integer conversion helpers.
 fn uses_float_int(stage: &StageIr) -> bool {
-    stage
-        .values
-        .iter()
-        .any(|(_, op)| matches!(op, Op::Convert(ConvertKind::I4ToF32, _)))
+    stage.values.iter().any(|(_, op)| {
+        matches!(
+            op,
+            Op::Unary(
+                VectorUnary::ConvertF32ToU32
+                    | VectorUnary::ConvertF32ToI32
+                    | VectorUnary::ConvertI4ToF32,
+                _
+            )
+        )
+    })
 }
 
 fn lift(
@@ -265,23 +303,15 @@ fn lift(
         };
         match instruction {
             Instruction::VectorUnary {
-                op:
-                    op @ (VectorUnaryOp::ConvertF16ToF32
-                    | VectorUnaryOp::ConvertF32ToF16
-                    | VectorUnaryOp::ConvertI4ToF32),
+                op,
                 dst,
                 src: VectorSource::Register(src),
-            } if !exporting => {
+            } if !exporting && graphics_unary(op) => {
                 if stage == Stage::Pixel && dst < 2 {
                     return Err(error("pixel VGPRs 0 and 1 are reserved for interpolation"));
                 }
-                let kind = match op {
-                    VectorUnaryOp::ConvertF16ToF32 => ConvertKind::F16ToF32,
-                    VectorUnaryOp::ConvertF32ToF16 => ConvertKind::F32ToF16,
-                    _ => ConvertKind::I4ToF32,
-                };
                 registers[usize::from(dst)] =
-                    Some(ir.push(Some(offset), Op::Convert(kind, read(src)?)));
+                    Some(ir.push(Some(offset), Op::Unary(op.lowering(), read(src)?)));
             }
             Instruction::VectorPackedFloatVop3 {
                 op:
@@ -353,16 +383,45 @@ fn lift(
                 registers[usize::from(dst)] = Some(value);
             }
             Instruction::VectorAlu {
-                op: op @ (VectorAluOp::AddF32 | VectorAluOp::MulF32),
+                op,
                 dst,
                 src0: VectorSource::Register(src0),
                 src1,
-            } if stage == Stage::Vertex && !exporting => {
-                let operator = Binary::Vector(match op {
-                    VectorAluOp::AddF32 => VectorBinary::AddF32,
-                    _ => VectorBinary::MulF32,
-                });
-                let value = ir.push(Some(offset), Op::Binary(operator, read(src0)?, read(src1)?));
+            } if !exporting
+                && matches!(op.lowering(), VectorLowering::Binary(operation) if operation.is_float()) =>
+            {
+                if stage != Stage::Vertex {
+                    return Err(error(
+                        "graphics binary32 arithmetic is supported in the vertex stage only",
+                    ));
+                }
+                let VectorLowering::Binary(operation) = op.lowering() else {
+                    unreachable!("the guard selected a binary lowering");
+                };
+                let value = ir.push(
+                    Some(offset),
+                    Op::Binary(Binary::Vector(operation), read(src0)?, read(src1)?),
+                );
+                registers[usize::from(dst)] = Some(value);
+            }
+            Instruction::VectorAlu {
+                op,
+                dst,
+                src0: VectorSource::Register(src0),
+                src1,
+            } if !exporting
+                && matches!(op.lowering(), VectorLowering::Binary(operation) if !operation.is_float()) =>
+            {
+                if stage == Stage::Pixel && dst < 2 {
+                    return Err(error("pixel VGPRs 0 and 1 are reserved for interpolation"));
+                }
+                let VectorLowering::Binary(operation) = op.lowering() else {
+                    unreachable!("the guard selected a binary lowering");
+                };
+                let value = ir.push(
+                    Some(offset),
+                    Op::IntegerBinary(operation, read(src0)?, read(src1)?),
+                );
                 registers[usize::from(dst)] = Some(value);
             }
             Instruction::Interpolate {
@@ -498,20 +557,24 @@ fn emit_values(stage: &StageIr, ir: &mut String, msl: &mut String) {
                 format!("const.f32 0x{bits:08x}"),
                 format!("as_type<float>(0x{bits:08x}u)"),
             ),
-            Op::Convert(kind, source) => match kind {
-                ConvertKind::F16ToF32 => (
-                    format!("cvt.f32.f16 {source}"),
-                    format!("as_type<float>(xenora_f16_to_f32(as_type<uint>({source})))"),
+            Op::Unary(operator, source) => (
+                format!("unary.{operator:?} {source}"),
+                format!(
+                    "as_type<float>({})",
+                    unary_expression(operator, &format!("as_type<uint>({source})"))
                 ),
-                ConvertKind::F32ToF16 => (
-                    format!("cvt.f16.f32 {source}"),
-                    format!("as_type<float>(xenora_f32_to_f16(as_type<uint>({source})))"),
+            ),
+            Op::IntegerBinary(operator, left, right) => (
+                format!("binary.{operator:?} {left}, {right}"),
+                format!(
+                    "as_type<float>({})",
+                    vector_expression(
+                        operator,
+                        &format!("as_type<uint>({left})"),
+                        &format!("as_type<uint>({right})")
+                    )
                 ),
-                ConvertKind::I4ToF32 => (
-                    format!("cvt.f32.i4 {source}"),
-                    format!("as_type<float>(xenora_i4_to_f32(as_type<uint>({source})))"),
-                ),
-            },
+            ),
             Op::PackedF16 {
                 op,
                 first,
@@ -591,6 +654,7 @@ fn emit_export(export: &Export, target: &str, field: &str, ir: &mut String, msl:
 #[cfg(test)]
 mod tests {
     use super::*;
+    use xenora_decoder::VectorAluOp;
 
     const SAMPLE_OFFSET: usize = 8;
 
@@ -692,7 +756,7 @@ mod tests {
         .unwrap();
         assert!(matches!(
             ir.values[1].1,
-            Op::Convert(ConvertKind::F16ToF32, Value(0))
+            Op::Unary(VectorUnary::ConvertF16ToF32, Value(0))
         ));
         assert!(matches!(
             ir.values[2].1,
@@ -743,6 +807,65 @@ mod tests {
                 "{label} must be refused at the packed instruction"
             );
         }
+    }
+
+    #[test]
+    fn accepts_bitwise_unary_and_integer_binary_operations() {
+        let instructions = vec![
+            instruction(
+                0,
+                Instruction::MoveB32 {
+                    dst: 8,
+                    src: VectorSource::Immediate(0x3f00_0000),
+                },
+            ),
+            instruction(
+                4,
+                Instruction::VectorUnary {
+                    op: VectorUnaryOp::NotB32,
+                    dst: 9,
+                    src: VectorSource::Register(8),
+                },
+            ),
+            instruction(
+                8,
+                Instruction::VectorAlu {
+                    op: VectorAluOp::XorB32,
+                    dst: 10,
+                    src0: VectorSource::Register(9),
+                    src1: 9,
+                },
+            ),
+            instruction(
+                12,
+                Instruction::VectorUnary {
+                    op: VectorUnaryOp::ConvertF32ToI32,
+                    dst: 11,
+                    src: VectorSource::Register(10),
+                },
+            ),
+            instruction(
+                16,
+                Instruction::Export {
+                    target: ExportTarget::RenderTarget0,
+                    sources: [11, 11, 11, 11],
+                },
+            ),
+            instruction(20, Instruction::EndProgram),
+        ];
+        let ir = lift(Stage::Pixel, &instructions, 24).expect("lift integer math");
+        assert!(matches!(
+            ir.values[1].1,
+            Op::Unary(VectorUnary::Not, Value(0))
+        ));
+        assert!(matches!(
+            ir.values[2].1,
+            Op::IntegerBinary(VectorBinary::Xor, Value(1), Value(1))
+        ));
+        assert!(matches!(
+            ir.values[3].1,
+            Op::Unary(VectorUnary::ConvertF32ToI32, Value(2))
+        ));
     }
 
     #[test]
