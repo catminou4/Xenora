@@ -155,6 +155,8 @@ enum Insn {
     /// VOP3 binary32 opcode 7 (legacy multiply): VDST, SRC0, SRC1, ABS and NEG.
     /// The narrowed sources are VGPR, SGPR/vcc_lo or one literal.
     VFloatVop3(u32, u8, CmpSrc, CmpSrc, u8, u8),
+    /// VOP3 binary16 arithmetic opcode 306-309: VDST and two narrowed sources.
+    VF16Vop3(u32, u8, CmpSrc, CmpSrc),
     /// VOP3 three-input binary32 form: VDST, SRC0/SRC1/SRC2, ABS and NEG.
     VTernaryVop3(u8, CmpSrc, CmpSrc, CmpSrc, u8, u8),
     /// VOP3P packed 16-bit opcode 1-8 or 10-13: VDST and two VGPR sources with
@@ -1442,6 +1444,27 @@ fn lane_step(
                 vector_integer(opcode, a, b)
             };
             (dst, d)
+        }
+        Insn::VF16Vop3(opcode, dst, src0, src1) => {
+            check_destination(dst, pending_read, offset)?;
+            let read_source = |source: CmpSrc| -> Result<u32, String> {
+                match source {
+                    CmpSrc::Sgpr(reg) => read_s(reg),
+                    CmpSrc::Vcc => read_vcc(),
+                    CmpSrc::Imm(value) => Ok(value),
+                    CmpSrc::Vgpr(reg) => read_v(reg),
+                }
+            };
+            let a = (read_source(src0)? & 0xffff) as u16;
+            let b = (read_source(src1)? & 0xffff) as u16;
+            let value = match opcode {
+                306 => f16_lane(15, a, b),
+                307 => f16_lane(15, a, b ^ 0x8000),
+                309 => f16_lane(16, a, b),
+                _ => unreachable!("not a VOP3 binary16 opcode"),
+            }
+            .ok_or_else(|| format!("{offset:#x}: binary16 operand or result outside domain"))?;
+            (dst, u32::from(value))
         }
         Insn::VFloatVop3(opcode, dst, src0, src1, abs, neg) => {
             check_destination(dst, pending_read, offset)?;
@@ -3372,6 +3395,34 @@ fn decode_one(code: &[u8], offset: usize) -> Result<(Insn, usize), String> {
                     abs,
                     neg,
                 ),
+                if literals == 0 { 8 } else { 12 },
+            ));
+        }
+        if matches!(opcode, 306 | 307 | 309) {
+            if first & 0xff00 != 0 || second & 0xf800_0000 != 0 || (second >> 18) & 0x1ff != 128 {
+                return Err(fail("unsupported VOP3A binary16 modifiers"));
+            }
+            let mut literals = 0;
+            let mut sources = [None, None];
+            for (index, selector) in [src0, src1].into_iter().enumerate() {
+                sources[index] = match selector {
+                    0..=105 => Some(CmpSrc::Sgpr(selector as u8)),
+                    106 => Some(CmpSrc::Vcc),
+                    256..=511 => Some(CmpSrc::Vgpr(selector as u8)),
+                    255 => {
+                        literals += 1;
+                        Some(CmpSrc::Imm(
+                            word(code, offset + 8).map_err(|_| fail("truncated VOP3A literal"))?,
+                        ))
+                    }
+                    _ => None,
+                };
+            }
+            if literals > 1 || sources.iter().any(Option::is_none) {
+                return Err(fail("unsupported VOP3A binary16 source"));
+            }
+            return Ok((
+                Insn::VF16Vop3(opcode, dst, sources[0].unwrap(), sources[1].unwrap()),
                 if literals == 0 { 8 } else { 12 },
             ));
         }

@@ -21,8 +21,8 @@ pub use rdna2::{
 pub use semantics_gen::{
     ImageSampleOp, ScalarAluOp, ScalarCompareOp, ScalarImmediateCompareOp, ScalarImmediateOp,
     ScalarUnaryOp, SoppControlOp, VectorAluOp, VectorAluVop3Op, VectorCompareOp,
-    VectorCompareVop3Op, VectorFloatAluVop3Op, VectorPackedOp, VectorSwapOp, VectorTernaryVop3Op,
-    VectorUnaryOp,
+    VectorCompareVop3Op, VectorF16Vop3Op, VectorFloatAluVop3Op, VectorPackedOp, VectorSwapOp,
+    VectorTernaryVop3Op, VectorUnaryOp,
 };
 
 impl VectorAluOp {
@@ -264,6 +264,15 @@ pub enum Instruction {
         src1: VectorSource,
         abs: u8,
         neg: u8,
+    },
+    /// VOP3 binary16 arithmetic with the default modifier fields
+    /// (`V_ADD_F16`, `V_SUB_F16`, `V_SUBREV_F16`, `V_MUL_F16` in their `_e64`
+    /// encodings).
+    VectorF16AluVop3 {
+        op: VectorF16Vop3Op,
+        dst: u8,
+        src0: VectorSource,
+        src1: VectorSource,
     },
     /// VOP3 three-input binary32 operation with per-source ABS/NEG modifiers.
     VectorTernaryVop3 {
@@ -521,6 +530,7 @@ impl Instruction {
             Self::VectorSwap { op, .. } => op.assembly_name(),
             Self::VectorAluVop3 { op, .. } => op.assembly_name(),
             Self::VectorFloatAluVop3 { op, .. } => op.assembly_name(),
+            Self::VectorF16AluVop3 { op, .. } => op.assembly_name(),
             Self::VectorTernaryVop3 { op, .. } => op.assembly_name(),
             Self::VectorPackedVop3 { op, .. }
             | Self::VectorPackedMadVop3 { op, .. }
@@ -663,6 +673,9 @@ impl fmt::Display for Instruction {
                     source(src1, 1)
                 )
             }
+            Self::VectorF16AluVop3 {
+                dst, src0, src1, ..
+            } => write!(formatter, " v{dst}, {src0}, {src1}"),
             Self::VectorFloatAluVop3 {
                 dst,
                 src0,

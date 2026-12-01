@@ -5,8 +5,8 @@ use std::process::{Command, Stdio};
 use xenora_decoder::{
     Architecture, CompareRelation, DecodeError, DecodeErrorKind, DecodedInstruction, Instruction,
     PackedSelect, ScalarAluOp, ScalarImmediateOp, ScalarSource, ScalarUnaryOp, VectorAluOp,
-    VectorAluVop3Op, VectorCompareOp, VectorCompareVop3Op, VectorFloatAluVop3Op, VectorPackedOp,
-    VectorSource, VectorTernaryVop3Op, VectorUnaryOp, decode, decode_at,
+    VectorAluVop3Op, VectorCompareOp, VectorCompareVop3Op, VectorF16Vop3Op, VectorFloatAluVop3Op,
+    VectorPackedOp, VectorSource, VectorTernaryVop3Op, VectorUnaryOp, decode, decode_at,
 };
 use xenora_isa::semantics::Signedness;
 use xenora_ref::{
@@ -604,6 +604,14 @@ fn reference_comparison(op: VectorCompareOp) -> Comparison {
     }
 }
 
+fn reference_vector_f16_vop3(op: VectorF16Vop3Op) -> VectorF16 {
+    match op {
+        VectorF16Vop3Op::AddF16 => VectorF16::Add,
+        VectorF16Vop3Op::SubF16 => VectorF16::Subtract,
+        VectorF16Vop3Op::MulF16 => VectorF16::Multiply,
+    }
+}
+
 fn reference_vector_f16(op: VectorAluOp) -> VectorF16 {
     match op {
         VectorAluOp::AddF16 => VectorF16::Add,
@@ -1044,6 +1052,25 @@ fn reference_op(instruction: Instruction) -> Op {
             },
             src1,
         ),
+        Instruction::VectorF16AluVop3 {
+            op,
+            dst,
+            src0,
+            src1,
+        } => Op::VectorF16Vop3(
+            reference_vector_f16_vop3(op),
+            dst,
+            match src0 {
+                VectorSource::Register(reg) => CompareSource::Vector(reg),
+                VectorSource::Scalar(reg) => CompareSource::Scalar(reg),
+                VectorSource::Immediate(bits) => CompareSource::Immediate(bits),
+            },
+            match src1 {
+                VectorSource::Register(reg) => CompareSource::Vector(reg),
+                VectorSource::Scalar(reg) => CompareSource::Scalar(reg),
+                VectorSource::Immediate(bits) => CompareSource::Immediate(bits),
+            },
+        ),
         Instruction::VectorFloatAluVop3 {
             op,
             dst,
@@ -1363,6 +1390,7 @@ fn compares_fixture_instructions_against_llvm() {
         include_bytes!("../../../fixtures/rdna2/vop1-f32-fract-frexp.bin"),
         include_bytes!("../../../fixtures/rdna2/vop2-f16.bin"),
         include_bytes!("../../../fixtures/rdna2/vop2-pkrtz.bin"),
+        include_bytes!("../../../fixtures/rdna2/vop3-f16.bin"),
         include_bytes!("../../../fixtures/rdna2/scalar-memory.bin"),
         include_bytes!("../../../fixtures/rdna2/runtime-branch.bin"),
         include_bytes!("../../../fixtures/rdna2/image-sample-lz-dmask1.bin"),
@@ -1376,7 +1404,7 @@ fn compares_fixture_instructions_against_llvm() {
     ] {
         count += compare_against_llvm(fixture, &mut forms);
     }
-    assert_eq!(forms.len(), 269, "forms compared: {forms:?}");
+    assert_eq!(forms.len(), 272, "forms compared: {forms:?}");
     eprintln!(
         "{count} three-way instruction comparisons across {} forms",
         forms.len()

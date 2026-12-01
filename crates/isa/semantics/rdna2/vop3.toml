@@ -492,3 +492,57 @@ wave = "any"
 operands = "vop3_f32_ternary"
 spec = [{ document = "guide", section = "12.12", page = 170 }]
 verify = ["reference", "independent", "metal", "llvm_encoding"]
+
+
+# ---- VOP3 binary16 arithmetic encodings (#2231) ----
+# The VOP3 encodings of the VOP2 binary16 add/subtract/reversed-subtract and
+# multiply forms (guide 12.7 page 135 and 12.12 page 167). Only the default
+# modifier fields are in scope: ABS/NEG clear, no OP_SEL, no CLAMP, no OMOD and
+# SRC2 inline zero. Sources use the narrowed float domain.
+
+[operand_rules.vop3_f16]
+family = "VOP3"
+dst = { field = "VDST", class = "vgpr", min = 0, max = 255 }
+src = [
+  { field = "SRC0", class = "vector_source" },
+  { field = "SRC1", class = "vector_source" },
+]
+max_literals = 1
+variant_only = true
+unsupported = [
+  "src_vcc_hi", "src_exec", "src_m0", "src_ttmp", "src_null", "src_inline",
+  "src_float_inline", "src_special", "output_modifiers", "op_sel", "src2",
+]
+
+[[encoding_variant]]
+of = "V_ADD_F16"
+family = "VOP3"
+opcode = 306
+operands = "vop3_f16"
+spec = [
+  { document = "guide", section = "12.12", page = 167 },
+  { document = "guide", section = "12.7", page = 135 },
+]
+verify = ["reference", "independent", "metal", "llvm_encoding"]
+
+[[encoding_variant]]
+of = "V_SUB_F16"
+family = "VOP3"
+opcode = 307
+operands = "vop3_f16"
+spec = [
+  { document = "guide", section = "12.12", page = 167 },
+  { document = "guide", section = "12.7", page = 135 },
+]
+verify = ["reference", "independent", "metal", "llvm_encoding"]
+
+[[encoding_variant]]
+of = "V_MUL_F16"
+family = "VOP3"
+opcode = 309
+operands = "vop3_f16"
+spec = [
+  { document = "guide", section = "12.12", page = 167 },
+  { document = "guide", section = "12.7", page = 135 },
+]
+verify = ["reference", "independent", "metal", "llvm_encoding"]

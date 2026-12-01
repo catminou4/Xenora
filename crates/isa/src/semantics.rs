@@ -733,6 +733,9 @@ pub enum OperandRule {
     /// VOP2 binary16 arithmetic: a VGPR destination with the narrowed source
     /// domain (VGPR, normal SGPR, `vcc_lo` or one literal) and a VGPR VSRC1.
     Vop2F16,
+    /// VOP3 binary16 arithmetic: a VGPR destination and the narrowed source
+    /// domain, with no input or output modifiers.
+    Vop3F16,
     /// VOP1 swap: VDST and SRC0 each read and write a VGPR.
     Vop1Swap,
     /// MIMG 2D sample (IMAGE_SAMPLE_LZ and IMAGE_SAMPLE_L): VDATA is the first

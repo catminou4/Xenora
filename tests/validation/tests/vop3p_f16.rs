@@ -436,6 +436,15 @@ const VOP2_F16: [(u32, &str); 7] = [
     (54, "v_fmac_f16"),
 ];
 
+/// VOP3 encoding: encoding 0b110101 in bits 31-26, VDST 7:0 and OP 25:16 in
+/// the first word; SRC0, SRC1 and inline-zero SRC2 in the second.
+fn vop3_f16(op: u32, dst: u32, src0: u32, src1: u32) -> [u32; 2] {
+    [
+        0xd400_0000 | (op << 16) | dst,
+        src0 | (src1 << 9) | (128 << 18),
+    ]
+}
+
 /// VOP2 encoding: OP bits 25-30, VDST 24:17, VSRC1 16:9, SRC0 8:0.
 fn vop2(op: u32, dst: u32, src0: u32, vsrc1: u32) -> u32 {
     (dst << 17) | (vsrc1 << 9) | (op << 25) | (src0 & 0x1ff)
@@ -723,6 +732,49 @@ fn all_cases() -> Vec<Case> {
             expected,
         });
     }
+    // VOP3 binary16 arithmetic: the same four forms with the narrowed VOP3
+    // source domain and default modifier fields.
+    for (op, name) in [
+        (306u32, "v_add_f16_e64"),
+        (307, "v_sub_f16_e64"),
+        (309, "v_mul_f16_e64"),
+    ] {
+        for constant in constants {
+            let setup = [vmov(3, constant)];
+            let input: Vec<u32> = (0..4096u32)
+                .map(|lane| {
+                    let half = lane as u16;
+                    u32::from(if half & 0x7c00 == 0x7c00 && half & 0x03ff != 0 {
+                        0x7c00
+                    } else {
+                        half
+                    })
+                })
+                .collect();
+            let expected: Vec<u32> = input
+                .iter()
+                .map(|&lane| {
+                    let a = (lane & 0xffff) as u16;
+                    let b = (constant & 0xffff) as u16;
+                    let value = match op {
+                        306 => oracle_lane(15, a, b, 0, false, false),
+                        307 => oracle_lane(15, a, b ^ 0x8000, 0, false, false),
+                        _ => oracle_lane(16, a, b, 0, false, false),
+                    }
+                    .expect("finite constants keep the VOP3 binary16 domain");
+                    u32::from(value)
+                })
+                .collect();
+            cases.push(Case {
+                form: name,
+                family: "vop3 f16",
+                label: format!("{name} constant {constant:#06x}"),
+                code: program(&setup, vop3_f16(op, 2, vgpr(1), vgpr(3))),
+                input,
+                expected,
+            });
+        }
+    }
     cases
 }
 
@@ -760,7 +812,10 @@ fn check_cpu_interpreters(cases: &[Case]) {
 #[test]
 fn packed_f16_forms_match_the_exact_oracle_on_both_cpu_interpreters() {
     let cases = all_cases();
-    assert_eq!(cases.len(), 5 * 3 + 4 * 3 + 4 + 5 * 4 + 5 + 6 * 8 + 8);
+    assert_eq!(
+        cases.len(),
+        5 * 3 + 4 * 3 + 4 + 5 * 4 + 5 + 6 * 8 + 8 + 3 * 8
+    );
     check_cpu_interpreters(&cases);
     eprintln!("vop3p_f16: {} CPU cases per interpreter", cases.len());
 }

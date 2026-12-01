@@ -2985,6 +2985,21 @@ fn lift(decoded: &[DecodedInstruction], code_len: usize) -> Result<Vec<(usize, O
                 };
                 (Some(dst), Op::Binary(Binary::Vector(binary), left, right))
             }
+            Instruction::VectorF16AluVop3 {
+                op,
+                dst,
+                src0,
+                src1,
+            } => {
+                let left = read_vector(src0, &mut operations, &mut facts)?;
+                let right = read_vector(src1, &mut operations, &mut facts)?;
+                let VectorLowering::Binary(binary) = op.base().lowering() else {
+                    return Err(error(
+                        "VOP3 binary16 form with a lane condition is unsupported",
+                    ));
+                };
+                (Some(dst), Op::Binary(Binary::Vector(binary), left, right))
+            }
             Instruction::VectorFloatAluVop3 {
                 op,
                 dst,

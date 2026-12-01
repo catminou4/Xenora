@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Original VOP3 binary16 arithmetic vectors (AMD RDNA 2 ISA guide section
+// 12.7 page 135 and 12.12 page 167): the _e64 encodings of add, subtract and
+// multiply with default modifier fields.
+.text
+buffer_load_dword v1, v0, s[0:3], 0 idxen // Load the lane's input word.
+s_waitcnt vmcnt(0)                        // Wait for the load.
+v_mov_b32_e32 v2, 0x3c003c00              // Binary16 1.0 in both halves.
+v_add_f16_e64 v3, v1, v2
+v_sub_f16_e64 v4, v1, v2
+v_mul_f16_e64 v6, v1, v2
+v_xor_b32_e32 v7, v3, v4                  // Fold the three results.
+v_xor_b32_e32 v7, v6, v7
+buffer_store_dword v7, v0, s[4:7], 0 idxen // Store the folded word.
+s_waitcnt_vscnt null, 0                     // Wait for the store.
+s_endpgm                                    // End the program.

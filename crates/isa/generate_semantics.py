@@ -207,6 +207,7 @@ FLOAT_RULE_OPERATIONS = {
     },
     "vop2_f32_legacy": {"mul_legacy"},
     "vop3_f32_legacy": {"mul_legacy"},
+    "vop3_f16": {"add_f16", "sub_f16", "mul_f16"},
     "vop3_f32_ternary": {"med3"},
     VOPC_F32_RULE: {"compare"},
 }
@@ -1070,6 +1071,28 @@ OPERAND_RULES = {
     # VOP3 encoding of a binary32 form: SRC0/SRC1 use the same narrowed source
     # domain as the VOP2 float rule; ABS/NEG are decoded per source, while
     # OP_SEL, CLAMP, OMOD and the unused SRC2 stay refused.
+    "vop3_f16": {
+        "rust": "Vop3F16",
+        "enum": "VectorAluOp",
+        "shape": {
+            "family": "VOP3",
+            "dst": {"field": "VDST", "class": "vgpr", "min": 0, "max": 255},
+            "src": [
+                {"field": "SRC0", "class": "vector_source"},
+                {"field": "SRC1", "class": "vector_source"},
+            ],
+            "max_literals": 1,
+            "variant_only": True,
+        },
+        "unsupported": {
+            "src_vcc_hi", "src_exec", "src_m0", "src_ttmp", "src_null", "src_inline",
+            "src_float_inline", "src_special", "output_modifiers", "op_sel", "src2",
+        },
+        "kind": "vector_vop3",
+        "variant_of": "vector",
+        "variant_enum": "VectorF16Vop3Op",
+        "width": 16,
+    },
     "vop3_f32_legacy": {
         "rust": "Vop3F32Legacy",
         "enum": "VectorAluOp",

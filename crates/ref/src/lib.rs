@@ -116,6 +116,8 @@ pub enum Op {
     VectorFloat(VectorFloat, u8, CompareSource, u8),
     /// A VOP2 binary16 form: destination, general SRC0 and VSRC1.
     VectorF16(VectorF16, u8, CompareSource, u8),
+    /// A VOP3 binary16 form with default modifiers: destination, SRC0, SRC1.
+    VectorF16Vop3(VectorF16, u8, CompareSource, CompareSource),
     /// VOP3 binary32 form: VDST, two narrowed float sources (VGPR, SGPR,
     /// `vcc_lo` or literal) and per-source ABS/NEG modifiers.
     VectorFloatVop3(VectorFloat, u8, CompareSource, CompareSource, u8, u8),
@@ -2715,6 +2717,58 @@ pub fn decode(code: &[u8]) -> Result<Vec<DecodedInstruction>, ReferenceError> {
                     if literals == 0 { 8 } else { 12 },
                 )
             }
+            // VOP3 binary16 arithmetic (opcodes 306-309): default modifier
+            // fields only, narrowed float sources and SRC2 inline zero.
+            [
+                dst,
+                modifier_byte,
+                op_low @ (0x32..=0x33 | 0x35),
+                0xd5,
+                lo,
+                middle,
+                hi,
+                flags,
+                tail @ ..,
+            ] => {
+                if *modifier_byte != 0 || flags & 0xf8 != 0 || hi & 0xfc != 0 || flags & 7 != 2 {
+                    return Err(error(offset, "unsupported VOP3 binary16 modifiers"));
+                }
+                let kind = match op_low {
+                    0x32 => VectorF16::Add,
+                    0x33 => VectorF16::Subtract,
+                    _ => VectorF16::Multiply,
+                };
+                let selectors = [
+                    u16::from(*lo) | (u16::from(middle & 1) << 8),
+                    u16::from(middle >> 1) | (u16::from(hi & 3) << 7),
+                ];
+                let mut sources = [None, None];
+                let mut literals = 0;
+                for (index, selector) in selectors.into_iter().enumerate() {
+                    sources[index] = match selector {
+                        0..=106 => Some(CompareSource::Scalar(selector as u8)),
+                        256..=511 => Some(CompareSource::Vector(selector as u8)),
+                        255 => {
+                            literals += 1;
+                            let Some(bits) = tail
+                                .get(..4)
+                                .and_then(|word| <[u8; 4]>::try_from(word).ok())
+                            else {
+                                return Err(error(offset, "truncated VOP3 literal"));
+                            };
+                            Some(CompareSource::Immediate(u32::from_le_bytes(bits)))
+                        }
+                        _ => None,
+                    };
+                }
+                if literals > 1 || sources.iter().any(Option::is_none) {
+                    return Err(error(offset, "unsupported VOP3 binary16 source"));
+                }
+                (
+                    Op::VectorF16Vop3(kind, *dst, sources[0].unwrap(), sources[1].unwrap()),
+                    if literals == 0 { 8 } else { 12 },
+                )
+            }
             // Guide §§12.7.1, 12.9.1, 12.12 and 13.3.4: VOP3A extends
             // VOP2 by 0x100 and preserves the VOPC opcode. This subset
             // fixes unused SRC2 to inline 0 and excludes FP ABS/NEG/OMOD,
@@ -3492,6 +3546,21 @@ fn execute_wave(
                         kind.apply((s0 & 0xffff) as u16, second)
                     }
                     .ok_or_else(|| error(offset, "binary16 operand or result outside domain"))?;
+                    results[lane] = Some((dst, u32::from(value)));
+                }
+            }
+            Op::VectorF16Vop3(kind, dst, src0, src1) => {
+                for lane in (0..lanes).filter(|&lane| executes(lane)) {
+                    let read_source = |source: CompareSource| match source {
+                        CompareSource::Vector(register) => read(lane, register),
+                        CompareSource::Scalar(register) => read_scalar(Source::Register(register)),
+                        CompareSource::Immediate(bits) => Ok(bits),
+                    };
+                    let first = (read_source(src0)? & 0xffff) as u16;
+                    let second = (read_source(src1)? & 0xffff) as u16;
+                    let value = kind.apply(first, second).ok_or_else(|| {
+                        error(offset, "binary16 operand or result outside domain")
+                    })?;
                     results[lane] = Some((dst, u32::from(value)));
                 }
             }

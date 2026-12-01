@@ -161,6 +161,23 @@ const VOP1_F32_FRACT_FREXP: &[u8] =
     include_bytes!("../../../fixtures/rdna2/vop1-f32-fract-frexp.bin");
 const VOP2_F16: &[u8] = include_bytes!("../../../fixtures/rdna2/vop2-f16.bin");
 const VOP2_PKRTZ: &[u8] = include_bytes!("../../../fixtures/rdna2/vop2-pkrtz.bin");
+const VOP3_F16: &[u8] = include_bytes!("../../../fixtures/rdna2/vop3-f16.bin");
+
+#[test]
+fn compiles_the_vop3_f16_arithmetic_forms() {
+    let result = compile(Architecture::Gfx1030, VOP3_F16).unwrap();
+    assert_eq!(
+        result.ir,
+        include_str!("../../../fixtures/golden/vop3-f16.ir")
+    );
+    assert_eq!(
+        result.msl,
+        include_str!("../../../fixtures/golden/vop3-f16.metal")
+    );
+    for snippet in ["add.f16", "sub.f16", "mul.f16"] {
+        assert!(result.ir.contains(snippet), "missing IR mnemonic {snippet}");
+    }
+}
 
 #[test]
 fn compiles_the_vop2_packed_rtz_conversion() {
