@@ -105,6 +105,8 @@ an interpolated 0.25 to binary16, compute `0.25 * 0.5 + 0.5 = 0.625` with the
 VOP2/VOP3 `V_FMAC_F16` and the three-source `V_FMA_F16`, widen the result and
 check the expected 159/159/159/255 pixels. `translated_vop3_ldexp_pixel_shader`
 scales an interpolated 0.25 by `2^1` and checks 128/128/128/255.
+`translated_vop3_max_pixel_shader` checks max2 = 0.5 and max3 = 1.0
+(128 and 255).
 
 ## Packed round-toward-zero conversion
 

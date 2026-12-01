@@ -8,6 +8,12 @@ exact revision and known limitations.
 
 ### Added
 
+- Native render coverage now pins the translated graphics maximum paths:
+  `translated_vop3_max_pixel_shader` computes max2 = 0.5 through `V_MAX_F16`
+  `_e64` and max3 = 1.0 through `V_MAX3_F16`, checking 128 and 255 pixels. All
+  28 translated graphics tests pass on the local Apple M1 Max with API and
+  shader validation (#2244).
+
 - The translated graphics stages now accept `V_PACK_B32_F16` (785) in both
   vertex and pixel stages through a pack-specific mask/shift emit. A new pixel
   fixture packs f16(0.25) and f16(0.5) and exports both halves (64 and 128);
