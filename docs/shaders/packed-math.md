@@ -168,6 +168,22 @@ operations, and the independent interpreter uses explicit per-half word
 arithmetic, sign-bit comparisons and a floor division for the arithmetic
 shift.
 
+## Graphics stages
+
+The translated vertex and pixel stages accept the default-field packed integer
+forms (`V_PK_ADD`, `V_PK_SUB`, `V_PK_MIN`, `V_PK_MAX`, `V_PK_MUL_LO_U16`, the
+three shifts and the two multiply-adds) and the six integer dot products. The
+graphics compiler reuses the compute path's packed expression builders and dot
+helper kernels, so the semantics have one implementation, and keeps every value
+in a dword SSA slot reinterpreted with `as_type`. Non-default `OP_SEL`,
+`OP_SEL_HI` and `CLAMP` fields stay refused at the instruction offset, and the
+packed binary16 forms keep their own default-field rule.
+
+The native render test `translated_packed_integer_shader` exercises the path: a
+binary16 0.5 pair plus an integer 1024 pair gives 0x3c00 (1.0) in each half
+through `V_PK_ADD_I16`, and a `V_DOT2_I32_I16` of packed ones accumulates 2.0;
+the export clamps both to white.
+
 ## Evidence and limits
 
 The integer batch is covered by `tests/validation/tests/vop3p_integer.rs`:

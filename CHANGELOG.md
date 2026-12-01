@@ -19,6 +19,16 @@ exact revision and known limitations.
 
 ### Added
 
+- The translated gfx1030 graphics stages now accept the default-field packed
+  integer forms (`V_PK_ADD`, `V_PK_SUB`, `V_PK_MIN`, `V_PK_MAX`,
+  `V_PK_MUL_LO_U16`, the shifts and multiply-adds) and the six integer dot
+  products. The graphics compiler reuses the compute path's packed expression
+  builders and dot helper kernels, keeps dword SSA slots with `as_type`, and
+  still refuses non-default selection/clamp fields at the instruction offset. A
+  new native render test turns a binary16 0.5 pair plus an integer 1024 pair
+  into 0x3c00 with `V_PK_ADD_I16` and accumulates a `V_DOT2_I32_I16` of packed
+  ones, exporting white. Independent acceptance remains pending (#2217).
+
 - The translated gfx1030 graphics stages now accept the VOP1 unary operations
   the compute path implements (bitwise complement, bit reverse, bit scans,
   binary32 rounding, integer/binary32 and half conversions) and the VOP2

@@ -2256,8 +2256,10 @@ conversions) and the VOP2 integer and bitwise operations, all lowered through
 the same expression builders as the compute path with values kept in dword SSA
 slots and reinterpreted with `as_type`. Both stages also support the
 default-field packed binary16 forms `V_PK_ADD_F16`, `V_PK_MUL_F16`,
-`V_PK_MIN_F16`, `V_PK_MAX_F16` and `V_PK_FMA_F16`. The graphics ABI also
-supports register and finite literal moves. Non-default selection, clamp or
+`V_PK_MIN_F16`, `V_PK_MAX_F16` and `V_PK_FMA_F16`, plus the default-field
+packed integer forms and the six integer dot products, all lowered through the
+compute path's packed expression builders and dot helper kernels. The graphics
+ABI also supports register and finite literal moves. Non-default selection, clamp or
 negate fields, binary32 arithmetic in the pixel stage and unsupported stage
 instructions or export combinations fail explicitly. The
 Xbox graphics ABI, hardware-specific floating-point modes, image instructions,
