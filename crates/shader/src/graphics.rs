@@ -692,7 +692,10 @@ fn lift(
                 src0: VectorSource::Register(src0),
                 src1,
             } if !exporting
-                && matches!(op.lowering(), VectorLowering::Binary(operation) if !operation.is_float() && !operation.is_f16() && !operation.is_pkrtz()) =>
+                && matches!(op.lowering(), VectorLowering::Binary(operation) if !operation.is_float()
+                    && !operation.is_f16()
+                    && !operation.is_pkrtz()
+                    && !operation.is_pack_f16()) =>
             {
                 if stage == Stage::Pixel && dst < 2 {
                     return Err(error("pixel VGPRs 0 and 1 are reserved for interpolation"));

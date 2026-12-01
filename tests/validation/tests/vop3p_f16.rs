@@ -454,6 +454,14 @@ fn vop3_f16_ternary(op: u32, dst: u32, src0: u32, src1: u32, src2: u32) -> [u32;
     ]
 }
 
+/// VOP3 bitwise pack encoding: VDST 7:0, OP 25:16 and the two sources.
+fn vop3_pack(op: u32, dst: u32, src0: u32, src1: u32) -> [u32; 2] {
+    [
+        0xd400_0000 | (op << 16) | dst,
+        src0 | (src1 << 9) | (128 << 18),
+    ]
+}
+
 /// VOP2 encoding: OP bits 25-30, VDST 24:17, VSRC1 16:9, SRC0 8:0.
 fn vop2(op: u32, dst: u32, src0: u32, vsrc1: u32) -> u32 {
     (dst << 17) | (vsrc1 << 9) | (op << 25) | (src0 & 0x1ff)
@@ -790,6 +798,32 @@ fn all_cases() -> Vec<Case> {
             });
         }
     }
+    // VOP3 V_PACK_B32_F16 (785): bitwise pack of two low halves.
+    for constant in constants {
+        let setup = [vmov(3, constant)];
+        let input: Vec<u32> = (0..4096u32)
+            .map(|lane| {
+                let half = lane as u16;
+                u32::from(if half & 0x7c00 == 0x7c00 && half & 0x03ff != 0 {
+                    0x7c00
+                } else {
+                    half
+                })
+            })
+            .collect();
+        let expected: Vec<u32> = input
+            .iter()
+            .map(|&lane| (lane & 0xffff) | ((constant & 0xffff) << 16))
+            .collect();
+        cases.push(Case {
+            form: "v_pack_b32_f16",
+            family: "vop3 f16",
+            label: format!("v_pack_b32_f16 constant {constant:#06x}"),
+            code: program(&setup, vop3_pack(785, 2, vgpr(1), vgpr(3))),
+            input,
+            expected,
+        });
+    }
     // VOP3 V_FMA_F16 (843): explicit third source.
     let third_sources = [
         0x3c00u32, 0xbc00, 0x3800, 0xb800, 0x3c01, 0x0001, 0x7bff, 0x8001,
@@ -895,7 +929,7 @@ fn packed_f16_forms_match_the_exact_oracle_on_both_cpu_interpreters() {
     let cases = all_cases();
     assert_eq!(
         cases.len(),
-        5 * 3 + 4 * 3 + 4 + 5 * 4 + 5 + 6 * 8 + 8 + 4 * 8 + 8 + 8 + 2 * 8
+        5 * 3 + 4 * 3 + 4 + 5 * 4 + 5 + 6 * 8 + 8 + 4 * 8 + 8 + 8 + 2 * 8 + 8
     );
     check_cpu_interpreters(&cases);
     eprintln!("vop3p_f16: {} CPU cases per interpreter", cases.len());

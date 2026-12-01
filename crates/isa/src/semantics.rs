@@ -92,6 +92,8 @@ pub enum Operation {
     FmaF16,
     /// Packed binary32 to binary16 conversion with round-toward-zero.
     CvtPkrtzF16F32,
+    /// Bitwise pack of two binary16 low halves into one dword.
+    PackB32F16,
     /// S0 when SCC is set, otherwise S1.
     Select,
     /// `((1 << S0[4:0]) - 1) << S1[4:0]`.
@@ -364,6 +366,8 @@ pub enum VectorBinary {
     /// Packed binary16 conversion of two binary32 values with
     /// round-toward-zero (guide 12.7, printed page 135).
     CvtPkrtzF16F32,
+    /// Bitwise pack of two binary16 low halves into one dword.
+    PackB32F16,
 }
 
 impl VectorBinary {
@@ -403,6 +407,11 @@ impl VectorBinary {
     /// conversion, which consumes two binary32 bit patterns.
     pub fn is_pkrtz(self) -> bool {
         self == Self::CvtPkrtzF16F32
+    }
+
+    /// Whether the operation packs two binary16 low halves bitwise.
+    pub fn is_pack_f16(self) -> bool {
+        self == Self::PackB32F16
     }
 }
 
@@ -741,6 +750,8 @@ pub enum OperandRule {
     /// VOP3 three-source binary16 fused multiply-add with the same narrowed
     /// source domain and default modifiers.
     Vop3F16Ternary,
+    /// VOP3 bitwise pack of two binary16 sources into one dword.
+    Vop3PackF16,
     /// VOP1 swap: VDST and SRC0 each read and write a VGPR.
     Vop1Swap,
     /// MIMG 2D sample (IMAGE_SAMPLE_LZ and IMAGE_SAMPLE_L): VDATA is the first

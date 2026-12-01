@@ -616,6 +616,7 @@ impl Binary {
                     VectorBinary::MaxF16 => "max.f16",
                     VectorBinary::FmacF16 => "fmac.f16",
                     VectorBinary::CvtPkrtzF16F32 => "cvt.pkrtz.f16.f32",
+                    VectorBinary::PackB32F16 => "pack.b32.f16",
                     VectorBinary::AddF32
                     | VectorBinary::SubF32
                     | VectorBinary::MulF32
@@ -706,6 +707,9 @@ fn vector_expression(operation: VectorBinary, left: &str, right: &str) -> String
         VectorBinary::CvtPkrtzF16F32 => {
             return format!("xenora_pkrtz_f16({left}, {right})");
         }
+        VectorBinary::PackB32F16 => {
+            return format!("(({left}) & 0xffffu) | ((({right}) & 0xffffu) << 16u)");
+        }
         _ => {}
     }
     let int = |value: &str| format!("as_type<int>({value})");
@@ -718,7 +722,8 @@ fn vector_expression(operation: VectorBinary, left: &str, right: &str) -> String
         | VectorBinary::MinF16
         | VectorBinary::MaxF16
         | VectorBinary::FmacF16
-        | VectorBinary::CvtPkrtzF16F32 => unreachable!("binary16 operations are handled above"),
+        | VectorBinary::CvtPkrtzF16F32
+        | VectorBinary::PackB32F16 => unreachable!("binary16 operations are handled above"),
         VectorBinary::Add => format!("{left} + {right}"),
         VectorBinary::Sub => format!("{left} - {right}"),
         VectorBinary::Xnor => format!("~({left} ^ {right})"),
@@ -3008,6 +3013,19 @@ fn lift(decoded: &[DecodedInstruction], code_len: usize) -> Result<Vec<(usize, O
                     (Some(dst), Op::Binary(Binary::Vector(binary), left, right))
                 }
             }
+            Instruction::VectorPackF16Vop3 {
+                op: _,
+                dst,
+                src0,
+                src1,
+            } => {
+                let first = read_vector(src0, &mut operations, &mut facts)?;
+                let second = read_vector(src1, &mut operations, &mut facts)?;
+                (
+                    Some(dst),
+                    Op::Binary(Binary::Vector(VectorBinary::PackB32F16), first, second),
+                )
+            }
             Instruction::VectorF16TernaryVop3 {
                 op: _,
                 dst,
@@ -4229,7 +4247,8 @@ fn eval_vector_binary(operation: VectorBinary, left: u32, right: u32) -> u32 {
         | VectorBinary::MinF16
         | VectorBinary::MaxF16
         | VectorBinary::FmacF16
-        | VectorBinary::CvtPkrtzF16F32 => {
+        | VectorBinary::CvtPkrtzF16F32
+        | VectorBinary::PackB32F16 => {
             unreachable!("binary16 operations are not constant-folded")
         }
         VectorBinary::Add => left.wrapping_add(right),

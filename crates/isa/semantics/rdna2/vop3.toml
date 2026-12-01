@@ -627,3 +627,40 @@ spec = [
   { document = "guide", section = "12.7", page = 135 },
 ]
 verify = ["reference", "independent", "metal", "llvm_encoding"]
+
+
+# Binary16 pack (#2237): two narrowed F16 sources into one B32 destination.
+# The pack is bitwise and uses the default modifier fields only.
+[operand_rules.vop3_pack_f16]
+family = "VOP3"
+dst = { field = "VDST", class = "vgpr", min = 0, max = 255 }
+src = [
+  { field = "SRC0", class = "vector_source" },
+  { field = "SRC1", class = "vector_source" },
+]
+max_literals = 1
+unsupported = [
+  "src_vcc_hi", "src_exec", "src_m0", "src_ttmp", "src_null", "src_inline",
+  "src_float_inline", "src_special", "output_modifiers", "op_sel", "src2",
+]
+
+[[form]]
+name = "V_PACK_B32_F16"
+family = "VOP3"
+opcode = 785
+variant = "PackB32F16"
+operation = "pack_b32_f16"
+signedness = "float"
+carry_in = "none"
+width = 32
+source_bits = 16
+scc = "unchanged"
+vcc = "unchanged"
+exec = "unchanged"
+wave = "any"
+operands = "vop3_pack_f16"
+spec = [
+  { document = "guide", section = "12.7", page = 135 },
+  { document = "guide", section = "12.12", page = 167 },
+]
+verify = ["reference", "independent", "metal", "llvm_encoding"]
