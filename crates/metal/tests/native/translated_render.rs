@@ -39,6 +39,26 @@ fn translated_constant_pixel_shader() {
 }
 
 #[test]
+fn translated_half_precision_shader() {
+    let compiled = compile_graphics(
+        Architecture::Gfx1030,
+        include_bytes!("../../../../fixtures/rdna2/x9-half-vs.bin"),
+        include_bytes!("../../../../fixtures/rdna2/x9-half-ps.bin"),
+    )
+    .expect("compile half-precision graphics fixture");
+    // Every vertex exports the same PARAM0, so the interpolated attribute is
+    // constant and the expected color is independent of the barycentrics.
+    // Vertex: f16(f16(0.3) * 0.5) = 0.1500244140625; pixel: f16(that * 2.0) =
+    // 0.300048828125, which the RGBA8 target rounds to 77. Alpha stays 1.0.
+    let colors = [[0.3, 0.3, 0.3, 1.0]; 3];
+    let gpu = context();
+    let actual = gpu
+        .render_rgba8(&compiled.msl, ENTRIES, &POSITIONS, &colors, [4, 4], CLEAR)
+        .expect("draw translated half-precision shader");
+    assert_eq!(actual, [77, 77, 77, 255].repeat(16));
+}
+
+#[test]
 fn translated_varying_pixel_shader() {
     let compiled = compile_graphics(
         Architecture::Gfx1030,

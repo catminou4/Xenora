@@ -3,7 +3,8 @@
 use std::fmt::Write;
 
 use xenora_decoder::{
-    DecodedInstruction, ExportTarget, Instruction, InterpolationPhase, VectorAluOp, VectorSource,
+    DecodedInstruction, ExportTarget, Instruction, InterpolationPhase, PackedSelect, VectorAluOp,
+    VectorPackedOp, VectorSource, VectorUnaryOp,
 };
 
 use super::{
@@ -42,6 +43,18 @@ enum Op {
     Constant(u32),
     Interpolate(u8),
     Binary(Binary, Value, Value),
+    /// A half-precision conversion of one dword value: the result is the raw
+    /// bits of the converted value in a float-typed SSA slot, reinterpreted
+    /// with `as_type` where a later operation needs them.
+    Convert(ConvertKind, Value),
+    /// A packed binary16 operation on dword values with the default
+    /// OP_SEL/OP_SEL_HI pairing, no clamp and no per-half negate.
+    PackedF16 {
+        op: VectorPackedOp,
+        first: Value,
+        second: Value,
+        third: Option<Value>,
+    },
     SampleLodZero {
         u: Value,
         v: Value,
@@ -49,6 +62,17 @@ enum Op {
         texture_index: u8,
         sampler_index: u8,
     },
+}
+
+/// The half-precision conversions the graphics stages accept.
+#[derive(Clone, Copy)]
+enum ConvertKind {
+    /// `V_CVT_F32_F16`: binary16 in the low 16 bits to binary32.
+    F16ToF32,
+    /// `V_CVT_F16_F32`: binary32 to binary16 bits in the low 16 bits.
+    F32ToF16,
+    /// `V_CVT_OFF_F32_I4`: signed low nibble to the exact offset constant.
+    I4ToF32,
 }
 
 struct Export {
@@ -129,10 +153,16 @@ pub fn compile_graphics(
     }
 
     let mut ir = String::from("vertex:\n");
-    let mut msl = String::from(
-        "#include <metal_stdlib>\nusing namespace metal;\n\n\
-         struct VertexOutput {\n    float4 position [[position]];\n",
-    );
+    let mut msl = String::from("#include <metal_stdlib>\nusing namespace metal;\n\n");
+    if uses_half(&vertex) || uses_half(&pixel) {
+        msl.push_str(super::F16_HELPERS);
+        msl.push('\n');
+    }
+    if uses_float_int(&vertex) || uses_float_int(&pixel) {
+        msl.push_str(super::FLOAT_INT_HELPERS);
+        msl.push('\n');
+    }
+    msl.push_str("struct VertexOutput {\n    float4 position [[position]];\n");
     if parameter.is_some() {
         msl.push_str("    float4 parameter [[user(locn0), center_perspective]];\n");
     }
@@ -180,6 +210,27 @@ pub fn compile_graphics(
     })
 }
 
+/// Whether any emitted value needs the binary16 helper block.
+fn uses_half(stage: &StageIr) -> bool {
+    stage.values.iter().any(|(_, op)| {
+        matches!(
+            op,
+            Op::Convert(
+                ConvertKind::F16ToF32 | ConvertKind::F32ToF16 | ConvertKind::I4ToF32,
+                _
+            ) | Op::PackedF16 { .. }
+        )
+    })
+}
+
+/// Whether any emitted value needs the binary32/integer conversion helpers.
+fn uses_float_int(stage: &StageIr) -> bool {
+    stage
+        .values
+        .iter()
+        .any(|(_, op)| matches!(op, Op::Convert(ConvertKind::I4ToF32, _)))
+}
+
 fn lift(
     stage: Stage,
     decoded: &[DecodedInstruction],
@@ -213,6 +264,76 @@ fn lift(
                 .ok_or_else(|| error("source VGPR is uninitialized or reserved"))
         };
         match instruction {
+            Instruction::VectorUnary {
+                op:
+                    op @ (VectorUnaryOp::ConvertF16ToF32
+                    | VectorUnaryOp::ConvertF32ToF16
+                    | VectorUnaryOp::ConvertI4ToF32),
+                dst,
+                src: VectorSource::Register(src),
+            } if !exporting => {
+                if stage == Stage::Pixel && dst < 2 {
+                    return Err(error("pixel VGPRs 0 and 1 are reserved for interpolation"));
+                }
+                let kind = match op {
+                    VectorUnaryOp::ConvertF16ToF32 => ConvertKind::F16ToF32,
+                    VectorUnaryOp::ConvertF32ToF16 => ConvertKind::F32ToF16,
+                    _ => ConvertKind::I4ToF32,
+                };
+                registers[usize::from(dst)] =
+                    Some(ir.push(Some(offset), Op::Convert(kind, read(src)?)));
+            }
+            Instruction::VectorPackedFloatVop3 {
+                op:
+                    op @ (VectorPackedOp::AddF16
+                    | VectorPackedOp::MulF16
+                    | VectorPackedOp::MinF16
+                    | VectorPackedOp::MaxF16),
+                dst,
+                src0,
+                src1,
+                low_neg: 0,
+                high_neg: 0,
+                select,
+            } if !exporting && select == PackedSelect::DEFAULT => {
+                if stage == Stage::Pixel && dst < 2 {
+                    return Err(error("pixel VGPRs 0 and 1 are reserved for interpolation"));
+                }
+                let value = ir.push(
+                    Some(offset),
+                    Op::PackedF16 {
+                        op,
+                        first: read(src0)?,
+                        second: read(src1)?,
+                        third: None,
+                    },
+                );
+                registers[usize::from(dst)] = Some(value);
+            }
+            Instruction::VectorPackedFloatTernaryVop3 {
+                op: VectorPackedOp::FmaF16,
+                dst,
+                src0,
+                src1,
+                src2,
+                low_neg: 0,
+                high_neg: 0,
+                select,
+            } if !exporting && select == PackedSelect::DEFAULT => {
+                if stage == Stage::Pixel && dst < 2 {
+                    return Err(error("pixel VGPRs 0 and 1 are reserved for interpolation"));
+                }
+                let value = ir.push(
+                    Some(offset),
+                    Op::PackedF16 {
+                        op: VectorPackedOp::FmaF16,
+                        first: read(src0)?,
+                        second: read(src1)?,
+                        third: Some(read(src2)?),
+                    },
+                );
+                registers[usize::from(dst)] = Some(value);
+            }
             Instruction::MoveB32 { dst, src } if !exporting => {
                 if stage == Stage::Pixel && dst < 2 {
                     return Err(error("pixel VGPRs 0 and 1 are reserved for interpolation"));
@@ -377,6 +498,49 @@ fn emit_values(stage: &StageIr, ir: &mut String, msl: &mut String) {
                 format!("const.f32 0x{bits:08x}"),
                 format!("as_type<float>(0x{bits:08x}u)"),
             ),
+            Op::Convert(kind, source) => match kind {
+                ConvertKind::F16ToF32 => (
+                    format!("cvt.f32.f16 {source}"),
+                    format!("as_type<float>(xenora_f16_to_f32(as_type<uint>({source})))"),
+                ),
+                ConvertKind::F32ToF16 => (
+                    format!("cvt.f16.f32 {source}"),
+                    format!("as_type<float>(xenora_f32_to_f16(as_type<uint>({source})))"),
+                ),
+                ConvertKind::I4ToF32 => (
+                    format!("cvt.f32.i4 {source}"),
+                    format!("as_type<float>(xenora_i4_to_f32(as_type<uint>({source})))"),
+                ),
+            },
+            Op::PackedF16 {
+                op,
+                first,
+                second,
+                third,
+            } => {
+                let name = match op {
+                    VectorPackedOp::AddF16 => "add",
+                    VectorPackedOp::MulF16 => "mul",
+                    VectorPackedOp::MinF16 => "min",
+                    VectorPackedOp::MaxF16 => "max",
+                    VectorPackedOp::FmaF16 => "fma",
+                    _ => unreachable!("graphics lift accepts only the binary16 packed forms"),
+                };
+                let mnemonic = format!("packed.{name}.f16");
+                let expression = match third {
+                    Some(third) => format!(
+                        "as_type<float>(xenora_pk_f16_fma(as_type<uint>({first}), as_type<uint>({second}), as_type<uint>({third}), 0u, 0u, 0u, 7u, 0u))"
+                    ),
+                    None => format!(
+                        "as_type<float>(xenora_pk_f16_{name}(as_type<uint>({first}), as_type<uint>({second}), 0u, 0u, 0u, 7u, 0u))"
+                    ),
+                };
+                let operation = match third {
+                    Some(third) => format!("{mnemonic} {first}, {second}, {third}"),
+                    None => format!("{mnemonic} {first}, {second}"),
+                };
+                (operation, expression)
+            }
             Op::Binary(operator, left, right) => {
                 let (mnemonic, symbol) = operator.operator();
                 (
@@ -468,6 +632,117 @@ mod tests {
             },
         ];
         lift(Stage::Pixel, &instructions, 28)
+    }
+
+    fn instruction(offset: usize, instruction: Instruction) -> DecodedInstruction {
+        DecodedInstruction {
+            offset,
+            byte_len: 4,
+            instruction,
+        }
+    }
+
+    fn half_pixel_program(select: PackedSelect, low_neg: u8) -> Vec<DecodedInstruction> {
+        vec![
+            instruction(
+                0,
+                Instruction::MoveB32 {
+                    dst: 8,
+                    src: VectorSource::Immediate(0x3c00_3c00),
+                },
+            ),
+            instruction(
+                4,
+                Instruction::VectorUnary {
+                    op: VectorUnaryOp::ConvertF16ToF32,
+                    dst: 9,
+                    src: VectorSource::Register(8),
+                },
+            ),
+            instruction(
+                8,
+                Instruction::VectorPackedFloatVop3 {
+                    op: VectorPackedOp::AddF16,
+                    dst: 10,
+                    src0: 9,
+                    src1: 9,
+                    low_neg,
+                    high_neg: 0,
+                    select,
+                },
+            ),
+            instruction(
+                12,
+                Instruction::Export {
+                    target: ExportTarget::RenderTarget0,
+                    sources: [10, 10, 10, 10],
+                },
+            ),
+            instruction(16, Instruction::EndProgram),
+        ]
+    }
+
+    #[test]
+    fn accepts_half_conversions_and_packed_arithmetic() {
+        let ir = lift(
+            Stage::Pixel,
+            &half_pixel_program(PackedSelect::DEFAULT, 0),
+            20,
+        )
+        .unwrap();
+        assert!(matches!(
+            ir.values[1].1,
+            Op::Convert(ConvertKind::F16ToF32, Value(0))
+        ));
+        assert!(matches!(
+            ir.values[2].1,
+            Op::PackedF16 {
+                op: VectorPackedOp::AddF16,
+                first: Value(1),
+                second: Value(1),
+                third: None
+            }
+        ));
+    }
+
+    #[test]
+    fn refuses_non_default_half_fields() {
+        for (label, select, low_neg) in [
+            (
+                "op_sel",
+                PackedSelect {
+                    low: 1,
+                    ..PackedSelect::DEFAULT
+                },
+                0,
+            ),
+            (
+                "op_sel_hi",
+                PackedSelect {
+                    high: 0b011,
+                    ..PackedSelect::DEFAULT
+                },
+                0,
+            ),
+            (
+                "clamp",
+                PackedSelect {
+                    clamp: true,
+                    ..PackedSelect::DEFAULT
+                },
+                0,
+            ),
+            ("neg", PackedSelect::DEFAULT, 1),
+        ] {
+            assert!(
+                matches!(
+                    lift(Stage::Pixel, &half_pixel_program(select, low_neg), 20),
+                    Err(CompileError::Verify { offset: 8, reason })
+                        if reason == "instruction is unsupported at this point in the graphics stage"
+                ),
+                "{label} must be refused at the packed instruction"
+            );
+        }
     }
 
     #[test]
