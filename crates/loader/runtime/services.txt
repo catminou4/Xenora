@@ -1621,6 +1621,7 @@ service kernel32.dll lstrcmpW(left: ptr, right: ptr) -> i32
     handler lstrcmp_w
     status partial
     alias api-ms-win-core-string-l1-1-0.dll
+    alias api-ms-win-core-string-obsolete-l1-1-0.dll
     fails never
     ref winbase.h lstrcmpW
     test the_string_comparison_services_answer_in_byte_order
@@ -2725,13 +2726,11 @@ data msvcrt.dll __argc
     ref stdlib.h __argc
     test legacy_data_imports_bind_the_crt_variable_cells
 
-
 data msvcrt.dll __argv
     provider argv_data
     status partial
     ref stdlib.h __argv
     test legacy_data_imports_bind_the_crt_variable_cells
-
 
 data msvcrt.dll _environ
     provider environ_data
@@ -2739,13 +2738,11 @@ data msvcrt.dll _environ
     ref stdlib.h _environ
     test legacy_data_imports_bind_the_crt_variable_cells
 
-
 data msvcrt.dll __initenv
     provider environ_data
     status partial
     ref stdlib.h __initenv
     test legacy_data_imports_bind_the_crt_variable_cells
-
 
 data msvcrt.dll _fmode
     provider fmode_data
@@ -2753,13 +2750,11 @@ data msvcrt.dll _fmode
     ref stdlib.h _fmode
     test legacy_data_imports_bind_the_crt_variable_cells
 
-
 data msvcrt.dll _commode
     provider commode_data
     status partial
     ref stdlib.h _commode
     test legacy_data_imports_bind_the_crt_variable_cells
-
 
 data msvcrt.dll _timezone
     provider timezone_data
@@ -2945,10 +2940,9 @@ service msvcp140.dll _Cnd_do_broadcast_at_thread_exit() -> u64
     ref xnotify.cpp _Cnd_do_broadcast_at_thread_exit
     test guest_msvc_condition_exit::condition_exit_notifications_follow_the_microsoft_contract
 
-
-# The MSVCP codecvt locale::id data exports, following the public STL contract:
-# one distinct zero-initialized pointer-sized guest object per specialization,
-# allocated lazily on first binding.
+# The MSVCP140_2 special-math-function surface, following the released C++17
+# contract: the three-argument norm computes without intermediate overflow,
+# arguments and result traveling through the typed floating-point ABI.
 
 data msvcp140_codecvt_ids.dll ?id@?$codecvt@_SDU_Mbstatet@@@std@@2V0locale@2@A
     provider codecvt_id_schar_data
@@ -2956,13 +2950,11 @@ data msvcp140_codecvt_ids.dll ?id@?$codecvt@_SDU_Mbstatet@@@std@@2V0locale@2@A
     ref xlocale codecvt id
     test guest_msvc_codecvt_ids::codecvt_ids_are_distinct_writable_guest_objects
 
-
 data msvcp140_codecvt_ids.dll ?id@?$codecvt@_S_QU_Mbstatet@@@std@@2V0locale@2@A
     provider codecvt_id_schar16_data
     status partial
     ref xlocale codecvt id
     test guest_msvc_codecvt_ids::codecvt_ids_are_distinct_writable_guest_objects
-
 
 data msvcp140_codecvt_ids.dll ?id@?$codecvt@_UDU_Mbstatet@@@std@@2V0locale@2@A
     provider codecvt_id_uchar_data
@@ -2970,13 +2962,11 @@ data msvcp140_codecvt_ids.dll ?id@?$codecvt@_UDU_Mbstatet@@@std@@2V0locale@2@A
     ref xlocale codecvt id
     test guest_msvc_codecvt_ids::codecvt_ids_are_distinct_writable_guest_objects
 
-
 data msvcp140_codecvt_ids.dll ?id@?$codecvt@_U_QU_Mbstatet@@@std@@2V0locale@2@A
     provider codecvt_id_uchar16_data
     status partial
     ref xlocale codecvt id
     test guest_msvc_codecvt_ids::codecvt_ids_are_distinct_writable_guest_objects
-
 
 # The MSVCP ostream insertion surface, following the public STL contract:
 # formatted output honoring the stream's flags, width and precision through
@@ -3091,13 +3081,11 @@ service msvcp140.dll ?_Init_cnt_func@Init@ios_base@std@@CAAEAHXZ() -> u64
     ref iostream ios_base Init
     test guest_msvc_ios_init::nested_initializers_track_lifetimes_and_final_flush_returns
 
-
 data msvcp140.dll ?cout@std@@3V?$basic_ostream@DU?$char_traits@D@std@@@1@A
     provider cout_data
     status partial
     ref iostream cout
     test guest_msvc_ios_init::nested_initializers_track_lifetimes_and_final_flush_returns
-
 
 data msvcp140.dll ?clog@std@@3V?$basic_ostream@DU?$char_traits@D@std@@@1@A
     provider clog_data
@@ -3730,10 +3718,10 @@ service kernel32.dll WakeByAddressAll(address: ptr) -> void
     fails never; waking an address nobody waits on is a documented no-op
     ref synchapi.h WakeByAddressAll
     test guest_address_wait::compiled_guest_waits_and_wakes_under_the_scheduler
-
-
-# Locale and geo probes documented in winnls.h: only the en-US locale and the
-# US region are modeled, as the module documentation bounds the contract.
+# The spawn family. A spawn creates another process, and the machine is one
+# process: there is no loader for a child and no kernel to schedule it, so
+# the child runs synchronously inside the call. Only the program's own image
+# can run; anything else is honestly ENOENT.
 
 service xinput1_3.dll XInputGetState(user_index: u32, state: out<16>) -> u32
     handler xinput_get_state
@@ -3993,3 +3981,337 @@ service ucrtbase.dll _get_wide_winmain_command_line() -> ptr
     fails never; the argument tail of the wide command line
     ref Microsoft CRT startup source, _get_wide_winmain_command_line
     test startup_info::the_command_line_splits_into_the_programs_arguments
+
+service kernel32.dll InitializeCriticalSection(section: ptr) -> void
+    handler initialize_critical_section
+    status partial
+    alias api-ms-win-core-synch-l1-1-0.dll
+    fails never for a fresh cell; reinitializing live state is the documented unsupported case
+    ref synchronization.h InitializeCriticalSection
+    test runtime_synch::critical_sections_track_owner_and_recursion_in_the_guest_structure
+
+service kernel32.dll InitializeCriticalSectionAndSpinCount(section: ptr, spin: u32) -> u32
+    handler initialize_critical_section_and_spin_count
+    status partial
+    alias api-ms-win-core-synch-l1-1-0.dll
+    fails 0 with ERROR_NOT_ENOUGH_MEMORY when the initialization cannot complete
+    ref synchronization.h InitializeCriticalSectionAndSpinCount
+    test runtime_synch::critical_sections_track_owner_and_recursion_in_the_guest_structure
+
+service kernel32.dll InitializeCriticalSectionEx(section: ptr, spin: u32, flags: u32) -> u32
+    handler initialize_critical_section_ex
+    status partial
+    alias api-ms-win-core-synch-l1-1-0.dll
+    fails 0 with ERROR_INVALID_PARAMETER for unknown flags, and 0 with ERROR_NOT_ENOUGH_MEMORY when the initialization cannot complete
+    ref synchronization.h InitializeCriticalSectionEx
+    test runtime_synch::critical_sections_track_owner_and_recursion_in_the_guest_structure
+
+service kernel32.dll EnterCriticalSection(section: ptr) -> void
+    handler enter_critical_section
+    status partial
+    alias api-ms-win-core-synch-l1-1-0.dll
+    fails never: contention blocks inside the guest wait machinery rather than failing
+    ref synchronization.h EnterCriticalSection
+    test runtime_synch::critical_sections_track_owner_and_recursion_in_the_guest_structure
+
+service kernel32.dll TryEnterCriticalSection(section: ptr) -> u32
+    handler try_enter_critical_section
+    status partial
+    alias api-ms-win-core-synch-l1-1-0.dll
+    fails never: contention is the documented zero answer, not an error
+    ref synchronization.h TryEnterCriticalSection
+    test runtime_synch::critical_sections_track_owner_and_recursion_in_the_guest_structure
+
+service kernel32.dll LeaveCriticalSection(section: ptr) -> void
+    handler leave_critical_section
+    status partial
+    alias api-ms-win-core-synch-l1-1-0.dll
+    fails never for a section the caller owns; leaving unowned state is the documented unsupported case
+    ref synchronization.h LeaveCriticalSection
+    test runtime_synch::critical_sections_track_owner_and_recursion_in_the_guest_structure
+
+service kernel32.dll DeleteCriticalSection(section: ptr) -> void
+    handler delete_critical_section
+    status partial
+    alias api-ms-win-core-synch-l1-1-0.dll
+    fails never for an initialized section; deleting one never initialized is the documented unsupported case
+    ref synchronization.h DeleteCriticalSection
+    test runtime_synch::critical_sections_track_owner_and_recursion_in_the_guest_structure
+
+service kernel32.dll SetCriticalSectionSpinCount(section: ptr, spin: u32) -> u32
+    handler set_critical_section_spin_count
+    status partial
+    alias api-ms-win-core-synch-l1-1-0.dll
+    fails never for an initialized section
+    ref synchronization.h SetCriticalSectionSpinCount
+    test runtime_synch::critical_sections_track_owner_and_recursion_in_the_guest_structure
+
+
+# Locale and geo probes documented in winnls.h: only the en-US locale and the
+# US region are modeled, as the module documentation bounds the contract.
+
+service kernel32.dll InitializeSRWLock(lock: ptr) -> void
+    handler initialize_srw_lock
+    status partial
+    alias api-ms-win-core-synch-l1-1-0.dll
+    fails never for a free or absent lock; reinitializing live state is the documented unsupported case
+    ref synchronization.h InitializeSRWLock
+    test runtime_synch::srw_locks_allow_shared_readers_or_one_writer_and_condition_sleeps_time_out
+
+service kernel32.dll AcquireSRWLockExclusive(lock: ptr) -> void
+    handler acquire_srw_lock_exclusive
+    status partial
+    alias api-ms-win-core-synch-l1-1-0.dll
+    fails never: contention blocks inside the guest wait machinery rather than failing
+    ref synchronization.h AcquireSRWLockExclusive
+    test runtime_synch::srw_locks_allow_shared_readers_or_one_writer_and_condition_sleeps_time_out
+
+service kernel32.dll AcquireSRWLockShared(lock: ptr) -> void
+    handler acquire_srw_lock_shared
+    status partial
+    alias api-ms-win-core-synch-l1-1-0.dll
+    fails never: contention blocks inside the guest wait machinery rather than failing
+    ref synchronization.h AcquireSRWLockShared
+    test runtime_synch::srw_locks_allow_shared_readers_or_one_writer_and_condition_sleeps_time_out
+
+service kernel32.dll TryAcquireSRWLockExclusive(lock: ptr) -> u32
+    handler try_acquire_srw_lock_exclusive
+    status partial
+    alias api-ms-win-core-synch-l1-1-0.dll
+    fails never: contention is the documented zero answer, not an error
+    ref synchronization.h TryAcquireSRWLockExclusive
+    test runtime_synch::srw_locks_allow_shared_readers_or_one_writer_and_condition_sleeps_time_out
+
+service kernel32.dll TryAcquireSRWLockShared(lock: ptr) -> u32
+    handler try_acquire_srw_lock_shared
+    status partial
+    alias api-ms-win-core-synch-l1-1-0.dll
+    fails never: contention is the documented zero answer, not an error
+    ref synchronization.h TryAcquireSRWLockShared
+    test runtime_synch::srw_locks_allow_shared_readers_or_one_writer_and_condition_sleeps_time_out
+
+service kernel32.dll ReleaseSRWLockExclusive(lock: ptr) -> void
+    handler release_srw_lock_exclusive
+    status partial
+    alias api-ms-win-core-synch-l1-1-0.dll
+    fails never for a lock the caller holds; releasing unheld state is the documented unsupported case
+    ref synchronization.h ReleaseSRWLockExclusive
+    test runtime_synch::srw_locks_allow_shared_readers_or_one_writer_and_condition_sleeps_time_out
+
+service kernel32.dll ReleaseSRWLockShared(lock: ptr) -> void
+    handler release_srw_lock_shared
+    status partial
+    alias api-ms-win-core-synch-l1-1-0.dll
+    fails never for a lock the caller holds; releasing unheld state is the documented unsupported case
+    ref synchronization.h ReleaseSRWLockShared
+    test runtime_synch::srw_locks_allow_shared_readers_or_one_writer_and_condition_sleeps_time_out
+
+
+# Locale and geo probes documented in winnls.h: only the en-US locale and the
+# US region are modeled, as the module documentation bounds the contract.
+
+service msvcp140_2.dll __std_smf_hypot3(x: f64, y: f64, z: f64) -> f64
+    handler std_smf_hypot3
+    status implemented
+    fails never: the scaled computation answers every finite or non-finite input, exactly as the contract requires
+    ref smf.cpp __std_smf_hypot3
+    test guest_msvc_hypot3::hypot3_follows_the_norm_contract_without_intermediate_overflow
+
+service msvcp140_2.dll __std_smf_hypot3f(x: f32, y: f32, z: f32) -> f32
+    handler std_smf_hypot3f
+    status implemented
+    fails never: the scaled computation answers every finite or non-finite input, exactly as the contract requires
+    ref smf.cpp __std_smf_hypot3f
+    test guest_msvc_hypot3::hypot3_follows_the_norm_contract_without_intermediate_overflow
+# The MSVCP codecvt locale::id data exports, following the public STL contract:
+# one distinct zero-initialized pointer-sized guest object per specialization,
+# allocated lazily on first binding.
+
+service msvcp140.dll _Thrd_start(out: ptr, function: ptr, argument: ptr) -> u64
+    handler thrd_start
+    status implemented
+    fails with the documented error answer when the launch cannot complete
+    ref thread.cpp _Thrd_start
+    test guest_msvc_thread_create::thrd_create_handoff_and_completion_follow_the_microsoft_contract
+
+service msvcp140.dll _Thrd_join(descriptor: ptr, out: ptr) -> u64
+    handler thrd_join
+    status implemented
+    fails with the documented error answer for a descriptor the table does not carry
+    ref thread.cpp _Thrd_join
+    test guest_msvc_thread::thread_services_follow_the_microsoft_contract
+
+service msvcp140.dll _Thrd_detach(descriptor: ptr) -> u64
+    handler thrd_detach
+    status implemented
+    fails never of its own: THRD_ERROR for an invalid handle is the documented answer, not a failure
+    ref thread.cpp _Thrd_detach
+    test guest_msvc_thread::thread_services_follow_the_microsoft_contract
+
+service msvcp140.dll _Thrd_exit(code: u32) -> u64
+    handler thrd_exit
+    status implemented
+    fails never of its own: the service never returns, unwinding the guest thread exactly as the contract requires
+    ref thread.cpp _Thrd_exit
+    test guest_msvc_thread::thread_services_follow_the_microsoft_contract
+
+service msvcp140.dll _Thrd_equal(left: ptr, right: ptr) -> u64
+    handler thrd_equal
+    status implemented
+    fails with the memory fault unmapped descriptor storage answers
+    ref thread.cpp _Thrd_equal
+    test guest_msvc_thread::thread_services_follow_the_microsoft_contract
+
+service msvcp140.dll _Thrd_current(out: ptr) -> u64
+    handler thrd_current
+    status implemented
+    fails with the memory fault unwritable descriptor storage answers
+    ref thread.cpp _Thrd_current
+    test guest_msvc_thread::thread_services_follow_the_microsoft_contract
+
+service msvcp140.dll _Thrd_id() -> u64
+    handler thrd_id
+    status implemented
+    fails never: the calling thread always has an identifier
+    ref thread.cpp _Thrd_id
+    test guest_msvc_thread::thread_services_follow_the_microsoft_contract
+
+service msvcp140.dll _Thrd_yield() -> u64
+    handler thrd_yield
+    status implemented
+    fails never: the cooperation hint always succeeds
+    ref thread.cpp _Thrd_yield
+    test guest_msvc_thread::thread_services_follow_the_microsoft_contract
+
+service msvcp140.dll _Thrd_sleep(duration: ptr) -> u64
+    handler thrd_sleep
+    status implemented
+    fails with the memory fault unmapped timespec storage answers
+    ref thread.cpp _Thrd_sleep
+    test guest_msvc_thread::thread_services_follow_the_microsoft_contract
+
+service msvcp140.dll _Thrd_abort() -> u64
+    handler thrd_abort
+    status partial
+    fails never of its own: the service never returns, ending the process exactly as the contract requires
+    ref thread.cpp _Thrd_abort
+    test guest_msvc_thread_compat::thread_compat_topology_and_abort_follow_the_microsoft_contract
+
+service msvcp140.dll _Thrd_hardware_concurrency() -> u64
+    handler thrd_hardware_concurrency
+    status partial
+    fails never: the clamped processor count is always available
+    ref thread.cpp _Thrd_hardware_concurrency
+    test guest_msvc_thread_compat::thread_compat_topology_and_abort_follow_the_microsoft_contract
+# The MSVCP codecvt locale::id data exports, following the public STL contract:
+# one distinct zero-initialized pointer-sized guest object per specialization,
+# allocated lazily on first binding.
+
+service kernel32.dll WerRegisterFile(file: ptr, kind: u32, flags: u32) -> i32
+    handler wer_register_file
+    status stub
+    alias api-ms-win-core-windowserrorreporting-l1-1-0.dll
+    fails never: registration is accepted and forgotten, since no host WER integration exists
+    ref werapi.h WerRegisterFile
+
+
+# Locale and geo probes documented in winnls.h: only the en-US locale and the
+# US region are modeled, as the module documentation bounds the contract.
+
+service ucrtbase.dll _spawnve(mode: i32, path: ptr, argv: ptr, envp: ptr) -> ptr
+    handler spawnve
+    status partial
+    alias msvcrt.dll
+    alias api-ms-win-crt-process-l1-1-0.dll
+    fails -1 with errno ENOSYS for modes other than _P_WAIT and _P_NOWAIT, ENOENT when the path is not the program's own image or no image is kept, EINVAL for non-UTF-8 vector entries or a failed child startup
+    ref process.h _spawnve
+    test guest_spawn::a_spawned_child_runs_shares_the_drive_and_returns_its_status
+    test guest_spawn_environment::compiled_spawn_copies_or_replaces_the_child_environment
+
+service ucrtbase.dll _wspawnve(mode: i32, path: ptr, argv: ptr, envp: ptr) -> ptr
+    handler wspawnve
+    status partial
+    alias api-ms-win-crt-process-l1-1-0.dll
+    fails -1 with errno ENOSYS for modes other than _P_WAIT and _P_NOWAIT, ENOENT when the path is not the program's own image or no image is kept, EINVAL for non-UTF-8 vector entries or a failed child startup
+    ref process.h _wspawnve
+    test guest_spawn::a_spawned_child_runs_shares_the_drive_and_returns_its_status
+    test guest_spawn_environment::compiled_spawn_copies_or_replaces_the_child_environment
+
+
+# Locale and geo probes documented in winnls.h: only the en-US locale and the
+# US region are modeled, as the module documentation bounds the contract.
+# The probe string and conversion services (`api-ms-win-crt-convert-l1-1-0.dll`
+# and `api-ms-win-crt-string-l1-1-0.dll`): parsing, secure copies and the
+# tokenizing pair, each with its documented errno answer.
+
+service ucrtbase.dll atoll(input: ptr) -> u64
+    handler atoll_s
+    status implemented
+    alias api-ms-win-crt-convert-l1-1-0.dll
+    fails never of its own: a non-numeric input answers zero; stops the guest for memory it cannot read
+    ref stdlib.h atoll
+    test crt_probe_strings::atoll_parses_digits_signs_and_saturation_edges
+
+service ucrtbase.dll strtof(input: ptr, endptr: ptr) -> f32
+    handler strtof_s
+    status implemented
+    alias api-ms-win-crt-convert-l1-1-0.dll
+    fails zero for a non-numeric input; stops the guest for memory it cannot read or write
+    ref stdlib.h strtof
+    test crt_probe_strings::strtof_answers_in_xmm0_and_reports_the_end
+
+service ucrtbase.dll _wcsicoll(a: ptr, b: ptr) -> u64
+    handler wcsicoll_s
+    status implemented
+    alias api-ms-win-crt-string-l1-1-0.dll
+    fails never of its own; stops the guest for memory it cannot read
+    ref string.h _wcsicoll
+    test crt_probe_strings::wcsicoll_compares_case_insensitively_with_length_fallback
+
+service ucrtbase.dll strcpy_s(dst: ptr, dstsz: u64, src: ptr) -> u64
+    handler strcpy_s_s
+    status implemented
+    alias api-ms-win-crt-string-l1-1-0.dll
+    fails EINVAL for a null argument, ERANGE with the destination emptied when the text does not fit
+    ref string.h strcpy_s
+    test crt_probe_strings::strcpy_s_copies_or_empty_string_on_range
+
+service ucrtbase.dll strcat_s(dst: ptr, dstsz: u64, src: ptr) -> u64
+    handler strcat_s_s
+    status implemented
+    alias api-ms-win-crt-string-l1-1-0.dll
+    fails EINVAL for a null argument, ERANGE with the destination emptied when the concatenation does not fit
+    ref string.h strcat_s
+    test crt_probe_strings::strcat_s_appends_within_the_declared_size
+
+service ucrtbase.dll strncpy_s(dst: ptr, dstsz: u64, src: ptr, reserved: u64, count: u64) -> u64
+    handler strncpy_s_s
+    status implemented
+    alias api-ms-win-crt-string-l1-1-0.dll
+    fails EINVAL for a null argument, ERANGE with the destination emptied when the counted copy does not fit
+    ref string.h strncpy_s — the probe binaries pass the count as the fifth argument, on the stack
+    test crt_probe_strings::strncpy_s_counts_from_the_fifth_stack_argument
+
+service ucrtbase.dll strtok_s(s: ptr, delim: ptr, ctx: ptr) -> u64
+    handler strtok_s_s
+    status implemented
+    alias api-ms-win-crt-string-l1-1-0.dll
+    fails null when the input is exhausted; stops the guest for memory it cannot read or write
+    ref string.h strtok_s
+    test crt_probe_strings::strtok_s_sequences_tokens_through_the_caller_context
+
+service ucrtbase.dll wcscat_s(dst: ptr, dstsz: u64, src: ptr) -> u64
+    handler wcscat_s_s
+    status implemented
+    alias api-ms-win-crt-string-l1-1-0.dll
+    fails EINVAL for a null argument, ERANGE with the destination emptied when the concatenation does not fit
+    ref wchar.h wcscat_s
+    test crt_probe_strings::wcscat_s_appends_wide_within_the_declared_size
+
+service ucrtbase.dll wcsncpy(dst: ptr, src: ptr, count: u64) -> u64
+    handler wcsncpy_s
+    status implemented
+    alias api-ms-win-crt-string-l1-1-0.dll
+    fails never of its own: the copy zero-pads the remaining width exactly as the CRT documents; stops the guest for memory it cannot read or write
+    ref wchar.h wcsncpy
+    test crt_probe_strings::wcsncpy_pads_the_remaining_width_with_zeroes
