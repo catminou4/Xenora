@@ -8,6 +8,7 @@ exact revision and known limitations.
 
 ### Added
 
+- A freestanding AES-NI/PCLMULQDQ acceptance guest now executes exact AES round, final-round, inverse, inverse-final, inverse-mix and key-generation vectors plus representative carry-less qword-selector products through normal loader startup and the ARM64 DBT. CPUID reporting and independent acceptance are unchanged (#2272).
 - A freestanding BMI acceptance guest now executes exact 32- and 64-bit vectors for ANDN, BEXTR, BLSI, BLSMSK, BLSR, TZCNT, LZCNT, MULX, PDEP, PEXT, RORX, SARX, SHLX and SHRX through normal loader startup and the ARM64 DBT. CPUID reporting and independent acceptance are unchanged (#2255).
 
 - Bounded RDNA 2 2D texture swizzle addressing and linear detiling in `xenora-texture::tiling` (#2154): `SwizzleMode` (`Linear`, `Micro256BS`, `Block4KBS`, `Block64KBS`, `Block64KBZ`), `ElementLayout` (`1`/`2`/`4`/`8`/`16` bytes, including BC formats), `TiledSurfaceLayout`, `detile_to_linear`, and `tile_from_linear`, with explicit refusal of non-zero `pipe_bank_xor`, zero/overflowing layouts, out-of-bounds element access, and mismatched byte lengths.
