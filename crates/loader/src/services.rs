@@ -2465,13 +2465,31 @@ pub(crate) mod handlers {
     }
 
     /// GetDiskFreeSpaceEx writes the memory drive's one-gigabyte counts.
-    pub fn get_disk_free_space_ex(context: &mut ServiceContext<'_>, _root: u64, free_to_user: u64, total: u64, total_free: u64) -> Outcome<u64> {
+    pub fn get_disk_free_space_ex(
+        context: &mut ServiceContext<'_>,
+        _root: u64,
+        free_to_user: u64,
+        total: u64,
+        total_free: u64,
+    ) -> Outcome<u64> {
         let teb = context.teb;
-        super::files::get_disk_free_space_ex_typed(context.state, context.memory, teb, free_to_user, total, total_free)
+        super::files::get_disk_free_space_ex_typed(
+            context.state,
+            context.memory,
+            teb,
+            free_to_user,
+            total,
+            total_free,
+        )
     }
 
     /// SetHandleInformation accepts the flags and validates the handle.
-    pub fn set_handle_information(context: &mut ServiceContext<'_>, handle: u64, _mask: u64, _flags: u64) -> Outcome<u64> {
+    pub fn set_handle_information(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        _mask: u64,
+        _flags: u64,
+    ) -> Outcome<u64> {
         let teb = context.teb;
         super::files::set_handle_information_typed(context.state, teb, handle)
     }
@@ -2543,6 +2561,38 @@ pub(crate) mod handlers {
         count: i32,
     ) -> Outcome<i32> {
         super::sysinfo::get_user_default_geo_name(context.memory, buffer, count)
+    }
+
+    /// WaitOnAddress: TRUE once the address no longer holds the compared
+    /// value; FALSE with the last error when the wait expires or never starts.
+    pub fn wait_on_address(
+        context: &mut ServiceContext<'_>,
+        address: u64,
+        compare: u64,
+        size: u64,
+        timeout: u32,
+    ) -> Outcome<bool> {
+        super::synch::wait_on_address(
+            context.state,
+            context.memory,
+            context.teb,
+            address,
+            compare,
+            size,
+            timeout,
+        )
+    }
+
+    /// WakeByAddressSingle: wake one wait parked on the address.
+    pub fn wake_by_address_single(context: &mut ServiceContext<'_>, address: u64) -> Outcome<()> {
+        super::synch::wake_by_address(context.state, address, false);
+        Ok(())
+    }
+
+    /// WakeByAddressAll: wake every wait parked on the address.
+    pub fn wake_by_address_all(context: &mut ServiceContext<'_>, address: u64) -> Outcome<()> {
+        super::synch::wake_by_address(context.state, address, true);
+        Ok(())
     }
 
     // Data-export providers for the legacy CRT variables a msvcrt.dll-linked
@@ -5669,7 +5719,7 @@ pub(crate) mod handlers {
         acos, asin, atan, atan2, atan2f, cbrt, ceil, ceilf, copysign, cos, cosf, cosh, erf, exp,
         exp2, expf, expm1, fdim, floor, floorf, fmax, fmin, fmod, fmodf, frexp, hypot, ldexp,
         llround, log, log1p, log2, log10, logf, lround, lroundf, modf, modff, nearbyint,
-        nextafterf, pow, powf, remainder, remainderf, rint, round, roundf, sin, sinf, sinh, tan,
-        tanf, tanh, tgamma, trunc,
+        nextafterf, nexttowardf, pow, powf, remainder, remainderf, rint, round, roundf, sin, sinf,
+        sinh, tan, tanf, tanh, tgamma, trunc,
     };
 }

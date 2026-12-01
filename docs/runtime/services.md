@@ -6,15 +6,15 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 
 | Measure | Count |
 | --- | ---: |
-| Services with a declared ABI | 455 |
+| Services with a declared ABI | 459 |
 | Data exports (variables, not functions) | 15 |
-| Generated adapters | 440 |
-| Unique handler implementations | 394 |
+| Generated adapters | 444 |
+| Unique handler implementations | 398 |
 | Implemented | 141 |
-| Partial | 314 |
+| Partial | 318 |
 | Stub | 0 |
-| Conformance-tested through guest dispatch | 455 |
-| API-set aliases (not services) | 396 |
+| Conformance-tested through guest dispatch | 459 |
+| API-set aliases (not services) | 400 |
 | Independently accepted | 0 |
 
 | Service | Signature | Status | Failure |
@@ -474,3 +474,7 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 | `kernel32.dll!GetDiskFreeSpaceExA` | `(root: ptr, free_to_user: ptr, total: ptr, total_free: ptr) -> u64` | partial | 0 with ERROR_NOACCESS for an unwritable output and ERROR_INVALID_PARAMETER when every output is null, exactly as documented |
 | `kernel32.dll!GetDiskFreeSpaceExW` | `(root: ptr, free_to_user: ptr, total: ptr, total_free: ptr) -> u64` | partial | 0 with ERROR_NOACCESS for an unwritable output and ERROR_INVALID_PARAMETER when every output is null, exactly as documented |
 | `kernel32.dll!SetHandleInformation` | `(handle: ptr, mask: u64, flags: u64) -> u64` | partial | 0 with ERROR_INVALID_HANDLE for a handle the machine does not know, exactly as documented; the flags are accepted and not stored because there is no child process to inherit into |
+| `ucrtbase.dll!nexttowardf` | `(from: f32, toward: f64) -> f32` | partial | finite overflow returns signed infinity and sets errno to ERANGE; the direction is binary64 because Microsoft x64 represents long double as double. Floating-point exception flags remain unsupported |
+| `kernel32.dll!WaitOnAddress` | `(address: ptr, compare: ptr, size: u64, timeout: u32) -> bool32` | partial | FALSE with ERROR_INVALID_PARAMETER for a width outside 1, 2, 4 or 8; FALSE with ERROR_TIMEOUT when the deadline expires; FALSE with ERROR_NOT_SUPPORTED when no scheduler is attached |
+| `kernel32.dll!WakeByAddressSingle` | `(address: ptr) -> void` | partial | never; waking an address nobody waits on is a documented no-op |
+| `kernel32.dll!WakeByAddressAll` | `(address: ptr) -> void` | partial | never; waking an address nobody waits on is a documented no-op |

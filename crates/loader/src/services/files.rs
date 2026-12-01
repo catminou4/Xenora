@@ -853,7 +853,9 @@ pub(super) fn get_disk_free_space_ex_typed(
         if memory.check_write(pointer, 8).is_err() {
             return state.fail(teb, ERROR_NOACCESS, 0);
         }
-        memory.write_u64(pointer, gig).map_err(ExitReason::MemoryFault)?;
+        memory
+            .write_u64(pointer, gig)
+            .map_err(ExitReason::MemoryFault)?;
     }
     if free_to_user == 0 && total == 0 && total_free == 0 {
         return state.fail(teb, ERROR_INVALID_PARAMETER, 0);
