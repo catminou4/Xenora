@@ -488,6 +488,25 @@ fn lift(
                 registers[usize::from(dst)] =
                     Some(ir.push(Some(offset), Op::Unary(op.lowering(), read(src)?)));
             }
+            Instruction::VectorPackF16Vop3 {
+                op: _,
+                dst,
+                src0: VectorSource::Register(src0),
+                src1: VectorSource::Register(src1),
+            } if !exporting => {
+                if stage == Stage::Pixel && dst < 2 {
+                    return Err(error("pixel VGPRs 0 and 1 are reserved for interpolation"));
+                }
+                let value = ir.push(
+                    Some(offset),
+                    Op::Binary(
+                        Binary::Vector(VectorBinary::PackB32F16),
+                        read(src0)?,
+                        read(src1)?,
+                    ),
+                );
+                registers[usize::from(dst)] = Some(value);
+            }
             Instruction::VectorLdexpF16Vop3 {
                 op: _,
                 dst,
@@ -1025,7 +1044,7 @@ fn emit_values(stage: &StageIr, ir: &mut String, msl: &mut String) {
             Op::Binary(operator, left, right) => {
                 let (mnemonic, symbol) = operator.operator();
                 if let Binary::Vector(operation) = operator
-                    && operation.is_f16()
+                    && (operation.is_f16() || operation.is_pack_f16())
                 {
                     (
                         format!("{mnemonic} {left}, {right}"),
