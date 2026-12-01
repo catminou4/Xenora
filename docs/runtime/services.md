@@ -6,15 +6,15 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 
 | Measure | Count |
 | --- | ---: |
-| Services with a declared ABI | 736 |
+| Services with a declared ABI | 745 |
 | Data exports (variables, not functions) | 15 |
-| Generated adapters | 721 |
-| Unique handler implementations | 651 |
-| Implemented | 171 |
-| Partial | 561 |
+| Generated adapters | 730 |
+| Unique handler implementations | 660 |
+| Implemented | 163 |
+| Partial | 578 |
 | Stub | 4 |
-| Conformance-tested through guest dispatch | 735 |
-| API-set aliases (not services) | 587 |
+| Conformance-tested through guest dispatch | 744 |
+| API-set aliases (not services) | 631 |
 | Independently accepted | 0 |
 
 | Service | Signature | Status | Failure |
@@ -443,7 +443,10 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 | `msvcp140.dll!_Tolower` | `(c: u64, locale: u64) -> u64` | partial | with the limit answer a named locale vector meets, exactly as the documented quirk requires |
 | `msvcp140.dll!_Toupper` | `(c: u64, locale: u64) -> u64` | partial | with the limit answer a named locale vector meets, exactly as the documented quirk requires |
 | `ucrtbase.dll!_get_stream_buffer_pointers` | `(file: ptr, out_a: ptr, out_b: ptr, out_c: ptr) -> u64` | partial | never of its own: the EINVAL answer on a null file is the documented contract |
-| `kernel32.dll!DeviceIoControl` | `(handle: ptr, code: u64, in_buffer: ptr, in_size: u64, out_buffer: ptr, out_size: u64, returned: ptr, overlapped: ptr) -> u64` | partial | 0 with ERROR_INVALID_HANDLE for a handle the machine does not know, ERROR_NOT_SUPPORTED for every control code but the reparse-point read and for objects that are not reparse-opened files, the file-gone error for a link no longer on the drive, and ERROR_INVALID_PARAMETER for an output too small for the serialization, exactly as documented for the machine's one answer |
+| `kernel32.dll!OpenProcess` | `(access: u64, inherit: u64, pid: u64) -> u64` | partial | 0 with ERROR_NOT_ENOUGH_MEMORY when no handle remains and ERROR_INVALID_PARAMETER for a process id that is neither the one process nor a spawned child, exactly as documented |
+| `kernel32.dll!ReadProcessMemory` | `(handle: ptr, source: ptr, dest: ptr, count: u64, read_out: ptr) -> u64` | partial | 0 with ERROR_INVALID_HANDLE for a handle that is not the one process and ERROR_NOACCESS for a null destination, with unreadable source bytes stopping the copy in a memory fault, exactly as documented |
+| `kernel32.dll!IsWow64Process` | `(handle: ptr, output: ptr) -> u64` | partial | 0 with ERROR_NOACCESS for a null or unwritable output, exactly as documented; the answer is zero because the machine is x64 throughout |
+| `kernel32.dll!GetProcessTimes` | `(handle: ptr, creation_out: ptr, exit_out: ptr, kernel_out: ptr, user_out: ptr) -> u64` | partial | 0 with ERROR_INVALID_HANDLE for a handle that is not the current process pseudo-handle and ERROR_NOACCESS for any null output, exactly as documented |
 | `ucrtbase.dll!nexttowardf` | `(from: f32, toward: f64) -> f32` | partial | finite overflow returns signed infinity and sets errno to ERANGE; the direction is binary64 because Microsoft x64 represents long double as double. Floating-point exception flags remain unsupported |
 | `kernel32.dll!WaitOnAddress` | `(address: ptr, compare: ptr, size: u64, timeout: u32) -> bool32` | partial | FALSE with ERROR_INVALID_PARAMETER for a width outside 1, 2, 4 or 8; FALSE with ERROR_TIMEOUT when the deadline expires; FALSE with ERROR_NOT_SUPPORTED when no scheduler is attached |
 | `kernel32.dll!WakeByAddressSingle` | `(address: ptr) -> void` | partial | never; waking an address nobody waits on is a documented no-op |
@@ -479,17 +482,6 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 | `kernel32.dll!GetCommandLineW` | `() -> ptr` | partial | never |
 | `ucrtbase.dll!_get_narrow_winmain_command_line` | `() -> ptr` | partial | never; the argument tail of the narrow command line, as the CRT winmain startup consumes it |
 | `ucrtbase.dll!_get_wide_winmain_command_line` | `() -> ptr` | partial | never; the argument tail of the wide command line |
-| `advapi32.dll!OpenProcessToken` | `(process: ptr, access: u64, output: ptr) -> u64` | partial | 0 with ERROR_INVALID_HANDLE for anything but the current-process pseudo-handle, because there is exactly one process |
-| `advapi32.dll!DuplicateToken` | `(token: ptr, access: u64, output: ptr) -> u64` | partial | 0 with ERROR_INVALID_HANDLE for a token other than the machine's one exactly as documented |
-| `advapi32.dll!GetTokenInformation` | `(token: ptr, class: u64, output: ptr, length: u64, return_length: ptr) -> u64` | partial | 0 with ERROR_INVALID_HANDLE for a foreign token, ERROR_INVALID_PARAMETER for a class other than TokenUser and ERROR_INSUFFICIENT_BUFFER when the capacity is too small, the required size written first exactly as documented |
-| `advapi32.dll!EqualSid` | `(left: ptr, right: ptr) -> u64` | partial | never of its own: a malformed SID on either side answers 0 rather than failing |
-| `advapi32.dll!AccessCheck` | `(descriptor: ptr, token: ptr, desired: u64, mapping: ptr, privilege_set: ptr, privilege_length: ptr, granted_out: ptr, status_out: ptr) -> u64` | partial | 0 with ERROR_INVALID_PARAMETER for a null structural pointer, ERROR_INVALID_HANDLE for a token other than the machine's one and ERROR_INSUFFICIENT_BUFFER for a short privilege set with the required size written first, exactly as documented |
-| `advapi32.dll!CheckTokenMembership` | `(token: ptr, sid: ptr, output: ptr) -> u64` | partial | 0 with ERROR_INVALID_HANDLE for a token other than null or the machine's one and ERROR_INVALID_PARAMETER for a null SID or output, exactly as documented |
-| `advapi32.dll!SetTokenInformation` | `(token: ptr, class: u64, info: ptr, length: u64) -> u64` | implemented | 0 with ERROR_INVALID_HANDLE for a foreign token and ERROR_NOT_SUPPORTED always: reprogramming the machine's one fixed identity is honestly refused rather than silently accepted |
-| `kernel32.dll!OpenProcess` | `(access: u64, inherit: u64, pid: u64) -> u64` | partial | 0 with ERROR_NOT_ENOUGH_MEMORY when no handle remains and ERROR_INVALID_PARAMETER for a process id that is neither the one process nor a spawned child, exactly as documented |
-| `kernel32.dll!ReadProcessMemory` | `(handle: ptr, source: ptr, dest: ptr, count: u64, read_out: ptr) -> u64` | partial | 0 with ERROR_INVALID_HANDLE for a handle that is not the one process and ERROR_NOACCESS for a null destination, with unreadable source bytes stopping the copy in a memory fault, exactly as documented |
-| `kernel32.dll!IsWow64Process` | `(handle: ptr, output: ptr) -> u64` | partial | 0 with ERROR_NOACCESS for a null or unwritable output, exactly as documented; the answer is zero because the machine is x64 throughout |
-| `kernel32.dll!GetProcessTimes` | `(handle: ptr, creation_out: ptr, exit_out: ptr, kernel_out: ptr, user_out: ptr) -> u64` | partial | 0 with ERROR_INVALID_HANDLE for a handle that is not the current process pseudo-handle and ERROR_NOACCESS for any null output, exactly as documented |
 | `kernel32.dll!GetProcessIdOfThread` | `(handle: ptr) -> u64` | partial | 0 with ERROR_INVALID_HANDLE for a handle that is not a thread and ERROR_ACCESS_DENIED without the query rights, exactly as documented |
 | `kernel32.dll!GetCurrentThreadStackLimits` | `(low_out: ptr, high_out: ptr) -> u64` | partial | never with a last error: the bounds come from the calling thread's own TEB, and an output the guest cannot write stops it with a memory fault instead, exactly as documented for a service that returns nothing |
 | `kernel32.dll!GetThreadGroupAffinity` | `(handle: ptr, output: ptr) -> u64` | partial | 0 with ERROR_INVALID_HANDLE for a handle that is not a thread, ERROR_ACCESS_DENIED without the query rights and ERROR_NOACCESS for an unwritable output, exactly as documented |
@@ -745,13 +737,30 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 | `advapi32.dll!SaferCreateLevel` | `(scope: u64, level: u64, flags: u64, output: ptr, reserved: u64) -> u64` | partial | 0 with ERROR_INVALID_PARAMETER for a scope outside user and machine, a level outside the five documented trust steps, unknown flags, a nonzero reserved parameter or a null output, and with ERROR_NOT_SUPPORTED beyond the process table, exactly as documented |
 | `advapi32.dll!SaferComputeTokenFromLevel` | `(level: ptr, token: ptr, output: ptr, flags: u64, reserved: u64) -> u64` | partial | 0 with ERROR_INVALID_PARAMETER for a null output and ERROR_INVALID_HANDLE for a foreign level handle or an input token other than the machine's one, exactly as documented |
 | `advapi32.dll!SaferCloseLevel` | `(level: ptr) -> u64` | partial | 0 with ERROR_INVALID_HANDLE for a handle this process never opened or already closed, exactly as documented |
-| `xgameruntime.dll!XTaskQueueDuplicateHandle` | `(handle: ptr, output: ptr) -> u32` | partial | HRESULT 0x80070006 for a handle no live queue owns; the duplicate shares the object and its modes |
-| `xgameruntime.dll!XTaskQueueCloseHandle` | `(handle: ptr) -> void` | implemented | never; closing is unconditional and waiters observe the change |
-| `xgameruntime.dll!XTaskQueueGetPort` | `(handle: ptr, port_index: u32, output: ptr) -> u32` | partial | HRESULT 0x80070006 for a dead handle, 0x80070057 for a port index outside the pair or a null output |
-| `xgameruntime.dll!XTaskQueueCreateComposite` | `(work_port: ptr, completion_port: ptr, output: ptr) -> u32` | partial | HRESULT 0x80070006 when either port belongs to no live queue |
-| `xgameruntime.dll!XTaskQueueGetCurrentProcessTaskQueue` | `() -> ptr` | implemented | never; zero when nothing was set, as a null pointer answers there |
-| `xgameruntime.dll!XTaskQueueSetCurrentProcessTaskQueue` | `(handle: ptr) -> void` | implemented | never; the handle is stored as given and a dead one simply fails the operations that later resolve through it |
-| `xgameruntime.dll!XNetworkingGetConnectivityHint` | `(output: ptr) -> u64` | implemented | the invalid-parameter HRESULT for a null output or one the guest cannot write, exactly as documented |
-| `xgameruntime.dll!XNetworkingQueryStatistics` | `(statistics_type: u32, output: ptr) -> u64` | implemented | the invalid-parameter HRESULT for a type beyond the documented range, a null output or one the guest cannot write, exactly as documented |
-| `xgameruntime.dll!XNetworkingQueryConfigurationSetting` | `(setting: u32, output: ptr) -> u64` | implemented | the invalid-parameter HRESULT for a setting beyond the documented range, a null output or one the guest cannot write, exactly as documented |
-| `xgameruntime.dll!XNetworkingQueryPreferredLocalUdpMultiplayerPort` | `(output: ptr) -> u64` | implemented | the invalid-parameter HRESULT for a null output or one the guest cannot write, exactly as documented |
+| `ucrtbase.dll!strrchr` | `(text: ptr, wanted: u64) -> u64` | partial | never of its own: the scan includes the terminator, so a zero wanted answers the end exactly as documented; an unmappable guest pointer stops the guest with the memory fault |
+| `ucrtbase.dll!_strlwr` | `(text: ptr) -> u64` | partial | never of its own: the ASCII fold writes in place and the answer is the input; an unmappable guest pointer stops the guest with the memory fault |
+| `ucrtbase.dll!_strupr` | `(text: ptr) -> u64` | partial | never of its own: the ASCII fold writes in place and the answer is the input; an unmappable guest pointer stops the guest with the memory fault |
+| `ucrtbase.dll!_strrev` | `(text: ptr) -> u64` | partial | never of its own: the reversal writes in place and the answer is the input; an unmappable guest pointer stops the guest with the memory fault |
+| `ucrtbase.dll!strcoll` | `(left: ptr, right: ptr) -> u64` | partial | never of its own: the C locale collates byte-wise, so the answer is the strcmp ordering exactly as documented; an unmappable guest pointer stops the guest with the memory fault |
+| `ucrtbase.dll!wcscoll` | `(left: ptr, right: ptr) -> u64` | partial | never of its own: the C locale collates unit-wise, so the answer is the wcscmp ordering exactly as documented; an unmappable guest pointer stops the guest with the memory fault |
+| `ucrtbase.dll!strxfrm` | `(dest: ptr, source: ptr, count: u64) -> u64` | partial | never of its own: the C locale transformation is the identity copy with the documented length answer; an unmappable guest pointer stops the guest with the memory fault |
+| `ucrtbase.dll!wcsxfrm` | `(dest: ptr, source: ptr, count: u64) -> u64` | partial | never of its own: the C locale transformation is the wide identity copy with the documented length answer; an unmappable guest pointer stops the guest with the memory fault |
+| `ucrtbase.dll!memcpy_s` | `(dest: ptr, dest_size: u64, source: ptr, count: u64) -> u64` | partial | never of its own: a null pointer answers EINVAL, a count over the destination size zeroes the destination and answers ERANGE, and overlap answers EINVAL, exactly as documented; an unmappable guest pointer stops the guest with the memory fault |
+| `ucrtbase.dll!memmove_s` | `(dest: ptr, dest_size: u64, source: ptr, count: u64) -> u64` | partial | never of its own: a null pointer answers EINVAL and a count over the destination size zeroes the destination and answers ERANGE; overlap copies correctly, exactly as documented; an unmappable guest pointer stops the guest with the memory fault |
+| `ucrtbase.dll!_itoa` | `(value: u64, buffer: ptr, radix: u64) -> u64` | partial | never of its own: radix 2 through 36, lowercase digits, the minus sign in radix ten only, exactly as documented; an unmappable guest pointer stops the guest with the memory fault |
+| `ucrtbase.dll!_ltoa` | `(value: u64, buffer: ptr, radix: u64) -> u64` | partial | never of its own: the long spelling of the 32-bit signed format; an unmappable guest pointer stops the guest with the memory fault |
+| `ucrtbase.dll!_i64toa` | `(value: u64, buffer: ptr, radix: u64) -> u64` | partial | never of its own: the 64-bit signed format; an unmappable guest pointer stops the guest with the memory fault |
+| `ucrtbase.dll!_ultoa` | `(value: u64, buffer: ptr, radix: u64) -> u64` | partial | never of its own: the 32-bit unsigned format never writes a sign; an unmappable guest pointer stops the guest with the memory fault |
+| `ucrtbase.dll!_ui64toa` | `(value: u64, buffer: ptr, radix: u64) -> u64` | partial | never of its own: the 64-bit unsigned format never writes a sign; an unmappable guest pointer stops the guest with the memory fault |
+| `ucrtbase.dll!_itoa_s` | `(value: u64, buffer: ptr, size: u64, radix: u64) -> u64` | partial | never of its own: the Annex K form checks the buffer size and answers EINVAL with the buffer zeroed when the text does not fit; an unmappable guest pointer stops the guest with the memory fault |
+| `ucrtbase.dll!strcpy` | `(dest: ptr, source: ptr) -> u64` | partial | never of its own: the copy includes the terminator and the answer is the destination; an unmappable guest pointer stops the guest with the memory fault |
+| `ucrtbase.dll!strncpy` | `(dest: ptr, source: ptr, count: u64) -> u64` | partial | never of its own: the copy zero-pads to the count and the answer is the destination; an unmappable guest pointer stops the guest with the memory fault |
+| `ucrtbase.dll!strcat` | `(dest: ptr, source: ptr) -> u64` | partial | never of its own: the append starts at the destination terminator and the answer is the destination; an unmappable guest pointer stops the guest with the memory fault |
+| `ucrtbase.dll!strncat` | `(dest: ptr, source: ptr, count: u64) -> u64` | partial | never of its own: the append copies at most the count, always terminates, and the answer is the destination; an unmappable guest pointer stops the guest with the memory fault |
+| `ucrtbase.dll!strstr` | `(haystack: ptr, needle: ptr) -> u64` | partial | never of its own: the empty needle answers the haystack itself exactly as documented; an unmappable guest pointer stops the guest with the memory fault |
+| `ucrtbase.dll!strcspn` | `(text: ptr, reject_set: ptr) -> u64` | partial | never of its own: the answer is the leading run of bytes outside the reject set; an unmappable guest pointer stops the guest with the memory fault |
+| `ucrtbase.dll!strspn` | `(text: ptr, accept_set: ptr) -> u64` | partial | never of its own: the answer is the leading run of bytes inside the accept set; an unmappable guest pointer stops the guest with the memory fault |
+| `ucrtbase.dll!strpbrk` | `(text: ptr, accept_set: ptr) -> u64` | partial | never of its own: the answer is the first byte inside the accept set or null; an unmappable guest pointer stops the guest with the memory fault |
+| `ucrtbase.dll!strtok` | `(text: ptr, delimiters: ptr) -> u64` | partial | never of its own: the scan position is the CRT-instance state shared by every thread exactly as documented, and the delimiter is overwritten with the terminator; an unmappable guest pointer stops the guest with the memory fault |
+| `ucrtbase.dll!_stricmp` | `(left: ptr, right: ptr) -> u64` | partial | never of its own: the ASCII case fold compares byte-wise; bytes outside ASCII compare as themselves; an unmappable guest pointer stops the guest with the memory fault |
+| `ucrtbase.dll!_strnicmp` | `(left: ptr, right: ptr, count: u64) -> u64` | partial | never of its own: the ASCII case fold compares byte-wise up to the count; an unmappable guest pointer stops the guest with the memory fault |
