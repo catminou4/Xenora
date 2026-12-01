@@ -836,7 +836,7 @@ impl ServicesState {
     /// one machine clock. The environment and the current directory copy at
     /// spawn time, as they do on Windows; either process changing its own
     /// afterwards does not move the other's.
-    pub(crate) fn child_for_spawn(self: &Arc<Self>) -> Arc<Self> {
+    pub(crate) fn child_for_spawn(&self) -> Arc<Self> {
         // The machine-wide filesystem and object table is the parent's own:
         // files the parent wrote are visible to the child and vice versa.
         Arc::new(ServicesState {
@@ -1317,7 +1317,7 @@ pub fn register_standard_services(registry: &mut ImportRegistry, state: Arc<Serv
     crt::register_conversions(registry);
     crt_float::register(registry);
     crt::register_conio(registry);
-    crt::register_spawn(registry, &state);
+
     crt::register_spawn_wait(registry, &state);
     crt::register_utilities(registry);
     crt_fpenv::register(registry);
@@ -1666,7 +1666,6 @@ pub fn register_standard_services(registry: &mut ImportRegistry, state: Arc<Serv
     platform_fixture::register(registry, &state);
     gdk_queue::register(registry, &state);
     xasync::register(registry, &state);
-    startup_info::register(registry, &state);
     process::register(registry, &state);
     threadpool::register(registry, &state);
     // Last: the module catalog lists every service registered before it.
@@ -1681,6 +1680,13 @@ pub(crate) mod handlers {
     use crate::softfloat::{Control, F32, F64, square_root};
 
     type Outcome<T> = Result<T, ExitReason>;
+
+    // The startup-information forms live in `services/startup_info.rs` next
+    // to the command-line storage they expose.
+    pub(crate) use super::startup_info::{
+        get_command_line_a, get_command_line_w, get_narrow_winmain, get_startup_info_a,
+        get_startup_info_w, get_wide_winmain,
+    };
 
     // The COM base surface lives in `services/com.rs` so its state and its
     // handlers stay together; the generated adapters still reach them here.
@@ -2511,6 +2517,79 @@ pub(crate) mod handlers {
             picture,
             buffer,
             capacity,
+        )
+    }
+
+    /// WaitOnAddress: TRUE once the address no longer holds the compared
+    /// value; FALSE with the last error when the wait expires or never starts.
+    pub fn wait_on_address(
+        context: &mut ServiceContext<'_>,
+        address: u64,
+        compare: u64,
+        size: u64,
+        timeout: u32,
+    ) -> Outcome<bool> {
+        super::synch::wait_on_address(
+            context.state,
+            context.memory,
+            context.teb,
+            address,
+            compare,
+            size,
+            timeout,
+        )
+    }
+
+    /// WakeByAddressSingle: wake one wait parked on the address.
+    pub fn wake_by_address_single(context: &mut ServiceContext<'_>, address: u64) -> Outcome<()> {
+        super::synch::wake_by_address(context.state, address, false);
+        Ok(())
+    }
+
+    /// WakeByAddressAll: wake every wait parked on the address.
+    pub fn wake_by_address_all(context: &mut ServiceContext<'_>, address: u64) -> Outcome<()> {
+        super::synch::wake_by_address(context.state, address, true);
+        Ok(())
+    }
+
+    /// `_spawnve`: run the program's own image synchronously as the child,
+    /// narrow command line. Returns the child status or -1 with `errno`.
+    pub fn spawnve(
+        context: &mut ServiceContext<'_>,
+        mode: i32,
+        path: u64,
+        argv: u64,
+        envp: u64,
+    ) -> Outcome<u64> {
+        super::crt::spawnve(
+            context.state,
+            context.memory,
+            context.teb,
+            mode,
+            path,
+            argv,
+            envp,
+            false,
+        )
+    }
+
+    /// `_wspawnve`: the wide-character spelling of the same contract.
+    pub fn wspawnve(
+        context: &mut ServiceContext<'_>,
+        mode: i32,
+        path: u64,
+        argv: u64,
+        envp: u64,
+    ) -> Outcome<u64> {
+        super::crt::spawnve(
+            context.state,
+            context.memory,
+            context.teb,
+            mode,
+            path,
+            argv,
+            envp,
+            true,
         )
     }
 
