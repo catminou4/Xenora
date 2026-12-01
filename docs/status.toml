@@ -2811,6 +2811,30 @@ decoded = true
 llvm = "three-way passed"
 
 [[instruction]]
+form = "v_min3_f16_e64"
+encoding = "VOP3, Wave32; VGPR VDST with three narrowed binary16 sources and default ABS/NEG/OP_SEL/CLAMP/OMOD fields; D.f16_lo = min(S0, S1, S2) with the guide's signed-zero rules (guide 12.7 page 135, 12.12 page 167); the 16-bit result is zero-extended in VDST"
+representation = "`d7510011 040e0501`"
+lowering = "per-thread nested binary16 minimum of the low halves through the shared kernels, with a lane merge under partial EXEC"
+reference = "implemented"
+cpu = "local known-answer test passed"
+gpu = "acceptance pending"
+recognized = true
+decoded = true
+llvm = "three-way passed"
+
+[[instruction]]
+form = "v_max3_f16_e64"
+encoding = "VOP3, Wave32; VGPR VDST with three narrowed binary16 sources and default ABS/NEG/OP_SEL/CLAMP/OMOD fields; D.f16_lo = max(S0, S1, S2) with the guide's signed-zero rules (guide 12.7 page 135, 12.12 page 167); the 16-bit result is zero-extended in VDST"
+representation = "`d7540012 040e0501`"
+lowering = "per-thread nested binary16 maximum of the low halves through the shared kernels, with a lane merge under partial EXEC"
+reference = "implemented"
+cpu = "local known-answer test passed"
+gpu = "acceptance pending"
+recognized = true
+decoded = true
+llvm = "three-way passed"
+
+[[instruction]]
 form = "v_mul_f16_e64"
 encoding = "VOP3, Wave32; VGPR VDST with the narrowed SRC0/SRC1 domain and default ABS/NEG/OP_SEL/CLAMP/OMOD fields and SRC2 inline zero; D.f16_lo = S0 * S1 on the pinned round and denormal modes (guide 12.7 page 135, 12.12 page 167); the 16-bit result is zero-extended in VDST"
 representation = "`01350002 02020501`"

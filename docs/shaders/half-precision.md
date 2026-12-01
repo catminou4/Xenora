@@ -169,6 +169,19 @@ The suite extends to 196 CPU cases per interpreter (84 VOP3 cases) and 196
 native Metal cases in 140 programs on an Apple M1 Max; the fixture and
 three-way comparison reach 1,979 comparisons across 279 forms.
 
+## Three-source minimum and maximum
+
+`V_MIN3_F16` (849) and `V_MAX3_F16` (852) reduce three narrowed binary16 values
+with the same comparison and signed-zero rules as the pairwise minimum and
+maximum; the compiler chains the exact kernels
+`min(min(S0, S1), S2)`/`max(max(S0, S1), S2)` and zero-extends the result.
+The graphics stages keep refusing these forms explicitly rather than treating
+them as fused multiply-adds.
+
+The suite extends to 212 CPU cases per interpreter (100 VOP3 cases) and 212
+native Metal cases in 156 programs; the fixture and three-way comparison reach
+1,983 comparisons across 281 forms.
+
 ## Graphics stages
 
 The translated vertex and pixel stages accept the three half-precision

@@ -8,6 +8,13 @@ exact revision and known limitations.
 
 ### Added
 
+- The three-source `V_MIN3_F16` (849) and `V_MAX3_F16` (852) forms now work end
+  to end: nested exact binary16 minimum/maximum with the guide signed-zero
+  rules and a zero-extended result. The graphics stages keep refusing them
+  explicitly. The fixture, three-way comparison (1,983 comparisons across 281
+  forms) and f16 suite (212 CPU cases per interpreter, 212 native Metal cases
+  in 156 programs) cover them. Independent acceptance remains pending (#2240).
+
 - The translated graphics stages now accept `V_LDEXP_F16` (315) in both
   vertex and pixel stages, routing it through the shared binary16 expression
   and emitting the dedicated ldexp helper block only when the operation is

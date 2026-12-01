@@ -91,3 +91,8 @@ exponent and significand, normalises the significand against the signed
 exponent operand, returns signed zero or infinity at the range edges and rounds
 to nearest-even only when a subnormal result loses bits
 ([half-precision conversions](half-precision.md)).
+
+
+The three-source `v_min3_f16`/`v_max3_f16` forms lower to nested calls of the
+exact binary16 minimum/maximum helpers; the graphics stages do not accept them
+yet ([half-precision conversions](half-precision.md)).
