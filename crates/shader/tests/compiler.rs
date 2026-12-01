@@ -175,13 +175,23 @@ fn compiles_the_vop1_half_rounding_and_packing_forms() {
         "ceil.f16",
         "rndne.f16",
         "sat.pk.u8.i16",
+        "fract.f16",
+        "frexp.mant.f16",
+        "frexp.exp.i16.f16",
     ] {
         assert!(result.ir.contains(snippet), "missing IR mnemonic {snippet}");
     }
     // The rounding kernels are integer-only and the packed saturation is an
     // inline expression, so no host float conversion or dense helper block is
     // needed.
-    assert!(result.msl.contains("xenora_f16_integral"));
+    for helper in [
+        "xenora_f16_integral",
+        "xenora_f16_fract",
+        "xenora_f16_frexp_mant",
+        "xenora_f16_frexp_exp",
+    ] {
+        assert!(result.msl.contains(helper), "missing helper {helper}");
+    }
     assert!(result.msl.contains("as_type<short>"));
 }
 

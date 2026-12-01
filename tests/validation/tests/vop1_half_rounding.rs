@@ -20,6 +20,13 @@ use harness::{Case, words};
 use xenora_shader::{Architecture, compile};
 
 /// VOP1 opcode, mnemonic and rounding mode (0 trunc, 1 floor, 2 ceil, 3 rndne).
+/// Fract/frexp forms: fract, mantissa and free exponent.
+const FRACT_FREXP: [(u32, &str); 3] = [
+    (95, "v_fract_f16"),
+    (89, "v_frexp_mant_f16"),
+    (90, "v_frexp_exp_i16_f16"),
+];
+
 const ROUNDING: [(u32, &str, u8); 4] = [
     (93, "v_trunc_f16", 0),
     (91, "v_floor_f16", 1),
@@ -102,6 +109,133 @@ fn rounding_expected(half: u16, mode: u8) -> Option<u16> {
         _ => value.round_ties_even(),
     };
     Some(encode_integral(result))
+}
+
+/// Exact round-to-nearest-even of `magnitude * 2^exponent` to binary16, the
+/// expectation of the fractional residual.
+fn round_f16_value(magnitude: u128, exponent: i32) -> u16 {
+    if magnitude == 0 {
+        return 0;
+    }
+    let top = 127 - magnitude.leading_zeros() as i32;
+    let mut value_exp = exponent + top;
+    if value_exp > 15 {
+        return 0x7c00;
+    }
+    if value_exp >= -14 {
+        let drop = top - 10;
+        let mut mantissa = if drop > 0 {
+            let divisor = 1u128 << drop as u32;
+            let quotient = magnitude / divisor;
+            let remainder = magnitude % divisor;
+            let twice = remainder * 2;
+            quotient + u128::from(twice > divisor || (twice == divisor && quotient % 2 == 1))
+        } else {
+            magnitude << (-drop) as u32
+        };
+        if mantissa == 0x800 {
+            mantissa = 0x400;
+            value_exp += 1;
+        }
+        if value_exp > 15 {
+            return 0x7c00;
+        }
+        return (((value_exp + 15) as u16) << 10) | ((mantissa & 0x3ff) as u16);
+    }
+    let shift = exponent + 24;
+    let (quotient, remainder, divisor) = if shift >= 0 {
+        (magnitude << shift as u32, 0u128, 1u128)
+    } else {
+        let divisor = 1u128 << (-shift) as u32;
+        (magnitude / divisor, magnitude % divisor, divisor)
+    };
+    let twice = remainder * 2;
+    let rounded = quotient
+        + u128::from(shift < 0 && (twice > divisor || (twice == divisor && quotient % 2 == 1)));
+    if rounded > 1023 {
+        0x0400
+    } else {
+        rounded as u16
+    }
+}
+
+/// Expected fractional part, or `None` for NaN/infinity.
+fn fract_expected(half: u16) -> Option<u32> {
+    let sign = half & 0x8000 != 0;
+    let raw_exp = (half >> 10) & 0x1f;
+    let fraction = u32::from(half & 0x3ff);
+    if raw_exp == 0x1f {
+        return None;
+    }
+    if raw_exp == 0 {
+        if fraction == 0 {
+            return Some(0);
+        }
+        return Some(if sign {
+            u32::from(round_f16_value(u128::from((1u32 << 24) - fraction), -24))
+        } else {
+            u32::from(half)
+        });
+    }
+    let exponent = raw_exp as i32 - 15;
+    if exponent >= 11 {
+        return Some(0);
+    }
+    let drop = (10 - exponent) as u32;
+    let magnitude = u128::from(fraction + 1024);
+    let remainder = magnitude % (1u128 << drop);
+    if remainder == 0 {
+        return Some(0);
+    }
+    let residual = if sign {
+        (1u128 << drop) - remainder
+    } else {
+        remainder
+    };
+    Some(u32::from(round_f16_value(residual, exponent - 10)))
+}
+
+/// Expected binary significant, or `None` for NaN.
+fn mant_expected(half: u16) -> Option<u32> {
+    let sign = half & 0x8000;
+    let raw_exp = (half >> 10) & 0x1f;
+    let fraction = half & 0x3ff;
+    if raw_exp == 0x1f {
+        return (fraction == 0).then_some(u32::from(half));
+    }
+    if raw_exp == 0 {
+        if fraction == 0 {
+            return Some(u32::from(half));
+        }
+        let mut significand = fraction;
+        while significand & 0x400 == 0 {
+            significand <<= 1;
+        }
+        return Some(u32::from(sign | (14 << 10) | (significand & 0x3ff)));
+    }
+    Some(u32::from(sign | (14 << 10) | fraction))
+}
+
+/// Expected free exponent, zero for zero, infinity and NaN.
+fn exp_expected(half: u16) -> u32 {
+    let raw_exp = (half >> 10) & 0x1f;
+    let fraction = half & 0x3ff;
+    if raw_exp == 0x1f {
+        return 0;
+    }
+    if raw_exp == 0 {
+        if fraction == 0 {
+            return 0;
+        }
+        let mut significand = fraction;
+        let mut shift = 0i32;
+        while significand & 0x400 == 0 {
+            significand <<= 1;
+            shift += 1;
+        }
+        return u32::from((-13 - shift) as i16 as u16);
+    }
+    u32::from((raw_exp as i32 - 14) as i16 as u16)
 }
 
 /// Expected packed saturation: each signed 16-bit lane clamped to [-128, 127]
@@ -219,6 +353,57 @@ fn all_cases() -> Vec<Case> {
         input,
         expected,
     ));
+    // Fract/frexp forms: exhaustive binary16 sweeps with the patterns the form
+    // refuses replaced by an allowed value, plus directed literals.
+    for (op, name) in FRACT_FREXP {
+        for block in 0..16u32 {
+            let input: Vec<u32> = (0..4096u32)
+                .map(|lane| {
+                    let raw = (block * 4096 + lane) as u16;
+                    let refused = match op {
+                        95 => raw & 0x7c00 == 0x7c00,
+                        89 => raw & 0x7c00 == 0x7c00 && raw & 0x03ff != 0,
+                        _ => false,
+                    };
+                    u32::from(if refused { 0x3c00u16 } else { raw })
+                })
+                .collect();
+            let expected: Vec<u32> = input
+                .iter()
+                .map(|&raw| match op {
+                    95 => fract_expected(raw as u16).unwrap(),
+                    89 => mant_expected(raw as u16).unwrap(),
+                    _ => exp_expected(raw as u16),
+                })
+                .collect();
+            cases.push(case(
+                name,
+                format!("{name} sweep {block}"),
+                &vop1(op, 2, vgpr(1)),
+                input,
+                expected,
+            ));
+        }
+        for (index, half) in [
+            0x0000u16, 0x8000, 0x3c00, 0xbc00, 0x7bff, 0xfbff, 0x0001, 0x8001,
+        ]
+        .iter()
+        .enumerate()
+        {
+            let expected = match op {
+                95 => fract_expected(*half).unwrap(),
+                89 => mant_expected(*half).unwrap(),
+                _ => exp_expected(*half),
+            };
+            cases.push(case(
+                name,
+                format!("{name} literal {index}"),
+                &vop1_literal(op, 2, u32::from(*half)),
+                vec![0; 4],
+                vec![expected; 4],
+            ));
+        }
+    }
     cases
 }
 
@@ -256,7 +441,7 @@ fn check_cpu_interpreters(cases: &[Case]) {
 #[test]
 fn half_rounding_and_packing_match_the_exact_model_on_both_cpu_interpreters() {
     let cases = all_cases();
-    assert_eq!(cases.len(), 4 * (16 + 8) + 4 + 1);
+    assert_eq!(cases.len(), 4 * (16 + 8) + 4 + 1 + 3 * (16 + 8));
     check_cpu_interpreters(&cases);
     eprintln!(
         "vop1_half_rounding: {} CPU cases per interpreter",
@@ -298,7 +483,7 @@ fn unsupported_half_rounding_encodings_are_refused() {
         count += 1;
     };
     for selector in [128u32, 160, 192, 208] {
-        for op in [91u32, 92, 93, 94] {
+        for op in [89u32, 90, 91, 92, 93, 94, 95] {
             reject(
                 format!("inline selector {selector} for opcode {op}"),
                 vop1(op, 2, selector),
@@ -306,7 +491,7 @@ fn unsupported_half_rounding_encodings_are_refused() {
         }
     }
     for selector in [107u32, 124, 125, 126, 127, 240, 247, 254] {
-        for op in [91u32, 92, 93, 94, 98] {
+        for op in [89u32, 90, 91, 92, 93, 94, 95, 98] {
             reject(
                 format!("special selector {selector} for opcode {op}"),
                 vop1(op, 2, selector),
@@ -319,13 +504,13 @@ fn unsupported_half_rounding_encodings_are_refused() {
             vop1(op, 2, vgpr(1)),
         );
     }
-    assert_eq!(count, 4 * 4 + 8 * 5 + 11);
+    assert_eq!(count, 4 * 7 + 8 * 8 + 11);
     eprintln!("vop1_half_rounding: {count} controlled rejections");
 }
 
 #[test]
 fn nan_rounding_inputs_are_refused_at_run_time() {
-    for op in [91u32, 92, 93, 94] {
+    for op in [89u32, 91, 92, 93, 94, 95] {
         let code = program(&vop1(op, 2, vgpr(1)));
         assert!(compile(Architecture::Gfx1030, &code).is_ok());
         for input in [0x7e00u32, 0xfe00] {
@@ -334,6 +519,14 @@ fn nan_rounding_inputs_are_refused_at_run_time() {
             let independent = independent_ref::execute(&code, &[input]).expect_err("NaN");
             assert!(independent.starts_with("0xc:"));
         }
+    }
+    // The free-exponent form follows the guide's NaN/infinity-to-zero rule.
+    let code = program(&vop1(90, 2, vgpr(1)));
+    for input in [0x7e00u32, 0xfe00, 0x7c00, 0xfc00] {
+        let reference = xenora_ref::execute(&code, &[input]).expect("exponent input");
+        assert_eq!(reference, vec![0]);
+        let independent = independent_ref::execute(&code, &[input]).expect("exponent input");
+        assert_eq!(independent, vec![0]);
     }
     eprintln!("vop1_half_rounding: NaN domain refusals checked");
 }

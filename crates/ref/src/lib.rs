@@ -1442,6 +1442,12 @@ pub enum VectorUnary {
     RoundNearestEvenF16,
     /// 98: D.u32 = {16'b0, sat8(S0[31:16]), sat8(S0[15:0])}.
     SatPackU8I16,
+    /// 95: D.f16 = S0.f16 + -floor(S0.f16), the DX fractional part.
+    FractF16,
+    /// 89: D.f16 = Mantissa(S0.f16), the binary significant.
+    FrexpMantF16,
+    /// 90: D.i16 = free exponent of S0.f16, zero for infinity and NaN.
+    FrexpExpI16F16,
 }
 
 impl VectorUnary {
@@ -1474,6 +1480,9 @@ impl VectorUnary {
             92 => Self::CeilingF16,
             94 => Self::RoundNearestEvenF16,
             98 => Self::SatPackU8I16,
+            95 => Self::FractF16,
+            89 => Self::FrexpMantF16,
+            90 => Self::FrexpExpI16F16,
             _ => return None,
         })
     }
@@ -1497,6 +1506,9 @@ impl VectorUnary {
                 | Self::FloorF16
                 | Self::CeilingF16
                 | Self::RoundNearestEvenF16
+                | Self::FractF16
+                | Self::FrexpMantF16
+                | Self::FrexpExpI16F16
         )
     }
 
@@ -1526,6 +1538,9 @@ impl VectorUnary {
             Self::CeilingF16 => f16_integral((s0 & 0xffff) as u16, 2).map(u32::from),
             Self::RoundNearestEvenF16 => f16_integral((s0 & 0xffff) as u16, 3).map(u32::from),
             Self::SatPackU8I16 => Some(sat_pack_u8_i16(s0)),
+            Self::FractF16 => f16_fract((s0 & 0xffff) as u16).map(u32::from),
+            Self::FrexpMantF16 => f16_frexp_mant((s0 & 0xffff) as u16).map(u32::from),
+            Self::FrexpExpI16F16 => Some(f16_frexp_exp((s0 & 0xffff) as u16)),
             _ if self.is_float() => round_f32(self, s0),
             _ => Some(self.apply_integer(s0)),
         }
@@ -1776,6 +1791,89 @@ fn sat_pack_u8_i16(source: u32) -> u32 {
         u32::from(value)
     };
     saturate(source & 0xffff) | (saturate(source >> 16) << 8)
+}
+
+/// Guide 12.8 binary16 fractional part (printed page 149): the exact residual
+/// `S0 - floor(S0)` rounded once to binary16, so negative inputs give a positive
+/// fraction. NaN and infinity produce a NaN result and are outside the domain.
+fn f16_fract(half: u16) -> Option<u16> {
+    let sign = half & 0x8000;
+    let raw_exp = (half >> 10) & 0x1f;
+    let fraction = u32::from(half & 0x3ff);
+    if raw_exp == 0x1f {
+        return None;
+    }
+    if raw_exp == 0 {
+        if fraction == 0 {
+            return Some(0);
+        }
+        return if sign == 0 {
+            Some(half)
+        } else {
+            Some(f16_round(false, u64::from((1u32 << 24) - fraction), -24))
+        };
+    }
+    let exponent = i32::from(raw_exp) - 15;
+    if exponent >= 11 {
+        return Some(0);
+    }
+    let drop = (10 - exponent) as u32;
+    let magnitude = u64::from(fraction | 0x400);
+    let remainder = magnitude & ((1u64 << drop) - 1);
+    if remainder == 0 {
+        return Some(0);
+    }
+    Some(if sign == 0 {
+        f16_round(false, remainder, exponent - 10)
+    } else {
+        f16_round(false, (1u64 << drop) - remainder, exponent - 10)
+    })
+}
+
+/// Guide 12.8 binary16 binary significant (printed page 148): the value
+/// normalized into [0.5, 1). Infinities pass through and zeros keep their sign.
+fn f16_frexp_mant(half: u16) -> Option<u16> {
+    let sign = half & 0x8000;
+    let raw_exp = (half >> 10) & 0x1f;
+    let fraction = half & 0x3ff;
+    if raw_exp == 0x1f {
+        return (fraction == 0).then_some(half);
+    }
+    if raw_exp == 0 {
+        if fraction == 0 {
+            return Some(half);
+        }
+        let mut significand = fraction;
+        while significand & 0x400 == 0 {
+            significand <<= 1;
+        }
+        return Some(sign | (14 << 10) | (significand & 0x3ff));
+    }
+    Some(sign | (14 << 10) | fraction)
+}
+
+/// Guide 12.8 binary16 free exponent (printed page 148): the exponent of the
+/// normalized value, zero for zero, infinity and NaN, as the low 16
+/// two's-complement bits.
+fn f16_frexp_exp(half: u16) -> u32 {
+    let raw_exp = (half >> 10) & 0x1f;
+    let fraction = half & 0x3ff;
+    if raw_exp == 0x1f {
+        return 0;
+    }
+    if raw_exp == 0 {
+        if fraction == 0 {
+            return 0;
+        }
+        let mut significand = fraction;
+        let mut shift = 0i32;
+        while significand & 0x400 == 0 {
+            significand <<= 1;
+            shift += 1;
+        }
+        return u32::from((-13 - shift) as i16 as u16);
+    }
+    u32::from((i32::from(raw_exp) - 14) as i16 as u16)
 }
 
 fn i4_to_f32_bits(value: u32) -> u32 {

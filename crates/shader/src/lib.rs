@@ -666,6 +666,9 @@ fn unary_expression(operation: VectorUnary, src: &str) -> String {
         VectorUnary::SatPackU8I16 => format!(
             "(uint(as_type<uchar>(char(clamp(int(as_type<short>(ushort({src} & 0xffffu))), -128, 127)))) | (uint(as_type<uchar>(char(clamp(int(as_type<short>(ushort({src} >> 16u))), -128, 127)))) << 8u))"
         ),
+        VectorUnary::FractF16 => format!("xenora_f16_fract({src})"),
+        VectorUnary::FrexpMantF16 => format!("xenora_f16_frexp_mant({src})"),
+        VectorUnary::FrexpExpI16F16 => format!("xenora_f16_frexp_exp({src})"),
     }
 }
 
@@ -1111,7 +1114,16 @@ pub fn compile_with(
     if dots {
         helpers.push_str(DOT_HELPERS);
     }
-    if packed_f16 || integer_to_half {
+    let half_fract = operations.iter().any(|(_, operation)| {
+        matches!(
+            operation,
+            Op::Unary(
+                VectorUnary::FractF16 | VectorUnary::FrexpMantF16 | VectorUnary::FrexpExpI16F16,
+                _
+            )
+        )
+    });
+    if packed_f16 || integer_to_half || half_fract {
         helpers.push_str(F16_CLASSIFY_HELPERS);
     }
     if packed_f16 {
@@ -1138,6 +1150,9 @@ pub fn compile_with(
     });
     if half_rounding {
         helpers.push_str(F16_ROUNDING_HELPERS);
+    }
+    if half_fract {
+        helpers.push_str(F16_FRACT_HELPERS);
     }
     let float_int = operations.iter().any(|(_, operation)| {
         matches!(
@@ -1245,6 +1260,9 @@ pub fn compile_with(
                     VectorUnary::CeilingF16 => "ceil.f16",
                     VectorUnary::RoundNearestEvenF16 => "rndne.f16",
                     VectorUnary::SatPackU8I16 => "sat.pk.u8.i16",
+                    VectorUnary::FractF16 => "fract.f16",
+                    VectorUnary::FrexpMantF16 => "frexp.mant.f16",
+                    VectorUnary::FrexpExpI16F16 => "frexp.exp.i16.f16",
                 };
                 (
                     format!("{dest} = {mnemonic} {source}"),
@@ -1803,6 +1821,61 @@ static inline uint xenora_f16_integral(uint h, uint mode) {
     }
     uint result_sign = negative ? 0x8000u : 0u;
     return xenora_f16_from_integer(result_sign, magnitude);
+}
+";
+
+/// MSL helpers for the binary16 fractional part and free-exponent forms (guide
+/// 12.8, printed pages 148-149): the exact residual rounded once through the
+/// shared binary16 round kernel, the normalized binary significant and the
+/// two's-complement free exponent.
+const F16_FRACT_HELPERS: &str = "static inline uint xenora_f16_fract(uint h) {
+    uint bits = h & 0xffffu;
+    uint sign = bits & 0x8000u;
+    uint e = (bits >> 10u) & 0x1fu;
+    uint f = bits & 0x3ffu;
+    if (e == 31u) { return 0x7e00u; }
+    if (e == 0u) {
+        if (f == 0u) { return 0u; }
+        if (sign == 0u) { return bits; }
+        return xenora_f16_round(0u, ulong((1u << 24u) - f), -24);
+    }
+    int eu = int(e) - 15;
+    if (eu >= 11) { return 0u; }
+    uint drop = uint(10 - eu);
+    uint mag = f | 0x400u;
+    uint rem = mag & ((1u << drop) - 1u);
+    if (rem == 0u) { return 0u; }
+    if (sign == 0u) { return xenora_f16_round(0u, ulong(rem), eu - 10); }
+    return xenora_f16_round(0u, ulong((1u << drop) - rem), eu - 10);
+}
+static inline uint xenora_f16_frexp_mant(uint h) {
+    uint bits = h & 0xffffu;
+    uint sign = bits & 0x8000u;
+    uint e = (bits >> 10u) & 0x1fu;
+    uint f = bits & 0x3ffu;
+    if (e == 31u) { return bits; }
+    if (e == 0u) {
+        if (f == 0u) { return bits; }
+        uint sig = f;
+        while ((sig & 0x400u) == 0u) { sig <<= 1u; }
+        return sign | (14u << 10u) | (sig & 0x3ffu);
+    }
+    return sign | (14u << 10u) | f;
+}
+static inline uint xenora_f16_frexp_exp(uint h) {
+    uint bits = h & 0xffffu;
+    uint e = (bits >> 10u) & 0x1fu;
+    uint f = bits & 0x3ffu;
+    if (e == 31u) { return 0u; }
+    if (e == 0u) {
+        if (f == 0u) { return 0u; }
+        int shift = 0;
+        while ((f & 0x400u) == 0u) { f <<= 1u; shift += 1; }
+        int exponent = -13 - shift;
+        return uint(exponent) & 0xffffu;
+    }
+    int exponent = int(e) - 14;
+    return uint(exponent) & 0xffffu;
 }
 ";
 
@@ -3862,7 +3935,10 @@ fn eval_unary(operator: VectorUnary, source: u32) -> Option<u32> {
         | VectorUnary::FloorF16
         | VectorUnary::CeilingF16
         | VectorUnary::RoundNearestEvenF16
-        | VectorUnary::SatPackU8I16 => return None,
+        | VectorUnary::SatPackU8I16
+        | VectorUnary::FractF16
+        | VectorUnary::FrexpMantF16
+        | VectorUnary::FrexpExpI16F16 => return None,
         VectorUnary::Not => !source,
         VectorUnary::ReverseBits => source.reverse_bits(),
         VectorUnary::FindHighUnsigned => {

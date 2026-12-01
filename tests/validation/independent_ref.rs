@@ -28,7 +28,9 @@
 //! conversions CVT_U32_F32, CVT_I32_F32 and CVT_OFF_F32_I4 (exponent shifts
 //! with saturation and the printed 4-bit table), the VOP1 binary16
 //! rounding-to-integral forms and packed saturation (exact rational values with
-//! floor/ceil division and an independent lane clamp), the VOP1 half-precision
+//! floor/ceil division and an independent lane clamp), the VOP1 binary16
+//! fractional-part and free-exponent forms (exact residual rounded through the
+//! binary16 kernel, significand normalization and exponent loops), the VOP1 half-precision
 //! conversions CVT_F32_F16, CVT_F16_F32, CVT_F16_U16 and CVT_F16_I16 (exact
 //! integer exponent/significand paths with one guard/sticky rounding step;
 //! NaN sources are refused) and SWAP_B32 (VGPR SRC0),
@@ -1618,6 +1620,18 @@ fn lane_step(
                 )
             } else if opcode == 98 {
                 sat_pack_u8_i16_independent(a)
+            } else if opcode == 95 {
+                u32::from(f16_fract_independent((a & 0xffff) as u16).ok_or_else(|| {
+                    format!("{offset:#x}: NaN/Infinity fract input is outside the domain")
+                })?)
+            } else if opcode == 89 {
+                u32::from(
+                    f16_frexp_mant_independent((a & 0xffff) as u16).ok_or_else(|| {
+                        format!("{offset:#x}: NaN mantissa input is outside the domain")
+                    })?,
+                )
+            } else if opcode == 90 {
+                f16_frexp_exp_independent((a & 0xffff) as u16)
             } else if opcode == 80 {
                 u32::from(f16_round_independent(false, u128::from(a & 0xffff), 0))
             } else if opcode == 81 {
@@ -1912,6 +1926,90 @@ fn sat_pack_u8_i16_independent(source: u32) -> u32 {
         (clamped & 0xff) as u32
     };
     saturate(low) | (saturate(high) << 8)
+}
+
+/// Independent binary16 fractional part (guide 12.8, printed page 149): the
+/// exact residual is formed from the binary fields and rounded once through the
+/// exact binary16 rounding kernel. NaN and infinity produce a NaN and are
+/// outside the verified domain.
+fn f16_fract_independent(half: u16) -> Option<u16> {
+    let sign = half & 0x8000 != 0;
+    let raw_exp = (half >> 10) & 0x1f;
+    let fraction = u32::from(half & 0x3ff);
+    if raw_exp == 0x1f {
+        return None;
+    }
+    if raw_exp == 0 {
+        if fraction == 0 {
+            return Some(0);
+        }
+        return Some(if sign {
+            f16_round_exact(false, u128::from((1u32 << 24) - fraction), -24)
+        } else {
+            half
+        });
+    }
+    let exponent = raw_exp as i32 - 15;
+    if exponent >= 11 {
+        return Some(0);
+    }
+    let drop = (10 - exponent) as u32;
+    let magnitude = u128::from(fraction + 1024);
+    let remainder = magnitude % (1u128 << drop);
+    if remainder == 0 {
+        return Some(0);
+    }
+    let residual = if sign {
+        (1u128 << drop) - remainder
+    } else {
+        remainder
+    };
+    Some(f16_round_exact(false, residual, exponent - 10))
+}
+
+/// Independent binary16 binary significant (guide 12.8, printed page 148):
+/// normalized into [0.5, 1) by shifting the significand with integer division.
+fn f16_frexp_mant_independent(half: u16) -> Option<u16> {
+    let sign = half & 0x8000;
+    let raw_exp = (half >> 10) & 0x1f;
+    let fraction = half & 0x3ff;
+    if raw_exp == 0x1f {
+        return (fraction == 0).then_some(half);
+    }
+    if raw_exp == 0 {
+        if fraction == 0 {
+            return Some(half);
+        }
+        let mut significand = fraction;
+        while significand / 1024 == 0 {
+            significand *= 2;
+        }
+        return Some(sign | (14 << 10) | (significand % 1024));
+    }
+    Some(sign | (14 << 10) | fraction)
+}
+
+/// Independent binary16 free exponent (guide 12.8, printed page 148), with the
+/// low 16 two's-complement bits and zero for zero, infinity and NaN.
+fn f16_frexp_exp_independent(half: u16) -> u32 {
+    let raw_exp = (half >> 10) & 0x1f;
+    let fraction = half & 0x3ff;
+    if raw_exp == 0x1f {
+        return 0;
+    }
+    if raw_exp == 0 {
+        if fraction == 0 {
+            return 0;
+        }
+        let mut significand = fraction;
+        let mut shift = 0i32;
+        while significand / 1024 == 0 {
+            significand *= 2;
+            shift += 1;
+        }
+        return u32::from((-13 - shift) as i16 as u16);
+    }
+    u32::from((raw_exp as i32 - 14) as i16 as u16)
 }
 
 /// Truncating binary16 to 16-bit integer conversion with saturation (guide
@@ -2752,10 +2850,10 @@ fn decode_one(code: &[u8], offset: usize) -> Result<(Insn, usize), String> {
             | 33..=36
             | 55..=59
             | 80..=83
-            | 91..=94
+            | 89..=95
             | 98) => {
                 let float_source = (33..=36).contains(&opcode)
-                    || matches!(opcode, 7 | 8 | 10 | 11 | 82 | 83 | 91..=94);
+                    || matches!(opcode, 7 | 8 | 10 | 11 | 82 | 83 | 89..=95);
                 if float_source && (128..=208).contains(&(first & 0x1ff)) {
                     return Err(fail("integer inline constant as a floating-point source"));
                 }

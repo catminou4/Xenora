@@ -698,6 +698,9 @@ fn reference_op(instruction: Instruction) -> Op {
                 VectorUnaryOp::CeilingF16 => VectorUnary::CeilingF16,
                 VectorUnaryOp::RoundNearestEvenF16 => VectorUnary::RoundNearestEvenF16,
                 VectorUnaryOp::SatPackU8I16 => VectorUnary::SatPackU8I16,
+                VectorUnaryOp::FractF16 => VectorUnary::FractF16,
+                VectorUnaryOp::FrexpMantF16 => VectorUnary::FrexpMantF16,
+                VectorUnaryOp::FrexpExpI16F16 => VectorUnary::FrexpExpI16F16,
             },
             dst,
             match src {
@@ -1317,7 +1320,7 @@ fn compares_fixture_instructions_against_llvm() {
     ] {
         count += compare_against_llvm(fixture, &mut forms);
     }
-    assert_eq!(forms.len(), 255, "forms compared: {forms:?}");
+    assert_eq!(forms.len(), 258, "forms compared: {forms:?}");
     eprintln!(
         "{count} three-way instruction comparisons across {} forms",
         forms.len()

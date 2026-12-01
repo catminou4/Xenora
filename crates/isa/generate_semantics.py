@@ -112,6 +112,10 @@ OPERATIONS = {
     "ceil_f16": "CeilingF16",
     "rndne_f16": "RoundNearestEvenF16",
     "sat_pk_u8_i16": "SatPackU8I16",
+    # VOP1 binary16 fractional part and free exponent (#2221).
+    "fract_f16": "FractF16",
+    "frexp_mant_f16": "FrexpMantF16",
+    "frexp_exp_i16_f16": "FrexpExpI16F16",
 }
 # MIMG image operations. Their operand rule has kind "image"; behaviour comes
 # from the MIMG contract (docs/shaders/mimg.md), not from a primitive function.
@@ -124,6 +128,7 @@ UNARY = {
     "cvt_f32_f16", "cvt_f16_f32", "cvt_f16_u16", "cvt_f16_i16",
     "cvt_u16_f16", "cvt_i16_f16", "cvt_u32_f32", "cvt_i32_f32", "cvt_off_f32_i4",
     "trunc_f16", "floor_f16", "ceil_f16", "rndne_f16", "sat_pk_u8_i16",
+    "fract_f16", "frexp_mant_f16", "frexp_exp_i16_f16",
 }
 # Binary32 rounding to an integral value (guide 12.8). They take float operands only.
 FLOAT_ROUNDING = {"trunc", "ceil", "rndne", "floor"}
@@ -175,7 +180,10 @@ FLOAT_RULE_OPERATIONS = {
     "vop1_f32": FLOAT_ROUNDING
     | {"cvt_f16_f32", "cvt_u32_f32", "cvt_i32_f32"},
     "vop1_half_to_f32": {"cvt_f32_f16"},
-    "vop1_half_round": {"trunc_f16", "floor_f16", "ceil_f16", "rndne_f16"},
+    "vop1_half_round": {
+        "trunc_f16", "floor_f16", "ceil_f16", "rndne_f16",
+        "fract_f16", "frexp_mant_f16", "frexp_exp_i16_f16",
+    },
     "vop1_half_from_f32": {"cvt_f16_f32"},
     "vop2_f32": VOP2_FLOAT_ARITHMETIC,
     "vop2_f32_legacy": {"mul_legacy"},
@@ -235,6 +243,9 @@ SOURCE_FORMATS_BY_OPERATION = {
     "ceil_f16": {"FMT_NUM_F16"},
     "rndne_f16": {"FMT_NUM_F16"},
     "sat_pk_u8_i16": {"FMT_NUM_PK2_I16"},
+    "fract_f16": {"FMT_NUM_F16"},
+    "frexp_mant_f16": {"FMT_NUM_F16"},
+    "frexp_exp_i16_f16": {"FMT_NUM_F16"},
     "cvt_f16_u16": {"FMT_NUM_U16"},
     "cvt_f16_i16": {"FMT_NUM_I16"},
     "cvt_u16_f16": {"FMT_NUM_F16"},
@@ -505,6 +516,9 @@ VECTOR_UNARY_PRIMITIVES = {
     ("ceil_f16", "float"): "CeilingF16",
     ("rndne_f16", "float"): "RoundNearestEvenF16",
     ("sat_pk_u8_i16", "signed"): "SatPackU8I16",
+    ("fract_f16", "float"): "FractF16",
+    ("frexp_mant_f16", "float"): "FrexpMantF16",
+    ("frexp_exp_i16_f16", "float"): "FrexpExpI16F16",
 }
 
 OPERAND_RULES = {

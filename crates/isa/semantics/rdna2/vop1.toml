@@ -679,3 +679,71 @@ spec = [
   { document = "guide", section = "6.4", page = 47 },
 ]
 verify = ["reference", "independent", "metal", "llvm_encoding"]
+
+# ---- Binary16 fractional part and free exponent (guide 12.8) ----
+#
+# V_FRACT_F16 (printed page 149) returns the DX fractional part
+# S0 + -floor(S0) with denormals accepted; V_FREXP_MANT_F16 (page 148) returns
+# the binary significant and passes infinities/NaNs through;
+# V_FREXP_EXP_I16_F16 (page 148) returns the free exponent and zero for
+# infinities/NaNs.
+
+[[form]]
+name = "V_FRACT_F16"
+family = "VOP1"
+opcode = 95
+variant = "FractF16"
+operation = "fract_f16"
+signedness = "float"
+carry_in = "none"
+width = 16
+scc = "unchanged"
+vcc = "unchanged"
+exec = "unchanged"
+wave = "wave32"
+operands = "vop1_half_round"
+spec = [
+  { document = "guide", section = "12.8", page = 149 },
+  { document = "guide", section = "6.4", page = 47 },
+]
+verify = ["reference", "independent", "metal", "llvm_encoding"]
+
+[[form]]
+name = "V_FREXP_MANT_F16"
+family = "VOP1"
+opcode = 89
+variant = "FrexpMantF16"
+operation = "frexp_mant_f16"
+signedness = "float"
+carry_in = "none"
+width = 16
+scc = "unchanged"
+vcc = "unchanged"
+exec = "unchanged"
+wave = "wave32"
+operands = "vop1_half_round"
+spec = [
+  { document = "guide", section = "12.8", page = 148 },
+  { document = "guide", section = "6.4", page = 47 },
+]
+verify = ["reference", "independent", "metal", "llvm_encoding"]
+
+[[form]]
+name = "V_FREXP_EXP_I16_F16"
+family = "VOP1"
+opcode = 90
+variant = "FrexpExpI16F16"
+operation = "frexp_exp_i16_f16"
+signedness = "float"
+carry_in = "none"
+width = 16
+scc = "unchanged"
+vcc = "unchanged"
+exec = "unchanged"
+wave = "wave32"
+operands = "vop1_half_round"
+spec = [
+  { document = "guide", section = "12.8", page = 148 },
+  { document = "guide", section = "6.4", page = 47 },
+]
+verify = ["reference", "independent", "metal", "llvm_encoding"]

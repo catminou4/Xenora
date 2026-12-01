@@ -184,6 +184,12 @@ pub enum Operation {
     /// Two packed signed 16-bit lanes saturated to 8 bits and packed into the
     /// low 16 bits (guide 12.8, printed page 149).
     SatPackU8I16,
+    /// Binary16 fractional part, `S0 + -floor(S0)` (DX rule).
+    FractF16,
+    /// Binary16 binary significant in (-1,-0.5] union [0.5,1).
+    FrexpMantF16,
+    /// Binary16 free exponent as a two's-complement 16-bit integer.
+    FrexpExpI16F16,
 }
 
 /// Per-lane operation with one input and one result: integer and bit forms,
@@ -254,6 +260,12 @@ pub enum VectorUnary {
     RoundNearestEvenF16,
     /// Saturate two packed signed 16-bit lanes to 8 bits and pack them.
     SatPackU8I16,
+    /// Binary16 fractional part as the exact residual rounded once.
+    FractF16,
+    /// Binary16 binary significant normalized into [0.5, 1).
+    FrexpMantF16,
+    /// Binary16 free exponent as a two's-complement 16-bit integer.
+    FrexpExpI16F16,
 }
 
 /// The per-lane integer operation a vector form lowers to. One reusable MSL
