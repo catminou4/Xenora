@@ -1666,7 +1666,6 @@ pub fn register_standard_services(registry: &mut ImportRegistry, state: Arc<Serv
     platform_fixture::register(registry, &state);
     gdk_queue::register(registry, &state);
     xasync::register(registry, &state);
-    startup_info::register(registry, &state);
     process::register(registry, &state);
     threadpool::register(registry, &state);
     // Last: the module catalog lists every service registered before it.
@@ -1682,6 +1681,13 @@ pub(crate) mod handlers {
 
     type Outcome<T> = Result<T, ExitReason>;
 
+    // The startup-information forms live in `services/startup_info.rs` next
+    // to the command-line storage they expose.
+    pub(crate) use super::startup_info::{
+        get_command_line_a, get_command_line_w, get_narrow_winmain, get_startup_info_a,
+        get_startup_info_w, get_wide_winmain,
+    };
+
     // The COM base surface lives in `services/com.rs` so its state and its
     // handlers stay together; the generated adapters still reach them here.
     pub(crate) use super::com::{
@@ -1689,6 +1695,13 @@ pub(crate) mod handlers {
         co_get_class_object, co_initialize, co_initialize_ex, co_task_mem_alloc, co_task_mem_free,
         co_task_mem_realloc, co_uninitialize, iid_from_string, prop_variant_clear,
         string_from_guid2,
+    };
+
+    /// The XInput controller-state services; ordinal 100 stays handwritten.
+    pub(crate) use super::xinput::{
+        xinput_enable, xinput_get_audio_device_ids, xinput_get_battery_information,
+        xinput_get_capabilities, xinput_get_dsound_audio_device_guids, xinput_get_keystroke,
+        xinput_get_state, xinput_set_state,
     };
 
     /// TlsAlloc: allocate a slot index, clearing leftovers of a recycled one.
@@ -2585,6 +2598,38 @@ pub(crate) mod handlers {
         count: i32,
     ) -> Outcome<i32> {
         super::sysinfo::get_user_default_geo_name(context.memory, buffer, count)
+    }
+
+    /// WaitOnAddress: TRUE once the address no longer holds the compared
+    /// value; FALSE with the last error when the wait expires or never starts.
+    pub fn wait_on_address(
+        context: &mut ServiceContext<'_>,
+        address: u64,
+        compare: u64,
+        size: u64,
+        timeout: u32,
+    ) -> Outcome<bool> {
+        super::synch::wait_on_address(
+            context.state,
+            context.memory,
+            context.teb,
+            address,
+            compare,
+            size,
+            timeout,
+        )
+    }
+
+    /// WakeByAddressSingle: wake one wait parked on the address.
+    pub fn wake_by_address_single(context: &mut ServiceContext<'_>, address: u64) -> Outcome<()> {
+        super::synch::wake_by_address(context.state, address, false);
+        Ok(())
+    }
+
+    /// WakeByAddressAll: wake every wait parked on the address.
+    pub fn wake_by_address_all(context: &mut ServiceContext<'_>, address: u64) -> Outcome<()> {
+        super::synch::wake_by_address(context.state, address, true);
+        Ok(())
     }
 
     // Data-export providers for the legacy CRT variables a msvcrt.dll-linked

@@ -328,8 +328,13 @@ kernel32 dynamic-module catalog — process-resident and pinned, since
 unloading does not exist — and then the initializers run as a bounded
 callback-task sequence on the calling thread: TLS callbacks first, then
 `DllMain(DLL_PROCESS_ATTACH)`, in dependency order. A zero `DllMain` result
-fails the load with `ERROR_DLL_INIT_FAILED`; the mapped images stay resident,
-which is the documented deviation from Windows' failed-attach unwind.
+fails the load with `ERROR_DLL_INIT_FAILED` and unwinds the batch completely:
+modules whose own attach already completed receive their detach sequences in
+reverse initialization order — Windows delivers `DLL_PROCESS_DETACH` for a
+failure-to-load unload — then every module leaves the catalog, its reference
+traces drop and its image memory releases. The refusing module itself never
+initialized, so it is not detached. A later load of the same name maps and
+initializes a fresh copy. Static TLS indexes are never reused.
 `GetProcAddress` answers direct guest addresses for dynamic-module exports.
 `FreeLibrary` unloads a dynamically loaded module when its count reaches
 zero and it is neither pinned nor resident. The module's detach sequence
@@ -2249,10 +2254,21 @@ registers 0–3 and buffer 1 supplies colors to registers 4–7. The pixel
 stage can consume parameter zero through matching, adjacent interpolation
 phase pairs. This maps to center-perspective interpolation in Metal.
 The vertex stage supports a bounded set of 32-bit floating-point add and
-multiply forms. The graphics ABI also supports register and finite
-literal moves. Unsupported stage instructions or export combinations
-fail explicitly. The Xbox graphics ABI, hardware-specific floating-point
-modes, image instructions, and additional varyings remain unsupported.
+multiply forms. Both stages support the VOP1 unary operations whose semantics
+the compute path implements (the bitwise complement, bit reverse, bit scans,
+binary32 rounding to an integral value, the binary32/integer and half-precision
+conversions) and the VOP2 integer and bitwise operations, all lowered through
+the same expression builders as the compute path with values kept in dword SSA
+slots and reinterpreted with `as_type`. Both stages also support the
+default-field packed binary16 forms `V_PK_ADD_F16`, `V_PK_MUL_F16`,
+`V_PK_MIN_F16`, `V_PK_MAX_F16` and `V_PK_FMA_F16`, plus the default-field
+packed integer forms and the six integer dot products, all lowered through the
+compute path's packed expression builders and dot helper kernels. The graphics
+ABI also supports register and finite literal moves. Non-default selection, clamp or
+negate fields, binary32 arithmetic in the pixel stage and unsupported stage
+instructions or export combinations fail explicitly. The
+Xbox graphics ABI, hardware-specific floating-point modes, image instructions,
+and additional varyings remain unsupported.
 
 ## Graphics draw and blend contracts
 
@@ -2717,10 +2733,25 @@ table, a real file fails honestly with ERROR_NOT_SUPPORTED rather than
 serving content writes could not reach. `MapViewOfFile` allocates the
 zero-filled view fresh pages document; views from offsets or at chosen
 addresses are not modelled. `UnmapViewOfFile` releases the view.
-`CreateProcessA/W` fail honestly with ERROR_NOT_SUPPORTED and zero the
-process information structure, because the guest is the only process.
-This is implemented behaviour verified through the unit tests. Nothing
-here was compared with Windows or with an Xbox console.
+
+`CreateProcessA/W` support one bounded re-execution shape. The child image
+must name the retained root executable; another image fails honestly rather
+than inventing a second program. The call captures the command line, selected
+standard handles and environment, returns process and thread handles, and
+does not run the child immediately. Execution is deferred until the parent
+waits on the child or consumes a pipe it feeds. `STARTF_USESTDHANDLES`
+selects redirected standard handles; otherwise the parent's defaults are
+used. `CREATE_UNICODE_ENVIRONMENT` selects UTF-16 for an explicit
+environment block independently of the narrow or wide entry point, while a
+narrow block is used when the flag is clear. An explicit block replaces the
+child's inherited environment; a null block pointer preserves inheritance.
+Xenora reads at most 32,768 bytes of that block, including terminators, and
+rejects an unterminated or oversized block. The original portable guests in
+`crates/loader/tests/guest_createprocess.rs` and
+`crates/xtre/tests/self_spawn.rs` verify redirected pipes, child status,
+explicit environment selection and null-block inheritance. This remains a
+synthetic process model, not general Windows process creation. Nothing here
+was compared with Windows or with an Xbox console.
 
 ## XNetworking connectivity, statistics, configuration and preferred-port queries
 
