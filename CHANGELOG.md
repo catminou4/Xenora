@@ -8,6 +8,14 @@ exact revision and known limitations.
 
 ### Added
 
+- `V_FMAC_F16` in its VOP3 `_e64` encoding (310) now works end to end: the old
+  destination is read as the fused addend, multiplied by the narrowed SRC0 and
+  SRC1 halves with one round-to-nearest-even step, and the result is
+  zero-extended. The fixture, three-way comparison (1,966 comparisons across
+  274 forms) and f16 suite (152 CPU cases per interpreter, 152 native Metal
+  cases in 112 programs) cover it. Independent acceptance remains pending
+  (#2232).
+
 - The VOP3 `_e64` encodings of `V_ADD_F16` (306), `V_SUB_F16` (307),
   `V_SUBREV_F16` (308) and `V_MUL_F16` (309) now work end to end with default
   modifier fields and the narrowed VOP3 source domain, lowering through the

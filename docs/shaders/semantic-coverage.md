@@ -32,11 +32,11 @@ acceptance remain outside the verified count. All results concern synthetic fixt
 | VINTRP | 3 | 0 | 0 | 2 | 0 | 0 | 0 | 0 | 0 |
 | VOP1 | 81 | 37 | 36 | 37 | 37 | 37 | 1 | 1 | 12 |
 | VOP2 | 47 | 37 | 37 | 37 | 37 | 37 | 7 | 7 | 12 |
-| VOP3 | 416 | 40 | 40 | 40 | 40 | 40 | 1 | 1 | 20 |
+| VOP3 | 416 | 41 | 41 | 41 | 41 | 41 | 1 | 1 | 20 |
 | VOP3P | 29 | 25 | 25 | 25 | 25 | 25 | 0 | 0 | 14 |
 | VOP3SDST | 10 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
 | VOPC | 190 | 44 | 60 | 60 | 60 | 60 | 0 | 0 | 10 |
-| **Total** | 1465 | 282 | 291 | 301 | 298 | 298 | 20 | 20 | 103 |
+| **Total** | 1465 | 283 | 292 | 302 | 299 | 299 | 20 | 20 | 103 |
 
 ## Unsupported operand variants
 

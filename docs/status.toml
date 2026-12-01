@@ -2739,6 +2739,18 @@ decoded = true
 llvm = "three-way passed"
 
 [[instruction]]
+form = "v_fmac_f16_e64"
+encoding = "VOP3, Wave32; VGPR VDST that is also the fused addend, narrowed SRC0/SRC1, default ABS/NEG/OP_SEL/CLAMP/OMOD fields and SRC2 inline zero; D.f16_lo = S0 * S1 + D.f16_lo with one fused round-to-nearest-even step and denormals allowed (guide 12.7 page 135, 12.12 page 167); the 16-bit result is zero-extended in VDST"
+representation = "`d536000a 02020501`"
+lowering = "per-thread fused binary16 multiply-add reading the old destination as the addend, with a lane merge under partial EXEC"
+reference = "implemented"
+cpu = "local known-answer test passed"
+gpu = "acceptance pending"
+recognized = true
+decoded = true
+llvm = "three-way passed"
+
+[[instruction]]
 form = "v_mul_f16_e64"
 encoding = "VOP3, Wave32; VGPR VDST with the narrowed SRC0/SRC1 domain and default ABS/NEG/OP_SEL/CLAMP/OMOD fields and SRC2 inline zero; D.f16_lo = S0 * S1 on the pinned round and denormal modes (guide 12.7 page 135, 12.12 page 167); the 16-bit result is zero-extended in VDST"
 representation = "`01350002 02020501`"

@@ -74,8 +74,8 @@ zero and values at or above 65536 to infinity, then packs both results into
 the destination dword ([half-precision conversions](half-precision.md)).
 
 
-The VOP3 `_e64` encodings of `v_add_f16`, `v_sub_f16`, `v_subrev_f16` and
-`v_mul_f16` use the
+The VOP3 `_e64` encodings of `v_add_f16`, `v_sub_f16`, `v_subrev_f16`,
+`v_mul_f16` and `v_fmac_f16` use the
 same exact binary16 kernel expressions as the VOP2 forms; their default
 modifier fields make the lowering identical, and the destination stays a
 zero-extended dword ([half-precision conversions](half-precision.md)).
