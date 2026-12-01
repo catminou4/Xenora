@@ -16,15 +16,17 @@
 007c: t15 = ldexp.f16 t0, t14
 0084: t16 = min3.f16 t0, t1, t8
 008c: t17 = max3.f16 t0, t1, t8
-0094: t18 = xor.b32 t8, t9
-0098: t19 = xor.b32 t4, t18
-009c: t20 = xor.b32 t5, t19
-00a0: t21 = xor.b32 t7, t20
-00a4: t22 = xor.b32 t10, t21
-00a8: t23 = xor.b32 t11, t22
-00ac: t24 = xor.b32 t12, t23
-00b0: t25 = xor.b32 t13, t24
-00b4: t26 = xor.b32 t15, t25
-00b8: t27 = xor.b32 t16, t26
-00bc: t28 = xor.b32 t17, t27
-00c0: store.u32 output[index], t28
+0094: t18 = med3.f16 t0, t1, t8
+009c: t19 = xor.b32 t8, t9
+00a0: t20 = xor.b32 t4, t19
+00a4: t21 = xor.b32 t5, t20
+00a8: t22 = xor.b32 t7, t21
+00ac: t23 = xor.b32 t10, t22
+00b0: t24 = xor.b32 t11, t23
+00b4: t25 = xor.b32 t12, t24
+00b8: t26 = xor.b32 t13, t25
+00bc: t27 = xor.b32 t15, t26
+00c0: t28 = xor.b32 t16, t27
+00c4: t29 = xor.b32 t17, t28
+00c8: t30 = xor.b32 t18, t29
+00cc: store.u32 output[index], t30

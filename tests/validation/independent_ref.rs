@@ -1497,12 +1497,28 @@ fn lane_step(
                         .ok_or_else(|| format!("{offset:#x}: NaN operand outside domain"))?,
                     third,
                 ),
-                _ => f16_lane(
+                852 => f16_lane(
                     18,
                     f16_lane(18, first, second)
                         .ok_or_else(|| format!("{offset:#x}: NaN operand outside domain"))?,
                     third,
                 ),
+                _ => {
+                    let high = f16_lane(
+                        18,
+                        f16_lane(18, first, second)
+                            .ok_or_else(|| format!("{offset:#x}: NaN operand outside domain"))?,
+                        third,
+                    )
+                    .ok_or_else(|| format!("{offset:#x}: NaN operand outside domain"))?;
+                    if high == first {
+                        f16_lane(18, second, third)
+                    } else if high == second {
+                        f16_lane(18, first, third)
+                    } else {
+                        f16_lane(18, first, second)
+                    }
+                }
             }
             .ok_or_else(|| format!("{offset:#x}: binary16 operand or result outside domain"))?;
             (dst, u32::from(value))
@@ -3530,7 +3546,7 @@ fn decode_one(code: &[u8], offset: usize) -> Result<(Insn, usize), String> {
                 if literals == 0 { 8 } else { 12 },
             ));
         }
-        if matches!(opcode, 843 | 849 | 852) {
+        if matches!(opcode, 843 | 849 | 852 | 855) {
             if first & 0xff00 != 0 || second & 0xf800_0000 != 0 {
                 return Err(fail("unsupported VOP3A binary16 modifiers"));
             }

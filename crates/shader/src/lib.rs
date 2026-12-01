@@ -345,6 +345,9 @@ impl Op {
                     VectorTernary::Max3F16 => format!(
                         "xenora_f16_max(xenora_f16_max(({first}) & 0xffffu, ({second}) & 0xffffu), ({third}) & 0xffffu)"
                     ),
+                    VectorTernary::Med3F16 => format!(
+                        "xenora_f16_med3(({first}) & 0xffffu, ({second}) & 0xffffu, ({third}) & 0xffffu)"
+                    ),
                 }
             }
             Self::Packed {
@@ -1172,6 +1175,9 @@ pub fn compile_with(
     if dots {
         helpers.push_str(DOT_HELPERS);
     }
+    let med3_f16 = operations
+        .iter()
+        .any(|(_, operation)| matches!(operation, Op::Ternary(VectorTernary::Med3F16, _, _, _)));
     let ldexp_f16 = operations.iter().any(|(_, operation)| {
         matches!(
             operation,
@@ -1203,10 +1209,10 @@ pub fn compile_with(
             )
         )
     });
-    if packed_f16 || integer_to_half || half_fract || half_binary {
+    if packed_f16 || integer_to_half || half_fract || half_binary || med3_f16 {
         helpers.push_str(F16_CLASSIFY_HELPERS);
     }
-    if packed_f16 || half_binary {
+    if packed_f16 || half_binary || med3_f16 {
         helpers.push_str(F16_ARITHMETIC_HELPERS);
     }
     if packed_f16 {
@@ -1241,6 +1247,9 @@ pub fn compile_with(
     }
     if ldexp_f16 {
         helpers.push_str(F16_LDEXP_HELPERS);
+    }
+    if med3_f16 {
+        helpers.push_str(F16_MED3_HELPERS);
     }
     let f32_fract = operations.iter().any(|(_, operation)| {
         matches!(
@@ -1384,6 +1393,7 @@ pub fn compile_with(
                         VectorTernary::FmaF16 => "fmac.f16",
                         VectorTernary::Min3F16 => "min3.f16",
                         VectorTernary::Max3F16 => "max3.f16",
+                        VectorTernary::Med3F16 => "med3.f16",
                     }
                 ),
                 format!("uint {dest} = {};", operation.expression(&thread, "", "")),
@@ -2368,6 +2378,14 @@ static inline uint xenora_f16_max(uint a, uint b) {
     return xenora_f16_less(a, b) ? b : a;
 }";
 
+const F16_MED3_HELPERS: &str = "static inline uint xenora_f16_med3(uint a, uint b, uint c) {
+    uint high = xenora_f16_max(xenora_f16_max(a, b), c);
+    if (high == a) { return xenora_f16_max(b, c); }
+    if (high == b) { return xenora_f16_max(a, c); }
+    return xenora_f16_max(a, b);
+}
+";
+
 const F16_PACKED_HELPERS: &str = "static inline uint xenora_f16_neg(uint v, uint neg) {
     return neg != 0u ? (v ^ 0x8000u) : v;
 }
@@ -3114,6 +3132,7 @@ fn lift(decoded: &[DecodedInstruction], code_len: usize) -> Result<Vec<(usize, O
                     VectorF16TernaryVop3Op::FmaF16 => VectorTernary::FmaF16,
                     VectorF16TernaryVop3Op::Min3F16 => VectorTernary::Min3F16,
                     VectorF16TernaryVop3Op::Max3F16 => VectorTernary::Max3F16,
+                    VectorF16TernaryVop3Op::Med3F16 => VectorTernary::Med3F16,
                 };
                 (Some(dst), Op::Ternary(operation, first, second, third))
             }

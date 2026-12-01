@@ -58,6 +58,8 @@ enum Op {
     F16Min3(Value, Value, Value),
     /// A VOP3 three-source binary16 maximum.
     F16Max3(Value, Value, Value),
+    /// A VOP3 three-source binary16 median.
+    F16Med3(Value, Value, Value),
     /// A packed 16-bit integer operation with default selection and clamp
     /// fields; the third operand is the multiply-add addend when present.
     PackedInteger {
@@ -182,6 +184,10 @@ pub fn compile_graphics(
     }
     if uses_half_ldexp(&vertex) || uses_half_ldexp(&pixel) {
         msl.push_str(super::F16_LDEXP_HELPERS);
+        msl.push('\n');
+    }
+    if uses_half_med3(&vertex) || uses_half_med3(&pixel) {
+        msl.push_str(super::F16_MED3_HELPERS);
         msl.push('\n');
     }
     if packed_f16 {
@@ -354,6 +360,14 @@ fn uses_dots(stage: &StageIr) -> bool {
         .any(|(_, op)| matches!(op, Op::PackedDot(..)))
 }
 
+/// Whether any emitted value needs the binary16 median helper.
+fn uses_half_med3(stage: &StageIr) -> bool {
+    stage
+        .values
+        .iter()
+        .any(|(_, op)| matches!(op, Op::F16Med3(..)))
+}
+
 /// Whether any emitted value needs the binary16 power-of-two scaling helper.
 fn uses_half_ldexp(stage: &StageIr) -> bool {
     stage.values.iter().any(|(_, op)| {
@@ -368,7 +382,7 @@ fn uses_half_ldexp(stage: &StageIr) -> bool {
 fn uses_half_binary(stage: &StageIr) -> bool {
     stage.values.iter().any(|(_, op)| match op {
         Op::Binary(Binary::Vector(operation), _, _) => operation.is_f16(),
-        Op::F16Fma(..) | Op::F16Min3(..) | Op::F16Max3(..) => true,
+        Op::F16Fma(..) | Op::F16Min3(..) | Op::F16Max3(..) | Op::F16Med3(..) => true,
         _ => false,
     })
 }
@@ -505,6 +519,7 @@ fn lift(
                     VectorF16TernaryVop3Op::FmaF16
                         | VectorF16TernaryVop3Op::Min3F16
                         | VectorF16TernaryVop3Op::Max3F16
+                        | VectorF16TernaryVop3Op::Med3F16
                 ) =>
             {
                 if stage == Stage::Pixel && dst < 2 {
@@ -513,6 +528,7 @@ fn lift(
                 let node = match op {
                     VectorF16TernaryVop3Op::Min3F16 => Op::F16Min3,
                     VectorF16TernaryVop3Op::Max3F16 => Op::F16Max3,
+                    VectorF16TernaryVop3Op::Med3F16 => Op::F16Med3,
                     _ => Op::F16Fma,
                 };
                 let value = ir.push(Some(offset), node(read(src0)?, read(src1)?, read(src2)?));
@@ -900,6 +916,12 @@ fn emit_values(stage: &StageIr, ir: &mut String, msl: &mut String) {
                 format!("min3.f16 {first}, {second}, {third}"),
                 format!(
                     "as_type<float>(xenora_f16_min(xenora_f16_min(as_type<uint>({first}), as_type<uint>({second})), as_type<uint>({third})))"
+                ),
+            ),
+            Op::F16Med3(first, second, third) => (
+                format!("med3.f16 {first}, {second}, {third}"),
+                format!(
+                    "as_type<float>(xenora_f16_med3(as_type<uint>({first}), as_type<uint>({second}), as_type<uint>({third})))"
                 ),
             ),
             Op::F16Max3(first, second, third) => (

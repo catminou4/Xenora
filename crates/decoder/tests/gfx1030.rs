@@ -1117,6 +1117,7 @@ fn reference_op(instruction: Instruction) -> Op {
                 VectorF16TernaryVop3Op::FmaF16 => VectorF16Triple::Fma,
                 VectorF16TernaryVop3Op::Min3F16 => VectorF16Triple::Min3,
                 VectorF16TernaryVop3Op::Max3F16 => VectorF16Triple::Max3,
+                VectorF16TernaryVop3Op::Med3F16 => VectorF16Triple::Med3,
             },
             dst,
             match src0 {
@@ -1487,7 +1488,7 @@ fn compares_fixture_instructions_against_llvm() {
     ] {
         count += compare_against_llvm(fixture, &mut forms);
     }
-    assert_eq!(forms.len(), 281, "forms compared: {forms:?}");
+    assert_eq!(forms.len(), 282, "forms compared: {forms:?}");
     eprintln!(
         "{count} three-way instruction comparisons across {} forms",
         forms.len()

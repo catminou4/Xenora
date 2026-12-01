@@ -94,6 +94,8 @@ pub enum Operation {
     Min3F16,
     /// Binary16 maximum of three values.
     Max3F16,
+    /// Binary16 median of three values.
+    Med3F16,
     /// Packed binary32 to binary16 conversion with round-toward-zero.
     CvtPkrtzF16F32,
     /// Bitwise pack of two binary16 low halves into one dword.
@@ -440,6 +442,8 @@ pub enum VectorTernary {
     Min3F16,
     /// Binary16 maximum of three low halves.
     Max3F16,
+    /// Binary16 median of three low halves.
+    Med3F16,
 }
 
 /// Per-lane packed 16-bit operation selected by the VOP3P registry forms.

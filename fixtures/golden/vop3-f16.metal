@@ -210,6 +210,12 @@ static inline uint xenora_f16_max(uint a, uint b) {
     if (q >= 1024u) { return sign | 0x0400u; }
     return sign | q;
 }
+static inline uint xenora_f16_med3(uint a, uint b, uint c) {
+    uint high = xenora_f16_max(xenora_f16_max(a, b), c);
+    if (high == a) { return xenora_f16_max(b, c); }
+    if (high == b) { return xenora_f16_max(a, c); }
+    return xenora_f16_max(a, b);
+}
 kernel void xenora_compute(
     device const uint* input [[buffer(0)]],
     device uint* output [[buffer(1)]],
@@ -232,16 +238,18 @@ kernel void xenora_compute(
     uint t15 = xenora_f16_ldexp((t0) & 0xffffu, (t14) & 0xffffu);
     uint t16 = xenora_f16_min(xenora_f16_min((t0) & 0xffffu, (t1) & 0xffffu), (t8) & 0xffffu);
     uint t17 = xenora_f16_max(xenora_f16_max((t0) & 0xffffu, (t1) & 0xffffu), (t8) & 0xffffu);
-    uint t18 = t8 ^ t9;
-    uint t19 = t4 ^ t18;
-    uint t20 = t5 ^ t19;
-    uint t21 = t7 ^ t20;
-    uint t22 = t10 ^ t21;
-    uint t23 = t11 ^ t22;
-    uint t24 = t12 ^ t23;
-    uint t25 = t13 ^ t24;
-    uint t26 = t15 ^ t25;
-    uint t27 = t16 ^ t26;
-    uint t28 = t17 ^ t27;
-    output[index] = t28;
+    uint t18 = xenora_f16_med3((t0) & 0xffffu, (t1) & 0xffffu, (t8) & 0xffffu);
+    uint t19 = t8 ^ t9;
+    uint t20 = t4 ^ t19;
+    uint t21 = t5 ^ t20;
+    uint t22 = t7 ^ t21;
+    uint t23 = t10 ^ t22;
+    uint t24 = t11 ^ t23;
+    uint t25 = t12 ^ t24;
+    uint t26 = t13 ^ t25;
+    uint t27 = t15 ^ t26;
+    uint t28 = t16 ^ t27;
+    uint t29 = t17 ^ t28;
+    uint t30 = t18 ^ t29;
+    output[index] = t30;
 }

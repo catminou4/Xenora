@@ -742,3 +742,25 @@ spec = [
   { document = "guide", section = "12.12", page = 167 },
 ]
 verify = ["reference", "independent", "metal", "llvm_encoding"]
+
+
+# Three-source binary16 median (#2242).
+[[form]]
+name = "V_MED3_F16"
+family = "VOP3"
+opcode = 855
+variant = "Med3F16"
+operation = "med3_f16"
+signedness = "float"
+carry_in = "none"
+width = 16
+scc = "unchanged"
+vcc = "unchanged"
+exec = "unchanged"
+wave = "any"
+operands = "vop3_f16_ternary"
+spec = [
+  { document = "guide", section = "12.7", page = 135 },
+  { document = "guide", section = "12.12", page = 167 },
+]
+verify = ["reference", "independent", "metal", "llvm_encoding"]

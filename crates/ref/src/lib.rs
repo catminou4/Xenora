@@ -1159,6 +1159,8 @@ pub enum VectorF16Triple {
     Min3,
     /// 852: maximum of three values.
     Max3,
+    /// 855: median of three values.
+    Med3,
 }
 
 /// VOP2 binary16 arithmetic forms (guide 12.7, printed page 135).
@@ -2843,7 +2845,7 @@ pub fn decode(code: &[u8]) -> Result<Vec<DecodedInstruction>, ReferenceError> {
             [
                 dst,
                 modifier_byte,
-                op_low @ (0x4b | 0x51 | 0x54),
+                op_low @ (0x4b | 0x51 | 0x54 | 0x57),
                 0xd7,
                 lo,
                 middle,
@@ -2857,7 +2859,8 @@ pub fn decode(code: &[u8]) -> Result<Vec<DecodedInstruction>, ReferenceError> {
                 let kind = match op_low {
                     0x4b => VectorF16Triple::Fma,
                     0x51 => VectorF16Triple::Min3,
-                    _ => VectorF16Triple::Max3,
+                    0x54 => VectorF16Triple::Max3,
+                    _ => VectorF16Triple::Med3,
                 };
                 let selectors = [
                     u16::from(*lo) | (u16::from(middle & 1) << 8),
@@ -3824,6 +3827,23 @@ fn execute_wave(
                             ),
                             third,
                         ),
+                        VectorF16Triple::Med3 => {
+                            let high =
+                                f16_max_parts(
+                                    Half::parse(f16_max_parts(first, second).ok_or_else(|| {
+                                        error(offset, "binary16 NaN outside domain")
+                                    })?),
+                                    third,
+                                )
+                                .ok_or_else(|| error(offset, "binary16 NaN outside domain"))?;
+                            if high == first.bits {
+                                f16_max_parts(second, third)
+                            } else if high == second.bits {
+                                f16_max_parts(first, third)
+                            } else {
+                                f16_max_parts(first, second)
+                            }
+                        }
                     }
                     .ok_or_else(|| error(offset, "binary16 operand or result outside domain"))?;
                     results[lane] = Some((dst, u32::from(value)));

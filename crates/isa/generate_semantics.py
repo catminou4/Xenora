@@ -132,6 +132,7 @@ OPERATIONS = {
     "ldexp_f16": "LdexpF16",
     "min3_f16": "Min3F16",
     "max3_f16": "Max3F16",
+    "med3_f16": "Med3F16",
     "cvt_pkrtz_f16_f32": "CvtPkrtzF16F32",
 }
 # MIMG image operations. Their operand rule has kind "image"; behaviour comes
@@ -215,7 +216,7 @@ FLOAT_RULE_OPERATIONS = {
     "vop3_f16": {
         "add_f16", "sub_f16", "mul_f16", "min_f16", "max_f16", "fmac_f16",
     },
-    "vop3_f16_ternary": {"fma_f16", "min3_f16", "max3_f16"},
+    "vop3_f16_ternary": {"fma_f16", "min3_f16", "max3_f16", "med3_f16"},
     "vop3_pack_f16": {"pack_b32_f16"},
     "vop3_f16_ldexp": {"ldexp_f16"},
     "vop3_f32_ternary": {"med3"},
@@ -278,6 +279,7 @@ SOURCE_FORMATS_BY_OPERATION = {
     "ldexp_f16": {"FMT_NUM_F16"},
     "min3_f16": {"FMT_NUM_F16"},
     "max3_f16": {"FMT_NUM_F16"},
+    "med3_f16": {"FMT_NUM_F16"},
     "cvt_f32_f16": {"FMT_NUM_F16"},
     "trunc_f16": {"FMT_NUM_F16"},
     "floor_f16": {"FMT_NUM_F16"},
@@ -469,6 +471,7 @@ VECTOR_TERNARY_PRIMITIVES = {
     ("fma_f16", "float"): "FmaF16",
     ("min3_f16", "float"): "Min3F16",
     ("max3_f16", "float"): "Max3F16",
+    ("med3_f16", "float"): "Med3F16",
 }
 
 # VOP3P packed 16-bit forms (#2160): (operation, signedness) -> VectorPacked.
