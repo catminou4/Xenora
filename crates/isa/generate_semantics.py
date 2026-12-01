@@ -208,7 +208,9 @@ FLOAT_RULE_OPERATIONS = {
     },
     "vop2_f32_legacy": {"mul_legacy"},
     "vop3_f32_legacy": {"mul_legacy"},
-    "vop3_f16": {"add_f16", "sub_f16", "mul_f16", "fmac_f16"},
+    "vop3_f16": {
+        "add_f16", "sub_f16", "mul_f16", "min_f16", "max_f16", "fmac_f16",
+    },
     "vop3_f16_ternary": {"fma_f16"},
     "vop3_f32_ternary": {"med3"},
     VOPC_F32_RULE: {"compare"},

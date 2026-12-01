@@ -9,9 +9,13 @@
 0044: t8 = const.u32 0x3c003c00
 004c: t9 = const.u32 0x38003800
 0054: t10 = fmac.f16 t0, t8, t9
-005c: t11 = xor.b32 t8, t9
-0060: t12 = xor.b32 t4, t11
-0064: t13 = xor.b32 t5, t12
-0068: t14 = xor.b32 t7, t13
-006c: t15 = xor.b32 t10, t14
-0070: store.u32 output[index], t15
+005c: t11 = max.f16 t0, t1
+0064: t12 = min.f16 t0, t1
+006c: t13 = xor.b32 t8, t9
+0070: t14 = xor.b32 t4, t13
+0074: t15 = xor.b32 t5, t14
+0078: t16 = xor.b32 t7, t15
+007c: t17 = xor.b32 t10, t16
+0080: t18 = xor.b32 t11, t17
+0084: t19 = xor.b32 t12, t18
+0088: store.u32 output[index], t19

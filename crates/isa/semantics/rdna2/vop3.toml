@@ -559,6 +559,28 @@ spec = [
 verify = ["reference", "independent", "metal", "llvm_encoding"]
 
 [[encoding_variant]]
+of = "V_MAX_F16"
+family = "VOP3"
+opcode = 313
+operands = "vop3_f16"
+spec = [
+  { document = "guide", section = "12.12", page = 167 },
+  { document = "guide", section = "12.7", page = 135 },
+]
+verify = ["reference", "independent", "metal", "llvm_encoding"]
+
+[[encoding_variant]]
+of = "V_MIN_F16"
+family = "VOP3"
+opcode = 314
+operands = "vop3_f16"
+spec = [
+  { document = "guide", section = "12.12", page = 167 },
+  { document = "guide", section = "12.7", page = 135 },
+]
+verify = ["reference", "independent", "metal", "llvm_encoding"]
+
+[[encoding_variant]]
 of = "V_MUL_F16"
 family = "VOP3"
 opcode = 309

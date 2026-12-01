@@ -1465,6 +1465,8 @@ fn lane_step(
                 308 => f16_lane(15, b, a ^ 0x8000),
                 309 => f16_lane(16, a, b),
                 310 => f16_fma_lane(a, b, (read_v(dst)? & 0xffff) as u16),
+                313 => f16_lane(18, a, b),
+                314 => f16_lane(17, a, b),
                 _ => unreachable!("not a VOP3 binary16 opcode"),
             }
             .ok_or_else(|| format!("{offset:#x}: binary16 operand or result outside domain"))?;
@@ -3453,7 +3455,7 @@ fn decode_one(code: &[u8], offset: usize) -> Result<(Insn, usize), String> {
                 if literals == 0 { 8 } else { 12 },
             ));
         }
-        if matches!(opcode, 306..=310) {
+        if matches!(opcode, 306..=310 | 313 | 314) {
             if first & 0xff00 != 0 || second & 0xf800_0000 != 0 || (second >> 18) & 0x1ff != 128 {
                 return Err(fail("unsupported VOP3A binary16 modifiers"));
             }

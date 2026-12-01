@@ -174,7 +174,9 @@ fn compiles_the_vop3_f16_arithmetic_forms() {
         result.msl,
         include_str!("../../../fixtures/golden/vop3-f16.metal")
     );
-    for snippet in ["add.f16", "sub.f16", "mul.f16", "fmac.f16"] {
+    for snippet in [
+        "add.f16", "sub.f16", "mul.f16", "fmac.f16", "min.f16", "max.f16",
+    ] {
         assert!(result.ir.contains(snippet), "missing IR mnemonic {snippet}");
     }
 }

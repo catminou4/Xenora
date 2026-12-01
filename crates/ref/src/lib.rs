@@ -2724,7 +2724,7 @@ pub fn decode(code: &[u8]) -> Result<Vec<DecodedInstruction>, ReferenceError> {
             [
                 dst,
                 modifier_byte,
-                op_low @ (0x32..=0x36),
+                op_low @ (0x32..=0x3a),
                 0xd5,
                 lo,
                 middle,
@@ -2739,8 +2739,11 @@ pub fn decode(code: &[u8]) -> Result<Vec<DecodedInstruction>, ReferenceError> {
                     0x32 => VectorF16::Add,
                     0x33 => VectorF16::Subtract,
                     0x34 => VectorF16::SubtractReverse,
+                    0x35 => VectorF16::Multiply,
                     0x36 => VectorF16::MultiplyAdd,
-                    _ => VectorF16::Multiply,
+                    0x39 => VectorF16::Maximum,
+                    0x3a => VectorF16::Minimum,
+                    _ => return Err(error(offset, "unsupported VOP3 binary16 opcode")),
                 };
                 let selectors = [
                     u16::from(*lo) | (u16::from(middle & 1) << 8),
