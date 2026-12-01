@@ -14,7 +14,7 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 | Partial | 318 |
 | Stub | 0 |
 | Conformance-tested through guest dispatch | 459 |
-| API-set aliases (not services) | 442 |
+| API-set aliases (not services) | 443 |
 | Independently accepted | 0 |
 
 | Service | Signature | Status | Failure |
