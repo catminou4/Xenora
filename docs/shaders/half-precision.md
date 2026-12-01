@@ -175,8 +175,9 @@ three-way comparison reach 1,979 comparisons across 279 forms.
 with the same comparison and signed-zero rules as the pairwise minimum and
 maximum; the compiler chains the exact kernels
 `min(min(S0, S1), S2)`/`max(max(S0, S1), S2)` and zero-extends the result.
-The graphics stages keep refusing these forms explicitly rather than treating
-them as fused multiply-adds.
+The translated graphics stages accept both forms through the same nested
+expressions; the native render test `translated_vop3_min3_pixel_shader`
+computes min(0.25, 1.0, 0.5) = 0.25 and checks 64/64/64/255 pixels.
 
 The suite extends to 212 CPU cases per interpreter (100 VOP3 cases) and 212
 native Metal cases in 156 programs; the fixture and three-way comparison reach

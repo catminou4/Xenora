@@ -8,6 +8,13 @@ exact revision and known limitations.
 
 ### Added
 
+- The translated graphics stages now accept the three-source `V_MIN3_F16`
+  (849) and `V_MAX3_F16` (852) in both vertex and pixel stages, chaining the
+  exact binary16 minimum/maximum helpers. A new pixel fixture computes
+  min(0.25, 1.0, 0.5) with `V_MIN3_F16` and checks 64/64/64/255 pixels; all 25
+  translated graphics tests pass on the local Apple M1 Max with API and shader
+  validation (#2241).
+
 - The three-source `V_MIN3_F16` (849) and `V_MAX3_F16` (852) forms now work end
   to end: nested exact binary16 minimum/maximum with the guide signed-zero
   rules and a zero-extended result. The graphics stages keep refusing them
