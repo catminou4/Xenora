@@ -59,6 +59,24 @@ fn translated_half_precision_shader() {
 }
 
 #[test]
+fn translated_frexp_pixel_shader() {
+    let compiled = compile_graphics(
+        Architecture::Gfx1030,
+        include_bytes!("../../../../fixtures/rdna2/x9-varying-vs.bin"),
+        include_bytes!("../../../../fixtures/rdna2/x9-frexp-ps.bin"),
+    )
+    .expect("compile frexp graphics fixture");
+    // The pixel stage exports frexp_mant(0.3) = 0.6 for red, the free exponent
+    // of 0.5 (zero) for green, fract(0.25) = 0.25 for blue and alpha 1.0.
+    let colors = [[0.3, 0.5, 0.25, 1.0]; 3];
+    let gpu = context();
+    let actual = gpu
+        .render_rgba8(&compiled.msl, ENTRIES, &POSITIONS, &colors, [4, 4], CLEAR)
+        .expect("draw translated frexp shader");
+    assert_eq!(actual, [153, 0, 64, 255].repeat(16));
+}
+
+#[test]
 fn translated_packed_integer_shader() {
     let compiled = compile_graphics(
         Architecture::Gfx1030,

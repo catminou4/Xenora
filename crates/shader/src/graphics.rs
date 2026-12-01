@@ -159,7 +159,8 @@ pub fn compile_graphics(
     let mut msl = String::from("#include <metal_stdlib>\nusing namespace metal;\n\n");
     let packed_f16 = uses_packed_f16(&vertex) || uses_packed_f16(&pixel);
     let integer_to_half = uses_integer_to_half(&vertex) || uses_integer_to_half(&pixel);
-    if packed_f16 || integer_to_half {
+    let half_fract = uses_half_fract(&vertex) || uses_half_fract(&pixel);
+    if packed_f16 || integer_to_half || half_fract {
         msl.push_str(super::F16_CLASSIFY_HELPERS);
         msl.push('\n');
     }
@@ -174,6 +175,18 @@ pub fn compile_graphics(
     }
     if uses_half_conversion(&vertex) || uses_half_conversion(&pixel) {
         msl.push_str(super::F16_CONVERSION_HELPERS);
+        msl.push('\n');
+    }
+    if uses_half_rounding(&vertex) || uses_half_rounding(&pixel) {
+        msl.push_str(super::F16_ROUNDING_HELPERS);
+        msl.push('\n');
+    }
+    if half_fract {
+        msl.push_str(super::F16_FRACT_HELPERS);
+        msl.push('\n');
+    }
+    if uses_f32_fract(&vertex) || uses_f32_fract(&pixel) {
+        msl.push_str(super::F32_FRACT_HELPERS);
         msl.push('\n');
     }
     if uses_float_int(&vertex) || uses_float_int(&pixel) {
@@ -262,6 +275,17 @@ fn graphics_unary(op: VectorUnaryOp) -> bool {
             | VectorUnaryOp::ConvertF32ToU32
             | VectorUnaryOp::ConvertF32ToI32
             | VectorUnaryOp::ConvertI4ToF32
+            | VectorUnaryOp::TruncateF16
+            | VectorUnaryOp::FloorF16
+            | VectorUnaryOp::CeilingF16
+            | VectorUnaryOp::RoundNearestEvenF16
+            | VectorUnaryOp::SatPackU8I16
+            | VectorUnaryOp::FractF16
+            | VectorUnaryOp::FrexpMantF16
+            | VectorUnaryOp::FrexpExpI16F16
+            | VectorUnaryOp::FractF32
+            | VectorUnaryOp::FrexpMantF32
+            | VectorUnaryOp::FrexpExpI32F32
     )
 }
 
@@ -308,6 +332,48 @@ fn uses_dots(stage: &StageIr) -> bool {
         .values
         .iter()
         .any(|(_, op)| matches!(op, Op::PackedDot(..)))
+}
+
+/// Whether any emitted value needs the binary16 integral-rounding helpers.
+fn uses_half_rounding(stage: &StageIr) -> bool {
+    stage.values.iter().any(|(_, op)| {
+        matches!(
+            op,
+            Op::Unary(
+                VectorUnary::TruncateF16
+                    | VectorUnary::FloorF16
+                    | VectorUnary::CeilingF16
+                    | VectorUnary::RoundNearestEvenF16,
+                _
+            )
+        )
+    })
+}
+
+/// Whether any emitted value needs the binary16 fract/frexp helper block.
+fn uses_half_fract(stage: &StageIr) -> bool {
+    stage.values.iter().any(|(_, op)| {
+        matches!(
+            op,
+            Op::Unary(
+                VectorUnary::FractF16 | VectorUnary::FrexpMantF16 | VectorUnary::FrexpExpI16F16,
+                _
+            )
+        )
+    })
+}
+
+/// Whether any emitted value needs the binary32 fract/frexp helper block.
+fn uses_f32_fract(stage: &StageIr) -> bool {
+    stage.values.iter().any(|(_, op)| {
+        matches!(
+            op,
+            Op::Unary(
+                VectorUnary::FractF32 | VectorUnary::FrexpMantF32 | VectorUnary::FrexpExpI32F32,
+                _
+            )
+        )
+    })
 }
 
 /// Whether any emitted value needs the binary32/integer conversion helpers.
@@ -1101,6 +1167,58 @@ mod tests {
         assert!(!uses_integer_to_half(&ir));
         assert!(!uses_float_int(&ir));
         assert!(!uses_dots(&ir));
+    }
+
+    #[test]
+    fn accepts_rounding_fract_and_frexp_forms() {
+        let instructions = vec![
+            instruction(
+                0,
+                Instruction::MoveB32 {
+                    dst: 8,
+                    src: VectorSource::Immediate(0x3e99_999a),
+                },
+            ),
+            instruction(
+                4,
+                Instruction::VectorUnary {
+                    op: VectorUnaryOp::ConvertF16ToF32,
+                    dst: 9,
+                    src: VectorSource::Register(8),
+                },
+            ),
+            instruction(
+                8,
+                Instruction::VectorUnary {
+                    op: VectorUnaryOp::RoundNearestEvenF16,
+                    dst: 10,
+                    src: VectorSource::Register(9),
+                },
+            ),
+            instruction(
+                12,
+                Instruction::VectorUnary {
+                    op: VectorUnaryOp::FractF32,
+                    dst: 11,
+                    src: VectorSource::Register(8),
+                },
+            ),
+            instruction(
+                16,
+                Instruction::VectorUnary {
+                    op: VectorUnaryOp::FrexpMantF32,
+                    dst: 12,
+                    src: VectorSource::Register(8),
+                },
+            ),
+            instruction(20, Instruction::EndProgram),
+        ];
+        let ir = lift(Stage::Pixel, &instructions, 24).expect("lift rounding/fract/frexp");
+        assert!(uses_half_rounding(&ir));
+        assert!(uses_half_conversion(&ir));
+        assert!(uses_f32_fract(&ir));
+        assert!(!uses_half_fract(&ir));
+        assert!(!uses_packed_f16(&ir));
     }
 
     #[test]
