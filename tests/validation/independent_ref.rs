@@ -60,21 +60,42 @@
 //! known or lane-derived; a lane-derived VCC_LO feeds `s_cbranch_vccz` only
 //! after a static check of the skipped region.
 
+//! round-to-nearest-even on the remainder), the VOP1 binary32/integer
+//! conversions CVT_U32_F32, CVT_I32_F32 and CVT_OFF_F32_I4 (exponent shifts
+//! with saturation and the printed 4-bit table), the VOP1 binary16
+//! rounding-to-integral forms and packed saturation (exact rational values with
+//! floor/ceil division and an independent lane clamp), the VOP1 binary16
+//! fractional-part and free-exponent forms (exact residual rounded through the
+//! binary16 kernel, significand normalization and exponent loops), the VOP1
+//! binary32 fractional-part and free-exponent forms (exact residual rounded
+//! through a binary32 kernel, significand normalization and exponent loops),
+//! the VOP2 binary16 add/subtract/multiply/minimum/maximum forms (low-half
+//! lanes through the exact binary16 kernel), the VOP1 half-precision
+//! conversions CVT_F32_F16, CVT_F16_F32, CVT_F16_U16 and CVT_F16_I16 (exact
+//! integer exponent/significand paths with one guard/sticky rounding step;
+//! NaN sources are refused) and SWAP_B32 (VGPR SRC0),
+
 const MAX_CODE_BYTES: usize = 1024;
+
 const MAX_INPUT_WORDS: usize = 4096;
 
 /// The SGPR number of EXEC_LO (guide 3.3, printed page 13). EXEC_HI is 127
+
 /// and is never written by the forms in this subset.
+
 const EXEC_LO: usize = 126;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+
 enum Src {
     Reg(u8),
     Imm(u32),
 }
 
 /// A VOPC SRC0 operand (contract 2 allowlist).
+
 #[derive(Clone, Copy, Debug)]
+
 enum CmpSrc {
     Sgpr(u8),
     Vcc,
@@ -82,7 +103,6 @@ enum CmpSrc {
     Vgpr(u8),
 }
 
-#[derive(Clone, Copy, Debug)]
 enum Insn {
     SMov(u8, Src),
     /// SOP1 unary opcode 7, 11, 13, 15, 17, 19, 21, 23, 25, 26 or 52.
@@ -135,9 +155,21 @@ enum Insn {
     /// VOP2 integer opcode 9-12, 17-20, 30 or 37-39, or binary32 opcode 3-5,
     /// 7, 8, 15 or 16: VDST, SRC0, VSRC1.
     VInt(u32, u8, CmpSrc, u8),
+    /// VOP2 binary16 arithmetic: destination, SRC0 and VSRC1.
+    VF16(u32, u8, CmpSrc, u8),
+    /// VOP2 packed binary32 to binary16 round-toward-zero conversion.
+    VPkrtz(u8, CmpSrc, u8),
     /// VOP3 binary32 opcode 7 (legacy multiply): VDST, SRC0, SRC1, ABS and NEG.
     /// The narrowed sources are VGPR, SGPR/vcc_lo or one literal.
     VFloatVop3(u32, u8, CmpSrc, CmpSrc, u8, u8),
+    /// VOP3 binary16 arithmetic opcode 306-309: VDST and two narrowed sources.
+    VF16Vop3(u32, u8, CmpSrc, CmpSrc),
+    /// VOP3 three-source binary16 reduction opcode 843/849/852.
+    VF16TernaryVop3(u32, u8, CmpSrc, CmpSrc, CmpSrc),
+    /// VOP3 binary16 bitwise pack opcode 785.
+    VPackB32F16(u8, CmpSrc, CmpSrc),
+    /// VOP3 binary16 multiply by a power-of-two exponent opcode 315.
+    VLdexpF16(u8, CmpSrc, CmpSrc),
     /// VOP3 three-input binary32 form: VDST, SRC0/SRC1/SRC2, ABS and NEG.
     VTernaryVop3(u8, CmpSrc, CmpSrc, CmpSrc, u8, u8),
     /// VOP3P packed 16-bit opcode 1-8 or 10-13: VDST and two VGPR sources with
@@ -188,6 +220,7 @@ enum Insn {
 }
 
 /// Execute the synthetic fixture ABI and return one output word per input word.
+
 pub fn execute(code: &[u8], input: &[u32]) -> Result<Vec<u32>, String> {
     if input.is_empty() || input.len() > MAX_INPUT_WORDS {
         return Err("input word count outside limits".to_string());
@@ -204,6 +237,7 @@ pub fn execute(code: &[u8], input: &[u32]) -> Result<Vec<u32>, String> {
 }
 
 /// Per-lane vector and memory state of one wave lane.
+
 struct Lane {
     input: u32,
     vgpr: [Option<u32>; 256],
@@ -215,12 +249,15 @@ struct Lane {
 }
 
 /// The lowest-index failed lane's error, in dispatch order.
+
 fn first_error(lanes: &[Lane]) -> Option<String> {
     lanes.iter().find_map(|lane| lane.error.clone())
 }
 
 /// Fail every still-running lane with a wave-uniform error and report the
+
 /// lowest-index failure, exactly as independent per-lane runs would.
+
 fn wave_error(lanes: &mut [Lane], error: String) -> String {
     for lane in lanes.iter_mut() {
         lane.error.get_or_insert_with(|| error.clone());
@@ -496,6 +533,7 @@ fn run_wave(program: &[(usize, Insn)], wave: &[u32], buffer: &[u32]) -> Result<V
 }
 
 /// The consecutive SGPRs of a validated image descriptor.
+
 fn resource_words(
     sgpr: &[Option<u32>; 128],
     base: u8,
@@ -511,9 +549,13 @@ fn resource_words(
 }
 
 /// Independent nearest-neighbor, clamp-to-edge RGBA8 sample: the coordinate is
+
 /// clamped to [0,1], scaled by the mip dimensions and truncated toward zero to
+
 /// the texel index (the host reference floors a binary64 product instead, so the
+
 /// two oracles do not share the coordinate arithmetic).
+
 fn sample_texel(
     wave: &[u32],
     base: usize,
@@ -540,9 +582,13 @@ fn sample_texel(
 }
 
 /// Execute one MIMG image sample for the whole wave, writing one VGPR per
+
 /// DMASK-selected component of each active lane. Descriptor validation follows
+
 /// guide Tables 45 and 46 directly from the SGPR words.
+
 #[allow(clippy::too_many_arguments)]
+
 fn image_sample(
     lanes: &mut [Lane],
     sgpr: &[Option<u32>; 128],
@@ -645,6 +691,7 @@ fn image_sample(
 }
 
 /// Guide 12.7 vector select and carry/borrow, with the Wave32 mask from 3.9.
+
 fn vector_vcc(
     lanes: &mut [Lane],
     sgpr: &[Option<u32>; 128],
@@ -699,7 +746,9 @@ fn vector_vcc(
 }
 
 /// One SOPK instruction, per the operation text of guide 12.2. SDST names
+
 /// the destination and, for every form but the two moves, the first source.
+
 fn scalar_immediate(
     sgpr: &mut [Option<u32>; 128],
     scc: &mut Option<bool>,
@@ -916,7 +965,9 @@ fn scalar_alu(
 }
 
 /// RDNA 2 ISA guide 12.4: SCC = (S0 <relation> S1). Signed operands (opcodes
+
 /// 0-5) are ordered by flipping both sign bits and comparing unsigned.
+
 fn scalar_compare(opcode: u32, a: u32, b: u32) -> bool {
     let (a, b) = if opcode < 6 {
         (a ^ 0x8000_0000, b ^ 0x8000_0000)
@@ -934,7 +985,9 @@ fn scalar_compare(opcode: u32, a: u32, b: u32) -> bool {
 }
 
 /// RDNA 2 ISA guide 12.3, evaluated with arithmetic on the value (no host bit
+
 /// intrinsics): D and, for NOT, BCNT0, BCNT1 and ABS, SCC = (D != 0).
+
 fn scalar_unary(opcode: u32, value: u32) -> (u32, Option<bool>) {
     // The bits from the LSB, as repeated halving produces them.
     let mut bits = [false; 32];
@@ -979,11 +1032,17 @@ fn scalar_unary(opcode: u32, value: u32) -> (u32, Option<bool>) {
 }
 
 /// RDNA 2 ISA guide 12.3, printed pages 120-122: the new EXEC_LO of the
+
 /// twelve SAVEEXEC and WREXEC forms, one bit at a time, so that the oracle
+
 /// does not use the host's bitwise operators on the mask. The guide's
+
 /// pseudocode names the bits of S0 and of the old EXEC_LO; the ten SAVEEXEC
+
 /// forms (60-69) and the two WREXEC forms (70-71) differ only in the order
+
 /// of the two writes, which the caller applies.
+
 fn saveexec_mask(opcode: u32, s0: u32, exec: u32) -> u32 {
     let bits = |value: u32| {
         let mut bits = [false; 32];
@@ -1030,6 +1089,7 @@ fn read_vgpr(lane: &Lane, reg: u8, offset: usize) -> Result<u32, String> {
 }
 
 /// Evaluate one integer vector compare for the whole wave and return its mask.
+
 fn compare(
     lanes: &[Lane],
     sgpr: &[Option<u32>; 128],
@@ -1142,9 +1202,13 @@ fn compare(
 }
 
 /// Guide 12.9 Table 61 (pages 152-153) for `V_CMP_*_F32` offset `relation`,
+
 /// on the raw bits without host float comparisons: a NaN is an all-ones
+
 /// exponent with a nonzero fraction (quiet or signalling, the reading of
+
 /// isNan), and ordered values compare by magnitude and sign with -0 == +0.
+
 fn binary32_relation(relation: u8, a: u32, b: u32) -> bool {
     let nan = |x: u32| x & 0x7fff_ffff > 0x7f80_0000;
     // Signed magnitude to a total order: zero (either sign) is 0.
@@ -1179,7 +1243,9 @@ fn binary32_relation(relation: u8, a: u32, b: u32) -> bool {
 }
 
 /// Static acceptance of the region skipped by a runtime `s_cbranch_vccz`
+
 /// (contract 6), independent of lane data, EXEC and the branch outcome.
+
 fn check_runtime_region(
     program: &[(usize, Insn)],
     pc: usize,
@@ -1234,7 +1300,9 @@ fn check_runtime_region(
 }
 
 /// One per-lane vector, memory or wait instruction; behaviour and errors match
+
 /// the former independent per-lane interpreter.
+
 fn lane_step(
     lane: &mut Lane,
     sgpr: &[Option<u32>; 128],
@@ -1426,6 +1494,109 @@ fn lane_step(
             };
             (dst, d)
         }
+        Insn::VF16Vop3(opcode, dst, src0, src1) => {
+            check_destination(dst, pending_read, offset)?;
+            let read_source = |source: CmpSrc| -> Result<u32, String> {
+                match source {
+                    CmpSrc::Sgpr(reg) => read_s(reg),
+                    CmpSrc::Vcc => read_vcc(),
+                    CmpSrc::Imm(value) => Ok(value),
+                    CmpSrc::Vgpr(reg) => read_v(reg),
+                }
+            };
+            let a = (read_source(src0)? & 0xffff) as u16;
+            let b = (read_source(src1)? & 0xffff) as u16;
+            let value = match opcode {
+                306 => f16_lane(15, a, b),
+                307 => f16_lane(15, a, b ^ 0x8000),
+                308 => f16_lane(15, b, a ^ 0x8000),
+                309 => f16_lane(16, a, b),
+                310 => f16_fma_lane(a, b, (read_v(dst)? & 0xffff) as u16),
+                313 => f16_lane(18, a, b),
+                314 => f16_lane(17, a, b),
+                _ => unreachable!("not a VOP3 binary16 opcode"),
+            }
+            .ok_or_else(|| format!("{offset:#x}: binary16 operand or result outside domain"))?;
+            (dst, u32::from(value))
+        }
+        Insn::VF16TernaryVop3(opcode, dst, src0, src1, src2) => {
+            check_destination(dst, pending_read, offset)?;
+            let read_source = |source: CmpSrc| -> Result<u32, String> {
+                match source {
+                    CmpSrc::Sgpr(reg) => read_s(reg),
+                    CmpSrc::Vcc => read_vcc(),
+                    CmpSrc::Imm(value) => Ok(value),
+                    CmpSrc::Vgpr(reg) => read_v(reg),
+                }
+            };
+            let first = (read_source(src0)? & 0xffff) as u16;
+            let second = (read_source(src1)? & 0xffff) as u16;
+            let third = (read_source(src2)? & 0xffff) as u16;
+            let value = match opcode {
+                843 => f16_fma_lane(first, second, third),
+                849 => f16_lane(
+                    17,
+                    f16_lane(17, first, second)
+                        .ok_or_else(|| format!("{offset:#x}: NaN operand outside domain"))?,
+                    third,
+                ),
+                852 => f16_lane(
+                    18,
+                    f16_lane(18, first, second)
+                        .ok_or_else(|| format!("{offset:#x}: NaN operand outside domain"))?,
+                    third,
+                ),
+                _ => {
+                    let high = f16_lane(
+                        18,
+                        f16_lane(18, first, second)
+                            .ok_or_else(|| format!("{offset:#x}: NaN operand outside domain"))?,
+                        third,
+                    )
+                    .ok_or_else(|| format!("{offset:#x}: NaN operand outside domain"))?;
+                    if high == first {
+                        f16_lane(18, second, third)
+                    } else if high == second {
+                        f16_lane(18, first, third)
+                    } else {
+                        f16_lane(18, first, second)
+                    }
+                }
+            }
+            .ok_or_else(|| format!("{offset:#x}: binary16 operand or result outside domain"))?;
+            (dst, u32::from(value))
+        }
+        Insn::VLdexpF16(dst, src0, src1) => {
+            check_destination(dst, pending_read, offset)?;
+            let read_source = |source: CmpSrc| -> Result<u32, String> {
+                match source {
+                    CmpSrc::Sgpr(reg) => read_s(reg),
+                    CmpSrc::Vcc => read_vcc(),
+                    CmpSrc::Imm(value) => Ok(value),
+                    CmpSrc::Vgpr(reg) => read_v(reg),
+                }
+            };
+            let value = f16_ldexp_independent(
+                (read_source(src0)? & 0xffff) as u16,
+                (read_source(src1)? & 0xffff) as u16,
+            )
+            .ok_or_else(|| format!("{offset:#x}: NaN operand outside the domain"))?;
+            (dst, u32::from(value))
+        }
+        Insn::VPackB32F16(dst, src0, src1) => {
+            check_destination(dst, pending_read, offset)?;
+            let read_source = |source: CmpSrc| -> Result<u32, String> {
+                match source {
+                    CmpSrc::Sgpr(reg) => read_s(reg),
+                    CmpSrc::Vcc => read_vcc(),
+                    CmpSrc::Imm(value) => Ok(value),
+                    CmpSrc::Vgpr(reg) => read_v(reg),
+                }
+            };
+            let first = read_source(src0)? & 0xffff;
+            let second = read_source(src1)? & 0xffff;
+            (dst, first | (second << 16))
+        }
         Insn::VFloatVop3(opcode, dst, src0, src1, abs, neg) => {
             check_destination(dst, pending_read, offset)?;
             let read_source = |source: CmpSrc| match source {
@@ -1486,79 +1657,42 @@ fn lane_step(
             )
         }
         Insn::VPackedMad(opcode, dst, src0, src1, src2, select_low, select_high, clamp) => {
-            check_destination(dst, pending_read, offset)?;
-            (
-                dst,
                 packed_multiply_add(
-                    opcode,
-                    read_v(src0)?,
-                    read_v(src1)?,
                     read_v(src2)?,
-                    select_low,
-                    select_high,
-                    clamp,
-                ),
-            )
-        }
         Insn::VPackedDot(opcode, dst, src0, src1, src2) => {
-            check_destination(dst, pending_read, offset)?;
-            (
-                dst,
                 packed_dot(opcode, read_v(src0)?, read_v(src1)?, read_v(src2)?),
-            )
-        }
         Insn::VPackedF16(
-            opcode,
-            dst,
             src0,
             src1,
             low_neg,
             high_neg,
-            select_low,
-            select_high,
-            clamp,
         ) => {
-            check_destination(dst, pending_read, offset)?;
             let value = packed_f16(
-                opcode,
-                read_v(src0)?,
-                read_v(src1)?,
                 0,
-                low_neg,
-                high_neg,
-                select_low,
-                select_high,
-                clamp,
-            )
             .map_err(|()| format!("{offset:#x}: binary16 operand or result outside domain"))?;
             (dst, value)
-        }
         Insn::VPackedF16Fma(
-            dst,
-            src0,
-            src1,
             src2,
-            low_neg,
-            high_neg,
-            select_low,
-            select_high,
-            clamp,
-        ) => {
-            check_destination(dst, pending_read, offset)?;
-            let value = packed_f16(
                 14,
-                read_v(src0)?,
-                read_v(src1)?,
-                read_v(src2)?,
-                low_neg,
-                high_neg,
-                select_low,
-                select_high,
-                clamp,
-            )
-            .map_err(|()| format!("{offset:#x}: binary16 operand or result outside domain"))?;
-            (dst, value)
-        }
+        Insn::VPkrtz(dst, src0, src1) => {
+            let a = match src0 {
+                CmpSrc::Sgpr(reg) => read_s(reg)?,
+                CmpSrc::Vcc => read_vcc()?,
+                CmpSrc::Imm(value) => value,
+                CmpSrc::Vgpr(reg) => read_v(reg)?,
+            };
+            let b = read_v(src1)?;
+            let value = pack_rtz_independent(a, b).ok_or_else(|| {
+                format!("{offset:#x}: NaN conversion input is outside the domain")
+            })?;
+        Insn::VF16(opcode, dst, src0, src1) => {
+            let accumulator = if opcode == 54 { read_v(dst)? } else { 0 };
+            let value = vector_f16_independent(
+                (a & 0xffff) as u16,
+                (b & 0xffff) as u16,
+                (accumulator & 0xffff) as u16,
+            .ok_or_else(|| format!("{offset:#x}: binary16 operand or result outside domain"))?;
+            (dst, u32::from(value))
         Insn::VUnary(opcode, dst, src0) => {
             check_destination(dst, pending_read, offset)?;
             let a = match src0 {
@@ -1571,6 +1705,79 @@ fn lane_step(
                 vector_round(opcode, a, offset)?
             } else if matches!(opcode, 5 | 6 | 17..=20) {
                 vector_convert(opcode, a)
+            } else if opcode == 11 {
+                f16_to_f32_independent((a & 0xffff) as u16).ok_or_else(|| {
+                    format!("{offset:#x}: NaN conversion input is outside the domain")
+                })?
+            } else if opcode == 10 {
+                u32::from(f32_to_f16_independent(a).ok_or_else(|| {
+                    format!("{offset:#x}: NaN conversion input is outside the domain")
+                })?)
+            } else if opcode == 7 {
+                f32_to_int_independent(a, false)
+            } else if opcode == 8 {
+                f32_to_int_independent(a, true)
+            } else if opcode == 14 {
+                i4_to_f32_independent(a)
+            } else if opcode == 82 {
+                u32::from(
+                    f16_to_int_independent((a & 0xffff) as u16, false).ok_or_else(|| {
+                        format!("{offset:#x}: NaN conversion input is outside the domain")
+                    })?,
+                )
+            } else if opcode == 83 {
+                u32::from(
+                    f16_to_int_independent((a & 0xffff) as u16, true).ok_or_else(|| {
+                        format!("{offset:#x}: NaN conversion input is outside the domain")
+                    })?,
+                )
+            } else if matches!(opcode, 91..=94) {
+                let mode = match opcode {
+                    91 => 1,
+                    92 => 2,
+                    93 => 0,
+                    _ => 3,
+                };
+                u32::from(
+                    f16_integral_independent((a & 0xffff) as u16, mode).ok_or_else(|| {
+                        format!("{offset:#x}: NaN rounding input is outside the domain")
+                    })?,
+                )
+            } else if opcode == 98 {
+                sat_pack_u8_i16_independent(a)
+            } else if opcode == 95 {
+                u32::from(f16_fract_independent((a & 0xffff) as u16).ok_or_else(|| {
+                    format!("{offset:#x}: NaN/Infinity fract input is outside the domain")
+                })?)
+            } else if opcode == 89 {
+                u32::from(
+                    f16_frexp_mant_independent((a & 0xffff) as u16).ok_or_else(|| {
+                        format!("{offset:#x}: NaN mantissa input is outside the domain")
+                    })?,
+                )
+            } else if opcode == 90 {
+                f16_frexp_exp_independent((a & 0xffff) as u16)
+            } else if opcode == 32 {
+                f32_fract_independent(a).ok_or_else(|| {
+                    format!("{offset:#x}: NaN/Infinity fract input is outside the domain")
+                })?
+            } else if opcode == 64 {
+                f32_frexp_mant_independent(a).ok_or_else(|| {
+                    format!("{offset:#x}: NaN mantissa input is outside the domain")
+                })?
+            } else if opcode == 63 {
+                f32_frexp_exp_independent(a)
+            } else if opcode == 80 {
+                u32::from(f16_round_independent(false, u128::from(a & 0xffff), 0))
+            } else if opcode == 81 {
+                let bits = (a & 0xffff) as u16;
+                let negative = bits & 0x8000 != 0;
+                let magnitude = u128::from(if negative {
+                    (!bits).wrapping_add(1)
+                } else {
+                    bits
+                });
+                u32::from(f16_round_independent(negative, magnitude, 0))
             } else {
                 vector_unary(opcode, a)
             };
@@ -1592,10 +1799,15 @@ fn lane_step(
 }
 
 /// D of VOP1 integer to binary32 conversion opcode 5, 6 or 17-20 (guide
+
 /// 12.8, pages 138-139) for S0 = `value`, rounding to nearest, ties to even
+
 /// (MODE.FP_ROUND[1:0] = 0, the pinned mode). No host float conversion: the
+
 /// magnitude is written as q * 2^s + r with 2^23 <= q < 2^24 by repeated
+
 /// division, and r is compared with half of 2^s.
+
 fn vector_convert(opcode: u32, value: u32) -> u32 {
     let (negative, magnitude) = match opcode {
         5 if value >= 0x8000_0000 => (true, (1_u64 << 32) - u64::from(value)),
@@ -1630,9 +1842,13 @@ fn vector_convert(opcode: u32, value: u32) -> u32 {
 }
 
 /// D of VOP1 binary32 rounding opcode 33-36 (guide 12.8) for S0 = `bits`.
+
 ///
+
 /// Widening to binary64 is exact, subnormals included (input denormals
+
 /// allowed), and the binary64 integral result converts back exactly.
+
 fn vector_round(opcode: u32, bits: u32, offset: usize) -> Result<u32, String> {
     let x = f64::from(f32::from_bits(bits));
     if x.is_nan() {
@@ -1650,6 +1866,7 @@ fn vector_round(opcode: u32, bits: u32, offset: usize) -> Result<u32, String> {
 }
 
 /// D of VOP1 integer opcode `opcode` (guide 12.8 pseudocode) for S0 = `value`.
+
 fn vector_unary(opcode: u32, value: u32) -> u32 {
     // Bit i of S0, by integer division rather than a host shift.
     let bit = |i: u32| (value / 2_u32.pow(i)) % 2 == 1;
@@ -1666,6 +1883,7 @@ fn vector_unary(opcode: u32, value: u32) -> u32 {
 }
 
 /// D of VOP2 integer opcode `opcode` (guide 12.7) for S0 = `a`, S1 = `b`.
+
 fn vector_integer(opcode: u32, a: u32, b: u32) -> u32 {
     // Signed order equals unsigned order after flipping the sign bit.
     let below = |signed: bool| {
@@ -1699,7 +1917,9 @@ fn vector_integer(opcode: u32, a: u32, b: u32) -> u32 {
 }
 
 /// The exact product of the low `width` bits of `a` and `b`, read as two's
+
 /// complement when `signed`, by shift-and-add on the magnitudes.
+
 fn multiply_field(a: u32, b: u32, width: u32, signed: bool) -> i128 {
     let read = |value: u32| {
         let low = i128::from(value) % (1_i128 << width);
@@ -1726,7 +1946,9 @@ fn multiply_field(a: u32, b: u32, width: u32, signed: bool) -> i128 {
 }
 
 /// Bits 31:0 (or 63:32 when `high`) of `product` in 64-bit two's complement,
+
 /// by Euclidean division rather than a shift.
+
 fn product_word(product: i128, high: bool) -> u32 {
     let word = 1_i128 << 32;
     let part = if high {
@@ -1738,6 +1960,7 @@ fn product_word(product: i128, high: bool) -> u32 {
 }
 
 /// Bit-serial addition with carry-in; returns the sum and the carry-out.
+
 fn ripple(a: u32, b: u32, carry_in: bool) -> (u32, bool) {
     let mut carry = carry_in;
     let mut sum = 0;
@@ -1764,15 +1987,23 @@ fn index_of(program: &[(usize, Insn)], target: usize, offset: usize) -> Result<u
 }
 
 /// D of VOP2 binary32 opcode 3, 4, 5, 8, 15 or 16 (guide 12.7: ADD, SUB,
+
 /// SUBREV and MUL on page 131, MIN on page 132, MAX on page 133) for S0 =
+
 /// `a_bits`, S1 = `b_bits`, from host binary32 arithmetic and comparisons.
-///
+
 /// Refused: subnormal inputs (Metal flushes them; MODE.FP_DENORM is pinned
+
 /// only for inputs), NaN inputs to the arithmetic forms, signalling NaN inputs
+
 /// to MIN and MAX (IEEE_MODE and Quiet() are not pinned), and arithmetic
+
 /// results that are NaN or whose exact value is nonzero and below 2^-126.
+
 /// Binary64 holds the exact product, and the exact sum whenever it is that
+
 /// small, so the size check is made on the binary64 result.
+
 fn binary32_nan(x: u32) -> bool {
     x & 0x7fff_ffff > 0x7f80_0000
 }
@@ -1792,8 +2023,11 @@ fn binary32_minmax(minimum: bool, a: u32, b: u32) -> u32 {
 }
 
 /// Guide 12.12 V_MED3_F32: quiet NaNs take the MIN3 branch; +0/-0 compare
+
 /// equal in the MAX3 source-position tests. Signalling NaNs are outside the
+
 /// modeled domain because IEEE_MODE/Quiet() are not pinned by the fixtures.
+
 fn binary32_med3(a: u32, b: u32, c: u32, offset: usize) -> Result<u32, String> {
     for x in [a, b, c] {
         if binary32_nan(x) && x & 0x0040_0000 == 0 {
@@ -1873,8 +2107,11 @@ fn vector_float(opcode: u32, a_bits: u32, b_bits: u32, offset: usize) -> Result<
 }
 
 /// Guide 12.10 integer dot products (printed pages 164-165), evaluated with a
+
 /// 64-bit exact accumulator and reduced modulo 2^32, which differs from the
+
 /// production reference's wrapping 32-bit accumulation by construction.
+
 fn packed_dot(opcode: u32, first: u32, second: u32, third: u32) -> u32 {
     let (lane_bits, lanes) = match opcode {
         20 | 21 => (16u32, 2u32),
@@ -1904,7 +2141,9 @@ fn packed_dot(opcode: u32, first: u32, second: u32, third: u32) -> u32 {
 }
 
 /// Exact binary16 value of a finite or zero half, in units of 2^-48. `None`
+
 /// for infinities and NaNs.
+
 fn f16_units(bits: u16) -> Option<(bool, u128)> {
     let sign = bits & 0x8000 != 0;
     let raw_exp = i32::from((bits >> 10) & 0x1f);
@@ -1929,7 +2168,9 @@ fn f16_units(bits: u16) -> Option<(bool, u128)> {
 }
 
 /// Rounds `sign * mag * 2^exp` to binary16 with round-to-nearest-even. The
+
 /// caller passes an exact power-of-two-scaled integer, never a host float.
+
 fn f16_round_exact(sign: bool, mag: u128, exp: i32) -> u16 {
     let s = if sign { 0x8000u16 } else { 0 };
     if mag == 0 {
@@ -2000,10 +2241,15 @@ fn f16_is_zero(bits: u16) -> bool {
 }
 
 /// Exact binary16 operation (`opcode` 15 add, 16 multiply, 17 minimum,
+
 /// 18 maximum) of one lane, or `None` when a NaN operand or result is outside
+
 /// the verified domain. The implementation works from exact integers in units
+
 /// of 2^-48 (2^-96 for products), independently of the production reference's
+
 /// significand/exponent form.
+
 fn f16_lane(opcode: u32, a: u16, b: u16) -> Option<u16> {
     if f16_is_nan(a) || f16_is_nan(b) {
         return None;
@@ -2102,6 +2348,7 @@ fn f16_lane(opcode: u32, a: u16, b: u16) -> Option<u16> {
 }
 
 /// Exact binary16 fused multiply-add of one lane, or `None` outside the domain.
+
 fn f16_fma_lane(a: u16, b: u16, c: u16) -> Option<u16> {
     if f16_is_nan(a) || f16_is_nan(b) || f16_is_nan(c) {
         return None;
@@ -2145,8 +2392,9 @@ fn f16_fma_lane(a: u16, b: u16, c: u16) -> Option<u16> {
 }
 
 /// The two binary16 lanes of a packed form, applying the per-half selection,
+
 /// the low/high negate masks and the [0.0, 1.0] CLAMP when set.
-#[allow(clippy::too_many_arguments)]
+
 fn packed_f16(
     opcode: u32,
     first: u32,
@@ -2190,12 +2438,19 @@ fn packed_f16(
 }
 
 /// Guide 12.10 packed 16-bit operation, written from the printed pseudocode.
+
 /// Each dword carries two independent 16-bit lanes selected by OP_SEL. The
+
 /// shifts take the low lane's count from S0[3:0] and the high lane's count from
+
 /// S0[19:16] while shifting S1, and the arithmetic shift is a floor division of
+
 /// the sign-extended lane. Integer results wrap at 16 bits unless CLAMP is set,
+
 /// in which case add, subtract and multiply-add saturate to the signed or
+
 /// unsigned 16-bit range (guide 6.5).
+
 fn packed_integer(
     opcode: u32,
     first: u32,
@@ -2283,7 +2538,9 @@ fn packed_integer(
 }
 
 /// Guide 12.10 opcodes 0 and 9: per lane `S0 * S1 + S2`, wrapping at 16 bits or
+
 /// saturating when CLAMP is set.
+
 fn packed_multiply_add(
     opcode: u32,
     first: u32,
@@ -2386,9 +2643,23 @@ fn decode_one(code: &[u8], offset: usize) -> Result<(Insn, usize), String> {
     if first >> 25 == 0b011_1111 {
         let dst = (first >> 17) as u8;
         match (first >> 9) & 0xff {
-            opcode @ (5 | 6 | 17..=20 | 33..=36 | 55..=59) => {
-                if (33..=36).contains(&opcode) && (128..=208).contains(&(first & 0x1ff)) {
-                    return Err(fail("integer inline constant as a binary32 source"));
+            opcode @ (5..=8
+            | 10
+            | 11
+            | 14
+            | 17..=20
+            | 33..=36
+            | 55..=59
+            | 80..=83
+            | 89..=95
+            | 98
+            | 32
+            | 63
+            | 64) => {
+                let float_source = (33..=36).contains(&opcode)
+                    || matches!(opcode, 7 | 8 | 10 | 11 | 82 | 83 | 89..=95 | 32 | 63 | 64);
+                if float_source && (128..=208).contains(&(first & 0x1ff)) {
+                    return Err(fail("integer inline constant as a floating-point source"));
                 }
                 let (src0, len) = vector_src0(code, offset, first, "VOP1")?;
                 return Ok((Insn::VUnary(opcode, dst, src0), len));
@@ -2493,30 +2764,22 @@ fn decode_one(code: &[u8], offset: usize) -> Result<(Insn, usize), String> {
         } else {
             if !f16 && (low_neg != 0 || high_neg != 0) {
                 return Err(fail("unsupported VOP3P negate modifiers"));
-            }
             if clamp && !matches!(opcode, 0 | 2 | 3 | 9 | 10 | 11 | 14..=18) {
                 return Err(fail("unsupported VOP3P clamp"));
-            }
-        }
         let src0 = second & 0x1ff;
         let src1 = (second >> 9) & 0x1ff;
         let src2 = (second >> 18) & 0x1ff;
         if src0 < 256 || src1 < 256 {
             return Err(fail("unsupported VOP3P source"));
-        }
         if !dot && !matches!(opcode, 0 | 9 | 14) && src2 != 128 {
             return Err(fail("unsupported VOP3P SRC2 source"));
-        }
         let (select_low, select_high) = if !dot && !matches!(opcode, 0 | 9 | 14) {
             (select_low & 0b011, (select_high & 0b011) | 0b100)
-        } else {
             (select_low, select_high)
         };
         if f16 {
             if opcode == 14 {
                 if src2 < 256 {
-                    return Err(fail("unsupported VOP3P source"));
-                }
                 return Ok((
                     Insn::VPackedF16Fma(
                         dst,
@@ -2531,65 +2794,31 @@ fn decode_one(code: &[u8], offset: usize) -> Result<(Insn, usize), String> {
                     ),
                     8,
                 ));
-            }
-            return Ok((
                 Insn::VPackedF16(
                     opcode,
-                    dst,
-                    src0 as u8,
-                    src1 as u8,
-                    low_neg,
-                    high_neg,
-                    select_low,
-                    select_high,
-                    clamp,
-                ),
-                8,
-            ));
-        }
-        if dot {
-            if src2 < 256 {
-                return Err(fail("unsupported VOP3P source"));
-            }
-            return Ok((
                 Insn::VPackedDot(opcode, dst, src0 as u8, src1 as u8, src2 as u8),
-                8,
-            ));
-        }
         if !matches!(opcode, 0..=13) {
             return Err(fail("unsupported VOP3P opcode"));
-        }
         if matches!(opcode, 0 | 9) {
-            if src2 < 256 {
-                return Err(fail("unsupported VOP3P source"));
-            }
-            return Ok((
                 Insn::VPackedMad(
-                    opcode,
-                    dst,
-                    src0 as u8,
-                    src1 as u8,
-                    src2 as u8,
-                    select_low,
-                    select_high,
-                    clamp,
-                ),
-                8,
-            ));
-        }
-        return Ok((
             Insn::VPacked(
-                opcode,
-                dst,
-                src0 as u8,
-                src1 as u8,
-                select_low,
-                select_high,
-                clamp,
-            ),
-            8,
-        ));
-    }
+    // VOP2 binary16 forms: same fields as the integer forms; inline integer
+    // constants are refused for the float source.
+    if first >> 31 == 0
+        && matches!(vop2_op, 50..=54 | 57 | 58)
+        && (128..=208).contains(&(first & 0x1ff))
+    {
+        return Err(fail("integer inline constant as a binary16 source"));
+    if first >> 31 == 0 && matches!(vop2_op, 50..=54 | 57 | 58) {
+        let (src0, len) = vector_src0(code, offset, first, "VOP2")?;
+            Insn::VF16(vop2_op, (first >> 17) as u8, src0, (first >> 9) as u8),
+            len,
+    // VOP2 packed binary16 conversion: integer inline constants are refused
+    // for the binary32 sources.
+    if first >> 31 == 0 && vop2_op == 47 && (128..=208).contains(&(first & 0x1ff)) {
+        return Err(fail("integer inline constant as a binary32 source"));
+    if first >> 31 == 0 && vop2_op == 47 {
+            Insn::VPkrtz((first >> 17) as u8, src0, (first >> 9) as u8),
     if first >> 26 == 0b110101 {
         let dst = first as u8;
         let opcode = (first >> 16) & 0x3ff;
@@ -2599,6 +2828,96 @@ fn decode_one(code: &[u8], offset: usize) -> Result<(Insn, usize), String> {
         let abs = ((first >> 8) & 7) as u8;
         let neg = ((second >> 29) & 7) as u8;
         let float_compare = matches!(opcode, 1..=6);
+        if opcode == 315 {
+            if first & 0xff00 != 0 || second & 0xf800_0000 != 0 || (second >> 18) & 0x1ff != 128 {
+                return Err(fail("unsupported VOP3A binary16 modifiers"));
+            }
+            let mut literals = 0;
+            let mut sources = [None, None];
+            for (index, selector) in [src0, src1].into_iter().enumerate() {
+                sources[index] = match selector {
+                    0..=105 => Some(CmpSrc::Sgpr(selector as u8)),
+                    106 => Some(CmpSrc::Vcc),
+                    256..=511 => Some(CmpSrc::Vgpr(selector as u8)),
+                    255 => {
+                        literals += 1;
+                        Some(CmpSrc::Imm(
+                            word(code, offset + 8).map_err(|_| fail("truncated VOP3A literal"))?,
+                        ))
+                    }
+                    _ => None,
+                };
+            }
+            if literals > 1 || sources.iter().any(Option::is_none) {
+                return Err(fail("unsupported VOP3A binary16 source"));
+            }
+            return Ok((
+                Insn::VLdexpF16(dst, sources[0].unwrap(), sources[1].unwrap()),
+                if literals == 0 { 8 } else { 12 },
+            ));
+        }
+        if opcode == 785 {
+            if first & 0xff00 != 0 || second & 0xf800_0000 != 0 || (second >> 18) & 0x1ff != 128 {
+                return Err(fail("unsupported VOP3A binary16 modifiers"));
+            }
+            let mut literals = 0;
+            let mut sources = [None, None];
+            for (index, selector) in [src0, src1].into_iter().enumerate() {
+                sources[index] = match selector {
+                    0..=105 => Some(CmpSrc::Sgpr(selector as u8)),
+                    106 => Some(CmpSrc::Vcc),
+                    256..=511 => Some(CmpSrc::Vgpr(selector as u8)),
+                    255 => {
+                        literals += 1;
+                        Some(CmpSrc::Imm(
+                            word(code, offset + 8).map_err(|_| fail("truncated VOP3A literal"))?,
+                        ))
+                    }
+                    _ => None,
+                };
+            }
+            if literals > 1 || sources.iter().any(Option::is_none) {
+                return Err(fail("unsupported VOP3A binary16 source"));
+            }
+            return Ok((
+                Insn::VPackB32F16(dst, sources[0].unwrap(), sources[1].unwrap()),
+                if literals == 0 { 8 } else { 12 },
+            ));
+        }
+        if matches!(opcode, 843 | 849 | 852 | 855) {
+            if first & 0xff00 != 0 || second & 0xf800_0000 != 0 {
+                return Err(fail("unsupported VOP3A binary16 modifiers"));
+            }
+            let mut literals = 0;
+            let mut sources = [None, None, None];
+            for (index, selector) in [src0, src1, (second >> 18) & 0x1ff].into_iter().enumerate() {
+                sources[index] = match selector {
+                    0..=105 => Some(CmpSrc::Sgpr(selector as u8)),
+                    106 => Some(CmpSrc::Vcc),
+                    256..=511 => Some(CmpSrc::Vgpr(selector as u8)),
+                    255 => {
+                        literals += 1;
+                        Some(CmpSrc::Imm(
+                            word(code, offset + 8).map_err(|_| fail("truncated VOP3A literal"))?,
+                        ))
+                    }
+                    _ => None,
+                };
+            }
+            if literals > 1 || sources.iter().any(Option::is_none) {
+                return Err(fail("unsupported VOP3A binary16 source"));
+            }
+            return Ok((
+                Insn::VF16TernaryVop3(
+                    opcode,
+                    dst,
+                    sources[0].unwrap(),
+                    sources[1].unwrap(),
+                    sources[2].unwrap(),
+                ),
+                if literals == 0 { 8 } else { 12 },
+            ));
+        }
         if opcode == 343 {
             if first & 0xf800 != 0 || second & 0x1800_0000 != 0 {
                 return Err(fail("unsupported VOP3A output modifiers"));
@@ -2632,6 +2951,34 @@ fn decode_one(code: &[u8], offset: usize) -> Result<(Insn, usize), String> {
                     abs,
                     neg,
                 ),
+                if literals == 0 { 8 } else { 12 },
+            ));
+        }
+        if matches!(opcode, 306..=310 | 313 | 314) {
+            if first & 0xff00 != 0 || second & 0xf800_0000 != 0 || (second >> 18) & 0x1ff != 128 {
+                return Err(fail("unsupported VOP3A binary16 modifiers"));
+            }
+            let mut literals = 0;
+            let mut sources = [None, None];
+            for (index, selector) in [src0, src1].into_iter().enumerate() {
+                sources[index] = match selector {
+                    0..=105 => Some(CmpSrc::Sgpr(selector as u8)),
+                    106 => Some(CmpSrc::Vcc),
+                    256..=511 => Some(CmpSrc::Vgpr(selector as u8)),
+                    255 => {
+                        literals += 1;
+                        Some(CmpSrc::Imm(
+                            word(code, offset + 8).map_err(|_| fail("truncated VOP3A literal"))?,
+                        ))
+                    }
+                    _ => None,
+                };
+            }
+            if literals > 1 || sources.iter().any(Option::is_none) {
+                return Err(fail("unsupported VOP3A binary16 source"));
+            }
+            return Ok((
+                Insn::VF16Vop3(opcode, dst, sources[0].unwrap(), sources[1].unwrap()),
                 if literals == 0 { 8 } else { 12 },
             ));
         }
@@ -2946,7 +3293,9 @@ fn decode_one(code: &[u8], offset: usize) -> Result<(Insn, usize), String> {
 }
 
 /// SRC0 (bits 8:0 of `first`) of a VOPC or VOP2 integer word: an SGPR,
+
 /// `vcc_lo`, an inline integer, a literal dword or a VGPR.
+
 fn vector_src0(
     code: &[u8],
     offset: usize,
@@ -3003,4 +3352,662 @@ fn word(code: &[u8], offset: usize) -> Result<u32, String> {
         .get(offset..offset + 4)
         .ok_or_else(|| format!("{offset:#x}: truncated instruction"))?;
     Ok(u32::from_le_bytes(bytes.try_into().unwrap()))
+}
+
+/// Exact binary16 to binary32 conversion (guide 12.8), without host floats:
+
+/// zero, subnormal, normal and infinity keep their exact value; NaN is
+
+/// outside the verified domain.
+
+fn f16_to_f32_independent(half: u16) -> Option<u32> {
+    let negative = half & 0x8000 != 0;
+    let raw_exp = (half >> 10) & 0x1f;
+    let fraction = u32::from(half & 0x3ff);
+    let sign = u32::from(negative) << 31;
+    if raw_exp == 0x1f {
+        if fraction != 0 {
+            return None;
+        }
+        return Some(sign | 0x7f80_0000);
+    }
+    if raw_exp == 0 && fraction == 0 {
+        return Some(sign);
+    }
+    // Normalize through the value's highest set bit, using integer division by
+    // powers of two rather than host floating-point conversions.
+    let (significand, exponent) = if raw_exp == 0 {
+        let mut value = fraction;
+        let mut exponent = -24;
+        while value % 2 == 0 {
+            value /= 2;
+            exponent += 1;
+        }
+        (value, exponent)
+    } else {
+        (fraction + 1024, i32::from(raw_exp) - 25)
+    };
+    let top = 31 - significand.leading_zeros();
+    let unbiased = exponent + top as i32;
+    let mantissa = (significand << (23 - top)) & 0x7f_ffff;
+    Some(sign | (((unbiased + 127) as u32) << 23) | mantissa)
+}
+
+/// Round `sign * magnitude * 2^exponent` to binary16 with round-to-nearest-even
+
+/// and the guide's denormal mode, using integer division and remainders.
+
+fn f16_round_independent(negative: bool, magnitude: u128, exponent: i32) -> u16 {
+    let sign = if negative { 0x8000u16 } else { 0 };
+    if magnitude == 0 {
+        return sign;
+    }
+    let top = 127 - magnitude.leading_zeros() as i32;
+    let value_exp = exponent + top;
+    if value_exp > 15 {
+        return sign | 0x7c00;
+    }
+    let (mut mantissa, mut value_exp) = if value_exp >= -14 {
+        let drop = top - 10;
+        if drop > 0 {
+            let divisor = 1u128 << drop as u32;
+            let quotient = magnitude / divisor;
+            let remainder = magnitude % divisor;
+            let twice = remainder * 2;
+            let rounded =
+                quotient + u128::from(twice > divisor || (twice == divisor && quotient % 2 == 1));
+            (rounded, value_exp)
+        } else {
+            (magnitude << (-drop) as u32, value_exp)
+        }
+    } else {
+        // Subnormal result: round the exact value to a multiple of 2^-24.
+        let shift = exponent + 24;
+        let (quotient, remainder, divisor) = if shift >= 0 {
+            (magnitude << shift as u32, 0u128, 1u128)
+        } else {
+            let divisor = 1u128 << (-shift) as u32;
+            (magnitude / divisor, magnitude % divisor, divisor)
+        };
+        let twice = remainder * 2;
+        let rounded = quotient
+            + u128::from(shift < 0 && (twice > divisor || (twice == divisor && quotient % 2 == 1)));
+        return if rounded > 1023 {
+            sign | 0x0400
+        } else {
+            sign | rounded as u16
+        };
+    };
+    if mantissa == 0x800 {
+        mantissa = 0x400;
+        value_exp += 1;
+    }
+    if value_exp > 15 {
+        return sign | 0x7c00;
+    }
+    sign | (((value_exp + 15) as u16) << 10) | ((mantissa & 0x3ff) as u16)
+}
+
+/// Exact binary32 to binary16 conversion (guide 12.8) on the pinned
+
+/// round-to-nearest-even and allow-denormals mode. NaN is outside the domain.
+
+fn f32_to_f16_independent(bits: u32) -> Option<u16> {
+    let negative = bits & 0x8000_0000 != 0;
+    let raw_exp = (bits >> 23) & 0xff;
+    let fraction = bits & 0x7f_ffff;
+    if raw_exp == 0xff {
+        return if fraction != 0 {
+            None
+        } else {
+            Some(if negative { 0xfc00 } else { 0x7c00 })
+        };
+    }
+    if raw_exp == 0 {
+        // Every binary32 subnormal is far below the binary16 range.
+        return Some(if negative { 0x8000 } else { 0 });
+    }
+    Some(f16_round_independent(
+        negative,
+        u128::from(fraction | 0x80_0000),
+        raw_exp as i32 - 127 - 23,
+    ))
+}
+
+/// Truncating binary32 to 32-bit integer conversion with saturation and the
+
+/// guide's NaN-to-zero rule (12.8, page 138), using exact integer shifts and
+
+/// division rather than a host float cast.
+
+fn f32_to_int_independent(bits: u32, signed: bool) -> u32 {
+    let negative = bits & 0x8000_0000 != 0;
+    let raw_exp = (bits >> 23) & 0xff;
+    let fraction = u64::from(bits & 0x7f_ffff);
+    if raw_exp == 0xff {
+        return if fraction != 0 {
+            0
+        } else if signed {
+            if negative { 0x8000_0000 } else { 0x7fff_ffff }
+        } else if negative {
+            0
+        } else {
+            0xffff_ffff
+        };
+    }
+    if raw_exp == 0 || (negative && !signed) {
+        return 0;
+    }
+    let exponent = raw_exp as i32 - 127;
+    if exponent < 0 {
+        return 0;
+    }
+    // Every value at or above the destination limit saturates before the exact
+    // integer shift could leave the 64-bit magnitude.
+    let limit = if signed { 31 } else { 32 };
+    if exponent >= limit {
+        return if signed {
+            if negative { 0x8000_0000 } else { 0x7fff_ffff }
+        } else {
+            0xffff_ffff
+        };
+    }
+    let magnitude = fraction + (1u64 << 23);
+    let value = if exponent >= 23 {
+        magnitude << (exponent - 23) as u32
+    } else {
+        magnitude >> (23 - exponent) as u32
+    };
+    if signed {
+        if negative {
+            if value >= 0x8000_0000 {
+                0x8000_0000
+            } else {
+                (0x1_0000_0000u64 - value) as u32
+            }
+        } else {
+            value.min(0x7fff_ffff) as u32
+        }
+    } else {
+        value.min(0xffff_ffff) as u32
+    }
+}
+
+/// The exact 4-bit signed offset table of guide 12.8 (page 139), encoded from
+
+/// the printed values as sign, integer and fraction bits.
+
+fn i4_to_f32_independent(value: u32) -> u32 {
+    let nibble = value & 0xf;
+    let negative = nibble & 0x8 != 0;
+    let magnitude = if negative { 16 - nibble } else { nibble };
+    if magnitude == 0 {
+        return 0;
+    }
+    let top = 31 - magnitude.leading_zeros();
+    let exponent = 123 + top;
+    let fraction = (magnitude << (23 - top)) & 0x7f_ffff;
+    (u32::from(negative) << 31) | (exponent << 23) | fraction
+}
+
+/// Independent binary16 rounding to an integral value (guide 12.8, printed
+
+/// page 148): the exact rational value is formed over a power-of-two
+
+/// denominator and floor/ceil/trunc are integer divisions. Mode 0 truncates,
+
+/// 1 floors, 2 ceilings and 3 follows the printed round-to-nearest-even
+
+/// pseudocode. NaN is outside the verified domain.
+
+fn f16_integral_independent(half: u16, mode: u8) -> Option<u16> {
+    let negative = half & 0x8000 != 0;
+    let raw_exp = (half >> 10) & 0x1f;
+    let fraction = u32::from(half & 0x3ff);
+    if raw_exp == 0x1f {
+        return if fraction != 0 { None } else { Some(half) };
+    }
+    if raw_exp == 0 && fraction == 0 {
+        return Some(half);
+    }
+    // Exact magnitude = numerator / 2^denominator_bits.
+    let (numerator, denominator_bits) = if raw_exp == 0 {
+        (i128::from(fraction), 24u32)
+    } else {
+        let exponent = raw_exp as i32 - 15;
+        if exponent >= 11 {
+            return Some(half);
+        }
+        (i128::from(fraction + 1024), (10 - exponent) as u32)
+    };
+    let denominator = 1i128 << denominator_bits;
+    // Round the magnitude, then reapply the sign (including on a zero result).
+    let magnitude = match mode {
+        0 => numerator / denominator,
+        1 if negative => -((-numerator).div_euclid(denominator)),
+        1 => numerator.div_euclid(denominator),
+        2 if negative => numerator.div_euclid(denominator),
+        2 => -((-numerator).div_euclid(denominator)),
+        _ => {
+            let whole = numerator.div_euclid(denominator);
+            let rem = numerator - whole * denominator;
+            let half = denominator / 2;
+            let up = denominator_bits > 0 && (rem > half || (rem == half && whole % 2 == 1));
+            whole + i128::from(up)
+        }
+    };
+    Some(f16_encode_integer_independent(negative, magnitude as u64))
+}
+
+/// Independent encoding of a sign and a small integral magnitude as binary16,
+
+/// preserving a negative zero.
+
+fn f16_encode_integer_independent(negative: bool, magnitude: u64) -> u16 {
+    let sign = if negative { 0x8000u16 } else { 0 };
+    if magnitude == 0 {
+        return sign;
+    }
+    let mut top = 0u32;
+    while magnitude / (1u64 << (top + 1)) != 0 {
+        top += 1;
+    }
+    let fraction = if top <= 10 {
+        ((magnitude << (10 - top)) % 1024) as u16
+    } else {
+        0
+    };
+    sign | (((top as u16) + 15) << 10) | fraction
+}
+
+/// Independent packed saturation (guide 12.8, printed page 149): the two
+
+/// signed 16-bit lanes are extracted with integer division and clamped to
+
+/// [-128, 127] before packing.
+
+fn sat_pack_u8_i16_independent(source: u32) -> u32 {
+    let low = (source % 65536) as u16 as i16;
+    let high = (source / 65536) as u16 as i16;
+    let saturate = |lane: i16| -> u32 {
+        let clamped = (lane as i32).clamp(-128, 127);
+        (clamped & 0xff) as u32
+    };
+    saturate(low) | (saturate(high) << 8)
+}
+
+/// Independent binary16 fractional part (guide 12.8, printed page 149): the
+
+/// exact residual is formed from the binary fields and rounded once through the
+
+/// exact binary16 rounding kernel. NaN and infinity produce a NaN and are
+
+fn f16_fract_independent(half: u16) -> Option<u16> {
+    let sign = half & 0x8000 != 0;
+    let raw_exp = (half >> 10) & 0x1f;
+    let fraction = u32::from(half & 0x3ff);
+    if raw_exp == 0x1f {
+        return None;
+    }
+    if raw_exp == 0 {
+        if fraction == 0 {
+            return Some(0);
+        }
+        return Some(if sign {
+            f16_round_exact(false, u128::from((1u32 << 24) - fraction), -24)
+        } else {
+            half
+        });
+    }
+    let exponent = raw_exp as i32 - 15;
+    if exponent >= 11 {
+        return Some(0);
+    }
+    let drop = (10 - exponent) as u32;
+    let magnitude = u128::from(fraction + 1024);
+    let remainder = magnitude % (1u128 << drop);
+    if remainder == 0 {
+        return Some(0);
+    }
+    let residual = if sign {
+        (1u128 << drop) - remainder
+    } else {
+        remainder
+    };
+    Some(f16_round_exact(false, residual, exponent - 10))
+}
+
+/// Independent binary16 binary significant (guide 12.8, printed page 148):
+
+/// normalized into [0.5, 1) by shifting the significand with integer division.
+
+fn f16_frexp_mant_independent(half: u16) -> Option<u16> {
+    let sign = half & 0x8000;
+    let raw_exp = (half >> 10) & 0x1f;
+    let fraction = half & 0x3ff;
+    if raw_exp == 0x1f {
+        return (fraction == 0).then_some(half);
+    }
+    if raw_exp == 0 {
+        if fraction == 0 {
+            return Some(half);
+        }
+        let mut significand = fraction;
+        while significand / 1024 == 0 {
+            significand *= 2;
+        }
+        return Some(sign | (14 << 10) | (significand % 1024));
+    }
+    Some(sign | (14 << 10) | fraction)
+}
+
+/// Independent binary16 free exponent (guide 12.8, printed page 148), with the
+
+/// low 16 two's-complement bits and zero for zero, infinity and NaN.
+
+fn f16_frexp_exp_independent(half: u16) -> u32 {
+    let raw_exp = (half >> 10) & 0x1f;
+    let fraction = half & 0x3ff;
+    if raw_exp == 0x1f {
+        return 0;
+    }
+    if raw_exp == 0 {
+        if fraction == 0 {
+            return 0;
+        }
+        let mut significand = fraction;
+        let mut shift = 0i32;
+        while significand / 1024 == 0 {
+            significand *= 2;
+            shift += 1;
+        }
+        return u32::from((-13 - shift) as i16 as u16);
+    }
+    u32::from((raw_exp as i32 - 14) as i16 as u16)
+}
+
+/// Independent binary32 rounding of an exact positive integer-scaled residual.
+
+fn f32_from_parts_independent(magnitude: u128, exponent: i32) -> u32 {
+    if magnitude == 0 {
+        return 0;
+    }
+    let top = 127 - magnitude.leading_zeros() as i32;
+    let mut value_exp = exponent + top;
+    if value_exp > 127 {
+        return 0x7f80_0000;
+    }
+    if value_exp >= -126 {
+        let drop = top - 23;
+        let mut mantissa = if drop > 0 {
+            let divisor = 1u128 << drop as u32;
+            let quotient = magnitude / divisor;
+            let remainder = magnitude % divisor;
+            let twice = remainder * 2;
+            quotient + u128::from(twice > divisor || (twice == divisor && quotient % 2 == 1))
+        } else {
+            magnitude << (-drop) as u32
+        };
+        if mantissa == 1 << 24 {
+            mantissa >>= 1;
+            value_exp += 1;
+        }
+        if value_exp > 127 {
+            return 0x7f80_0000;
+        }
+        return ((value_exp + 127) as u32) << 23 | (mantissa as u32 & 0x7f_ffff);
+    }
+    let shift = exponent + 149;
+    if !(0..128).contains(&shift) {
+        return 0;
+    }
+    let mut value = if shift >= 128 {
+        0
+    } else {
+        magnitude >> shift as u32
+    };
+    if shift > 0 {
+        let divisor = 1u128 << shift as u32;
+        let remainder = magnitude % divisor;
+        let twice = remainder * 2;
+        if twice > divisor || (twice == divisor && value % 2 == 1) {
+            value += 1;
+        }
+    }
+    value as u32
+}
+
+/// Independent binary32 fractional part (guide 12.8, printed page 148). NaN
+
+/// and infinity produce a NaN and are outside the verified domain.
+
+fn f32_fract_independent(bits: u32) -> Option<u32> {
+    let negative = bits & 0x8000_0000 != 0;
+    let raw_exp = (bits >> 23) & 0xff;
+    let fraction = bits & 0x7f_ffff;
+    if raw_exp == 0xff {
+        return None;
+    }
+    if raw_exp == 0 {
+        if fraction == 0 {
+            return Some(0);
+        }
+        return Some(if negative { 0x3f80_0000 } else { bits });
+    }
+    let exponent = raw_exp as i32 - 127;
+    if exponent >= 23 {
+        return Some(0);
+    }
+    let magnitude = u128::from(fraction + 0x80_0000);
+    if !negative {
+        if exponent < 0 {
+            return Some(bits);
+        }
+        let drop = (23 - exponent) as u32;
+        let remainder = magnitude % (1u128 << drop);
+        if remainder == 0 {
+            return Some(0);
+        }
+        return Some(f32_from_parts_independent(remainder, exponent - 23));
+    }
+    if exponent <= -26 {
+        return Some(0x3f80_0000);
+    }
+    let drop = (23 - exponent) as u32;
+    let remainder = magnitude % (1u128 << drop);
+    if remainder == 0 {
+        return Some(0);
+    }
+    Some(f32_from_parts_independent(
+        (1u128 << drop) - remainder,
+        exponent - 23,
+    ))
+}
+
+/// Independent binary32 binary significant, normalized with division loops.
+
+fn f32_frexp_mant_independent(bits: u32) -> Option<u32> {
+    let sign = bits & 0x8000_0000;
+    let raw_exp = (bits >> 23) & 0xff;
+    let fraction = bits & 0x7f_ffff;
+    if raw_exp == 0xff {
+        return (fraction == 0).then_some(bits);
+    }
+    if raw_exp == 0 {
+        if fraction == 0 {
+            return Some(bits);
+        }
+        let mut significand = fraction;
+        while significand / (1 << 23) == 0 {
+            significand *= 2;
+        }
+        return Some(sign | (126 << 23) | (significand % (1 << 23)));
+    }
+    Some(sign | (126 << 23) | fraction)
+}
+
+/// Independent binary32 free exponent, zero for zero, infinity and NaN.
+
+fn f32_frexp_exp_independent(bits: u32) -> u32 {
+    let raw_exp = (bits >> 23) & 0xff;
+    let fraction = bits & 0x7f_ffff;
+    if raw_exp == 0xff {
+        return 0;
+    }
+    if raw_exp == 0 {
+        if fraction == 0 {
+            return 0;
+        }
+        let mut significand = fraction;
+        let mut shift = 0i32;
+        while significand / (1 << 23) == 0 {
+            significand *= 2;
+            shift += 1;
+        }
+        return (-125 - shift) as u32;
+    }
+    (raw_exp as i32 - 126) as u32
+}
+
+/// Truncating binary16 to 16-bit integer conversion with saturation (guide
+
+/// 12.8, printed page 146), using integer division for the truncation. The
+
+/// result is the low 16 bits (two's complement for the signed form); NaN is
+
+fn f16_to_int_independent(half: u16, signed: bool) -> Option<u16> {
+    let negative = half & 0x8000 != 0;
+    let raw_exp = (half >> 10) & 0x1f;
+    let fraction = i64::from(half & 0x3ff);
+    let (low, high) = if signed {
+        (i64::from(i16::MIN), i64::from(i16::MAX))
+    } else {
+        (0i64, i64::from(u16::MAX))
+    };
+    if raw_exp == 0x1f {
+        return if fraction != 0 {
+            None
+        } else if negative {
+            Some(low as i16 as u16)
+        } else {
+            Some(high as u16)
+        };
+    }
+    if raw_exp == 0 || (negative && !signed) {
+        return Some(0);
+    }
+    let exponent = i32::from(raw_exp) - 15;
+    let magnitude = fraction + 1024;
+    let shift = 10 - exponent;
+    let mut value = if shift > 0 {
+        // Division by a power of two is the truncation toward zero.
+        magnitude / 2_i64.pow(shift as u32)
+    } else {
+        magnitude * 2_i64.pow((-shift) as u32)
+    };
+    if negative {
+        value = -value;
+    }
+    Some(value.clamp(low, high) as u16)
+}
+
+/// Independent exact binary16 scaling by `2^exponent`, normalising through a
+
+/// 64-bit significand. `None` for a NaN input.
+
+fn f16_ldexp_independent(bits: u16, exponent_bits: u16) -> Option<u16> {
+    let sign = u16::from(bits & 0x8000 != 0) << 15;
+    let raw = (bits >> 10) & 0x1f;
+    let fraction = bits & 0x3ff;
+    if raw == 31 {
+        return (fraction == 0).then_some(bits);
+    }
+    if raw == 0 && fraction == 0 {
+        return Some(sign);
+    }
+    let mut mag = u64::from(if raw == 0 { fraction } else { 1024 + fraction });
+    let mut exp =
+        if raw == 0 { -24 } else { i32::from(raw) - 25 } + i32::from(exponent_bits as i16);
+    if exp > 5 {
+        return Some(sign | 0x7c00);
+    }
+    while mag < 1024 && exp > -24 {
+        mag *= 2;
+        exp -= 1;
+    }
+    if mag >= 1024 && exp >= -24 {
+        return Some(sign | (((exp + 25) as u16) << 10) | ((mag - 1024) as u16));
+    }
+    let shift = (-(exp + 24)) as u32;
+    let mut q = 0u64;
+    if shift == 0 {
+        q = mag;
+    } else if shift < 64 {
+        q = mag / (1u64 << shift);
+        let remainder = mag % (1u64 << shift);
+        let halfway = 1u64 << (shift - 1);
+        if remainder > halfway || (remainder == halfway && q & 1 == 1) {
+            q += 1;
+        }
+    }
+    Some(sign | if q >= 1024 { 0x0400 } else { q as u16 })
+}
+
+/// Independent binary32 to binary16 round-toward-zero conversion, using
+
+/// integer division for the subnormal truncation. `None` for a NaN input.
+
+fn f32_to_f16_rtz_independent(bits: u32) -> Option<u16> {
+    let sign = (bits >> 31) as u16;
+    let raw_exp = (bits >> 23) & 0xff;
+    let fraction = bits & 0x7f_ffff;
+    if raw_exp == 0xff {
+        return (fraction == 0).then_some((sign << 15) | 0x7c00);
+    }
+    if raw_exp == 0 {
+        return Some(sign << 15);
+    }
+    let exponent = raw_exp as i32 - 127;
+    if exponent > 15 {
+        return Some((sign << 15) | 0x7c00);
+    }
+    let significand = fraction | 0x80_0000;
+    if exponent >= -14 {
+        let e16 = (exponent + 15) as u16;
+        let mantissa = ((significand / 8192) % 1024) as u16;
+        return Some((sign << 15) | (e16 << 10) | mantissa);
+    }
+    let shift = (-exponent - 1) as u32;
+    let value = if shift >= 32 {
+        0
+    } else {
+        significand / 2u32.pow(shift)
+    };
+    Some((sign << 15) | (value as u16))
+}
+
+/// Pack the two converted halves; `None` if either source is NaN.
+
+fn pack_rtz_independent(first: u32, second: u32) -> Option<u32> {
+    Some(
+        u32::from(f32_to_f16_rtz_independent(first)?)
+            | (u32::from(f32_to_f16_rtz_independent(second)?) << 16),
+    )
+}
+
+/// D of a VOP2 binary16 opcode (guide 12.7, printed page 135) for the low
+
+/// halves of S0 and S1, or `None` outside the verified domain.
+
+fn vector_f16_independent(opcode: u32, a: u16, b: u16, accumulator: u16) -> Option<u16> {
+    match opcode {
+        50 => f16_lane(15, a, b),
+        51 => f16_lane(15, a, b ^ 0x8000),
+        52 => f16_lane(15, b, a ^ 0x8000),
+        53 => f16_lane(16, a, b),
+        54 => f16_fma_lane(a, b, accumulator),
+        57 => f16_lane(18, a, b),
+        58 => f16_lane(17, a, b),
+        _ => unreachable!("not a VOP2 binary16 opcode"),
+    }
 }
