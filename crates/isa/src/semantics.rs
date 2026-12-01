@@ -15,11 +15,15 @@ use crate::meta::EncodingFamily;
 pub use crate::semantics_gen::{FORM_IDS, FORMS, GENERATED_SCHEMA};
 
 /// Version of the registry schema this crate was generated against.
+
 pub const SCHEMA: u32 = 1;
 
 /// Reusable semantic primitive selected by a form. Closed: the generator rejects
+
 /// any other name, and each primitive has one implementation in `primitive.rs`.
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+
 pub enum Operation {
     /// Integer addition.
     Add,
@@ -133,6 +137,24 @@ pub enum Operation {
     AbsoluteDifference,
     /// `(S0 << shift_amount) + S1`.
     ShiftLeftAdd,
+    /// `(S0 << S1[4:0]) + S2`, modulo 2^32.
+    ShiftLeftAdd3,
+    /// `(S0 + S1) << S2[4:0]`, modulo 2^32.
+    AddShiftLeft,
+    /// `S0 + S1 + S2`, modulo 2^32.
+    Add3,
+    /// `(S0 << S1[4:0]) | S2`.
+    ShiftLeftOr,
+    /// `(S0 & S1) | S2`.
+    AndOr,
+    /// `S0 | S1 | S2`.
+    Or3,
+    /// Low 32 bits of `{S0, S1} >> S2[4:0]`, with S0 the high dword.
+    AlignBit,
+    /// Low 32 bits of `{S0, S1} >> (8 * S2[1:0])`, with S0 the high dword.
+    AlignByte,
+    /// `(S0 & S1) | (!S0 & S2)`.
+    BitfieldInsert,
     /// Low 32 bits of the product of S0[23:0] and S1[23:0] (sign-extended when signed).
     Multiply24,
     /// Bits 63:32 of the product of S0[23:0] and S1[23:0] (sign-extended when signed).
@@ -178,6 +200,10 @@ pub enum Operation {
     ConvertByte2ToF32,
     /// Unsigned byte 3 (bits 31:24) to binary32 (guide 12.8).
     ConvertByte3ToF32,
+    /// SOPC bit test: SCC = (S0[S1[4:0] or S1[5:0]] == 0).
+    BitCmp0,
+    /// SOPC bit test: SCC = (S0[S1[4:0] or S1[5:0]] == 1).
+    BitCmp1,
     /// Binary16 in the low 16 bits to binary32 (guide 12.8).
     ConvertF16ToF32,
     /// Binary32 to binary16 with round-to-nearest-even and denormals allowed
@@ -195,7 +221,6 @@ pub enum Operation {
     /// NaN converts to zero (guide 12.8).
     ConvertF32ToU32,
     /// Binary32 to signed 32-bit integer with truncation and saturation;
-    /// NaN converts to zero (guide 12.8).
     ConvertF32ToI32,
     /// Signed low nibble of S0 to binary32 through the guide's exact table.
     ConvertI4ToF32,
@@ -225,8 +250,9 @@ pub enum Operation {
 }
 
 /// Per-lane operation with one input and one result: integer and bit forms,
+
 /// binary32 rounding to an integral value and integer to binary32 conversion.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+
 pub enum VectorUnary {
     /// Bitwise complement.
     Not,
@@ -307,9 +333,11 @@ pub enum VectorUnary {
 }
 
 /// The per-lane integer operation a vector form lowers to. One reusable MSL
+
 /// template exists per variant; a form selects it through its declared
+
 /// operation and signedness, never through its opcode.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+
 pub enum VectorBinary {
     /// Wrapping `a + b`.
     Add,
@@ -333,6 +361,12 @@ pub enum VectorBinary {
     MulHi24Signed,
     /// Bits 63:32 of `a[23:0] * b[23:0]`.
     MulHi24Unsigned,
+    /// Low 32 bits of `a * b`.
+    MulUnsigned,
+    /// Bits 63:32 of unsigned `u64(a) * u64(b)`.
+    MulHiUnsigned,
+    /// Bits 63:32 of signed `i64(a as i32) * i64(b as i32)`.
+    MulHiSigned,
     /// `a & b`.
     And,
     /// `a | b`.
@@ -432,10 +466,44 @@ impl VectorBinary {
 }
 
 /// Per-lane operation with three inputs and one result.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+
 pub enum VectorTernary {
     /// Binary32 median under the guide 12.12 V_MED3_F32 pseudocode.
     Med3F32,
+    /// Unsigned bit-field extract without sign extension.
+    BfeU32,
+    /// Signed bit-field extract with sign extension from the selected width.
+    BfeI32,
+    /// Bit-field insert: `(S0 & S1) | (!S0 & S2)`.
+    BfiB32,
+    /// `(S0 << S1[4:0]) + S2`, modulo 2^32.
+    LshlAddU32,
+    /// `(S0 + S1) << S2[4:0]`, modulo 2^32.
+    AddLshlU32,
+    /// `S0 + S1 + S2`, modulo 2^32.
+    Add3U32,
+    /// `(S0 << S1[4:0]) | S2`.
+    LshlOrB32,
+    /// `(S0 & S1) | S2`.
+    AndOrB32,
+    /// `S0 | S1 | S2`.
+    Or3B32,
+    /// Low 32 bits of `{S0, S1}` shifted right logically by `S2[4:0]`; S0 is high.
+    AlignBitB32,
+    /// Low 32 bits of `{S0, S1}` shifted right logically by `8 * S2[4:0]`; S0 is high.
+    AlignByteB32,
+    /// Signed minimum of the three inputs.
+    Min3I32,
+    /// Unsigned minimum of the three inputs.
+    Min3U32,
+    /// Signed maximum of the three inputs.
+    Max3I32,
+    /// Unsigned maximum of the three inputs.
+    Max3U32,
+    /// Signed median of the three inputs.
+    Med3I32,
+    /// Unsigned median of the three inputs.
+    Med3U32,
     /// Binary16 fused multiply-add: `a * b + c` on the low halves.
     FmaF16,
     /// Binary16 minimum of three low halves.
@@ -446,15 +514,347 @@ pub enum VectorTernary {
     Med3F16,
 }
 
+/// How the operands are interpreted. `Bitwise` exactly when the operation is logical.
+
+pub enum Signedness {
+    /// Unsigned integers.
+    Unsigned,
+    /// Two's-complement integers.
+    Signed,
+    /// Untyped bits.
+    Bitwise,
+    /// IEEE 754 binary32 values.
+    Float,
+}
+
+/// Per-lane VOP2 operation selected by the semantic registry.
+
+pub enum VectorLowering {
+    /// Two explicit operands, with no implicit lane input.
+    Binary(VectorBinary),
+    /// Two explicit operands and the lane's VCC bit.
+    Vcc(VectorVcc),
+}
+
+/// VOP2 primitives with an implicit per-lane VCC input.
+
+pub enum VectorVcc {
+    /// Choose S1 when the VCC bit is set, otherwise S0.
+    Select,
+    /// Unsigned addition with carry-in and carry-out.
+    AddCarry,
+    /// Unsigned subtraction with borrow-in and borrow-out.
+    SubtractBorrow,
+}
+
+/// Implicit condition or carry input.
+
+pub enum CarryIn {
+    /// No implicit condition or carry input.
+    None,
+    /// SCC as carry-in (add), borrow-in (sub) or the select condition (select).
+    Scc,
+    /// Per-lane Wave32 VCC_LO bit.
+    Vcc,
+}
+
+/// What a form writes to SCC.
+
+pub enum SccEffect {
+    /// SCC is not written.
+    Unchanged,
+    /// Unsigned carry-out of the top bit.
+    CarryOut,
+    /// Unsigned borrow (subtrahend plus borrow-in exceeds the minuend).
+    Borrow,
+    /// Two's-complement overflow of the exact result.
+    SignedOverflow,
+    /// The result is not zero.
+    Nonzero,
+    /// The compare's relation holds for S0 and S1.
+    Relation,
+    /// The result is S0 by the strict comparison (min, max): equal operands give 0.
+    SelectedSrc0,
+}
+
+/// Where a form writes its lane mask, if any.
+
+pub enum MaskEffect {
+    /// Not written.
+    Unchanged,
+    /// Wave32 VOPC result (VCC only): `VCC_LO` bit n is EXEC[n] & (lane n
+    /// exists) & test(lane n), fully written; `VCC_HI` has no known value after
+    /// it (docs/shaders/vector-compare.md section 3).
+    LaneMask,
+    /// Wave32 VOP3A compare mask written to SDST, which may be `vcc_lo`.
+    SdstLaneMask,
+    /// The form combines its source with EXEC_LO, writes the result to EXEC_LO
+    /// and leaves the previous EXEC_LO in the destination. Guide 12.3, printed
+    /// pages 120-122.
+    ExecSave,
+    /// The form combines its source with EXEC_LO and writes the result to both
+    /// EXEC_LO and the destination. Guide 12.3, printed page 122.
+    ExecWrite,
+}
+
+/// Wave-size restriction.
+
+pub enum Wave {
+    /// Behaviour does not depend on the wave size.
+    Any,
+    /// Only Wave32 behaviour is declared; Wave64 stays unsupported.
+    Wave32,
+}
+
+/// Shared operand rule. The decoder implements each rule once.
+
+pub enum OperandRule {
+    /// SOP2: SDST is s0-s105; SSRC0/SSRC1 are s0-s105, inline integers -16..64
+    /// or one literal word. Everything else is rejected as unsupported.
+    Sop2Sgpr,
+    /// SOPC: no destination; SSRC0/SSRC1 as for SOP2 sources (s0-s105, inline
+    /// integers -16..64 or one literal word). Everything else is rejected.
+    SopcScalar,
+    /// SOPC 32-bit bit test: no destination; SSRC0 and SSRC1 are normal SGPRs
+    /// (s0-s105), with no inline constants, special registers or literals.
+    SopcSgpr,
+    /// SOPC 64-bit bit test: no destination; SSRC0 is an aligned even normal
+    /// SGPR pair (s[0:1]..s[104:105]) and SSRC1 is a normal SGPR (s0-s105).
+    SopcSgprPairBit,
+    /// SOPC 64-bit integer compare: no destination; SSRC0 and SSRC1 are aligned
+    /// even normal SGPR pairs (s[0:1]..s[104:105]).
+    SopcSgprPair,
+    /// SOP1 unary: SDST is s0-s105; SSRC0 is s0-s105, an inline integer -16..64 or
+    /// a literal word. Everything else is rejected as unsupported.
+    Sop1Sgpr,
+    /// SOP1 move: the same sources as Sop1Sgpr, with VCC and EXEC halves
+    /// also allowed as explicit destinations.
+    Sop1Move,
+    /// SOP1 EXEC-writing: the same sources and destination as Sop1Sgpr, with the
+    /// form also writing EXEC_LO and SCC.
+    Sop1SaveExec,
+    /// SOPK integer: SDST is s0-s105 and, except for compares, written (never s0-s7,
+    /// which hold resource descriptors); SIMM16 is the 16-bit immediate. The word
+    /// never takes a literal. Everything else is rejected as unsupported.
+    SopkSgpr,
+    /// SOPK integer compare: SDST (s0-s105) is the left operand, SIMM16 the right
+    /// (sign-extended for `_i32`, zero-extended for `_u32`); only SCC is written.
+    SopkCompare,
+    /// SOPP termination with zero in the reserved immediate field.
+    SoppEnd,
+    /// SOPP branch with a signed dword displacement from the next instruction.
+    SoppBranch,
+    /// SOPP wait with exactly vmcnt(0) and the other counters disabled.
+    SoppWait,
+    /// VOPC vector compare: the destination is `vcc_lo` (Wave32); SRC0 is a VGPR,
+    /// s0-s105, `vcc_lo`, an inline integer -16..64 or a literal word; VSRC1 is a
+    /// VGPR. Everything else is rejected as unsupported.
+    VopcVcc,
+    /// Wave32 VOPC with a VGPR pair, even normal SGPR pair or inline integer
+    /// as SRC0 and a VGPR pair as VSRC1. The destination is `vcc_lo`.
+    VopcVccPair,
+    /// VOPC with low-half operands and no literal selector.
+    VopcVccHalf,
+    /// VOPC binary32 compare (#786): as `VopcVcc` without integer inline
+    /// constants; NaN sources are accepted.
+    VopcVccF32,
+    /// VOP3 encoding of a VOP2 vector form: VDST is v0-v255, SRC0 and SRC1 are
+    /// VGPRs, no input or output modifiers, SRC2 unused. Everything else is
+    /// rejected as unsupported.
+    /// VOP3A unary vector form: VDST is v0-v255, SRC0 is a VGPR, unused
+    /// SRC1/SRC2 encode inline zero, and all modifiers are clear.
+    Vop3UnaryVgpr,
+    /// VOP3A native three-input integer form: VDST and SRC0/SRC1/SRC2 are
+    /// VGPRs and every modifier field is clear.
+    Vop3Int3Vgpr,
+    Vop3Vgpr2,
+    /// VOP3 standalone integer binary: VGPR VDST, two VGPRs, unused SRC2
+    /// inline zero, all modifiers clear.
+    Vop3Int2Vgpr,
+    /// VOP3A compare: VDST encodes s0-s105 or `vcc_lo`; SRC0 and SRC1 are
+    /// VGPRs, SRC2 is unused and all modifiers are clear.
+    Vop3CmpVgpr2,
+    /// VOP3A 64-bit compare: VDST encodes s0-s105 or `vcc_lo`; SRC0 and SRC1
+    /// are VGPR pairs with neither base v255, SRC2 is unused and all modifiers
+    /// are clear.
+    Vop3CmpPair,
+    /// VOP3A conditional select: VDST and numeric SRC0/SRC1 are VGPRs, SRC2 is
+    /// exactly `vcc_lo`, and all modifiers are clear.
+    Vop3CndmaskVgpr,
+    /// VOP3_SDST carry arithmetic: VDST and numeric SRC0/SRC1 are VGPRs,
+    /// SRC2 and the scalar carry-out destination are exactly `vcc_lo`, and all
+    /// modifiers are clear.
+    Vop3SdstCarryVcc,
+    /// VOP2 vector: VDST is v0-v255; SRC0 is a VGPR, s0-s105, `vcc_lo`, an inline
+    /// integer -16..64 or a literal word; VSRC1 is a VGPR. Everything else is
+    /// rejected as unsupported.
+    Vop2Vgpr,
+    /// VOP2 general SRC0 and VGPR VSRC1 with an implicit VCC_LO input.
+    Vop2Vcc,
+    /// VOP2 vector, VGPR sources only: VDST is v0-v255; SRC0 and VSRC1 are VGPRs.
+    /// Everything else (SGPR, inline, literal SRC0) is rejected as unsupported.
+    Vop2Vgpr2,
+    /// VOP1 unary: VGPR VDST and the same SRC0 domain as VOP2.
+    Vop1Vgpr,
+    /// VOP1 binary32 rounding: as `Vop1Vgpr` without integer inline constants.
+    Vop1F32,
+    /// VOP2 binary32 arithmetic: as `Vop2Vgpr` without integer inline constants.
+    Vop2F32,
+    /// VOP2 DX9 legacy binary32 multiply: as `Vop2F32`, except NaN sources are
+    /// part of the accepted operand domain because zero wins over NaN.
+    Vop2F32Legacy,
+    /// VOP3 DX9 legacy binary32 multiply: two narrowed float sources with
+    /// per-source ABS/NEG; OP_SEL, CLAMP, OMOD and SRC2 are refused.
+    Vop3F32Legacy,
+    /// VOP3 binary32 three-input form: three narrowed float sources with
+    /// per-source ABS/NEG; OP_SEL, CLAMP and OMOD are refused.
+    Vop3F32Ternary,
+    /// VOP3P packed 16-bit form with two sources: VDST is a VGPR, SRC0 and
+    /// SRC1 are VGPRs, SRC2 selects inline integer zero, OP_SEL and OP_SEL_HI
+    /// keep the default element-wise pairing and CLAMP/NEG/OP_SEL_HI2 are at
+    /// their defaults. Everything else is rejected as unsupported.
+    Vop3pVgpr2,
+    /// VOP3P packed 16-bit multiply-add: as `Vop3pVgpr2`, with SRC2 a third
+    /// VGPR source; the default OP_SEL_HI2 selects its high half for the high
+    /// result half.
+    Vop3pVgpr3,
+    /// VOP1 binary16-to-binary32 conversion: VGPR VDST and the narrowed float
+    /// source domain (VGPR, normal SGPR, `vcc_lo` or one literal).
+    Vop1HalfToF32,
+    /// VOP1 binary32-to-binary16 conversion: the 16-bit result is written to
+    /// the low half of VGPR VDST and zero-extended; SRC0 uses the narrowed
+    /// float source domain.
+    Vop1HalfFromF32,
+    /// VOP1 integer-to-binary16 conversion: the 16-bit result is written to
+    /// the low half of VGPR VDST and zero-extended; SRC0 uses the normal
+    /// integer source domain.
+    Vop1HalfFromInt,
+    /// VOP1 binary16-to-integer conversion: the 16-bit result is written to
+    /// the low half of VGPR VDST and zero-extended; SRC0 uses the narrowed
+    /// binary16 source domain.
+    Vop1HalfToInt,
+    /// VOP1 binary16 rounding to an integral value: the 16-bit result is
+    /// written to the low half of VGPR VDST and zero-extended; SRC0 uses the
+    /// narrowed binary16 source domain.
+    Vop1HalfRound,
+    /// VOP1 packed saturation: a 32-bit packed source and a 16-bit result
+    /// zero-extended into VGPR VDST; SRC0 uses the normal integer domain.
+    Vop1PackedSat,
+    /// VOP2 binary16 arithmetic: a VGPR destination with the narrowed source
+    /// domain (VGPR, normal SGPR, `vcc_lo` or one literal) and a VGPR VSRC1.
+    Vop2F16,
+    /// VOP3 binary16 arithmetic: a VGPR destination and the narrowed source
+    /// domain, with no input or output modifiers.
+    Vop3F16,
+    /// VOP3 three-source binary16 fused multiply-add with the same narrowed
+    /// source domain and default modifiers.
+    Vop3F16Ternary,
+    /// VOP3 bitwise pack of two binary16 sources into one dword.
+    Vop3PackF16,
+    /// VOP3 binary16 multiply by a power-of-two exponent.
+    Vop3F16Ldexp,
+    /// VOP1 swap: VDST and SRC0 each read and write a VGPR.
+    Vop1Swap,
+    /// MIMG 2D sample (IMAGE_SAMPLE_LZ and IMAGE_SAMPLE_L): VDATA is the first
+    /// destination VGPR, VADDR the first address VGPR, SRSRC the base of an
+    /// eight-aligned SGPR resource descriptor and SSAMP the base of a
+    /// four-aligned SGPR sampler descriptor. Non-NSA, DIM 2D, R128 clear,
+    /// DMASK 1-15; everything else is rejected as unsupported.
+    Mimg2D,
+}
+
+/// Evidence a form needs before it counts as verified.
+
+pub enum Evidence {
+    /// `crates/ref` lockstep reference.
+    Reference,
+    /// `tests/validation/independent_ref.rs`.
+    Independent,
+    /// Native Metal known-answer runs.
+    Metal,
+    /// LLVM assembler/disassembler encoding agreement.
+    LlvmEncoding,
+}
+
+/// Public document a [`SpecRef`] points at.
+
+pub enum Document {
+    /// AMD RDNA 2 ISA reference guide (PDF).
+    Guide,
+    /// Pinned AMD machine-readable XML.
+    Xml,
+}
+
+/// One public specification reference.
+
+pub struct SpecRef {
+    /// Source document.
+    pub document: Document,
+    /// Section number, for example `"12.1"`.
+    pub section: &'static str,
+    /// Page in the document, or 0 when the page has not been recorded.
+    pub page: u16,
+}
+
+/// One validated registry row, emitted as a static table by the generator.
+
+pub struct FormSemantics {
+    /// XML instruction name, the stable form identity.
+    pub name: &'static str,
+    /// Encoding family (matches [`crate::meta::FORMS`]).
+    pub family: EncodingFamily,
+    /// Opcode within the family.
+    pub opcode: u16,
+    /// Primitive.
+    pub operation: Operation,
+    /// Operand interpretation.
+    pub signedness: Signedness,
+    /// SCC input.
+    pub carry_in: CarryIn,
+    /// Operand and result width in bits.
+    pub width: u8,
+    /// Low bits of S1 used as the shift count by shift operations; 0 otherwise.
+    pub shift_count_bits: u8,
+    /// Fixed left shift of S0 for shift-and-add operations (1 to 4); 0 otherwise.
+    pub shift_amount: u8,
+    /// Whether the operation reads its sources in reverse order (`D = op(S1, S0)`).
+    pub swap_sources: bool,
+    /// Low bits of S0 that the operation reads: `width`, or 8 or 16 for sign extension.
+    pub source_bits: u8,
+    /// The relation tested by compares (S0 on the left); `None` otherwise.
+    pub relation: Option<CompareRelation>,
+    /// SCC write.
+    pub scc: SccEffect,
+    /// Implicit VCC write or explicit scalar destination for a compare mask.
+    pub vcc: MaskEffect,
+    /// EXEC write.
+    pub exec: MaskEffect,
+    /// Wave-size restriction.
+    pub wave: Wave,
+    /// Operand rule.
+    pub operands: OperandRule,
+    /// Public references.
+    pub spec: &'static [SpecRef],
+    /// Required evidence.
+    pub verify: &'static [Evidence],
+}
+
 /// Per-lane packed 16-bit operation selected by the VOP3P registry forms.
+
 ///
+
 /// Guide 12.10, printed pages 162-164: each variant operates on both 16-bit
+
 /// halves of the dword. The integer results wrap at 16 bits; CLAMP, which
+
 /// would saturate, is outside the first batch. The operand order matches the
+
 /// encoding fields: for the three shift variants S0 carries the per-half
+
 /// count (`S0.u[3:0]` for the low half, `S0.u[19:16]` for the high half) and
+
 /// S1 the shifted value, because the guide pseudocode is `D = S1 op S0`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+
 pub enum VectorPacked {
     /// Unsigned 16-bit addition of each half.
     AddU16,
@@ -564,300 +964,4 @@ impl VectorPacked {
                 | Self::Dot8U4
         )
     }
-}
-
-/// How the operands are interpreted. `Bitwise` exactly when the operation is logical.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Signedness {
-    /// Unsigned integers.
-    Unsigned,
-    /// Two's-complement integers.
-    Signed,
-    /// Untyped bits.
-    Bitwise,
-    /// IEEE 754 binary32 values.
-    Float,
-}
-
-/// Per-lane VOP2 operation selected by the semantic registry.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum VectorLowering {
-    /// Two explicit operands, with no implicit lane input.
-    Binary(VectorBinary),
-    /// Two explicit operands and the lane's VCC bit.
-    Vcc(VectorVcc),
-}
-
-/// VOP2 primitives with an implicit per-lane VCC input.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum VectorVcc {
-    /// Choose S1 when the VCC bit is set, otherwise S0.
-    Select,
-    /// Unsigned addition with carry-in and carry-out.
-    AddCarry,
-    /// Unsigned subtraction with borrow-in and borrow-out.
-    SubtractBorrow,
-}
-
-/// Implicit condition or carry input.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum CarryIn {
-    /// No implicit condition or carry input.
-    None,
-    /// SCC as carry-in (add), borrow-in (sub) or the select condition (select).
-    Scc,
-    /// Per-lane Wave32 VCC_LO bit.
-    Vcc,
-}
-
-/// What a form writes to SCC.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SccEffect {
-    /// SCC is not written.
-    Unchanged,
-    /// Unsigned carry-out of the top bit.
-    CarryOut,
-    /// Unsigned borrow (subtrahend plus borrow-in exceeds the minuend).
-    Borrow,
-    /// Two's-complement overflow of the exact result.
-    SignedOverflow,
-    /// The result is not zero.
-    Nonzero,
-    /// The compare's relation holds for S0 and S1.
-    Relation,
-    /// The result is S0 by the strict comparison (min, max): equal operands give 0.
-    SelectedSrc0,
-}
-
-/// Where a form writes its lane mask, if any.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum MaskEffect {
-    /// Not written.
-    Unchanged,
-    /// Wave32 VOPC result (VCC only): `VCC_LO` bit n is EXEC[n] & (lane n
-    /// exists) & test(lane n), fully written; `VCC_HI` has no known value after
-    /// it (docs/shaders/vector-compare.md section 3).
-    LaneMask,
-    /// Wave32 VOP3A compare mask written to SDST, which may be `vcc_lo`.
-    SdstLaneMask,
-    /// The form combines its source with EXEC_LO, writes the result to EXEC_LO
-    /// and leaves the previous EXEC_LO in the destination. Guide 12.3, printed
-    /// pages 120-122.
-    ExecSave,
-    /// The form combines its source with EXEC_LO and writes the result to both
-    /// EXEC_LO and the destination. Guide 12.3, printed page 122.
-    ExecWrite,
-}
-
-/// Wave-size restriction.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Wave {
-    /// Behaviour does not depend on the wave size.
-    Any,
-    /// Only Wave32 behaviour is declared; Wave64 stays unsupported.
-    Wave32,
-}
-
-/// Shared operand rule. The decoder implements each rule once.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum OperandRule {
-    /// SOP2: SDST is s0-s105; SSRC0/SSRC1 are s0-s105, inline integers -16..64
-    /// or one literal word. Everything else is rejected as unsupported.
-    Sop2Sgpr,
-    /// SOPC: no destination; SSRC0/SSRC1 as for SOP2 sources (s0-s105, inline
-    /// integers -16..64 or one literal word). Everything else is rejected.
-    SopcScalar,
-    /// SOP1 unary: SDST is s0-s105; SSRC0 is s0-s105, an inline integer -16..64 or
-    /// a literal word. Everything else is rejected as unsupported.
-    Sop1Sgpr,
-    /// SOP1 move: the same sources as Sop1Sgpr, with VCC and EXEC halves
-    /// also allowed as explicit destinations.
-    Sop1Move,
-    /// SOP1 EXEC-writing: the same sources and destination as Sop1Sgpr, with the
-    /// form also writing EXEC_LO and SCC.
-    Sop1SaveExec,
-    /// SOPK integer: SDST is s0-s105 and, except for compares, written (never s0-s7,
-    /// which hold resource descriptors); SIMM16 is the 16-bit immediate. The word
-    /// never takes a literal. Everything else is rejected as unsupported.
-    SopkSgpr,
-    /// SOPK integer compare: SDST (s0-s105) is the left operand, SIMM16 the right
-    /// (sign-extended for `_i32`, zero-extended for `_u32`); only SCC is written.
-    SopkCompare,
-    /// SOPP termination with zero in the reserved immediate field.
-    SoppEnd,
-    /// SOPP branch with a signed dword displacement from the next instruction.
-    SoppBranch,
-    /// SOPP wait with exactly vmcnt(0) and the other counters disabled.
-    SoppWait,
-    /// VOPC vector compare: the destination is `vcc_lo` (Wave32); SRC0 is a VGPR,
-    /// s0-s105, `vcc_lo`, an inline integer -16..64 or a literal word; VSRC1 is a
-    /// VGPR. Everything else is rejected as unsupported.
-    VopcVcc,
-    /// Wave32 VOPC with a VGPR pair, even normal SGPR pair or inline integer
-    /// as SRC0 and a VGPR pair as VSRC1. The destination is `vcc_lo`.
-    VopcVccPair,
-    /// VOPC with low-half operands and no literal selector.
-    VopcVccHalf,
-    /// VOPC binary32 compare (#786): as `VopcVcc` without integer inline
-    /// constants; NaN sources are accepted.
-    VopcVccF32,
-    /// VOP3 encoding of a VOP2 vector form: VDST is v0-v255, SRC0 and SRC1 are
-    /// VGPRs, no input or output modifiers, SRC2 unused. Everything else is
-    /// rejected as unsupported.
-    Vop3Vgpr2,
-    /// VOP3A compare: VDST encodes s0-s105 or `vcc_lo`; SRC0 and SRC1 are
-    /// VGPRs, SRC2 is unused and all modifiers are clear.
-    Vop3CmpVgpr2,
-    /// VOP2 vector: VDST is v0-v255; SRC0 is a VGPR, s0-s105, `vcc_lo`, an inline
-    /// integer -16..64 or a literal word; VSRC1 is a VGPR. Everything else is
-    /// rejected as unsupported.
-    Vop2Vgpr,
-    /// VOP2 general SRC0 and VGPR VSRC1 with an implicit VCC_LO input.
-    Vop2Vcc,
-    /// VOP2 vector, VGPR sources only: VDST is v0-v255; SRC0 and VSRC1 are VGPRs.
-    /// Everything else (SGPR, inline, literal SRC0) is rejected as unsupported.
-    Vop2Vgpr2,
-    /// VOP1 unary: VGPR VDST and the same SRC0 domain as VOP2.
-    Vop1Vgpr,
-    /// VOP1 binary32 rounding: as `Vop1Vgpr` without integer inline constants.
-    Vop1F32,
-    /// VOP2 binary32 arithmetic: as `Vop2Vgpr` without integer inline constants.
-    Vop2F32,
-    /// VOP2 DX9 legacy binary32 multiply: as `Vop2F32`, except NaN sources are
-    /// part of the accepted operand domain because zero wins over NaN.
-    Vop2F32Legacy,
-    /// VOP3 DX9 legacy binary32 multiply: two narrowed float sources with
-    /// per-source ABS/NEG; OP_SEL, CLAMP, OMOD and SRC2 are refused.
-    Vop3F32Legacy,
-    /// VOP3 binary32 three-input form: three narrowed float sources with
-    /// per-source ABS/NEG; OP_SEL, CLAMP and OMOD are refused.
-    Vop3F32Ternary,
-    /// VOP3P packed 16-bit form with two sources: VDST is a VGPR, SRC0 and
-    /// SRC1 are VGPRs, SRC2 selects inline integer zero, OP_SEL and OP_SEL_HI
-    /// keep the default element-wise pairing and CLAMP/NEG/OP_SEL_HI2 are at
-    /// their defaults. Everything else is rejected as unsupported.
-    Vop3pVgpr2,
-    /// VOP3P packed 16-bit multiply-add: as `Vop3pVgpr2`, with SRC2 a third
-    /// VGPR source; the default OP_SEL_HI2 selects its high half for the high
-    /// result half.
-    Vop3pVgpr3,
-    /// VOP1 binary16-to-binary32 conversion: VGPR VDST and the narrowed float
-    /// source domain (VGPR, normal SGPR, `vcc_lo` or one literal).
-    Vop1HalfToF32,
-    /// VOP1 binary32-to-binary16 conversion: the 16-bit result is written to
-    /// the low half of VGPR VDST and zero-extended; SRC0 uses the narrowed
-    /// float source domain.
-    Vop1HalfFromF32,
-    /// VOP1 integer-to-binary16 conversion: the 16-bit result is written to
-    /// the low half of VGPR VDST and zero-extended; SRC0 uses the normal
-    /// integer source domain.
-    Vop1HalfFromInt,
-    /// VOP1 binary16-to-integer conversion: the 16-bit result is written to
-    /// the low half of VGPR VDST and zero-extended; SRC0 uses the narrowed
-    /// binary16 source domain.
-    Vop1HalfToInt,
-    /// VOP1 binary16 rounding to an integral value: the 16-bit result is
-    /// written to the low half of VGPR VDST and zero-extended; SRC0 uses the
-    /// narrowed binary16 source domain.
-    Vop1HalfRound,
-    /// VOP1 packed saturation: a 32-bit packed source and a 16-bit result
-    /// zero-extended into VGPR VDST; SRC0 uses the normal integer domain.
-    Vop1PackedSat,
-    /// VOP2 binary16 arithmetic: a VGPR destination with the narrowed source
-    /// domain (VGPR, normal SGPR, `vcc_lo` or one literal) and a VGPR VSRC1.
-    Vop2F16,
-    /// VOP3 binary16 arithmetic: a VGPR destination and the narrowed source
-    /// domain, with no input or output modifiers.
-    Vop3F16,
-    /// VOP3 three-source binary16 fused multiply-add with the same narrowed
-    /// source domain and default modifiers.
-    Vop3F16Ternary,
-    /// VOP3 bitwise pack of two binary16 sources into one dword.
-    Vop3PackF16,
-    /// VOP3 binary16 multiply by a power-of-two exponent.
-    Vop3F16Ldexp,
-    /// VOP1 swap: VDST and SRC0 each read and write a VGPR.
-    Vop1Swap,
-    /// MIMG 2D sample (IMAGE_SAMPLE_LZ and IMAGE_SAMPLE_L): VDATA is the first
-    /// destination VGPR, VADDR the first address VGPR, SRSRC the base of an
-    /// eight-aligned SGPR resource descriptor and SSAMP the base of a
-    /// four-aligned SGPR sampler descriptor. Non-NSA, DIM 2D, R128 clear,
-    /// DMASK 1-15; everything else is rejected as unsupported.
-    Mimg2D,
-}
-
-/// Evidence a form needs before it counts as verified.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Evidence {
-    /// `crates/ref` lockstep reference.
-    Reference,
-    /// `tests/validation/independent_ref.rs`.
-    Independent,
-    /// Native Metal known-answer runs.
-    Metal,
-    /// LLVM assembler/disassembler encoding agreement.
-    LlvmEncoding,
-}
-
-/// Public document a [`SpecRef`] points at.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Document {
-    /// AMD RDNA 2 ISA reference guide (PDF).
-    Guide,
-    /// Pinned AMD machine-readable XML.
-    Xml,
-}
-
-/// One public specification reference.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct SpecRef {
-    /// Source document.
-    pub document: Document,
-    /// Section number, for example `"12.1"`.
-    pub section: &'static str,
-    /// Page in the document, or 0 when the page has not been recorded.
-    pub page: u16,
-}
-
-/// One validated registry row, emitted as a static table by the generator.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct FormSemantics {
-    /// XML instruction name, the stable form identity.
-    pub name: &'static str,
-    /// Encoding family (matches [`crate::meta::FORMS`]).
-    pub family: EncodingFamily,
-    /// Opcode within the family.
-    pub opcode: u16,
-    /// Primitive.
-    pub operation: Operation,
-    /// Operand interpretation.
-    pub signedness: Signedness,
-    /// SCC input.
-    pub carry_in: CarryIn,
-    /// Operand and result width in bits.
-    pub width: u8,
-    /// Low bits of S1 used as the shift count by shift operations; 0 otherwise.
-    pub shift_count_bits: u8,
-    /// Fixed left shift of S0 for shift-and-add operations (1 to 4); 0 otherwise.
-    pub shift_amount: u8,
-    /// Whether the operation reads its sources in reverse order (`D = op(S1, S0)`).
-    pub swap_sources: bool,
-    /// Low bits of S0 that the operation reads: `width`, or 8 or 16 for sign extension.
-    pub source_bits: u8,
-    /// The relation tested by compares (S0 on the left); `None` otherwise.
-    pub relation: Option<CompareRelation>,
-    /// SCC write.
-    pub scc: SccEffect,
-    /// Implicit VCC write or explicit scalar destination for a compare mask.
-    pub vcc: MaskEffect,
-    /// EXEC write.
-    pub exec: MaskEffect,
-    /// Wave-size restriction.
-    pub wave: Wave,
-    /// Operand rule.
-    pub operands: OperandRule,
-    /// Public references.
-    pub spec: &'static [SpecRef],
-    /// Required evidence.
-    pub verify: &'static [Evidence],
 }

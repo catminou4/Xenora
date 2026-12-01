@@ -6,10 +6,13 @@ use std::collections::HashMap;
 use std::fmt::{self, Write};
 
 mod graphics;
+
 pub use graphics::{PIXEL_ENTRY_POINT, VERTEX_ENTRY_POINT, compile_graphics};
 
 pub use xenora_decoder::Architecture;
+
 use xenora_decoder::{CompareRelation, Signedness, SoppControlOp};
+
 use xenora_decoder::{
     DecodeError, DecodedInstruction, Instruction, PackedSelect, ScalarSource, ScalarUnaryOp,
     VectorAluOp, VectorAluVop3Op, VectorBinary, VectorCompareOp, VectorF16TernaryVop3Op,
@@ -17,17 +20,25 @@ use xenora_decoder::{
 };
 
 /// SGPR index of `vcc_lo`.
+
 const VCC_LO: usize = 106;
+
 /// SGPR index of `vcc_hi`.
+
 const VCC_HI: usize = 107;
+
 /// SGPR index of `exec_lo`.
+
 const EXEC_LO: usize = 126;
 
 /// Entry point of all kernels produced by this compiler.
+
 pub const ENTRY_POINT: &str = "xenora_compute";
+
 const MAX_CODE_BYTES: usize = 1024;
 
 #[derive(Debug)]
+
 pub struct CompiledShader {
     pub disassembly: String,
     pub ir: String,
@@ -35,11 +46,17 @@ pub struct CompiledShader {
 }
 
 /// Optional translation passes applied after verification.
+
 ///
+
 /// Default options preserve the historical IR shape: constants from scalar
+
 /// evaluation and immediates remain, pure vector expressions between
+
 /// constants are not rewritten, and duplicate pure expressions are not reused.
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+
 pub struct CompileOptions {
     /// Replace pure vector unary/binary ops whose operands are already
     /// `const.u32` with a single constant. Floating-point ops fold only when
@@ -54,7 +71,6 @@ pub struct CompileOptions {
     pub eliminate_common_subexpressions: bool,
 }
 
-#[derive(Debug)]
 pub enum CompileError {
     InvalidLength {
         bytes: usize,
@@ -119,6 +135,7 @@ impl std::error::Error for CompileError {
 }
 
 #[derive(Clone, Copy)]
+
 struct Value(usize);
 
 impl fmt::Display for Value {
@@ -127,9 +144,8 @@ impl fmt::Display for Value {
     }
 }
 
-#[derive(Clone, Copy)]
 enum Op {
-    Load,
+    Load(BufferLoadWidth),
     /// One word of a scalar buffer load: `input[word]`, or the register's old
     /// value where the dispatch has no such word. Wave-uniform.
     ScalarLoad {
@@ -184,7 +200,10 @@ enum Op {
         active: Value,
         inactive: Value,
     },
-    Store(Value),
+    Store {
+        value: Value,
+        width: BufferStoreWidth,
+    },
     VccArithmetic {
         primitive: VectorVcc,
         left: Value,
@@ -222,6 +241,21 @@ enum Op {
         signed: bool,
         left: Value,
         right: Value,
+    },
+    /// A wave-uniform 64-bit SOPC equality compare (`s_cmp_{eq,lg}_u64`).
+    ScalarTest64Eq {
+        not_equal: bool,
+        left_lo: Value,
+        left_hi: Value,
+        right_lo: Value,
+        right_hi: Value,
+    },
+    /// A wave-uniform 32- or 64-bit SOPC bit test (`s_bitcmp{0,1}_b{32,64}`).
+    ScalarBitTest {
+        expected: bool,
+        low: Value,
+        high: Option<Value>,
+        bit_index: Value,
     },
     /// A branch taken when `mask` is zero: `s_cbranch_vccz` on a lane-derived
     /// VCC_LO or `s_cbranch_scc0` on a run-time SCC (IR annotation only).
@@ -264,7 +298,7 @@ enum Op {
 impl Op {
     fn operands(self) -> Vec<Value> {
         match self {
-            Self::Load | Self::Constant(_) | Self::ScalarBranch { .. } => Vec::new(),
+            Self::Load(_) | Self::Constant(_) | Self::ScalarBranch { .. } => Vec::new(),
             Self::ScalarLoad { old, .. } => vec![old],
             Self::Binary(_, left, right) => vec![left, right],
             Self::Ternary(_, first, second, third) => vec![first, second, third],
@@ -287,7 +321,7 @@ impl Op {
             Self::MergeLanes {
                 active, inactive, ..
             } => vec![active, inactive],
-            Self::Store(value) => vec![value],
+            Self::Store { value, .. } => vec![value],
             Self::LaneMask {
                 src0, src1, high, ..
             } => {
@@ -300,6 +334,25 @@ impl Op {
             Self::RuntimeBranch { mask, .. } => vec![mask],
             Self::RuntimeElse { .. } => Vec::new(),
             Self::ScalarTest { left, right, .. } => vec![left, right],
+            Self::ScalarTest64Eq {
+                left_lo,
+                left_hi,
+                right_lo,
+                right_hi,
+                ..
+            } => vec![left_lo, left_hi, right_lo, right_hi],
+            Self::ScalarBitTest {
+                low,
+                high,
+                bit_index,
+                ..
+            } => {
+                let mut operands = vec![low, bit_index];
+                if let Some(high) = high {
+                    operands.push(high);
+                }
+                operands
+            }
             Self::VccArithmetic {
                 left, right, mask, ..
             } => vec![left, right, mask],
@@ -319,7 +372,20 @@ impl Op {
     /// dispatch index and the lane given by the caller.
     fn expression(self, name: &dyn Fn(Value) -> String, index: &str, lane: &str) -> String {
         match self {
-            Self::Load => format!("input[{index}]"),
+            Self::Load(width) => {
+                let word = format!("input[{index}]");
+                match width {
+                    BufferLoadWidth::U8 => format!("({word} & 0xffu)"),
+                    BufferLoadWidth::S8 => format!(
+                        "((({word} & 0x80u) != 0u) ? (({word} & 0xffu) | 0xffffff00u) : ({word} & 0xffu))"
+                    ),
+                    BufferLoadWidth::U16 => format!("({word} & 0xffffu)"),
+                    BufferLoadWidth::S16 => format!(
+                        "((({word} & 0x8000u) != 0u) ? (({word} & 0xffffu) | 0xffff0000u) : ({word} & 0xffffu))"
+                    ),
+                    BufferLoadWidth::Dword => word,
+                }
+            }
             Self::ScalarLoad { word, old } => {
                 format!("{word}u < grid ? input[{word}u] : {}", name(old))
             }
@@ -335,6 +401,51 @@ impl Op {
                 match operation {
                     VectorTernary::Med3F32 => {
                         format!("xenora_med3_f32({first}, {second}, {third})")
+                    }
+                    VectorTernary::BfeU32 => {
+                        format!("(({first} >> ({second} & 31u)) & ((1u << ({third} & 31u)) - 1u))")
+                    }
+                    VectorTernary::BfeI32 => format!(
+                        "(((as_type<uint>(as_type<int>({first}) >> ({second} & 31u)) & ((1u << ({third} & 31u)) - 1u)) ^ (1u << ((({third} & 31u) + 31u) & 31u))) - (1u << ((({third} & 31u) + 31u) & 31u)))"
+                    ),
+                    VectorTernary::BfiB32 => {
+                        format!("(({first} & {second}) | (~{first} & {third}))")
+                    }
+                    VectorTernary::LshlAddU32 => {
+                        format!("(({first} << ({second} & 31u)) + {third})")
+                    }
+                    VectorTernary::AddLshlU32 => {
+                        format!("(({first} + {second}) << ({third} & 31u))")
+                    }
+                    VectorTernary::Add3U32 => format!("{first} + {second} + {third}"),
+                    VectorTernary::LshlOrB32 => {
+                        format!("(({first} << ({second} & 31u)) | {third})")
+                    }
+                    VectorTernary::AndOrB32 => format!("(({first} & {second}) | {third})"),
+                    VectorTernary::Or3B32 => format!("({first} | {second} | {third})"),
+                    VectorTernary::AlignBitB32 => format!(
+                        "uint((((ulong({first}) << 32u) | ulong({second})) >> ({third} & 31u)))"
+                    ),
+                    VectorTernary::AlignByteB32 => format!(
+                        "(8u * ({third} & 31u)) >= 64u ? 0u : uint((((ulong({first}) << 32u) | ulong({second})) >> min(8u * ({third} & 31u), 63u)))"
+                    ),
+                    VectorTernary::Min3I32 => format!(
+                        "as_type<uint>(min(min(as_type<int>({first}), as_type<int>({second})), as_type<int>({third})))"
+                    ),
+                    VectorTernary::Min3U32 => format!("min(min({first}, {second}), {third})"),
+                    VectorTernary::Max3I32 => format!(
+                        "as_type<uint>(max(max(as_type<int>({first}), as_type<int>({second})), as_type<int>({third})))"
+                    ),
+                    VectorTernary::Max3U32 => format!("max(max({first}, {second}), {third})"),
+                    VectorTernary::Med3I32 => {
+                        let x = format!("min(as_type<int>({first}), as_type<int>({second}))");
+                        let y = format!("max(as_type<int>({first}), as_type<int>({second}))");
+                        format!("as_type<uint>(max({x}, min({y}, as_type<int>({third}))))")
+                    }
+                    VectorTernary::Med3U32 => {
+                        let x = format!("min({first}, {second})");
+                        let y = format!("max({first}, {second})");
+                        format!("max({x}, min({y}, {third}))")
                     }
                     VectorTernary::FmaF16 => format!(
                         "xenora_f16_fma(({first}) & 0xffffu, ({second}) & 0xffffu, ({third}) & 0xffffu)"
@@ -476,7 +587,37 @@ impl Op {
                 let test = relation_expression(relation, signed, &left, &right);
                 format!("({test}) ? 1u : 0u")
             }
+            Self::ScalarTest64Eq {
+                not_equal,
+                left_lo,
+                left_hi,
+                right_lo,
+                right_hi,
+            } => {
+                let (llo, lhi, rlo, rhi) =
+                    (name(left_lo), name(left_hi), name(right_lo), name(right_hi));
+                if not_equal {
+                    format!("({llo} != {rlo} || {lhi} != {rhi}) ? 1u : 0u")
+                } else {
+                    format!("({llo} == {rlo} && {lhi} == {rhi}) ? 1u : 0u")
+                }
+            Self::ScalarBitTest {
+                expected,
+                low,
+                high,
+                bit_index,
+                let low = name(low);
+                let index = name(bit_index);
+                let word = match high {
+                    Some(high) => format!("((({index} & 32u) != 0u) ? {} : {low})", name(high)),
+                    None => low,
+                };
+                format!(
+                    "((({word} >> ({index} & 31u)) & 1u) == {}u) ? 1u : 0u",
+                    u32::from(expected)
+                )
             Self::Store(_)
+            Self::Store { .. }
             | Self::ScalarBranch { .. }
             | Self::CarryMask { .. }
             | Self::LaneMask { .. }
@@ -487,6 +628,7 @@ impl Op {
 }
 
 /// The MSL operator of a relation; `None` for F and T, which read no operand.
+
 fn relation_symbol(relation: CompareRelation) -> Option<&'static str> {
     Some(match relation {
         CompareRelation::Less => "<",
@@ -511,10 +653,15 @@ fn relation_symbol(relation: CompareRelation) -> Option<&'static str> {
 }
 
 /// A VOPC binary32 compare (#786) on the raw `uint` bits, with no float
+
 /// arithmetic, so the result cannot depend on the Metal math mode: a NaN is an
+
 /// exponent of all ones with a nonzero fraction (quiet or signalling), and an
+
 /// ordered pair compares through a key that maps the binary32 order onto
+
 /// unsigned order with both zeros mapped to one key (+0 == -0).
+
 fn float_compare_expression(relation: CompareRelation, left: &str, right: &str) -> String {
     let nan = |v: &str| format!("(({v} & 0x7fffffffu) > 0x7f800000u)");
     let key = |v: &str| {
@@ -546,6 +693,7 @@ fn float_compare_expression(relation: CompareRelation, left: &str, right: &str) 
 }
 
 /// A 32-bit integer relation.
+
 fn relation_expression(relation: CompareRelation, signed: bool, left: &str, right: &str) -> String {
     match relation_symbol(relation) {
         None => (relation == CompareRelation::True).to_string(),
@@ -583,6 +731,7 @@ fn compare_expression(op: VectorCompareOp, left: &str, right: &str) -> String {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+
 enum Binary {
     /// A registry VOP2 integer or binary32 operation (or a VOP3 integer
     /// encoding), lowered by its typed template.
@@ -610,6 +759,9 @@ impl Binary {
                     VectorBinary::Mul24Unsigned => "mul24.u32",
                     VectorBinary::MulHi24Signed => "mulhi24.i32",
                     VectorBinary::MulHi24Unsigned => "mulhi24.u32",
+                    VectorBinary::MulUnsigned => "mul.u32",
+                    VectorBinary::MulHiUnsigned => "mulhi.u32",
+                    VectorBinary::MulHiSigned => "mulhi.i32",
                     VectorBinary::And => "and.b32",
                     VectorBinary::Or => "or.b32",
                     VectorBinary::Xor => "xor.b32",
@@ -641,14 +793,21 @@ impl Binary {
 }
 
 /// The MSL template of each per-lane registry operation. Integer arithmetic is
+
 /// on `uint` (wrapping); signed forms reinterpret with `as_type`, and the
+
 /// 24-bit forms sign-extend bit 23 with a shift pair or mask to 24 bits first.
+
 /// The MSL expression of a one-source vector operation on the raw dword bits.
-///
+
 /// The compute and graphics emitters share this builder so the VOP1 unary
+
 /// semantics have a single implementation; callers keep the value in a dword
+
 /// slot and reinterpret it with `as_type` when a floating-point result is
+
 /// needed.
+
 fn unary_expression(operation: VectorUnary, src: &str) -> String {
     // AMD guide 12.8: all three scans return -1 if no bit matches.
     match operation {
@@ -757,6 +916,11 @@ fn vector_expression(operation: VectorBinary, left: &str, right: &str) -> String
             format!("as_type<uint>(mulhi({}, {}))", i24(left), i24(right))
         }
         VectorBinary::MulHi24Unsigned => format!("mulhi({}, {})", u24(left), u24(right)),
+        VectorBinary::MulUnsigned => format!("{left} * {right}"),
+        VectorBinary::MulHiUnsigned => format!("mulhi({left}, {right})"),
+        VectorBinary::MulHiSigned => {
+            format!("as_type<uint>(mulhi({}, {}))", int(left), int(right))
+        }
         VectorBinary::And => format!("{left} & {right}"),
         VectorBinary::Or => format!("{left} | {right}"),
         VectorBinary::Xor => format!("{left} ^ {right}"),
@@ -780,7 +944,9 @@ fn vector_expression(operation: VectorBinary, left: &str, right: &str) -> String
 }
 
 /// One 16-bit lane of a dword operand: the low half, or the high half moved
+
 /// down. The shift is on the unsigned word so the conversion only truncates.
+
 fn packed_half(operand: &str, high: bool) -> String {
     if high {
         format!("ushort({operand} >> 16u)")
@@ -790,6 +956,7 @@ fn packed_half(operand: &str, high: bool) -> String {
 }
 
 /// The IR mnemonic of a packed operation (guide 12.10 naming).
+
 fn packed_ir_name(operation: VectorPacked) -> &'static str {
     match operation {
         VectorPacked::AddU16 => "add.u16",
@@ -821,7 +988,9 @@ fn packed_ir_name(operation: VectorPacked) -> &'static str {
 }
 
 /// The extra IR text of a packed binary16 negate modifier pair, or nothing
+
 /// when both masks are clear.
+
 fn packed_neg_suffix(low_neg: u8, high_neg: u8) -> String {
     let mut suffix = String::new();
     if low_neg != 0 {
@@ -834,6 +1003,7 @@ fn packed_neg_suffix(low_neg: u8, high_neg: u8) -> String {
 }
 
 /// The IR text of the non-default VOP3P selection and clamp fields.
+
 fn packed_select_ir_suffix(select: PackedSelect) -> String {
     let mut suffix = String::new();
     if select.low != 0 {
@@ -849,6 +1019,7 @@ fn packed_select_ir_suffix(select: PackedSelect) -> String {
 }
 
 /// MSL helper suffix of a packed binary16 form (guide 12.10, page 164).
+
 fn f16_helper_name(operation: VectorPacked) -> &'static str {
     match operation {
         VectorPacked::AddF16 => "add",
@@ -861,6 +1032,7 @@ fn f16_helper_name(operation: VectorPacked) -> &'static str {
 }
 
 /// MSL helper suffix of a dot product (guide 12.10, printed pages 164-165).
+
 fn dot_helper_name(operation: VectorPacked) -> &'static str {
     match operation {
         VectorPacked::Dot2I16 => "dot2_i16",
@@ -874,13 +1046,19 @@ fn dot_helper_name(operation: VectorPacked) -> &'static str {
 }
 
 /// The MSL expression of a two-source VOP3P packed operation on the raw dword
+
 /// words, honouring the OP_SEL/OP_SEL_HI half selection and CLAMP.
-///
+
 /// Every half is computed on `ushort` or a wider integer, so the 16-bit
+
 /// results wrap at 16 bits unless CLAMP is set, in which case the integer
+
 /// add and subtract forms saturate to their signed or unsigned range (guide
+
 /// 6.5, printed page 48). The shifts read the low-half count from S0[3:0] and
+
 /// the high-half count from S0[19:16] of the selected count half.
+
 fn packed_expression(
     operation: VectorPacked,
     left: &str,
@@ -964,8 +1142,11 @@ fn packed_expression(
 }
 
 /// The MSL expression of a VOP3P packed multiply-add, honouring OP_SEL and
+
 /// CLAMP. The product and the sum wrap at 16 bits, or saturate to the signed or
+
 /// unsigned 16-bit range when CLAMP is set.
+
 fn packed_mad_expression(
     operation: VectorPacked,
     first: &str,
@@ -1000,9 +1181,13 @@ fn float_arithmetic(left: &str, symbol: &str, right: &str) -> String {
 }
 
 /// Guide 12.7 page 131 V_MUL_LEGACY_F32: the DX9 rule makes zero times any
+
 /// operand zero, so a zero input wins even against NaN or infinity. The guide
+
 /// does not pin the exact zero sign; the lowering keeps the multiplication
+
 /// sign bit, and the independent tests do not treat that sign as specified.
+
 fn legacy_multiply_expression(left: &str, right: &str) -> String {
     format!(
         "(({left} & 0x7fffffffu) == 0u || ({right} & 0x7fffffffu) == 0u) ? (({left} ^ {right}) & 0x80000000u) : {}",
@@ -1011,11 +1196,17 @@ fn legacy_multiply_expression(left: &str, right: &str) -> String {
 }
 
 /// Guide 12.7 V_MIN_F32 (page 132) and V_MAX_F32 (page 133) on the register
+
 /// bits, with no Metal float operation (`fmin` and `fmax` differ on signed
+
 /// zeros): a NaN operand gives the other operand (S1 when both are NaN; the
+
 /// interpreters refuse signalling NaNs), a +0/-0 pair gives -0 for MIN and +0
+
 /// for MAX, and otherwise the sign-magnitude words are compared as ordered
+
 /// keys (S0 < S1 ? S0 : S1, or S0 >= S1 ? S0 : S1).
+
 fn float_select_expression(minimum: bool, left: &str, right: &str) -> String {
     let nan = |value: &str| format!("({value} & 0x7fffffffu) > 0x7f800000u");
     let key = |value: &str| {
@@ -1036,7 +1227,7 @@ fn float_select_expression(minimum: bool, left: &str, right: &str) -> String {
 }
 
 // Each bit is either known zero, known one or unconstrained.
-#[derive(Clone, Copy)]
+
 struct KnownBits {
     zero: u32,
     one: u32,
@@ -1084,15 +1275,19 @@ impl KnownBits {
 }
 
 /// Compiles explicitly tagged raw machine code to a synthetic Metal compute kernel.
-///
+
 /// Bind equal-length disjoint input and output word buffers and dispatch one
+
 /// invocation per word in a one-dimensional grid. Equivalent to
+
 /// [`compile_with`] using [`CompileOptions::default`].
+
 pub fn compile(architecture: Architecture, bytes: &[u8]) -> Result<CompiledShader, CompileError> {
     compile_with(architecture, bytes, CompileOptions::default())
 }
 
 /// Compiles like [`compile`], with optional IR passes selected by `options`.
+
 pub fn compile_with(
     architecture: Architecture,
     bytes: &[u8],
@@ -1318,18 +1513,27 @@ pub fn compile_with(
         let dest = Value(index);
         uniform.push(match operation {
             Op::Constant(_) | Op::LaneMask { .. } | Op::CarryMask { .. } => true,
-            Op::Load | Op::MergeLanes { .. } | Op::VccArithmetic { .. } => false,
+            Op::Load(_) | Op::MergeLanes { .. } | Op::VccArithmetic { .. } => false,
             _ => operation.operands().iter().all(|value| uniform[value.0]),
         });
         let thread = |value: Value| value.to_string();
         let (step, statement) = match operation {
-            Op::Load => (
-                format!("{dest} = load.u32 input[index]"),
-                format!(
-                    "uint {dest} = {};",
-                    operation.expression(&thread, "index", "")
-                ),
-            ),
+            Op::Load(width) => {
+                let mnemonic = match width {
+                    BufferLoadWidth::U8 => "load.u8",
+                    BufferLoadWidth::S8 => "load.s8",
+                    BufferLoadWidth::U16 => "load.u16",
+                    BufferLoadWidth::S16 => "load.s16",
+                    BufferLoadWidth::Dword => "load.u32",
+                };
+                (
+                    format!("{dest} = {mnemonic} input[index]"),
+                    format!(
+                        "uint {dest} = {};",
+                        operation.expression(&thread, "index", "")
+                    ),
+                )
+            }
             Op::ScalarLoad { word, old } => (
                 format!("{dest} = load.uniform.u32 input[{word}], {old}"),
                 format!("uint {dest} = {};", operation.expression(&thread, "", "")),
@@ -1394,6 +1598,23 @@ pub fn compile_with(
                         VectorTernary::Min3F16 => "min3.f16",
                         VectorTernary::Max3F16 => "max3.f16",
                         VectorTernary::Med3F16 => "med3.f16",
+                        VectorTernary::BfeU32 => "ternary.BitfieldExtractU32",
+                        VectorTernary::BfeI32 => "ternary.BitfieldExtractI32",
+                        VectorTernary::BfiB32 => "ternary.BitfieldInsertB32",
+                        VectorTernary::LshlAddU32 => "ternary.ShiftLeftAddU32",
+                        VectorTernary::AddLshlU32 => "ternary.AddShiftLeftU32",
+                        VectorTernary::Add3U32 => "ternary.Add3U32",
+                        VectorTernary::LshlOrB32 => "ternary.ShiftLeftOrB32",
+                        VectorTernary::AndOrB32 => "ternary.AndOrB32",
+                        VectorTernary::Or3B32 => "ternary.Or3B32",
+                        VectorTernary::AlignBitB32 => "ternary.AlignBitB32",
+                        VectorTernary::AlignByteB32 => "ternary.AlignByteB32",
+                        VectorTernary::Min3I32 => "ternary.Minimum3I32",
+                        VectorTernary::Min3U32 => "ternary.Minimum3U32",
+                        VectorTernary::Max3I32 => "ternary.Maximum3I32",
+                        VectorTernary::Max3U32 => "ternary.Maximum3U32",
+                        VectorTernary::Med3I32 => "ternary.Median3I32",
+                        VectorTernary::Med3U32 => "ternary.Median3U32",
                     }
                 ),
                 format!("uint {dest} = {};", operation.expression(&thread, "", "")),
@@ -1498,6 +1719,37 @@ pub fn compile_with(
                     "{dest} = test.uniform {relation:?}.{} {left}, {right}",
                     if signed { "i32" } else { "u32" }
                 ),
+                format!("uint {dest} = {};", operation.expression(&thread, "", "")),
+            ),
+            Op::ScalarTest64Eq {
+                not_equal,
+                left_lo,
+                left_hi,
+                right_lo,
+                right_hi,
+            } => (
+                format!(
+                    "{dest} = test.uniform {}.u64 [{left_lo}, {left_hi}], [{right_lo}, {right_hi}]",
+                    if not_equal { "NotEqual" } else { "Equal" }
+                ),
+                format!("uint {dest} = {};", operation.expression(&thread, "", "")),
+            ),
+            Op::ScalarBitTest {
+                expected,
+                low,
+                high,
+                bit_index,
+            } => (
+                match high {
+                    Some(high) => format!(
+                        "{dest} = bittest.uniform.{} [{low}, {high}], {bit_index}",
+                        u32::from(expected)
+                    ),
+                    None => format!(
+                        "{dest} = bittest.uniform.{} {low}, {bit_index}",
+                        u32::from(expected)
+                    ),
+                },
                 format!("uint {dest} = {};", operation.expression(&thread, "", "")),
             ),
             Op::MergeLanes {
@@ -1619,10 +1871,23 @@ pub fn compile_with(
                 );
                 continue;
             }
-            Op::Store(value) => (
-                format!("store.u32 output[index], {value}"),
-                format!("output[index] = {value};"),
-            ),
+            Op::Store { value, width } => {
+                let mnemonic = match width {
+                    BufferStoreWidth::Byte => "store.u8",
+                    BufferStoreWidth::Short => "store.u16",
+                    BufferStoreWidth::Dword => "store.u32",
+                };
+                let statement = match width {
+                    BufferStoreWidth::Byte => format!(
+                        "output[index] = (output[index] & 0xffffff00u) | ({value} & 0xffu);"
+                    ),
+                    BufferStoreWidth::Short => format!(
+                        "output[index] = (output[index] & 0xffff0000u) | ({value} & 0xffffu);"
+                    ),
+                    BufferStoreWidth::Dword => format!("output[index] = {value};"),
+                };
+                (format!("{mnemonic} output[index], {value}"), statement)
+            }
             Op::Reuse(source) => (
                 format!("{dest} = reuse.u32 {source}"),
                 format!("uint {dest} = {source};"),
@@ -2621,10 +2886,10 @@ fn lift(decoded: &[DecodedInstruction], code_len: usize) -> Result<Vec<(usize, O
             });
         }
         let reason = match instruction.instruction {
-            Instruction::BufferLoadDword {
+            Instruction::BufferLoad {
                 index, resource, ..
             } if (index, resource) != (0, 0) => "unsupported resource or buffer index",
-            Instruction::BufferStoreDword {
+            Instruction::BufferStore {
                 index, resource, ..
             } if (index, resource) != (0, 4) => "unsupported resource or buffer index",
             Instruction::ScalarBufferLoad { resource, .. } if resource != 0 => {
@@ -2826,8 +3091,20 @@ fn lift(decoded: &[DecodedInstruction], code_len: usize) -> Result<Vec<(usize, O
                     scalars[VCC_HI] = ScalarValue::Uninitialized;
                     continue;
                 }
+                Instruction::VectorCarryVop3 { .. } => {
+                    // The explicit carry destination is constrained to vcc_lo.
+                    // Inactive lanes contribute zero, and the mask is still written.
+                    lane_vcc = None;
+                    scalars[VCC_LO] = ScalarValue::Known(0);
+                    scalars[VCC_HI] = ScalarValue::Uninitialized;
+                    continue;
+                }
                 Instruction::MoveB32 { .. }
+                | Instruction::VectorCndmaskVop3 { .. }
                 | Instruction::VectorAluVop3 { .. }
+                | Instruction::VectorBinaryVop3 { .. }
+                | Instruction::VectorUnaryVop3 { .. }
+                | Instruction::VectorIntegerTernaryVop3 { .. }
                 | Instruction::VectorFloatAluVop3 { .. }
                 | Instruction::VectorTernaryVop3 { .. }
                 | Instruction::VectorAlu { .. }
@@ -2839,13 +3116,13 @@ fn lift(decoded: &[DecodedInstruction], code_len: usize) -> Result<Vec<(usize, O
         if exec != u32::MAX
             && matches!(
                 instruction.instruction,
-                Instruction::BufferLoadDword { .. } | Instruction::BufferStoreDword { .. }
+                Instruction::BufferLoad { .. } | Instruction::BufferStore { .. }
             )
         {
             return Err(error("vector memory requires full Wave32 EXEC"));
         }
-        if let Instruction::BufferLoadDword { resource, .. }
-        | Instruction::BufferStoreDword { resource, .. } = instruction.instruction
+        if let Instruction::BufferLoad { resource, .. }
+        | Instruction::BufferStore { resource, .. } = instruction.instruction
         {
             let start = usize::from(resource);
             if scalars[start..start + 4]
@@ -2869,7 +3146,7 @@ fn lift(decoded: &[DecodedInstruction], code_len: usize) -> Result<Vec<(usize, O
         }
         let next = Value(operations.len());
         let (dest, operation) = match instruction.instruction {
-            Instruction::BufferLoadDword { data, .. } => {
+            Instruction::BufferLoad { data, width, .. } => {
                 let slot = usize::from(data);
                 if data == 0 || pending_load.is_some() {
                     return Err(error(
@@ -2878,15 +3155,21 @@ fn lift(decoded: &[DecodedInstruction], code_len: usize) -> Result<Vec<(usize, O
                 }
                 registers[slot] = None;
                 pending_load = Some((slot, next));
-                (None, Op::Load)
+                (None, Op::Load(width))
             }
-            Instruction::BufferStoreDword { data, .. } => {
+            Instruction::BufferStore { data, width, .. } => {
                 if stored {
                     return Err(error("only one output store is supported"));
                 }
                 stored = true;
                 store_pending = true;
-                (None, Op::Store(read(data)?))
+                (
+                    None,
+                    Op::Store {
+                        value: read(data)?,
+                        width,
+                    },
+                )
             }
             Instruction::WaitStore => {
                 store_pending = false;
@@ -3068,6 +3351,36 @@ fn lift(decoded: &[DecodedInstruction], code_len: usize) -> Result<Vec<(usize, O
                     return Err(error("VOP3 with a lane condition is unsupported"));
                 };
                 (Some(dst), Op::Binary(Binary::Vector(binary), left, right))
+            }
+            Instruction::VectorBinaryVop3 {
+                op,
+                dst,
+                src0,
+                src1,
+            } => {
+                let VectorLowering::Binary(binary) = op.lowering() else {
+                    return Err(error("VOP3 with a lane condition is unsupported"));
+                };
+                (
+                    Some(dst),
+                    Op::Binary(Binary::Vector(binary), read(src0)?, read(src1)?),
+                )
+            }
+            Instruction::VectorUnaryVop3 { op, dst, src } => {
+                let source = read(src)?;
+                (Some(dst), Op::Unary(op.base().lowering(), source))
+            }
+            Instruction::VectorIntegerTernaryVop3 {
+                op,
+                dst,
+                src0,
+                src1,
+                src2,
+            } => {
+                let first = read(src0)?;
+                let second = read(src1)?;
+                let third = read(src2)?;
+                (Some(dst), Op::Ternary(op.lowering(), first, second, third))
             }
             Instruction::VectorF16AluVop3 {
                 op,
@@ -3389,6 +3702,40 @@ fn lift(decoded: &[DecodedInstruction], code_len: usize) -> Result<Vec<(usize, O
                 }
                 continue;
             }
+            Instruction::ScalarCompare { op, src0, src1 } if op.width() == 64 => {
+                let (ScalarSource::Register(r0), ScalarSource::Register(r1)) = (src0, src1) else {
+                    return Err(error("64-bit SOPC compare requires SGPR pair operands"));
+                };
+                if is_runtime(ScalarSource::Register(r0))
+                    || is_runtime(ScalarSource::Register(r0 + 1))
+                    || is_runtime(ScalarSource::Register(r1))
+                    || is_runtime(ScalarSource::Register(r1 + 1))
+                {
+                    let left_lo = read_uniform(r0, &mut operations, &mut facts)?;
+                    let left_hi = read_uniform(r0 + 1, &mut operations, &mut facts)?;
+                    let right_lo = read_uniform(r1, &mut operations, &mut facts)?;
+                    let right_hi = read_uniform(r1 + 1, &mut operations, &mut facts)?;
+                    scc = Scc::Runtime(Value(operations.len()));
+                    operations.push((
+                        offset,
+                        Op::ScalarTest64Eq {
+                            not_equal: op.relation() == CompareRelation::NotEqual,
+                            left_lo,
+                            left_hi,
+                            right_lo,
+                            right_hi,
+                        },
+                    ));
+                    facts.push(KnownBits::UNKNOWN);
+                    continue;
+                }
+                let left = u64::from(read_scalar(ScalarSource::Register(r0))?)
+                    | (u64::from(read_scalar(ScalarSource::Register(r0 + 1))?) << 32);
+                let right = u64::from(read_scalar(ScalarSource::Register(r1))?)
+                    | (u64::from(read_scalar(ScalarSource::Register(r1 + 1))?) << 32);
+                scc = Scc::Known(op.test_bits(left, right));
+                continue;
+            }
             Instruction::ScalarCompare { op, src0, src1 } => {
                 let operand = |source, operations: &mut Vec<_>, facts: &mut Vec<_>| {
                     Ok(match source {
@@ -3418,6 +3765,43 @@ fn lift(decoded: &[DecodedInstruction], code_len: usize) -> Result<Vec<(usize, O
                     },
                 ));
                 facts.push(KnownBits::UNKNOWN);
+                continue;
+            }
+            Instruction::ScalarBitTest { op, src0, src1 } => {
+                let wide = op.width() == 64;
+                if is_runtime(ScalarSource::Register(src0))
+                    || (wide && is_runtime(ScalarSource::Register(src0 + 1)))
+                    || is_runtime(ScalarSource::Register(src1))
+                {
+                    let low = read_uniform(src0, &mut operations, &mut facts)?;
+                    let high = if wide {
+                        Some(read_uniform(src0 + 1, &mut operations, &mut facts)?)
+                    } else {
+                        None
+                    };
+                    let bit_index = read_uniform(src1, &mut operations, &mut facts)?;
+                    scc = Scc::Runtime(Value(operations.len()));
+                    operations.push((
+                        offset,
+                        Op::ScalarBitTest {
+                            expected: op.expected_bit(),
+                            low,
+                            high,
+                            bit_index,
+                        },
+                    ));
+                    facts.push(KnownBits::UNKNOWN);
+                    continue;
+                }
+                let lo = read_scalar(ScalarSource::Register(src0))?;
+                let hi = if wide {
+                    read_scalar(ScalarSource::Register(src0 + 1))?
+                } else {
+                    0
+                };
+                let index = read_scalar(ScalarSource::Register(src1))?;
+                let value = u64::from(lo) | (u64::from(hi) << 32);
+                scc = Scc::Known(op.test_bits(value, index));
                 continue;
             }
             // docs/shaders/scalar-immediate.md.
@@ -3490,7 +3874,8 @@ fn lift(decoded: &[DecodedInstruction], code_len: usize) -> Result<Vec<(usize, O
             // docs/shaders/vector-compare.md sections 3 and 5.
             // Both encodings share the Wave32 lane mask implementation.
             compare @ (Instruction::VectorCompare { .. }
-            | Instruction::VectorCompareVop3 { .. }) => {
+            | Instruction::VectorCompareVop3 { .. }
+            | Instruction::VectorCompareVop3Pair { .. }) => {
                 let (op, name, explicit, sdst, src0, src1, abs, neg) = match compare {
                     Instruction::VectorCompare { op, src0, src1 } => {
                         (op, op.assembly_name(), false, VCC_LO, src0, src1, 0, 0)
@@ -3511,6 +3896,21 @@ fn lift(decoded: &[DecodedInstruction], code_len: usize) -> Result<Vec<(usize, O
                         src1,
                         abs,
                         neg,
+                    ),
+                    Instruction::VectorCompareVop3Pair {
+                        op,
+                        sdst,
+                        src0,
+                        src1,
+                    } => (
+                        op.base(),
+                        op.assembly_name(),
+                        true,
+                        usize::from(sdst),
+                        VectorSource::Register(src0),
+                        src1,
+                        0,
+                        0,
                     ),
                     _ => unreachable!("only vector compares reach this arm"),
                 };
@@ -3680,6 +4080,73 @@ fn lift(decoded: &[DecodedInstruction], code_len: usize) -> Result<Vec<(usize, O
                         }
                     }
                 }
+            }
+            vcc_vop3 @ (Instruction::VectorCndmaskVop3 { .. }
+            | Instruction::VectorCarryVop3 { .. }) => {
+                let (op, dst, src0, src1) = match vcc_vop3 {
+                    Instruction::VectorCndmaskVop3 {
+                        op,
+                        dst,
+                        src0,
+                        src1,
+                    } => (op.base(), dst, src0, src1),
+                    Instruction::VectorCarryVop3 {
+                        op,
+                        dst,
+                        src0,
+                        src1,
+                        ..
+                    } => (op.base(), dst, src0, src1),
+                    _ => unreachable!("only explicit-mask VOP3 forms reach this arm"),
+                };
+                let src0 = read(src0)?;
+                let src1 = read(src1)?;
+                let (left, right) = if op.swaps_sources() {
+                    (src1, src0)
+                } else {
+                    (src0, src1)
+                };
+                let VectorLowering::Vcc(primitive) = op.lowering() else {
+                    unreachable!("explicit-mask VOP3 forms reuse VCC lowering")
+                };
+                let mask = match (lane_vcc, scalars[VCC_LO]) {
+                    (Some(mask), _) => mask,
+                    (None, ScalarValue::Known(bits)) => {
+                        constant(&mut operations, &mut facts, offset, bits)
+                    }
+                    (None, _) => {
+                        return Err(error("explicit-mask vector ALU reads uninitialized VCC_LO"));
+                    }
+                };
+                if op.writes_vcc() {
+                    let flag = Value(operations.len());
+                    operations.push((
+                        offset,
+                        Op::VccArithmetic {
+                            primitive,
+                            left,
+                            right,
+                            mask,
+                            flag: true,
+                        },
+                    ));
+                    facts.push(KnownBits::UNKNOWN);
+                    lane_vcc = Some(Value(operations.len()));
+                    operations.push((offset, Op::CarryMask { flag, exec }));
+                    facts.push(KnownBits::UNKNOWN);
+                    scalars[VCC_LO] = ScalarValue::Uninitialized;
+                    scalars[VCC_HI] = ScalarValue::Uninitialized;
+                }
+                (
+                    Some(dst),
+                    Op::VccArithmetic {
+                        primitive,
+                        left,
+                        right,
+                        mask,
+                        flag: false,
+                    },
+                )
             }
             Instruction::VectorAlu {
                 op,
@@ -3959,7 +4426,7 @@ fn equivalent_value(
 
 fn map_uses(operation: Op, map: impl Fn(Value) -> Value) -> Op {
     match operation {
-        Op::Load | Op::Constant(_) | Op::ScalarBranch { .. } => operation,
+        Op::Load(_) | Op::Constant(_) | Op::ScalarBranch { .. } => operation,
         Op::ScalarLoad { word, old } => Op::ScalarLoad {
             word,
             old: map(old),
@@ -4037,7 +4504,10 @@ fn map_uses(operation: Op, map: impl Fn(Value) -> Value) -> Op {
             active: map(active),
             inactive: map(inactive),
         },
-        Op::Store(value) => Op::Store(map(value)),
+        Op::Store { value, width } => Op::Store {
+            value: map(value),
+            width,
+        },
         Op::VccArithmetic {
             primitive,
             left,
@@ -4092,6 +4562,30 @@ fn map_uses(operation: Op, map: impl Fn(Value) -> Value) -> Op {
             signed,
             left: map(left),
             right: map(right),
+        },
+        Op::ScalarTest64Eq {
+            not_equal,
+            left_lo,
+            left_hi,
+            right_lo,
+            right_hi,
+        } => Op::ScalarTest64Eq {
+            not_equal,
+            left_lo: map(left_lo),
+            left_hi: map(left_hi),
+            right_lo: map(right_lo),
+            right_hi: map(right_hi),
+        },
+        Op::ScalarBitTest {
+            expected,
+            low,
+            high,
+            bit_index,
+        } => Op::ScalarBitTest {
+            expected,
+            low: map(low),
+            high: high.map(&map),
+            bit_index: map(bit_index),
         },
         Op::JoinRuntime {
             test,
@@ -4361,6 +4855,11 @@ fn eval_vector_binary(operation: VectorBinary, left: u32, right: u32) -> u32 {
         }
         VectorBinary::MulHi24Unsigned => {
             ((u64::from(u24(left)) * u64::from(u24(right))) >> 32) as u32
+        }
+        VectorBinary::MulUnsigned => left.wrapping_mul(right),
+        VectorBinary::MulHiUnsigned => ((u64::from(left) * u64::from(right)) >> 32) as u32,
+        VectorBinary::MulHiSigned => {
+            ((i64::from(left as i32) * i64::from(right as i32)) >> 32) as u32
         }
         VectorBinary::And => left & right,
         VectorBinary::Or => left | right,
