@@ -688,6 +688,8 @@ fn reference_op(instruction: Instruction) -> Op {
                 VectorUnaryOp::ConvertF32ToF16 => VectorUnary::ConvertF32ToF16,
                 VectorUnaryOp::ConvertU16ToF16 => VectorUnary::ConvertU16ToF16,
                 VectorUnaryOp::ConvertI16ToF16 => VectorUnary::ConvertI16ToF16,
+                VectorUnaryOp::ConvertF16ToU16 => VectorUnary::ConvertF16ToU16,
+                VectorUnaryOp::ConvertF16ToI16 => VectorUnary::ConvertF16ToI16,
             },
             dst,
             match src {
@@ -1305,7 +1307,7 @@ fn compares_fixture_instructions_against_llvm() {
     ] {
         count += compare_against_llvm(fixture, &mut forms);
     }
-    assert_eq!(forms.len(), 245, "forms compared: {forms:?}");
+    assert_eq!(forms.len(), 247, "forms compared: {forms:?}");
     eprintln!(
         "{count} three-way instruction comparisons across {} forms",
         forms.len()

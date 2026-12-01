@@ -434,3 +434,59 @@ spec = [
   { document = "guide", section = "6.4", page = 47 },
 ]
 verify = ["reference", "independent", "metal", "llvm_encoding"]
+
+# ---- FP16 to 16-bit integer conversions (guide 12.8, printed page 146) ----
+#
+# Truncation toward zero after accepting FP16 denormals, then saturation to
+# the destination range. NaN sources are outside the verified domain and are
+# refused by both CPU references; infinities saturate.
+
+[operand_rules.vop1_half_to_int]
+family = "VOP1"
+dst = { field = "VDST", class = "vgpr", min = 0, max = 255 }
+src = [{ field = "SRC0", class = "vector_source" }]
+max_literals = 1
+unsupported = [
+  "src_vcc_hi", "src_exec", "src_m0", "src_ttmp", "src_null", "src_inline",
+  "src_float_inline", "src_special", "src_nan",
+]
+
+[[form]]
+name = "V_CVT_U16_F16"
+family = "VOP1"
+opcode = 82
+variant = "ConvertF16ToU16"
+operation = "cvt_u16_f16"
+signedness = "unsigned"
+carry_in = "none"
+width = 16
+scc = "unchanged"
+vcc = "unchanged"
+exec = "unchanged"
+wave = "wave32"
+operands = "vop1_half_to_int"
+spec = [
+  { document = "guide", section = "12.8", page = 146 },
+  { document = "guide", section = "6.4", page = 47 },
+]
+verify = ["reference", "independent", "metal", "llvm_encoding"]
+
+[[form]]
+name = "V_CVT_I16_F16"
+family = "VOP1"
+opcode = 83
+variant = "ConvertF16ToI16"
+operation = "cvt_i16_f16"
+signedness = "signed"
+carry_in = "none"
+width = 16
+scc = "unchanged"
+vcc = "unchanged"
+exec = "unchanged"
+wave = "wave32"
+operands = "vop1_half_to_int"
+spec = [
+  { document = "guide", section = "12.8", page = 146 },
+  { document = "guide", section = "6.4", page = 47 },
+]
+verify = ["reference", "independent", "metal", "llvm_encoding"]

@@ -1422,6 +1422,10 @@ pub enum VectorUnary {
     ConvertU16ToF16,
     /// 81: D.f16 = (half)S0.i16 with round-to-nearest-even.
     ConvertI16ToF16,
+    /// 82: D.u16 = (unsigned short)S0.f16, truncation and saturation.
+    ConvertF16ToU16,
+    /// 83: D.i16 = (short)S0.f16, truncation and saturation.
+    ConvertF16ToI16,
 }
 
 impl VectorUnary {
@@ -1444,6 +1448,8 @@ impl VectorUnary {
             11 => Self::ConvertF16ToF32,
             80 => Self::ConvertU16ToF16,
             81 => Self::ConvertI16ToF16,
+            82 => Self::ConvertF16ToU16,
+            83 => Self::ConvertF16ToI16,
             _ => return None,
         })
     }
@@ -1459,6 +1465,8 @@ impl VectorUnary {
                 | Self::Floor
                 | Self::ConvertF16ToF32
                 | Self::ConvertF32ToF16
+                | Self::ConvertF16ToU16
+                | Self::ConvertF16ToI16
         )
     }
 
@@ -1475,6 +1483,8 @@ impl VectorUnary {
             Self::ConvertF32ToF16 => f32_to_f16_bits(s0).map(u32::from),
             Self::ConvertU16ToF16 => Some(u32::from(u16_to_f16_bits((s0 & 0xffff) as u16))),
             Self::ConvertI16ToF16 => Some(u32::from(i16_to_f16_bits((s0 & 0xffff) as i16))),
+            Self::ConvertF16ToU16 => f16_to_u16_bits((s0 & 0xffff) as u16).map(u32::from),
+            Self::ConvertF16ToI16 => f16_to_i16_bits((s0 & 0xffff) as u16).map(u32::from),
             _ if self.is_float() => round_f32(self, s0),
             _ => Some(self.apply_integer(s0)),
         }
@@ -1589,6 +1599,65 @@ fn f32_to_f16_bits(bits: u32) -> Option<u16> {
         value += 1;
     }
     Some(sign | (value & 0xffff) as u16)
+}
+
+/// Truncating binary16 to unsigned 16-bit conversion with saturation (guide
+/// 12.8, printed page 146). NaN is outside the verified domain.
+fn f16_to_u16_bits(half: u16) -> Option<u16> {
+    let negative = half & 0x8000 != 0;
+    let raw_exp = (half >> 10) & 0x1f;
+    let fraction = u32::from(half & 0x3ff);
+    if raw_exp == 0x1f {
+        return if fraction != 0 {
+            None
+        } else if negative {
+            Some(0)
+        } else {
+            Some(u16::MAX)
+        };
+    }
+    if negative || raw_exp == 0 {
+        return Some(0);
+    }
+    let exponent = i32::from(raw_exp) - 15;
+    let magnitude = u64::from(fraction | 0x400);
+    let shift = 10 - exponent;
+    let value = if shift > 0 {
+        magnitude >> shift as u32
+    } else {
+        magnitude << (-shift) as u32
+    };
+    Some(value.min(u64::from(u16::MAX)) as u16)
+}
+
+/// Truncating binary16 to signed 16-bit conversion with saturation (guide
+/// 12.8, printed page 146). The result is the low 16 two's-complement bits.
+fn f16_to_i16_bits(half: u16) -> Option<u16> {
+    let negative = half & 0x8000 != 0;
+    let raw_exp = (half >> 10) & 0x1f;
+    let fraction = u32::from(half & 0x3ff);
+    if raw_exp == 0x1f {
+        return if fraction != 0 {
+            None
+        } else if negative {
+            Some(0x8000)
+        } else {
+            Some(0x7fff)
+        };
+    }
+    if raw_exp == 0 {
+        return Some(0);
+    }
+    let exponent = i32::from(raw_exp) - 15;
+    let magnitude = i64::from(fraction | 0x400);
+    let shift = 10 - exponent;
+    let value = if shift > 0 {
+        magnitude >> shift as u32
+    } else {
+        magnitude << (-shift) as u32
+    };
+    let value = if negative { -value } else { value };
+    Some(value.clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as i16 as u16)
 }
 
 fn u16_to_f16_bits(value: u16) -> u16 {

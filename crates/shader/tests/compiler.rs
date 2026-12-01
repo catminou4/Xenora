@@ -166,7 +166,14 @@ fn compiles_the_vop1_half_conversions() {
         result.msl,
         include_str!("../../../fixtures/golden/vop1-f16-conversions.metal")
     );
-    for snippet in ["cvt.f16.f32", "cvt.f32.f16", "cvt.f16.u16", "cvt.f16.i16"] {
+    for snippet in [
+        "cvt.f16.f32",
+        "cvt.f32.f16",
+        "cvt.f16.u16",
+        "cvt.f16.i16",
+        "cvt.u16.f16",
+        "cvt.i16.f16",
+    ] {
         assert!(result.ir.contains(snippet), "missing IR mnemonic {snippet}");
     }
     // The conversion kernels are integer-only: no host float conversion is
@@ -176,6 +183,8 @@ fn compiles_the_vop1_half_conversions() {
         "xenora_f16_to_f32",
         "xenora_u16_to_f16",
         "xenora_i16_to_f16",
+        "xenora_f16_to_u16",
+        "xenora_f16_to_i16",
     ] {
         assert!(result.msl.contains(helper), "missing helper {helper}");
     }

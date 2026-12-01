@@ -1582,6 +1582,18 @@ fn lane_step(
                 u32::from(f32_to_f16_independent(a).ok_or_else(|| {
                     format!("{offset:#x}: NaN conversion input is outside the domain")
                 })?)
+            } else if opcode == 82 {
+                u32::from(
+                    f16_to_int_independent((a & 0xffff) as u16, false).ok_or_else(|| {
+                        format!("{offset:#x}: NaN conversion input is outside the domain")
+                    })?,
+                )
+            } else if opcode == 83 {
+                u32::from(
+                    f16_to_int_independent((a & 0xffff) as u16, true).ok_or_else(|| {
+                        format!("{offset:#x}: NaN conversion input is outside the domain")
+                    })?,
+                )
             } else if opcode == 80 {
                 u32::from(f16_round_independent(false, u128::from(a & 0xffff), 0))
             } else if opcode == 81 {
@@ -1729,6 +1741,46 @@ fn f32_to_f16_independent(bits: u32) -> Option<u16> {
         u128::from(fraction | 0x80_0000),
         raw_exp as i32 - 127 - 23,
     ))
+}
+
+/// Truncating binary16 to 16-bit integer conversion with saturation (guide
+/// 12.8, printed page 146), using integer division for the truncation. The
+/// result is the low 16 bits (two's complement for the signed form); NaN is
+/// outside the verified domain.
+fn f16_to_int_independent(half: u16, signed: bool) -> Option<u16> {
+    let negative = half & 0x8000 != 0;
+    let raw_exp = (half >> 10) & 0x1f;
+    let fraction = i64::from(half & 0x3ff);
+    let (low, high) = if signed {
+        (i64::from(i16::MIN), i64::from(i16::MAX))
+    } else {
+        (0i64, i64::from(u16::MAX))
+    };
+    if raw_exp == 0x1f {
+        return if fraction != 0 {
+            None
+        } else if negative {
+            Some(low as i16 as u16)
+        } else {
+            Some(high as u16)
+        };
+    }
+    if raw_exp == 0 || (negative && !signed) {
+        return Some(0);
+    }
+    let exponent = i32::from(raw_exp) - 15;
+    let magnitude = fraction + 1024;
+    let shift = 10 - exponent;
+    let mut value = if shift > 0 {
+        // Division by a power of two is the truncation toward zero.
+        magnitude / 2_i64.pow(shift as u32)
+    } else {
+        magnitude * 2_i64.pow((-shift) as u32)
+    };
+    if negative {
+        value = -value;
+    }
+    Some(value.clamp(low, high) as u16)
 }
 
 fn vector_convert(opcode: u32, value: u32) -> u32 {
@@ -2521,8 +2573,9 @@ fn decode_one(code: &[u8], offset: usize) -> Result<(Insn, usize), String> {
     if first >> 25 == 0b011_1111 {
         let dst = (first >> 17) as u8;
         match (first >> 9) & 0xff {
-            opcode @ (5 | 6 | 10 | 11 | 17..=20 | 33..=36 | 55..=59 | 80 | 81) => {
-                let float_source = (33..=36).contains(&opcode) || matches!(opcode, 10 | 11);
+            opcode @ (5 | 6 | 10 | 11 | 17..=20 | 33..=36 | 55..=59 | 80..=83) => {
+                let float_source =
+                    (33..=36).contains(&opcode) || matches!(opcode, 10 | 11 | 82 | 83);
                 if float_source && (128..=208).contains(&(first & 0x1ff)) {
                     return Err(fail("integer inline constant as a floating-point source"));
                 }

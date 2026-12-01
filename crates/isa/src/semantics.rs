@@ -161,6 +161,10 @@ pub enum Operation {
     ConvertU16ToF16,
     /// Low 16 bits as a signed integer to binary16.
     ConvertI16ToF16,
+    /// Binary16 to unsigned 16-bit integer with truncation and saturation.
+    ConvertF16ToU16,
+    /// Binary16 to signed 16-bit integer with truncation and saturation.
+    ConvertF16ToI16,
 }
 
 /// Per-lane operation with one input and one result: integer and bit forms,
@@ -206,6 +210,12 @@ pub enum VectorUnary {
     ConvertU16ToF16,
     /// Convert the low 16 bits of S0 as a signed integer to binary16 bits.
     ConvertI16ToF16,
+    /// Convert binary16 bits to an unsigned 16-bit integer with truncation and
+    /// saturation, zero-extended into the dword.
+    ConvertF16ToU16,
+    /// Convert binary16 bits to a signed 16-bit integer with truncation and
+    /// saturation, zero-extended into the dword.
+    ConvertF16ToI16,
 }
 
 /// The per-lane integer operation a vector form lowers to. One reusable MSL
@@ -591,6 +601,10 @@ pub enum OperandRule {
     /// the low half of VGPR VDST and zero-extended; SRC0 uses the normal
     /// integer source domain.
     Vop1HalfFromInt,
+    /// VOP1 binary16-to-integer conversion: the 16-bit result is written to
+    /// the low half of VGPR VDST and zero-extended; SRC0 uses the narrowed
+    /// binary16 source domain.
+    Vop1HalfToInt,
     /// VOP1 swap: VDST and SRC0 each read and write a VGPR.
     Vop1Swap,
     /// MIMG 2D sample (IMAGE_SAMPLE_LZ and IMAGE_SAMPLE_L): VDATA is the first

@@ -351,6 +351,8 @@ impl Op {
                     VectorUnary::ConvertF32ToF16 => format!("xenora_f32_to_f16({src})"),
                     VectorUnary::ConvertU16ToF16 => format!("xenora_u16_to_f16({src})"),
                     VectorUnary::ConvertI16ToF16 => format!("xenora_i16_to_f16({src})"),
+                    VectorUnary::ConvertF16ToU16 => format!("xenora_f16_to_u16({src})"),
+                    VectorUnary::ConvertF16ToI16 => format!("xenora_f16_to_i16({src})"),
                 }
             }
             Self::Binary(operator, left, right) => {
@@ -1064,7 +1066,9 @@ pub fn compile_with(
                     VectorUnary::ConvertF16ToF32
                         | VectorUnary::ConvertF32ToF16
                         | VectorUnary::ConvertU16ToF16
-                        | VectorUnary::ConvertI16ToF16,
+                        | VectorUnary::ConvertI16ToF16
+                        | VectorUnary::ConvertF16ToU16
+                        | VectorUnary::ConvertF16ToI16,
                     _
                 )
         )
@@ -1164,6 +1168,8 @@ pub fn compile_with(
                     VectorUnary::ConvertF32ToF16 => "cvt.f16.f32",
                     VectorUnary::ConvertU16ToF16 => "cvt.f16.u16",
                     VectorUnary::ConvertI16ToF16 => "cvt.f16.i16",
+                    VectorUnary::ConvertF16ToU16 => "cvt.u16.f16",
+                    VectorUnary::ConvertF16ToI16 => "cvt.i16.f16",
                 };
                 (
                     format!("{dest} = {mnemonic} {source}"),
@@ -1940,6 +1946,43 @@ static inline uint xenora_f32_to_f16(uint bits) {
     }
     if (guard && (sticky || (value & 1u) == 1u)) { value += 1u; }
     return sign | (value & 0xffffu);
+}
+static inline uint xenora_f16_to_u16(uint h) {
+    uint bits = h & 0xffffu;
+    uint raw_exp = (bits >> 10u) & 0x1fu;
+    uint fraction = bits & 0x3ffu;
+    if (raw_exp == 31u) {
+        if (fraction != 0u) { return 0u; }
+        return (bits & 0x8000u) != 0u ? 0u : 65535u;
+    }
+    if ((bits & 0x8000u) != 0u) { return 0u; }
+    if (raw_exp == 0u) { return 0u; }
+    int exp = int(raw_exp) - 15;
+    ulong magnitude = ulong(fraction | 0x400u);
+    int shift = 10 - exp;
+    ulong value = shift > 0 ? (magnitude >> uint(shift)) : (magnitude << uint(-shift));
+    return value > 65535ul ? 65535u : uint(value);
+}
+static inline uint xenora_f16_to_i16(uint h) {
+    uint bits = h & 0xffffu;
+    uint raw_exp = (bits >> 10u) & 0x1fu;
+    uint fraction = bits & 0x3ffu;
+    bool negative = (bits & 0x8000u) != 0u;
+    if (raw_exp == 31u) {
+        if (fraction != 0u) { return 0u; }
+        return negative ? 0x8000u : 0x7fffu;
+    }
+    long value = 0;
+    if (raw_exp != 0u) {
+        int exp = int(raw_exp) - 15;
+        long magnitude = long(fraction | 0x400u);
+        int shift = 10 - exp;
+        value = shift > 0 ? (magnitude >> uint(shift)) : (magnitude << uint(-shift));
+        if (negative) { value = -value; }
+    }
+    if (value > 32767) { value = 32767; }
+    if (value < -32768) { value = -32768; }
+    return uint(value) & 0xffffu;
 }
 static inline uint xenora_u16_to_f16(uint v) {
     return xenora_f16_round(0u, ulong(v & 0xffffu), 0);
@@ -3623,7 +3666,9 @@ fn eval_unary(operator: VectorUnary, source: u32) -> Option<u32> {
         | VectorUnary::ConvertF16ToF32
         | VectorUnary::ConvertF32ToF16
         | VectorUnary::ConvertU16ToF16
-        | VectorUnary::ConvertI16ToF16 => return None,
+        | VectorUnary::ConvertI16ToF16
+        | VectorUnary::ConvertF16ToU16
+        | VectorUnary::ConvertF16ToI16 => return None,
         VectorUnary::Not => !source,
         VectorUnary::ReverseBits => source.reverse_bits(),
         VectorUnary::FindHighUnsigned => {

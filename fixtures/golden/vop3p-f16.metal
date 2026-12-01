@@ -253,6 +253,43 @@ static inline uint xenora_f32_to_f16(uint bits) {
     if (guard && (sticky || (value & 1u) == 1u)) { value += 1u; }
     return sign | (value & 0xffffu);
 }
+static inline uint xenora_f16_to_u16(uint h) {
+    uint bits = h & 0xffffu;
+    uint raw_exp = (bits >> 10u) & 0x1fu;
+    uint fraction = bits & 0x3ffu;
+    if (raw_exp == 31u) {
+        if (fraction != 0u) { return 0u; }
+        return (bits & 0x8000u) != 0u ? 0u : 65535u;
+    }
+    if ((bits & 0x8000u) != 0u) { return 0u; }
+    if (raw_exp == 0u) { return 0u; }
+    int exp = int(raw_exp) - 15;
+    ulong magnitude = ulong(fraction | 0x400u);
+    int shift = 10 - exp;
+    ulong value = shift > 0 ? (magnitude >> uint(shift)) : (magnitude << uint(-shift));
+    return value > 65535ul ? 65535u : uint(value);
+}
+static inline uint xenora_f16_to_i16(uint h) {
+    uint bits = h & 0xffffu;
+    uint raw_exp = (bits >> 10u) & 0x1fu;
+    uint fraction = bits & 0x3ffu;
+    bool negative = (bits & 0x8000u) != 0u;
+    if (raw_exp == 31u) {
+        if (fraction != 0u) { return 0u; }
+        return negative ? 0x8000u : 0x7fffu;
+    }
+    long value = 0;
+    if (raw_exp != 0u) {
+        int exp = int(raw_exp) - 15;
+        long magnitude = long(fraction | 0x400u);
+        int shift = 10 - exp;
+        value = shift > 0 ? (magnitude >> uint(shift)) : (magnitude << uint(-shift));
+        if (negative) { value = -value; }
+    }
+    if (value > 32767) { value = 32767; }
+    if (value < -32768) { value = -32768; }
+    return uint(value) & 0xffffu;
+}
 static inline uint xenora_u16_to_f16(uint v) {
     return xenora_f16_round(0u, ulong(v & 0xffffu), 0);
 }

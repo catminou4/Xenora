@@ -19,11 +19,13 @@ use harness::{Case, words};
 use xenora_shader::{Architecture, compile};
 
 /// VOP1 opcode, mnemonic and source kind of each form.
-const FORMS: [(u32, &str); 4] = [
+const FORMS: [(u32, &str); 6] = [
     (10, "v_cvt_f16_f32"),
     (11, "v_cvt_f32_f16"),
     (80, "v_cvt_f16_u16"),
     (81, "v_cvt_f16_i16"),
+    (82, "v_cvt_u16_f16"),
+    (83, "v_cvt_i16_f16"),
 ];
 
 fn vgpr(index: u32) -> u32 {
@@ -175,6 +177,8 @@ fn expected(form: u32, lane: u32) -> u32 {
             });
             u32::from(round_to_f16(negative, magnitude, 0))
         }
+        82 => u32::from(f16_to_int((lane & 0xffff) as u16, false)),
+        83 => u32::from(f16_to_int((lane & 0xffff) as u16, true)),
         _ => unreachable!("not a conversion form"),
     }
 }
@@ -197,6 +201,43 @@ fn case(
     }
 }
 
+/// Truncating binary16 to 16-bit integer conversion with saturation, the
+/// expected value of the two FP16-to-integer forms.
+fn f16_to_int(half: u16, signed: bool) -> u16 {
+    let negative = half & 0x8000 != 0;
+    let raw_exp = (half >> 10) & 0x1f;
+    let fraction = i64::from(half & 0x3ff);
+    let (low, high) = if signed {
+        (i64::from(i16::MIN), i64::from(i16::MAX))
+    } else {
+        (0i64, i64::from(u16::MAX))
+    };
+    if raw_exp == 0x1f {
+        return if fraction != 0 {
+            0
+        } else if negative {
+            low as i16 as u16
+        } else {
+            high as u16
+        };
+    }
+    if raw_exp == 0 || (negative && !signed) {
+        return 0;
+    }
+    let exponent = i32::from(raw_exp) - 15;
+    let magnitude = fraction + 1024;
+    let shift = 10 - exponent;
+    let mut value = if shift > 0 {
+        magnitude / 2_i64.pow(shift as u32)
+    } else {
+        magnitude * 2_i64.pow((-shift) as u32)
+    };
+    if negative {
+        value = -value;
+    }
+    value.clamp(low, high) as u16
+}
+
 /// Non-NaN binary16 patterns, used as exact binary32 inputs for the
 /// round-trip sweep.
 fn f16_as_f32(half: u16) -> u32 {
@@ -213,7 +254,7 @@ fn all_cases() -> Vec<Case> {
             // The binary16-to-binary32 sweep skips the NaN patterns by
             // replacing them with +infinity in both the input and the
             // expectation; NaN refusal has its own test.
-            let input: Vec<u32> = if op == 11 {
+            let input: Vec<u32> = if matches!(op, 11 | 82 | 83) {
                 raw_input
                     .iter()
                     .map(|&raw| {
@@ -305,7 +346,7 @@ fn all_cases() -> Vec<Case> {
         0x7f7f_ffff,    // the largest finite binary32
     ];
     let input: Vec<u32> = directed.iter().copied().cycle().take(16).collect();
-    let expected: Vec<u32> = input
+    let expectation: Vec<u32> = input
         .iter()
         .map(|&bits| match f32_to_f16_bits(bits) {
             Some(value) => u32::from(value),
@@ -318,7 +359,7 @@ fn all_cases() -> Vec<Case> {
         &[],
         &vop1(10, 2, vgpr(1)),
         input,
-        expected,
+        expectation,
     ));
     // The same values as literal sources.
     for (index, &bits) in directed.iter().enumerate().take(8) {
@@ -333,6 +374,29 @@ fn all_cases() -> Vec<Case> {
             &vop1_literal(10, 2, bits),
             vec![0; 4],
             vec![expected_bits; 4],
+        ));
+    }
+    // Boundaries for the FP16 to integer forms: largest finite positive and
+    // negative values, infinities, signed zeros, subnormals and values around
+    // the signed saturation limits.
+    let half_boundaries: [u32; 16] = [
+        0x7bff, 0xfbff, 0x7c00, 0xfc00, 0x0000, 0x8000, 0x0001, 0x8001, 0x3c00, 0xbc00, 0x7800,
+        0xf800, 0x7b00, 0xfb00, 0x0400, 0x8400,
+    ];
+    for op in [82u32, 83] {
+        let input: Vec<u32> = half_boundaries.iter().copied().cycle().take(16).collect();
+        let expectation: Vec<u32> = input.iter().map(|&raw| expected(op, raw)).collect();
+        cases.push(case(
+            if op == 82 {
+                "v_cvt_u16_f16"
+            } else {
+                "v_cvt_i16_f16"
+            },
+            format!("{op} half boundaries"),
+            &[],
+            &vop1(op, 2, vgpr(1)),
+            input,
+            expectation,
         ));
     }
     cases
@@ -372,7 +436,7 @@ fn check_cpu_interpreters(cases: &[Case]) {
 #[test]
 fn half_conversions_match_the_exact_model_on_both_cpu_interpreters() {
     let cases = all_cases();
-    assert_eq!(cases.len(), 4 * 16 + 1 + 1 + 8);
+    assert_eq!(cases.len(), 6 * 16 + 1 + 1 + 8 + 2);
     check_cpu_interpreters(&cases);
     eprintln!(
         "vop1_f16_conversions: {} CPU cases per interpreter",
@@ -417,7 +481,7 @@ fn unsupported_half_conversion_encodings_are_refused() {
     // Integer and float inline constants are outside the narrowed float source
     // domain of the two binary16/binary32 conversion forms.
     for selector in [128u32, 160, 192, 208] {
-        for op in [10u32, 11] {
+        for op in [10u32, 11, 82, 83] {
             reject(
                 format!("inline selector {selector} for opcode {op}"),
                 vop1(op, 2, selector),
@@ -426,7 +490,7 @@ fn unsupported_half_conversion_encodings_are_refused() {
     }
     // Special and reserved selectors are refused for every form.
     for selector in [107u32, 124, 125, 126, 127, 240, 247, 254] {
-        for op in [10u32, 11, 80, 81] {
+        for op in [10u32, 11, 80, 81, 82, 83] {
             reject(
                 format!("special selector {selector} for opcode {op}"),
                 vop1(op, 2, selector),
@@ -440,7 +504,7 @@ fn unsupported_half_conversion_encodings_are_refused() {
             vop1(op, 2, vgpr(1)),
         );
     }
-    assert_eq!(count, 4 * 2 + 8 * 4 + 10);
+    assert_eq!(count, 4 * 4 + 8 * 6 + 10);
     eprintln!("vop1_f16_conversions: {count} controlled rejections");
 }
 
@@ -448,10 +512,14 @@ fn unsupported_half_conversion_encodings_are_refused() {
 fn nan_conversion_inputs_are_refused_at_run_time() {
     let setup: [[u32; 2]; 0] = [];
     let offset = 12;
-    for op in [10u32, 11] {
+    for op in [10u32, 11, 82, 83] {
         let code = program(&setup, &vop1(op, 2, vgpr(1)));
         assert!(compile(Architecture::Gfx1030, &code).is_ok());
-        let input = if op == 11 { 0x7e00 } else { 0x7fc0_0000 };
+        let input = if matches!(op, 11 | 82 | 83) {
+            0x7e00
+        } else {
+            0x7fc0_0000
+        };
         let reference = xenora_ref::execute(&code, &[input]).expect_err("NaN");
         assert_eq!(reference.offset, offset);
         let independent = independent_ref::execute(&code, &[input]).expect_err("NaN");

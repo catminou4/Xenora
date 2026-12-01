@@ -18,12 +18,16 @@ v_mov_b32_e32 v10, 0x0000ffff             // 65535 as an unsigned 16-bit integer
 v_cvt_f16_u16 v11, v10                    // Rounds to +infinity.
 v_mov_b32_e32 v12, 0x00008000             // -32768 as a signed 16-bit integer.
 v_cvt_f16_i16 v13, v12                    // Exactly -32768.
-v_xor_b32_e32 v14, v2, v3                 // Start the XOR fold of every result.
-v_xor_b32_e32 v14, v5, v14
-v_xor_b32_e32 v14, v7, v14
-v_xor_b32_e32 v14, v9, v14
-v_xor_b32_e32 v14, v11, v14
-v_xor_b32_e32 v14, v13, v14
-buffer_store_dword v14, v0, s[4:7], 0 idxen // Store the folded word.
+v_cvt_u16_f16 v14, v1                     // Truncate the FP16 lane to unsigned.
+v_cvt_i16_f16 v15, v1                     // Truncate the FP16 lane to signed.
+v_xor_b32_e32 v16, v2, v3                 // Start the XOR fold of every result.
+v_xor_b32_e32 v16, v5, v16
+v_xor_b32_e32 v16, v7, v16
+v_xor_b32_e32 v16, v9, v16
+v_xor_b32_e32 v16, v11, v16
+v_xor_b32_e32 v16, v13, v16
+v_xor_b32_e32 v16, v14, v16
+v_xor_b32_e32 v16, v15, v16
+buffer_store_dword v16, v0, s[4:7], 0 idxen // Store the folded word.
 s_waitcnt_vscnt null, 0                     // Wait for the store.
 s_endpgm                                    // End the program.

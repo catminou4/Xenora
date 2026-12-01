@@ -832,13 +832,13 @@ fn other_vop1_opcodes_stay_unsupported() {
     // set), the integer to binary32 conversions (5, 6 and 17-20,
     // tests/vop1_int_to_float.rs), the binary32 rounding forms (33-36,
     // tests/vop1_float_rounding.rs), the half-precision conversions (10, 11,
-    // 80 and 81, tests/vop1_f16_conversions.rs) and these six must be refused
-    // at the ALU word. VDST and SRC0 are
+    // 80-83, tests/vop1_f16_conversions.rs) and these six must be refused at
+    // the ALU word. VDST and SRC0 are
     // initialized, so a form that reads only those cannot fail on them; other
     // prerequisites (M0 for the relative moves) are not set up, and the offset
     // alone does not say why a form was refused.
     let supported = [
-        1, 5, 6, 10, 11, 17, 18, 19, 20, 33, 34, 35, 36, 55, 56, 57, 58, 59, 80, 81, SWAP,
+        1, 5, 6, 10, 11, 17, 18, 19, 20, 33, 34, 35, 36, 55, 56, 57, 58, 59, 80, 81, 82, 83, SWAP,
     ];
     let mut setup = vmov(3, 7).to_vec();
     setup.extend(vmov(2, 5));

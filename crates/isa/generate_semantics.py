@@ -99,6 +99,9 @@ OPERATIONS = {
     "cvt_f16_f32": "ConvertF32ToF16",
     "cvt_f16_u16": "ConvertU16ToF16",
     "cvt_f16_i16": "ConvertI16ToF16",
+    # VOP1 FP16 to 16-bit integer conversions (#2201 extension).
+    "cvt_u16_f16": "ConvertF16ToU16",
+    "cvt_i16_f16": "ConvertF16ToI16",
 }
 # MIMG image operations. Their operand rule has kind "image"; behaviour comes
 # from the MIMG contract (docs/shaders/mimg.md), not from a primitive function.
@@ -109,6 +112,7 @@ UNARY = {
     "trunc", "ceil", "rndne", "floor",
     *CONVERSIONS,
     "cvt_f32_f16", "cvt_f16_f32", "cvt_f16_u16", "cvt_f16_i16",
+    "cvt_u16_f16", "cvt_i16_f16",
 }
 # Binary32 rounding to an integral value (guide 12.8). They take float operands only.
 FLOAT_ROUNDING = {"trunc", "ceil", "rndne", "floor"}
@@ -215,6 +219,8 @@ SOURCE_FORMATS_BY_OPERATION = {
     "cvt_f32_f16": {"FMT_NUM_F16"},
     "cvt_f16_u16": {"FMT_NUM_U16"},
     "cvt_f16_i16": {"FMT_NUM_I16"},
+    "cvt_u16_f16": {"FMT_NUM_F16"},
+    "cvt_i16_f16": {"FMT_NUM_F16"},
 }
 # Optional keys: required exactly when the condition holds.
 SHIFT_KEY = "shift_count_bits"
@@ -471,6 +477,8 @@ VECTOR_UNARY_PRIMITIVES = {
     ("cvt_f16_f32", "float"): "ConvertF32ToF16",
     ("cvt_f16_u16", "unsigned"): "ConvertU16ToF16",
     ("cvt_f16_i16", "signed"): "ConvertI16ToF16",
+    ("cvt_u16_f16", "unsigned"): "ConvertF16ToU16",
+    ("cvt_i16_f16", "signed"): "ConvertF16ToI16",
 }
 
 OPERAND_RULES = {
@@ -548,6 +556,22 @@ OPERAND_RULES = {
     },
     "vop1_half_from_f32": {
         "rust": "Vop1HalfFromF32",
+        "enum": "VectorUnaryOp",
+        "shape": {
+            "family": "VOP1",
+            "dst": {"field": "VDST", "class": "vgpr", "min": 0, "max": 255},
+            "src": [{"field": "SRC0", "class": "vector_source"}],
+            "max_literals": 1,
+        },
+        "unsupported": {
+            "src_vcc_hi", "src_exec", "src_m0", "src_ttmp", "src_null", "src_inline",
+            "src_float_inline", "src_special", "src_nan",
+        },
+        "kind": "vector_unary",
+        "width": 16,
+    },
+    "vop1_half_to_int": {
+        "rust": "Vop1HalfToInt",
         "enum": "VectorUnaryOp",
         "shape": {
             "family": "VOP1",
