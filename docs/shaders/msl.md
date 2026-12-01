@@ -65,3 +65,10 @@ fused accumulate forms: they mask the sources to the low 16 bits, use the same
 exact binary16 add/multiply/minimum/maximum kernels, read the old destination
 for `v_fmac_f16`, and keep the 16-bit result zero-extended in a dword temporary
 ([half-precision conversions](half-precision.md)).
+
+
+`V_CVT_PKRTZ_F16_F32` lowers to an integer-only round-toward-zero kernel that
+decodes the binary32 sign, exponent and significand, truncates to the binary16
+significand (shifting for subnormal results), maps f32 subnormals to signed
+zero and values at or above 65536 to infinity, then packs both results into
+the destination dword ([half-precision conversions](half-precision.md)).

@@ -101,6 +101,26 @@ native render test `translated_f16_alu_pixel_shader` rounds an interpolated
 0.25 to binary16, computes `0.25 * 0.5 + 0.5 = 0.625` with `V_FMAC_F16`,
 widens the result and checks the expected 159/159/159/255 pixels.
 
+## Packed round-toward-zero conversion
+
+`V_CVT_PKRTZ_F16_F32` (47) converts two binary32 sources to packed binary16 and
+always rounds toward zero, ignoring the hardware round mode (guide 12.7,
+printed page 135). SRC0 accepts a VGPR, normal SGPR, `vcc_lo` or one literal;
+VSRC1 is a VGPR. The low half of the destination is SRC0's converted value and
+the high half VSRC1's. Binary32 subnormals convert to signed zero, finite
+values truncate their significand (or shift for binary16 subnormals), values
+from 65536 upward become infinity and the 65520 midpoint truncates to 65504.
+NaN inputs are outside the verified domain and are refused.
+
+The compiler uses one integer-only RTZ kernel and packs both results; the
+production and independent references keep separate implementations. The suite
+`tests/validation/tests/vop2_pkrtz.rs` runs 21 CPU cases per interpreter
+(directed boundaries, binary16-derived and pseudorandom sweeps against eight
+constants, and literal sources), 20 controlled rejections and the NaN
+refusals; native Metal matched all 21 cases in 21 programs on an Apple M1 Max.
+The fixture `vop2-pkrtz` joins the LLVM three-way comparison, now 1,950
+comparisons across 269 forms.
+
 ## Graphics stages
 
 The translated vertex and pixel stages accept the three half-precision

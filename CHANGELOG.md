@@ -8,6 +8,16 @@ exact revision and known limitations.
 
 ### Added
 
+- `V_CVT_PKRTZ_F16_F32` now works end to end on Wave32: both binary32 sources
+  convert to packed binary16 with round-toward-zero regardless of the hardware
+  mode, creating binary16 subnormals, truncating the 65520 midpoint to 65504
+  and overflowing values at or above 65536 to infinity. Both CPU references
+  keep independent integer kernels; the new suite runs 21 CPU cases per
+  interpreter with 20 controlled rejections and the NaN refusals, and 21 native
+  Metal programs on an Apple M1 Max. The fixture and three-way comparison grow
+  to 1,950 comparisons across 269 forms. Independent acceptance remains
+  pending (#2228).
+
 - `V_FMAC_F16` now works end to end on Wave32: the old destination value is
   read as the fused addend, multiplied by S0 and S1's low binary16 halves and
   rounded once. The translated vertex and pixel stages also accept the VOP2
