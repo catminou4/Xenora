@@ -61,6 +61,7 @@ enum Op {
         first: Value,
         second: Value,
         third: Option<Value>,
+        select: PackedSelect,
     },
     /// A packed integer dot product with default fields.
     PackedDot(VectorPackedOp, Value, Value, Value),
@@ -71,6 +72,9 @@ enum Op {
         first: Value,
         second: Value,
         third: Option<Value>,
+        low_neg: u8,
+        high_neg: u8,
+        select: PackedSelect,
     },
     SampleLodZero {
         u: Value,
@@ -460,10 +464,10 @@ fn lift(
                 dst,
                 src0,
                 src1,
-                low_neg: 0,
-                high_neg: 0,
+                low_neg,
+                high_neg,
                 select,
-            } if !exporting && select == PackedSelect::DEFAULT => {
+            } if !exporting => {
                 if stage == Stage::Pixel && dst < 2 {
                     return Err(error("pixel VGPRs 0 and 1 are reserved for interpolation"));
                 }
@@ -474,6 +478,9 @@ fn lift(
                         first: read(src0)?,
                         second: read(src1)?,
                         third: None,
+                        low_neg,
+                        high_neg,
+                        select,
                     },
                 );
                 registers[usize::from(dst)] = Some(value);
@@ -484,10 +491,10 @@ fn lift(
                 src0,
                 src1,
                 src2,
-                low_neg: 0,
-                high_neg: 0,
+                low_neg,
+                high_neg,
                 select,
-            } if !exporting && select == PackedSelect::DEFAULT => {
+            } if !exporting => {
                 if stage == Stage::Pixel && dst < 2 {
                     return Err(error("pixel VGPRs 0 and 1 are reserved for interpolation"));
                 }
@@ -498,6 +505,9 @@ fn lift(
                         first: read(src0)?,
                         second: read(src1)?,
                         third: Some(read(src2)?),
+                        low_neg,
+                        high_neg,
+                        select,
                     },
                 );
                 registers[usize::from(dst)] = Some(value);
@@ -508,7 +518,7 @@ fn lift(
                 src0,
                 src1,
                 select,
-            } if !exporting && select == PackedSelect::DEFAULT => {
+            } if !exporting => {
                 if stage == Stage::Pixel && dst < 2 {
                     return Err(error("pixel VGPRs 0 and 1 are reserved for interpolation"));
                 }
@@ -519,6 +529,7 @@ fn lift(
                         first: read(src0)?,
                         second: read(src1)?,
                         third: None,
+                        select,
                     },
                 );
                 registers[usize::from(dst)] = Some(value);
@@ -530,7 +541,7 @@ fn lift(
                 src1,
                 src2,
                 select,
-            } if !exporting && select == PackedSelect::DEFAULT => {
+            } if !exporting => {
                 if stage == Stage::Pixel && dst < 2 {
                     return Err(error("pixel VGPRs 0 and 1 are reserved for interpolation"));
                 }
@@ -541,6 +552,7 @@ fn lift(
                         first: read(src0)?,
                         second: read(src1)?,
                         third: Some(read(src2)?),
+                        select,
                     },
                 );
                 registers[usize::from(dst)] = Some(value);
@@ -813,6 +825,7 @@ fn emit_values(stage: &StageIr, ir: &mut String, msl: &mut String) {
                 first,
                 second,
                 third,
+                select,
             } => {
                 let bits = |value: Value| format!("as_type<uint>({value})");
                 let expression = match third {
@@ -821,14 +834,11 @@ fn emit_values(stage: &StageIr, ir: &mut String, msl: &mut String) {
                         &bits(first),
                         &bits(second),
                         &bits(third),
-                        PackedSelect::DEFAULT,
+                        select,
                     ),
-                    None => super::packed_expression(
-                        op.lowering(),
-                        &bits(first),
-                        &bits(second),
-                        PackedSelect::DEFAULT,
-                    ),
+                    None => {
+                        super::packed_expression(op.lowering(), &bits(first), &bits(second), select)
+                    }
                 };
                 let operation = match third {
                     Some(third) => format!("packed.{op:?} {first}, {second}, {third}"),
@@ -848,6 +858,9 @@ fn emit_values(stage: &StageIr, ir: &mut String, msl: &mut String) {
                 first,
                 second,
                 third,
+                low_neg,
+                high_neg,
+                select,
             } => {
                 let name = match op {
                     VectorPackedOp::AddF16 => "add",
@@ -860,10 +873,20 @@ fn emit_values(stage: &StageIr, ir: &mut String, msl: &mut String) {
                 let mnemonic = format!("packed.{name}.f16");
                 let expression = match third {
                     Some(third) => format!(
-                        "as_type<float>(xenora_pk_f16_fma(as_type<uint>({first}), as_type<uint>({second}), as_type<uint>({third}), 0u, 0u, 0u, 7u, 0u))"
+                        "as_type<float>(xenora_pk_f16_fma(as_type<uint>({first}), as_type<uint>({second}), as_type<uint>({third}), {}u, {}u, {}u, {}u, {}u))",
+                        low_neg,
+                        high_neg,
+                        select.low,
+                        select.high,
+                        if select.clamp { 1 } else { 0 }
                     ),
                     None => format!(
-                        "as_type<float>(xenora_pk_f16_{name}(as_type<uint>({first}), as_type<uint>({second}), 0u, 0u, 0u, 7u, 0u))"
+                        "as_type<float>(xenora_pk_f16_{name}(as_type<uint>({first}), as_type<uint>({second}), {}u, {}u, {}u, {}u, {}u))",
+                        low_neg,
+                        high_neg,
+                        select.low,
+                        select.high,
+                        if select.clamp { 1 } else { 0 }
                     ),
                 };
                 let operation = match third {
@@ -1048,16 +1071,16 @@ mod tests {
                 op: VectorPackedOp::AddF16,
                 first: Value(1),
                 second: Value(1),
-                third: None
+                third: None,
+                ..
             }
         ));
     }
 
     #[test]
-    fn refuses_non_default_half_fields() {
-        for (label, select, low_neg) in [
+    fn accepts_non_default_half_fields() {
+        for (select, low_neg) in [
             (
-                "op_sel",
                 PackedSelect {
                     low: 1,
                     ..PackedSelect::DEFAULT
@@ -1065,7 +1088,6 @@ mod tests {
                 0,
             ),
             (
-                "op_sel_hi",
                 PackedSelect {
                     high: 0b011,
                     ..PackedSelect::DEFAULT
@@ -1073,23 +1095,24 @@ mod tests {
                 0,
             ),
             (
-                "clamp",
                 PackedSelect {
                     clamp: true,
                     ..PackedSelect::DEFAULT
                 },
                 0,
             ),
-            ("neg", PackedSelect::DEFAULT, 1),
+            (PackedSelect::DEFAULT, 1),
         ] {
-            assert!(
-                matches!(
-                    lift(Stage::Pixel, &half_pixel_program(select, low_neg), 20),
-                    Err(CompileError::Verify { offset: 8, reason })
-                        if reason == "instruction is unsupported at this point in the graphics stage"
-                ),
-                "{label} must be refused at the packed instruction"
-            );
+            let ir = lift(Stage::Pixel, &half_pixel_program(select, low_neg), 20)
+                .expect("non-default packed fields are accepted");
+            assert!(matches!(
+                ir.values[2].1,
+                Op::PackedF16 {
+                    select: actual,
+                    low_neg: actual_neg,
+                    ..
+                } if actual == select && actual_neg == low_neg
+            ));
         }
     }
 
@@ -1208,17 +1231,23 @@ mod tests {
                 op: VectorPackedOp::AddI16,
                 first: Value(0),
                 second: Value(1),
-                third: None
+                third: None,
+                ..
             }
         ));
         assert!(matches!(
             ir.values[3].1,
             Op::PackedDot(VectorPackedOp::Dot2I16, Value(2), Value(2), Value(2))
         ));
+        let selected = PackedSelect {
+            low: 1,
+            ..PackedSelect::DEFAULT
+        };
+        let ir = lift(Stage::Pixel, &packed_program(selected), 24)
+            .expect("non-default packed integer selection is accepted");
         assert!(matches!(
-            lift(Stage::Pixel, &packed_program(PackedSelect { low: 1, ..PackedSelect::DEFAULT }), 24),
-            Err(CompileError::Verify { offset: 8, reason })
-                if reason == "instruction is unsupported at this point in the graphics stage"
+            ir.values[2].1,
+            Op::PackedInteger { select, .. } if select == selected
         ));
     }
 

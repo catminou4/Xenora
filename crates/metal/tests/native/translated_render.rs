@@ -59,6 +59,24 @@ fn translated_half_precision_shader() {
 }
 
 #[test]
+fn translated_packed_selection_pixel_shader() {
+    let compiled = compile_graphics(
+        Architecture::Gfx1030,
+        include_bytes!("../../../../fixtures/rdna2/x9-varying-vs.bin"),
+        include_bytes!("../../../../fixtures/rdna2/x9-packed-sel-ps.bin"),
+    )
+    .expect("compile packed selection graphics fixture");
+    // With OP_SEL selecting the high halves of both constants, the low result
+    // half is binary16 1.0 * 0.5 = 0.5 and the widened export gives 128.
+    let colors = [[0.25, 0.25, 0.25, 1.0]; 3];
+    let gpu = context();
+    let actual = gpu
+        .render_rgba8(&compiled.msl, ENTRIES, &POSITIONS, &colors, [4, 4], CLEAR)
+        .expect("draw translated packed selection shader");
+    assert_eq!(actual, [128, 128, 128, 255].repeat(16));
+}
+
+#[test]
 fn translated_f16_alu_pixel_shader() {
     let compiled = compile_graphics(
         Architecture::Gfx1030,
