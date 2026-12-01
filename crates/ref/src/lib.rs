@@ -2722,7 +2722,7 @@ pub fn decode(code: &[u8]) -> Result<Vec<DecodedInstruction>, ReferenceError> {
             [
                 dst,
                 modifier_byte,
-                op_low @ (0x32..=0x35),
+                op_low @ (0x32..=0x36),
                 0xd5,
                 lo,
                 middle,
@@ -2737,6 +2737,7 @@ pub fn decode(code: &[u8]) -> Result<Vec<DecodedInstruction>, ReferenceError> {
                     0x32 => VectorF16::Add,
                     0x33 => VectorF16::Subtract,
                     0x34 => VectorF16::SubtractReverse,
+                    0x36 => VectorF16::MultiplyAdd,
                     _ => VectorF16::Multiply,
                 };
                 let selectors = [
@@ -3559,9 +3560,17 @@ fn execute_wave(
                     };
                     let first = (read_source(src0)? & 0xffff) as u16;
                     let second = (read_source(src1)? & 0xffff) as u16;
-                    let value = kind.apply(first, second).ok_or_else(|| {
-                        error(offset, "binary16 operand or result outside domain")
-                    })?;
+                    let value = if kind == VectorF16::MultiplyAdd {
+                        let accumulator = (read(lane, dst)? & 0xffff) as u16;
+                        f16_fma_parts(
+                            Half::parse(first),
+                            Half::parse(second),
+                            Half::parse(accumulator),
+                        )
+                    } else {
+                        kind.apply(first, second)
+                    }
+                    .ok_or_else(|| error(offset, "binary16 operand or result outside domain"))?;
                     results[lane] = Some((dst, u32::from(value)));
                 }
             }

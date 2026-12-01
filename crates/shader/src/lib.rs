@@ -2998,7 +2998,15 @@ fn lift(decoded: &[DecodedInstruction], code_len: usize) -> Result<Vec<(usize, O
                         "VOP3 binary16 form with a lane condition is unsupported",
                     ));
                 };
-                (Some(dst), Op::Binary(Binary::Vector(binary), left, right))
+                if binary.is_accumulator() {
+                    let accumulator = read(dst)?;
+                    (
+                        Some(dst),
+                        Op::Ternary(VectorTernary::FmaF16, left, right, accumulator),
+                    )
+                } else {
+                    (Some(dst), Op::Binary(Binary::Vector(binary), left, right))
+                }
             }
             Instruction::VectorFloatAluVop3 {
                 op,

@@ -777,6 +777,39 @@ fn all_cases() -> Vec<Case> {
             });
         }
     }
+    // VOP3 V_FMAC_F16: the old destination is the fused addend.
+    let accumulators = [
+        0x0000u32, 0x8000, 0x3c00, 0xbc00, 0x3800, 0xb800, 0x7bff, 0x0001,
+    ];
+    for accumulator in accumulators {
+        let setup = [vmov(2, accumulator), vmov(3, 0x3c00)];
+        let input: Vec<u32> = (0..4096u32)
+            .map(|lane| {
+                let half = lane as u16;
+                u32::from(if half & 0x7c00 == 0x7c00 && half & 0x03ff != 0 {
+                    0x7c00
+                } else {
+                    half
+                })
+            })
+            .collect();
+        let expected: Vec<u32> = input
+            .iter()
+            .map(|&lane| {
+                let a = (lane & 0xffff) as u16;
+                let c = (accumulator & 0xffff) as u16;
+                u32::from(oracle_lane(14, a, 0x3c00, c, false, false).expect("finite fmac domain"))
+            })
+            .collect();
+        cases.push(Case {
+            form: "v_fmac_f16_e64",
+            family: "vop3 f16",
+            label: format!("v_fmac_f16_e64 accumulator {accumulator:#06x}"),
+            code: program(&setup, vop3_f16(310, 2, vgpr(1), vgpr(3))),
+            input,
+            expected,
+        });
+    }
     cases
 }
 
@@ -816,7 +849,7 @@ fn packed_f16_forms_match_the_exact_oracle_on_both_cpu_interpreters() {
     let cases = all_cases();
     assert_eq!(
         cases.len(),
-        5 * 3 + 4 * 3 + 4 + 5 * 4 + 5 + 6 * 8 + 8 + 4 * 8
+        5 * 3 + 4 * 3 + 4 + 5 * 4 + 5 + 6 * 8 + 8 + 4 * 8 + 8
     );
     check_cpu_interpreters(&cases);
     eprintln!("vop3p_f16: {} CPU cases per interpreter", cases.len());

@@ -610,6 +610,7 @@ fn reference_vector_f16_vop3(op: VectorF16Vop3Op) -> VectorF16 {
         VectorF16Vop3Op::SubF16 => VectorF16::Subtract,
         VectorF16Vop3Op::SubrevF16 => VectorF16::SubtractReverse,
         VectorF16Vop3Op::MulF16 => VectorF16::Multiply,
+        VectorF16Vop3Op::FmacF16 => VectorF16::MultiplyAdd,
     }
 }
 
@@ -1424,7 +1425,7 @@ fn compares_fixture_instructions_against_llvm() {
     ] {
         count += compare_against_llvm(fixture, &mut forms);
     }
-    assert_eq!(forms.len(), 273, "forms compared: {forms:?}");
+    assert_eq!(forms.len(), 274, "forms compared: {forms:?}");
     eprintln!(
         "{count} three-way instruction comparisons across {} forms",
         forms.len()

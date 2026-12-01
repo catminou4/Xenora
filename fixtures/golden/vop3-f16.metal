@@ -1,5 +1,32 @@
 #include <metal_stdlib>
 using namespace metal;
+static inline bool xenora_f32_nan(uint x) {
+    return (x & 0x7fffffffu) > 0x7f800000u;
+}
+static inline uint xenora_f32_key(uint x) {
+    if ((x << 1u) == 0u) { return 0x80000000u; }
+    return (x & 0x80000000u) != 0u ? ~x : (x | 0x80000000u);
+}
+static inline uint xenora_f32_min(uint a, uint b) {
+    if (xenora_f32_nan(a)) { return b; }
+    if (xenora_f32_nan(b)) { return a; }
+    if (((a | b) & 0x7fffffffu) == 0u) { return a | b; }
+    return xenora_f32_key(a) < xenora_f32_key(b) ? a : b;
+}
+static inline uint xenora_f32_max(uint a, uint b) {
+    if (xenora_f32_nan(a)) { return b; }
+    if (xenora_f32_nan(b)) { return a; }
+    if (((a | b) & 0x7fffffffu) == 0u) { return a & b; }
+    return xenora_f32_key(a) >= xenora_f32_key(b) ? a : b;
+}
+static inline uint xenora_med3_f32(uint a, uint b, uint c) {
+    uint lo = xenora_f32_min(xenora_f32_min(a, b), c);
+    uint hi = xenora_f32_max(xenora_f32_max(a, b), c);
+    if (xenora_f32_nan(a) || xenora_f32_nan(b) || xenora_f32_nan(c)) { return lo; }
+    if (xenora_f32_key(hi) == xenora_f32_key(a)) { return xenora_f32_max(b, c); }
+    if (xenora_f32_key(hi) == xenora_f32_key(b)) { return xenora_f32_max(a, c); }
+    return xenora_f32_max(a, b);
+}
 static inline bool xenora_f16_nan(uint h) {
     return ((h >> 10u) & 0x1fu) == 0x1fu && (h & 0x3ffu) != 0u;
 }
@@ -162,8 +189,11 @@ static inline uint xenora_f16_max(uint a, uint b) {
     uint t3 = xenora_f16_add(((t0) & 0xffffu), (((t1) & 0xffffu)) ^ 0x8000u);
     uint t4 = xenora_f16_add(((t1) & 0xffffu), (((t0) & 0xffffu)) ^ 0x8000u);
     uint t5 = xenora_f16_mul(((t0) & 0xffffu), ((t1) & 0xffffu));
-    uint t6 = t2 ^ t3;
-    uint t7 = t4 ^ t6;
-    uint t8 = t5 ^ t7;
-    output[index] = t8;
+    uint t6 = 0x38003800u;
+    uint t7 = xenora_f16_fma((t0) & 0xffffu, (t1) & 0xffffu, (t6) & 0xffffu);
+    uint t8 = t2 ^ t3;
+    uint t9 = t4 ^ t8;
+    uint t10 = t5 ^ t9;
+    uint t11 = t7 ^ t10;
+    output[index] = t11;
 }
