@@ -18,6 +18,15 @@ exact revision and known limitations.
 
 
 ### Added
+
+- Added `NativeCompute::render_graphics_pass`, a bounded native Metal render
+  primitive for the upcoming guest constant-buffer/multi-target ABI: trusted
+  MSL can use stage-visible constant buffers, one through four simultaneous
+  RGBA8 or RGBA16Float targets, optional stored Depth32Float and up to 16
+  triangle draws at dimensions up to 1920×1080. Exact target-byte and depth
+  readback is verified locally on Apple Silicon with Metal validation. The
+  guest ABI, descriptor model, upload/readback ring and PE fixture are not yet
+  exposed or claimed (#2179).
 - The MSVCP codecvt locale::id data exports moved into the typed runtime-service catalog as partial-status entries: the four zero-initialized specialization cells, lazily allocated on first binding, with their lazy-slot state moving into the shared services state.
 
 - The MSVCP ios_base sparse-storage surface moved into the typed runtime-service catalog as five partial-status entries: the xalloc index allocation, the iword/pword slot references, the _Findarr node resolution with its bounded chain walk, and the _Index counter data export — the sparse storage state moving into the shared services state.
