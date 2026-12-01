@@ -24,12 +24,14 @@ exact revision and known limitations.
   binary32 to binary16 once with round-to-nearest-even and allow-denormals
   (creating subnormals and the IEEE overflow to infinity), and
   `V_CVT_F16_U16`/`V_CVT_F16_I16` round 16-bit integers through the same kernel.
-  All four are integer-only in the compiler and in both CPU references, the
+  The batch also adds `V_CVT_U16_F16`/`V_CVT_I16_F16`, which truncate toward
+  zero and saturate to the 16-bit integer range with FP16 denormals accepted.
+  All six are integer-only in the compiler and in both CPU references, the
   16-bit destination is zero-extended as a documented translator contract, and
   NaN inputs are refused at run time. A new fixture joins the LLVM three-way
-  comparison (1,859 comparisons across 245 forms), exhaustive 16-bit sweeps and
-  boundary cases run on both CPU interpreters and on native Metal (74 cases in
-  74 programs on an Apple M1 Max with API and shader validation), and the
+  comparison (1,863 comparisons across 247 forms), exhaustive 16-bit sweeps and
+  boundary cases run on both CPU interpreters and on native Metal (108 cases in
+  108 programs on an Apple M1 Max with API and shader validation), and the
   status and coverage tables list the new forms. Independent acceptance remains
   pending (#2201).
 

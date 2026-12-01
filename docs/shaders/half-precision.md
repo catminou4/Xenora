@@ -1,7 +1,8 @@
 # Half-precision conversions
 
-The translator implements the four VOP1 conversions that turn values between
-IEEE binary16 and binary32 and from 16-bit integers to binary16 (AMD RDNA 2 ISA
+The translator implements the six VOP1 conversions that turn values between
+IEEE binary16 and binary32, from 16-bit integers to binary16, and from binary16
+to 16-bit integers (AMD RDNA 2 ISA
 Reference Guide, document 70648, §12.8, printed pages 138-139). They are the
 scalar companions of the packed binary16 arithmetic documented in
 [packed math](packed-math.md), and they share its pinned floating-point modes:
@@ -14,6 +15,8 @@ round to nearest, ties to even (`MODE.FP_ROUND = 0`) and denormals allowed
 | `V_CVT_F16_F32` | 10 | `D.f16 = flt32_to_flt16(S0.f)`, one round to nearest even, binary16 denormals created |
 | `V_CVT_F16_U16` | 80 | `D.f16 = (half)S0.u16`, round to nearest even |
 | `V_CVT_F16_I16` | 81 | `D.f16 = (half)S0.i16`, round to nearest even |
+| `V_CVT_U16_F16` | 82 | `D.u16 = flt16_to_uint16(S0.f16)`, truncation and saturation |
+| `V_CVT_I16_F16` | 83 | `D.i16 = flt16_to_int16(S0.f16)`, truncation and saturation |
 
 ## Encoding and operand domain
 
@@ -55,31 +58,41 @@ two CPU references, so Metal's fast-math modes cannot change them.
   magnitude and exponent zero. All 65,536 unsigned and signed values are in the
   verified domain; `65535` rounds to infinity, `65504` is exact and `-32768` is
   exactly representable.
+- **binary16 to 16-bit integers** decode the exact binary16 magnitude and
+  shift it toward zero, discarding the fractional bits (truncation, as the
+  guide states for opcodes 82 and 83), then saturate to 0..65535 or
+  -32768..32767. Infinities saturate to the range limits, FP16 denormals are
+  accepted and truncate to zero, and negative values convert to zero for the
+  unsigned form. The signed result is the low 16 two's-complement bits and is
+  zero-extended into the dword like the other half-destination forms.
 
 NaN operands and NaN results are outside the verified domain: both CPU
 references stop execution at the converting instruction, and the compiler still
 translates it. The MSL kernels canonicalize a NaN source to the quiet NaN
-`0x7e00`, matching the guide's silence on payload propagation without claiming
-it. Infinities, signed zeros and binary16 subnormals are in the domain.
+`0x7e00` for the float results and to zero for the integer results, matching the
+guide's silence on payload propagation without claiming it. Infinities, signed
+zeros and binary16 subnormals are in the domain.
 
 ## Evidence and limits
 
-`tests/validation/tests/vop1_f16_conversions.rs` checks 74 CPU cases per
+`tests/validation/tests/vop1_f16_conversions.rs` checks 108 CPU cases per
 interpreter: exhaustive 16-bit input sweeps split into bounded 4,096-lane
-programs (all binary16 patterns for `V_CVT_F32_F16`, all binary32 sweep words
-for `V_CVT_F16_F32`, and all 65,536 unsigned and signed integers), directed
-overflow, subnormal and infinity boundaries, and literal sources. An independent
+programs (all binary16 patterns for `V_CVT_F32_F16` and the two integer
+conversions, all binary32 sweep words for `V_CVT_F16_F32`, and all 65,536
+unsigned and signed integers), directed overflow, subnormal, saturation and
+infinity boundaries, and literal sources. An independent
 exact integer model produces the expectations, and the production reference and
 the independent interpreter both keep their own conversion code. The suite also
-checks 50 controlled rejections at the same byte offset and the NaN run-time
-refusals. Local readback matched all 74 cases in 74 native Metal programs on an
-Apple M1 Max with Metal API and shader validation enabled; independent
+checks 74 controlled rejections at the same byte offset and the NaN run-time
+refusals. Local readback matched all 108 cases in 108 native Metal programs on
+an Apple M1 Max with Metal API and shader validation enabled; independent
 acceptance is pending.
 
 The fixture `vop1-f16-conversions` joins the LLVM three-way comparison, which now
-covers 1,859 instruction comparisons across 245 forms with LLVM 23.1.6.
+covers 1,863 instruction comparisons across 247 forms with LLVM 23.1.6.
 
-Still outside this batch: `V_CVT_{I16,U16}_F16`, the normalized conversions
-`V_CVT_NORM_{I16,U16}_F16`, `V_CVT_F16_F64`, SDWA and DPP, Wave64, and the upper
-16 bits of a half-precision destination. No Xbox hardware, commercial game or
+Still outside this batch: the normalized conversions
+`V_CVT_NORM_{I16,U16}_F16` (their scaling and rounding contract is not pinned by
+the guide), `V_CVT_F16_F64`, SDWA and DPP, Wave64, and the upper 16 bits of a
+half-precision destination. No Xbox hardware, commercial game or
 independent-acceptance claim is made.
