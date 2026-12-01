@@ -6,15 +6,15 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 
 | Measure | Count |
 | --- | ---: |
-| Services with a declared ABI | 800 |
+| Services with a declared ABI | 771 |
 | Data exports (variables, not functions) | 15 |
-| Generated adapters | 785 |
-| Unique handler implementations | 715 |
-| Implemented | 196 |
-| Partial | 600 |
+| Generated adapters | 756 |
+| Unique handler implementations | 686 |
+| Implemented | 173 |
+| Partial | 594 |
 | Stub | 4 |
-| Conformance-tested through guest dispatch | 799 |
-| API-set aliases (not services) | 654 |
+| Conformance-tested through guest dispatch | 770 |
+| API-set aliases (not services) | 645 |
 | Independently accepted | 0 |
 
 | Service | Signature | Status | Failure |
@@ -788,34 +788,5 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 | `ucrtbase.dll!_putenv` | `(text: ptr) -> u32` | partial | -1 with errno EINVAL for a missing equals sign or an empty name; insertion copies the string into CRT-owned memory and rebuilds the _environ table |
 | `ucrtbase.dll!getenv_s` | `(size_at: ptr, buffer: ptr, buffer_size: u64, name: ptr) -> u32` | partial | EINVAL for a null size or name pointer; ERANGE honestly when the buffer cannot hold the value; undefined is the documented empty answer |
 | `ucrtbase.dll!rand_s` | `(output: ptr) -> u32` | partial | EINVAL for a null pointer with errno set, as when the invalid-parameter handler returns; an entropy failure zeroes the output before reporting EIO |
-| `vcruntime140.dll!wcsrchr` | `(input: ptr, wanted: u32) -> ptr` | partial | null when the character does not occur; stops the guest when the scan budget ends without a terminator, as the string is invalid |
-| `msvcrt.dll!__iob_func` | `() -> ptr` | implemented | stops the guest when the streams cannot be allocated |
-| `msvcrt.dll!_time64` | `(destination: ptr) -> u64` | implemented | never: the hosted clock is UTC and always readable |
-| `ucrtbase.dll!_time64` | `(destination: ptr) -> u64` | implemented | never: a time past the documented maximum clamps to -1 rather than failing |
-| `ucrtbase.dll!_mkgmtime64` | `(time: ptr) -> u64` | partial | -1 with errno EINVAL for a null pointer or an out-of-range field; the hosted clock is UTC so no zone conversion applies |
-| `msvcrt.dll!_tzset` | `() -> u64` | implemented | never: the hosted environment is UTC, so there is nothing to compute |
-| `msvcrt.dll!_getpid` | `() -> u64` | implemented | never: the process identity always exists |
-| `kernel32.dll!SetErrorMode` | `(mode: u64) -> u64` | partial | never: every mode value exchanges and answers the previous one, the stored value faithfully propagating to programs that pass it on, exactly as documented |
-| `kernel32.dll!IsDebuggerPresent` | `() -> u64` | implemented | never: the answer is false because no debugger is attached to a Xenora guest, exactly as documented |
-| `kernel32.dll!OutputDebugStringA` | `(text: ptr) -> u64` | implemented | never with a last error: the output goes nowhere without a debugger exactly as documented, and a bad pointer stops the probe in a memory fault the way it would with one attached |
-| `kernel32.dll!OutputDebugStringW` | `(text: ptr) -> u64` | implemented | never with a last error: the output goes nowhere without a debugger exactly as documented, and a bad pointer stops the probe in a memory fault the way it would with one attached |
-| `advapi32.dll!CryptAcquireContextA` | `(output: ptr, container: ptr, provider: ptr, provider_type: u64, flags: u64) -> u64` | partial | 0 with ERROR_INVALID_PARAMETER for a provider type other than RSA full, flags beyond the documented machine-default forms or a null output, and with ERROR_NOT_SUPPORTED beyond the process table exactly as documented |
-| `advapi32.dll!CryptReleaseContext` | `(provider: ptr) -> u64` | partial | 0 with ERROR_INVALID_HANDLE for a token this process never acquired exactly as documented |
-| `advapi32.dll!CryptGenRandom` | `(provider: ptr, length: u64, buffer: ptr) -> u64` | partial | 0 with ERROR_INVALID_HANDLE for a foreign provider token, ERROR_INVALID_PARAMETER beyond the legacy length limit and ERROR_NOT_SUPPORTED when the host entropy source fails, exactly as documented |
-| `advapi32.dll!SystemFunction036` | `(buffer: ptr, length: u64) -> u64` | partial | 0 with ERROR_INVALID_PARAMETER beyond the legacy length limit and ERROR_NOT_SUPPORTED when the host entropy source fails, exactly as documented |
-| `advapi32.dll!GetUserNameA` | `(buffer: ptr, size: ptr) -> u64` | partial | 0 with ERROR_INVALID_PARAMETER for a null size pointer and ERROR_INSUFFICIENT_BUFFER when the capacity is too small, the required size with its terminator written first exactly as documented |
-| `xenora_fixture.dll!OpenFixturePlatform` | `() -> u64` | implemented | ERROR_INVALID_STATE when the platform is already open |
-| `xenora_fixture.dll!CloseFixturePlatform` | `() -> u64` | implemented | ERROR_INVALID_STATE when the platform is not open |
-| `xenora_fixture.dll!GetFixtureApplicationId` | `() -> u64` | implemented | ERROR_INVALID_STATE while the platform is closed |
-| `xenora_fixture.dll!SetFixtureSetting` | `(key: u64, value: u64) -> u64` | implemented | ERROR_INVALID_STATE while closed, ERROR_INVALID_PARAMETER for the zero key, ERROR_NOT_ENOUGH_MEMORY when the table is full |
-| `xenora_fixture.dll!GetFixtureSetting` | `(key: u64, output: ptr) -> u64` | implemented | ERROR_INVALID_STATE while closed, ERROR_INVALID_PARAMETER for the zero key, ERROR_NOT_FOUND for an unknown key, ERROR_NOACCESS for an unwritable pointer |
-| `xenora_fixture.dll!GetFixturePlatformCapabilities` | `() -> u64` | implemented | ERROR_INVALID_STATE while closed |
-| `xenora_fixture.dll!GetFixtureSaveQuota` | `(output: ptr) -> u64` | implemented | ERROR_INVALID_STATE while closed, ERROR_NOACCESS for an unwritable record |
-| `xenora_fixture.dll!WriteFixtureSave` | `(slot: u64, source: ptr, size: u64) -> u64` | implemented | ERROR_INVALID_STATE while closed, ERROR_INVALID_PARAMETER for the zero slot or an out-of-range size, ERROR_DISK_FULL over the slot or byte quota, ERROR_NOACCESS for an unreadable source |
-| `xenora_fixture.dll!GetFixtureSaveSize` | `(slot: u64) -> u64` | implemented | ERROR_INVALID_STATE while closed, ERROR_NOT_FOUND for an empty slot |
-| `xenora_fixture.dll!ReadFixtureSave` | `(slot: u64, output: ptr, capacity: u64) -> u64` | implemented | ERROR_INVALID_STATE while closed, ERROR_NOT_FOUND for an empty slot, ERROR_INSUFFICIENT_BUFFER for a short buffer, ERROR_NOACCESS for an unwritable one |
-| `xenora_fixture.dll!DeleteFixtureSave` | `(slot: u64) -> u64` | implemented | ERROR_INVALID_STATE while closed, ERROR_NOT_FOUND for an empty slot |
-| `xenora_fixture.dll!CreateFixtureProfile` | `() -> u64` | implemented | ERROR_INVALID_STATE while closed, ERROR_NOT_ENOUGH_MEMORY at the profile bound |
-| `xenora_fixture.dll!SelectFixtureProfile` | `(next: u64) -> u64` | implemented | ERROR_INVALID_STATE while closed, ERROR_NOT_FOUND for a profile that does not exist, ERROR_NOT_ENOUGH_MEMORY when the change queue is full |
-| `xenora_fixture.dll!GetSelectedFixtureProfile` | `() -> u64` | implemented | ERROR_INVALID_STATE while closed |
-| `xenora_fixture.dll!PollFixtureProfileChange` | `(output: ptr) -> u64` | implemented | ERROR_INVALID_STATE while closed, ERROR_NOACCESS for an unwritable record; zero when no change is queued |
+| `kernel32.dll!EncodePointer` | `(value: u64) -> u64` | partial | never |
+| `kernel32.dll!DecodePointer` | `(value: u64) -> u64` | partial | never |
