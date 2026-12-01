@@ -6,15 +6,15 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 
 | Measure | Count |
 | --- | ---: |
-| Services with a declared ABI | 450 |
+| Services with a declared ABI | 454 |
 | Data exports (variables, not functions) | 15 |
-| Generated adapters | 435 |
-| Unique handler implementations | 391 |
+| Generated adapters | 439 |
+| Unique handler implementations | 395 |
 | Implemented | 141 |
-| Partial | 309 |
+| Partial | 313 |
 | Stub | 0 |
-| Conformance-tested through guest dispatch | 450 |
-| API-set aliases (not services) | 396 |
+| Conformance-tested through guest dispatch | 454 |
+| API-set aliases (not services) | 400 |
 | Independently accepted | 0 |
 
 | Service | Signature | Status | Failure |
@@ -469,3 +469,7 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 | `xinput1_3.dll!XInputGetDSoundAudioDeviceGuids` | `(user_index: u32, render_guid: out<16>, capture_guid: out<16>) -> u32` | partial | 1167 when the slot has no controller, 160 for bad outputs; GUID_NULL is the no-headset result |
 | `xinput9_1_0.dll!XInputGetDSoundAudioDeviceGuids` | `(user_index: u32, render_guid: out<16>, capture_guid: out<16>) -> u32` | partial | 1167 when the slot has no controller, 160 for bad outputs; GUID_NULL is the no-headset result |
 | `advapi32.dll!GetSecurityInfo` | `(handle: ptr, object_type: u64, requested: u64, owner_out: ptr, group_out: ptr, dacl_out: ptr, sacl_out: ptr, descriptor_out: ptr) -> u64` | partial | with the error code itself rather than zero: ERROR_INVALID_PARAMETER for a null handle, unknown information bits or a missing output, ERROR_NOT_SUPPORTED for the ACL and full-descriptor shapes, and ERROR_NOT_ENOUGH_MEMORY when the process heap cannot hold the SID copy, exactly as documented |
+| `ucrtbase.dll!nexttowardf` | `(from: f32, toward: f64) -> f32` | partial | finite overflow returns signed infinity and sets errno to ERANGE; the direction is binary64 because Microsoft x64 represents long double as double. Floating-point exception flags remain unsupported |
+| `kernel32.dll!WaitOnAddress` | `(address: ptr, compare: ptr, size: u64, timeout: u32) -> bool32` | partial | FALSE with ERROR_INVALID_PARAMETER for a width outside 1, 2, 4 or 8; FALSE with ERROR_TIMEOUT when the deadline expires; FALSE with ERROR_NOT_SUPPORTED when no scheduler is attached |
+| `kernel32.dll!WakeByAddressSingle` | `(address: ptr) -> void` | partial | never; waking an address nobody waits on is a documented no-op |
+| `kernel32.dll!WakeByAddressAll` | `(address: ptr) -> void` | partial | never; waking an address nobody waits on is a documented no-op |
