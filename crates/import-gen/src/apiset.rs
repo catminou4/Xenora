@@ -73,6 +73,7 @@ pub fn get_api_sets_for_canonical(canonical: &str) -> &'static [&'static str] {
             "api-ms-win-core-file-l1-1-0.dll",
             "api-ms-win-core-file-l2-1-0.dll",
             "api-ms-win-core-errorhandling-l1-1-0.dll",
+            "api-ms-win-core-windowserrorreporting-l1-1-0.dll",
             "api-ms-win-core-string-l1-1-0.dll",
             "api-ms-win-core-localization-l1-2-0.dll",
             "api-ms-win-core-localization-l1-2-3.dll",
@@ -106,6 +107,7 @@ pub fn get_api_sets_for_canonical(canonical: &str) -> &'static [&'static str] {
             "api-ms-win-crt-filesystem-l1-1-0.dll",
             "api-ms-win-crt-locale-l1-1-0.dll",
             "api-ms-win-crt-environment-l1-1-0.dll",
+            "api-ms-win-crt-process-l1-1-0.dll",
             // The API set a program built with the mingw-w64 UCRT runtime
             // imports `memcpy` and `__C_specific_handler` from. That it
             // forwards to ucrtbase.dll is inferred from its name and from
