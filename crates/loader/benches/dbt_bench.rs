@@ -11,7 +11,7 @@
 //!
 //! Set `XENORA_DBT_BENCH_WORKLOAD` to `add-chain` (the default),
 //! `branch-loop`, `call-return-loop`, `checked-memory`, `fp-loop`,
-//! `crypto-loop` or `indirect-call-loop` to select an original synthetic guest workload. Set `XENORA_DBT_BENCH_LINKING=off` to disable block
+//! `crypto-loop`, `indirect-call-loop` or `frame-loop` to select an original synthetic guest workload. Set `XENORA_DBT_BENCH_LINKING=off` to disable block
 //! links (the default is `on`). Use `paired` to run both link modes each round,
 //! alternating their order. Paired JSON exports append `.off.json` and
 //! `.on.json` to the supplied path. Use `native` for experimental native branch
@@ -112,6 +112,8 @@ const BRANCH_ITERATIONS: usize = 5_000;
 const MEMORY_ITERATIONS: usize = 2_000;
 const CALL_ITERATIONS: usize = 3_000;
 const COMPUTE_ITERATIONS: usize = 1_000;
+const FRAME_ITERATIONS: usize = 60;
+const UPDATES_PER_FRAME: usize = 32;
 const BUDGET: usize = 20_000;
 const STACK_TOP: u64 = 0x2000_8000;
 const DATA_BASE: u64 = 0x2000_4000;
@@ -280,6 +282,42 @@ fn indirect_call_loop() -> Workload {
     }
 }
 
+/// A synthetic CPU frame loop combining exact vector updates, two integer
+/// accumulators and indirect calls. All frames have the same guest work.
+fn frame_loop() -> Workload {
+    let mut code = vec![0xB9]; // mov ecx, frames
+    code.extend_from_slice(&(FRAME_ITERATIONS as u32).to_le_bytes());
+    code.extend_from_slice(&[0xB8, 0, 0, 0x80, 0x3F]); // mov eax, 1.0 bits
+    code.extend_from_slice(&[0x66, 0x0F, 0x6E, 0xC8]); // movd xmm1, eax
+    code.extend_from_slice(&[0x0F, 0xC6, 0xC9, 0]); // shufps xmm1, xmm1, 0
+    code.extend_from_slice(&[0x66, 0x0F, 0xEF, 0xC0]); // pxor xmm0, xmm0
+    code.extend_from_slice(&[0x31, 0xC0, 0x31, 0xDB]); // xor eax, eax; xor ebx, ebx
+    code.extend_from_slice(&[0x4C, 0x8D, 0x15, 19, 0, 0, 0]); // lea r10, update
+    let frame_at = code.len();
+    code.push(0xBA); // mov edx, updates per frame
+    code.extend_from_slice(&(UPDATES_PER_FRAME as u32).to_le_bytes());
+    let update_at = code.len();
+    code.extend_from_slice(&[0x41, 0xFF, 0xD2, 0x83, 0xEA, 1]); // call r10; sub edx,1
+    loop_backedge(&mut code, update_at);
+    code.extend_from_slice(&[0x83, 0xE9, 1]); // sub ecx, 1
+    loop_backedge(&mut code, frame_at);
+    code.push(0xF4); // hlt
+    // update: add rax,1; add rbx,2; add rax,3; add rbx,4; addps xmm0,xmm1; ret
+    code.extend_from_slice(&[
+        0x48, 0x83, 0xC0, 1, 0x48, 0x83, 0xC3, 2, 0x48, 0x83, 0xC0, 3, 0x48, 0x83, 0xC3, 4, 0x0F,
+        0x58, 0xC1, 0xC3,
+    ]);
+    let updates = FRAME_ITERATIONS * UPDATES_PER_FRAME;
+    let lanes = u128::from((updates as f32).to_bits()) * 0x0000_0001_0000_0001_0000_0001_0000_0001;
+    Workload {
+        name: "frame-loop",
+        code,
+        instructions: 8 + FRAME_ITERATIONS * (1 + UPDATES_PER_FRAME * 9 + 2) + 1,
+        final_rax: (updates * 4) as u64,
+        final_xmm: vec![(0, lanes), (1, 0x3F80_0000_3F80_0000_3F80_0000_3F80_0000)],
+    }
+}
+
 fn workload(name: Option<&str>) -> Result<Workload, String> {
     match name.unwrap_or("add-chain") {
         "add-chain" => Ok(add_chain()),
@@ -289,8 +327,9 @@ fn workload(name: Option<&str>) -> Result<Workload, String> {
         "fp-loop" => Ok(fp_loop()),
         "crypto-loop" => Ok(crypto_loop()),
         "indirect-call-loop" => Ok(indirect_call_loop()),
+        "frame-loop" => Ok(frame_loop()),
         other => Err(format!(
-            "unknown workload `{other}`; expected add-chain, branch-loop, call-return-loop, checked-memory, fp-loop, crypto-loop or indirect-call-loop"
+            "unknown workload `{other}`; expected add-chain, branch-loop, call-return-loop, checked-memory, fp-loop, crypto-loop, indirect-call-loop or frame-loop"
         )),
     }
 }
@@ -312,7 +351,7 @@ fn check(result: ExecutionResult, workload: &Workload, memory: &GuestMemory) {
     for &(index, expected) in &workload.final_xmm {
         assert_eq!(result.final_state.xmm[index], expected, "XMM{index}");
     }
-    if workload.name == "fp-loop" {
+    if matches!(workload.name, "fp-loop" | "frame-loop") {
         assert_eq!(result.final_state.mxcsr.0, 0x1f80);
     }
     if matches!(
@@ -320,6 +359,14 @@ fn check(result: ExecutionResult, workload: &Workload, memory: &GuestMemory) {
         "call-return-loop" | "indirect-call-loop" | "fp-loop" | "crypto-loop"
     ) {
         assert_eq!(result.final_state.get(Register::Rcx), 0);
+    }
+    if workload.name == "frame-loop" {
+        assert_eq!(
+            result.final_state.get(Register::Rbx),
+            (FRAME_ITERATIONS * UPDATES_PER_FRAME * 6) as u64
+        );
+        assert_eq!(result.final_state.get(Register::Rcx), 0);
+        assert_eq!(result.final_state.get(Register::Rdx), 0);
     }
     if workload.name == "checked-memory" {
         for index in 0..MEMORY_ITERATIONS {
@@ -727,6 +774,11 @@ fn json_summary(s: &Summary) -> String {
     ])
 }
 
+/// Divide the complete measured run (including setup) by its frame count.
+fn median_ns_per_frame(summary: &Summary) -> f64 {
+    summary.median.as_nanos() as f64 / FRAME_ITERATIONS as f64
+}
+
 fn json_document(
     info: &RunInfo,
     workload: &Workload,
@@ -807,6 +859,30 @@ fn json_document(
     ];
     if let Some(details) = details {
         fields.push(("dispatch_details", details.json()));
+    }
+    if workload.name == "frame-loop" {
+        let frames = FRAME_ITERATIONS as f64;
+        fields.push((
+            "frame_loop",
+            json_object(&[
+                ("frames", FRAME_ITERATIONS.to_string()),
+                ("updates_per_frame", UPDATES_PER_FRAME.to_string()),
+                (
+                    "interpreter_ns_per_frame",
+                    json_f64(median_ns_per_frame(interpreter)),
+                ),
+                ("cold_dbt_ns_per_frame", json_f64(median_ns_per_frame(cold))),
+                ("warm_dbt_ns_per_frame", json_f64(median_ns_per_frame(warm))),
+                (
+                    "cold_dispatches_per_frame",
+                    json_f64(metrics.dbt_dispatches as f64 / frames),
+                ),
+                (
+                    "warm_dispatches_per_frame",
+                    json_option(details, |d| json_f64(d.warm.dbt_dispatches as f64 / frames)),
+                ),
+            ]),
+        ));
     }
     json_object(&fields)
 }
@@ -1198,6 +1274,20 @@ fn compare_documents(baseline: &Json, candidate: &Json) -> Result<Vec<String>, S
         }
     }
 
+    let frame_count = if text(baseline, "workload.name") == "frame-loop" {
+        for path in ["frame_loop.frames", "frame_loop.updates_per_frame"] {
+            let before = integer(baseline, path)?;
+            let after = integer(candidate, path)?;
+            if before == 0 || before != after {
+                return Err(format!(
+                    "`{path}` must be positive and match: baseline {before}, candidate {after}"
+                ));
+            }
+        }
+        Some(integer(baseline, "frame_loop.frames")? as f64)
+    } else {
+        None
+    };
     let mut lines = vec![
         format!("Baseline:  {}", source(baseline)),
         format!("Candidate: {}", source(candidate)),
@@ -1278,6 +1368,9 @@ fn compare_documents(baseline: &Json, candidate: &Json) -> Result<Vec<String>, S
             change(before, after),
             duration(spread)
         ));
+        if let Some(frames) = frame_count {
+            lines.push(format!("{label}: average per synthetic frame {:.1} -> {:.1} ns (median sample including setup)", before as f64 / frames, after as f64 / frames));
+        }
     }
     let mut counters_changed = false;
     for counter in COUNTERS {
@@ -1526,6 +1619,19 @@ fn report_samples(
     println!("{}", report_line("Cold DBT", &cold));
     println!("{}", report_line("Warm DBT", &warm));
     let (metrics, cold_counts, warm_counts) = samples.last_metrics.unwrap();
+    if workload.name == "frame-loop" {
+        println!(
+            "Synthetic CPU frame-loop average per frame (median sample, including setup): interpreter {:.1} ns, cold DBT {:.1} ns, warm DBT {:.1} ns",
+            median_ns_per_frame(&interpreter),
+            median_ns_per_frame(&cold),
+            median_ns_per_frame(&warm)
+        );
+        println!(
+            "Last checked sample dispatches per frame: cold {:.2}, warm {:.2}",
+            cold_counts.dbt_dispatches as f64 / FRAME_ITERATIONS as f64,
+            warm_counts.dbt_dispatches as f64 / FRAME_ITERATIONS as f64,
+        );
+    }
     cold_counts.report("Last cold sample");
     warm_counts.report("Last warm sample");
     let profile = profiling.then(|| profile_workload(workload, memory, initial_cpu, mode));
@@ -2237,6 +2343,82 @@ mod tests {
     }
 
     #[test]
+    fn frame_loop_comparison_requires_matching_positive_frame_counts() {
+        use super::{Json, compare_documents, parse_json};
+        let mut before = comparable_document();
+        set(
+            &mut before,
+            "workload.name",
+            Json::String("frame-loop".to_owned()),
+        );
+        set(
+            &mut before,
+            "frame_loop",
+            parse_json(r#"{"frames":60,"updates_per_frame":32}"#).unwrap(),
+        );
+        let mut after = before.clone();
+        let report = compare_documents(&before, &after).unwrap();
+        assert!(report.iter().any(|line| line == "Interpreter: average per synthetic frame 15000.0 -> 15000.0 ns (median sample including setup)"));
+        set(
+            &mut after,
+            "frame_loop.frames",
+            Json::Number("0".to_owned()),
+        );
+        assert!(
+            compare_documents(&before, &after)
+                .unwrap_err()
+                .contains("frame_loop.frames")
+        );
+        set(
+            &mut after,
+            "frame_loop.frames",
+            Json::Number("60".to_owned()),
+        );
+        set(
+            &mut after,
+            "frame_loop.updates_per_frame",
+            Json::Number("31".to_owned()),
+        );
+        assert!(
+            compare_documents(&before, &after)
+                .unwrap_err()
+                .contains("frame_loop.updates_per_frame")
+        );
+    }
+
+    #[test]
+    fn frame_loop_has_exact_guest_outputs_and_balanced_updates() {
+        let workload = super::frame_loop();
+        assert_eq!(workload.instructions, 17_469);
+        assert_eq!(workload.final_rax, 7_680);
+        assert_eq!(
+            workload.final_xmm,
+            [
+                (0, 0x44F0_0000_44F0_0000_44F0_0000_44F0_0000),
+                (1, 0x3F80_0000_3F80_0000_3F80_0000_3F80_0000),
+            ]
+        );
+        assert_eq!(&workload.code[26..33], &[0x4c, 0x8d, 0x15, 19, 0, 0, 0]);
+        assert_eq!(
+            &workload.code[33..52],
+            &[
+                0xba, 32, 0, 0, 0, 0x41, 0xff, 0xd2, 0x83, 0xea, 1, 0x75, 0xf8, 0x83, 0xe9, 1,
+                0x75, 0xee, 0xf4,
+            ]
+        );
+        assert_eq!(
+            &workload.code[52..],
+            &[
+                0x48, 0x83, 0xc0, 1, 0x48, 0x83, 0xc3, 2, 0x48, 0x83, 0xc0, 3, 0x48, 0x83, 0xc3, 4,
+                0x0f, 0x58, 0xc1, 0xc3,
+            ]
+        );
+        let mut samples = [std::time::Duration::from_micros(60)];
+        let summary = super::summarize(&mut samples, workload.instructions);
+        assert_eq!(super::median_ns_per_frame(&summary), 1_000.0);
+    }
+
+    #[test]
     fn compute_and_indirect_workloads_check_exact_guest_results() {
         use super::{
             CALL_ITERATIONS, COMPUTE_ITERATIONS, crypto_loop, fp_loop, indirect_call_loop,
@@ -2476,6 +2658,7 @@ mod tests {
         for name in ["fp-loop", "crypto-loop", "indirect-call-loop"] {
             assert_eq!(workload(Some(name)).unwrap().name, name);
         }
+        assert_eq!(workload(Some("frame-loop")).unwrap().name, "frame-loop");
         let error = workload(Some("branches")).unwrap_err();
         assert!(error.contains("unknown workload"), "{error}");
         assert!(error.contains("branch-loop"), "{error}");

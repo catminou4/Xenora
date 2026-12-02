@@ -18,6 +18,8 @@ exact revision and known limitations.
 
 ### Added
 
+- The CPU DBT benchmark adds an independently authored frame-loop workload with 60 frames of 32 exact vector and integer updates through indirect calls. Fully checked runs report average CPU time and dispatcher returns per synthetic frame.
+
 - The correctness-gated CPU benchmark adds original PE32+ floating-point, AES/PCLMUL and indirect CALL/RET loops. Each interpreter, cold DBT and warm DBT sample checks exact retirement and the relevant scalar/vector outputs. The existing timing and fallback metrics compare these workloads across translator revisions.
 
 - Added measured performance telemetry to the Guest Presentation window. Bounded samples record verified guest cadence, transport display latency, command-buffer GPU time, process memory and CPU-time deltas, graphics allocation sizes, input/output dimensions, scaling path and thermal state. Metrics the runtime cannot measure are explicitly reported unavailable rather than fabricated. The history can be exported as JSON or CSV, and structured Instruments signposts now cover session startup, frame receipt, command encoding, MetalFX execution, GPU completion and drawable presentation.
