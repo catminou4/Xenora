@@ -1872,7 +1872,127 @@ fn crc32_native_available() -> bool {
     }
 }
 
+/// Bit-only permutations, broadcasts and lane moves that have exact NEON
+/// data movement implementations. VEX integer arithmetic is handled by the
+/// existing lane rules; these are independent decoded instruction forms.
+fn shuffle_native(insn: &Insn) -> bool {
+    if insn.lock {
+        return false;
+    }
+    match insn.op {
+        Op::Vzeroupper | Op::Vzeroall => insn.vex.is_some(),
+        Op::Vpermilps | Op::Vpermilpd => insn.vex.is_some() && insn.encoding == Encoding::XmmRmImm,
+        Op::Vextractf128 | Op::Vextracti128 => {
+            insn.vex.is_some_and(|vex| vex.length == 32)
+                && insn.encoding == Encoding::RmXmmImm
+                && insn.rm_size == 16
+        }
+        Op::Vinsertf128
+        | Op::Vinserti128
+        | Op::Vperm2f128
+        | Op::Vperm2i128
+        | Op::Vpermq
+        | Op::Vpermpd => insn.vex.is_some_and(|vex| vex.length == 32),
+        Op::Vbroadcastss
+        | Op::Vbroadcastsd
+        | Op::Vbroadcastf128
+        | Op::Vbroadcasti128
+        | Op::Vpbroadcastb
+        | Op::Vpbroadcastw
+        | Op::Vpbroadcastd
+        | Op::Vpbroadcastq
+        | Op::Vpblendd => insn.vex.is_some() && insn.rm.is_some(),
+        Op::Movddup
+        | Op::Movsldup
+        | Op::Movshdup
+        | Op::Pshufd
+        | Op::Pshuflw
+        | Op::Pshufhw
+        | Op::Shufps
+        | Op::Shufpd
+        | Op::Pblendw
+        | Op::Blendps
+        | Op::Blendpd
+        | Op::Insertps
+        | Op::Palignr => {
+            insn.rm.is_some() && matches!(insn.encoding, Encoding::XmmRm | Encoding::XmmRmImm)
+        }
+        _ => false,
+    }
+}
+
+/// Map the bytes of a 128-bit result to lane selections in a table of one or
+/// two vector registers. TBL returns zero for out-of-range indices.
+fn table_indices(width: u8, select: impl Fn(u8) -> Option<u8>) -> [u8; 16] {
+    std::array::from_fn(|byte| {
+        let byte = byte as u8;
+        select(byte / width).map_or(0xff, |lane| lane * width + byte % width)
+    })
+}
+
+/// Immediate lane selections within one 128-bit half. The table is either
+/// one source, or the first source followed by the second source.
+fn shuffle_indices(insn: &Insn, half: u8) -> ([u8; 16], bool) {
+    let imm = insn.imm as u8;
+    let (width, pair) = match insn.op {
+        Op::Movddup | Op::Shufpd | Op::Blendpd | Op::Vpermilpd => {
+            (8, matches!(insn.op, Op::Shufpd | Op::Blendpd))
+        }
+        Op::Pshufhw | Op::Pshuflw | Op::Pblendw => (2, insn.op == Op::Pblendw),
+        Op::Palignr => (1, true),
+        Op::Shufps | Op::Blendps | Op::Vpblendd | Op::Insertps => (4, true),
+        _ => (4, false),
+    };
+    let indices = table_indices(width, |lane| {
+        Some(match insn.op {
+            Op::Movddup => 0,
+            Op::Movsldup => lane & !1,
+            Op::Movshdup => lane | 1,
+            Op::Pshufd | Op::Vpermilps => (imm >> (2 * lane)) & 3,
+            Op::Pshuflw if lane < 4 => (imm >> (2 * lane)) & 3,
+            Op::Pshufhw if lane >= 4 => 4 + ((imm >> (2 * (lane - 4))) & 3),
+            Op::Pshuflw | Op::Pshufhw => lane,
+            Op::Shufps => ((imm >> (2 * lane)) & 3) + if lane >= 2 { 4 } else { 0 },
+            Op::Shufpd => ((imm >> (2 * half + lane)) & 1) + 2 * lane,
+            Op::Vpermilpd => (imm >> (2 * half + lane)) & 1,
+            Op::Pblendw | Op::Blendps | Op::Blendpd | Op::Vpblendd => {
+                let count = 16 / width;
+                let bit = if insn.op == Op::Pblendw {
+                    lane
+                } else {
+                    half * count + lane
+                };
+                lane + if (imm >> bit) & 1 != 0 { count } else { 0 }
+            }
+            Op::Insertps => {
+                if imm & (1 << lane) != 0 {
+                    return None;
+                }
+                if lane == (imm >> 4) & 3 {
+                    4 + if insn.memory().is_some() { 0 } else { imm >> 6 }
+                } else {
+                    lane
+                }
+            }
+            Op::Palignr => {
+                let position = u16::from(imm) + u16::from(lane);
+                match position {
+                    0..=15 => position as u8 + 16,
+                    16..=31 => position as u8 - 16,
+                    _ => return None,
+                }
+            }
+            _ => unreachable!("not a lane-local permutation"),
+        })
+    });
+    (indices, pair)
+}
+
 pub fn is_native(insn: &Insn) -> bool {
+    if shuffle_native(insn) {
+        return true;
+    }
+
     // Locked read-modify-writes stay on the shared semantics, the one place
     // atomicity has to be provided once guest threads run concurrently. So do
     // VEX-encoded forms other than the vector forms `vex_vector_native` accepts
@@ -2729,6 +2849,144 @@ impl Emitter<'_> {
         }
     }
 
+    /// Emit a byte table lookup with a compile-time 16-byte selector vector.
+    fn select_vector_bytes(&mut self, result: u8, first: u8, pair: bool, indices: [u8; 16]) {
+        let asm = &mut *self.asm;
+        asm.load_imm_64(X9, u64::from_le_bytes(indices[..8].try_into().unwrap()));
+        asm.load_imm_64(X10, u64::from_le_bytes(indices[8..].try_into().unwrap()));
+        asm.fmov_d_from_x(6, X9);
+        asm.ins_d1_from_x(6, X10);
+        // TBL Vd.16B, {Vn[, Vn+1]}.16B, V6.16B
+        asm.neon3(
+            if pair { 0x4e00_2000 } else { 0x4e00_0000 },
+            result,
+            first,
+            6,
+        );
+    }
+
+    /// Commit the selected halves after all source accesses are complete.
+    fn write_shuffle(&mut self, insn: &Insn, low: u8, high: u8) {
+        let index = insn.reg.index;
+        self.asm.str_q_uoff(low, X19, xmm_offset(index));
+        if let Some(vex) = insn.vex {
+            if vex.length == 32 {
+                self.asm.str_q_uoff(high, X19, ymm_high_offset(index));
+            } else {
+                self.clear_upper(index);
+            }
+        }
+    }
+
+    fn shuffle_vector(&mut self, insn: &Insn, completed: usize) {
+        use Op::*;
+        let wide = insn.vex.is_some_and(|vex| vex.length == 32);
+        if matches!(insn.op, Vzeroupper | Vzeroall) {
+            self.asm.neon3(NEON_EOR, 0, 0, 0);
+            for index in 0..16 {
+                self.asm.str_q_uoff(0, X19, ymm_high_offset(index));
+                if insn.op == Vzeroall {
+                    self.asm.str_q_uoff(0, X19, xmm_offset(index));
+                }
+            }
+            return;
+        }
+        if matches!(insn.op, Vextractf128 | Vextracti128) {
+            let from = if insn.imm & 1 == 0 {
+                xmm_offset(insn.reg.index)
+            } else {
+                ymm_high_offset(insn.reg.index)
+            };
+            match insn.rm.expect("extract destination") {
+                RmOperand::Reg(target) => {
+                    self.asm.ldr_q_uoff(0, X19, from);
+                    self.asm.str_q_uoff(0, X19, xmm_offset(target.index));
+                    self.clear_upper(target.index);
+                }
+                RmOperand::Mem(operand) => {
+                    self.asm.ldr_uoff_64(X2, X19, from);
+                    self.asm.ldr_uoff_64(X3, X19, from + 8);
+                    self.effective_address(&operand, true);
+                    self.call_helper(write_u128_helper as *const () as u64);
+                    self.guard(insn, completed);
+                }
+            }
+            return;
+        }
+        // Full-width sources are read as one checked operand. Broadcast and
+        // insert forms consume only the declared narrow operand.
+        if wide && insn.rm_size == 32 {
+            self.load_vex_source(insn, true, completed);
+        } else {
+            self.load_vector_source(insn, completed);
+        }
+        match insn.op {
+            Vbroadcastss | Vbroadcastsd | Vpbroadcastb | Vpbroadcastw | Vpbroadcastd
+            | Vpbroadcastq => {
+                let width = match insn.op {
+                    Vpbroadcastb => 1,
+                    Vpbroadcastw => 2,
+                    Vbroadcastss | Vpbroadcastd => 4,
+                    _ => 8,
+                };
+                // DUP V4.<lanes>, V1.<lane>[0], including narrow memory sources.
+                self.asm.neon3(0x4e00_0400 | width << 16, 4, 1, 0);
+                self.write_shuffle(insn, 4, 4);
+                return;
+            }
+            Vbroadcastf128 | Vbroadcasti128 => {
+                self.write_shuffle(insn, 1, 1);
+                return;
+            }
+            Vpermq | Vpermpd => {
+                // TBL needs consecutive source registers. V1 and V2 hold
+                // the original low and high halves of the ModRM source.
+                self.asm.neon3(0x4ea0_1c00, 2, 3, 3);
+                for half in 0..2 {
+                    let indices = table_indices(8, |lane| {
+                        Some(((insn.imm >> (2 * (half * 2 + lane))) & 3) as u8)
+                    });
+                    self.select_vector_bytes(4 + half, 1, true, indices);
+                }
+                self.write_shuffle(insn, 4, 5);
+                return;
+            }
+            _ => {}
+        }
+        let first = insn
+            .vex
+            .and_then(|vex| vex.source)
+            .unwrap_or(insn.reg.index);
+        self.asm.ldr_q_uoff(0, X19, xmm_offset(first));
+        if wide {
+            self.asm.ldr_q_uoff(2, X19, ymm_high_offset(first));
+        }
+        match insn.op {
+            Vinsertf128 | Vinserti128 => {
+                let (low, high) = if insn.imm & 1 == 0 { (1, 2) } else { (0, 1) };
+                self.write_shuffle(insn, low, high);
+            }
+            Vperm2f128 | Vperm2i128 => {
+                self.asm.neon3(NEON_EOR, 4, 4, 4);
+                let pick = |control| match control & 11 {
+                    0 => 0,
+                    1 => 2,
+                    2 => 1,
+                    3 => 3,
+                    _ => 4,
+                };
+                self.write_shuffle(insn, pick(insn.imm), pick(insn.imm >> 4));
+            }
+            _ => {
+                for half in 0..(if wide { 2 } else { 1 }) {
+                    let (indices, pair) = shuffle_indices(insn, half);
+                    self.select_vector_bytes(4 + half, half * 2 + u8::from(!pair), pair, indices);
+                }
+                self.write_shuffle(insn, 4, 5);
+            }
+        }
+    }
+
     fn vector(&mut self, insn: &Insn, completed: usize, live: u8) {
         if insn.vex.is_some() {
             return self.vex_vector(insn, completed);
@@ -3401,6 +3659,9 @@ impl Emitter<'_> {
 
     /// Lower an instruction accepted by [`is_native`].
     fn lower(&mut self, insn: &Insn, completed: usize, live: u8) {
+        if shuffle_native(insn) {
+            return self.shuffle_vector(insn, completed);
+        }
         let flags = live & insn.op.flags_written() != 0;
         match insn.op {
             Op::Nop | Op::Prefetchnta | Op::Prefetcht0 | Op::Prefetcht1 | Op::Prefetcht2 => {}

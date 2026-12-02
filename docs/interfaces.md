@@ -67,6 +67,17 @@ byte offset and byte length. The backend validates slot zero, little-endian
 range into a Metal buffer. Slot one holds a separate output buffer. The call
 returns owned words after command completion or a stage-specific error.
 
+## ARM64 vector data movement
+
+The native vector permutation path covers decoded immediate shuffles and
+blends, broadcasts, lane duplication, VEX zeroing and 128-bit half insertion,
+extraction and permutation. AArch64 byte-table and lane operations preserve
+source bytes exactly. VEX 256-bit lane-local operations apply their selectors
+to both 128-bit halves, while whole-vector permutations select across both
+halves. The decoder supplies the checked memory footprint and destination
+length. Variable-selector VPERMIL forms continue through shared semantics.
+
+
 ## Persistent ARM64 DBT translation cache
 
 `xenora_loader::dbt_cache` stores bounded ARM64 translations in a caller-owned

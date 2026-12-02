@@ -14,8 +14,9 @@
 
 use std::collections::BTreeMap;
 use xenora_loader::cpu::{CpuState, ExecutionResult, ExitReason, Interpreter, Mxcsr, RFlags};
-use xenora_loader::dbt::DbtEngine;
+use xenora_loader::dbt::{DbtEngine, is_native};
 use xenora_loader::memory::{GuestMemory, MemoryError, MemoryPermissions};
+use xenora_loader::x86_decode::decode;
 
 const ENTRY: u64 = 0x1000;
 const DATA: u64 = 0x2000;
@@ -535,7 +536,38 @@ fn every_avx2_form_matches_the_reference_in_both_engines() {
             }
             for native in [false, true] {
                 let engine = if native { "DBT" } else { "interpreter" };
-                let result = run(native, &cpu, &mut memory);
+                let result = if native {
+                    let insn = decode(ENTRY, |at| {
+                        bytes.get((at - ENTRY) as usize).copied().ok_or(())
+                    })
+                    .unwrap();
+                    if matches!(
+                        name,
+                        "vpermq"
+                            | "vpermpd"
+                            | "vperm2i128"
+                            | "vinserti128"
+                            | "vextracti128"
+                            | "vpbroadcastb"
+                            | "vpbroadcastw"
+                            | "vpbroadcastd"
+                            | "vpbroadcastq"
+                            | "vbroadcasti128"
+                            | "vpblendd"
+                    ) {
+                        assert!(is_native(&insn), "{text} must stay native");
+                    }
+                    let mut dbt = DbtEngine::new(64 * 1024).unwrap();
+                    let result = dbt.run(&mut cpu.clone(), &mut memory, 1);
+                    assert_eq!(
+                        dbt.metrics.interpreter_fallbacks,
+                        usize::from(!is_native(&insn)),
+                        "{text}"
+                    );
+                    result
+                } else {
+                    run(false, &cpu, &mut memory)
+                };
                 assert_eq!(result.exit_reason, ExitReason::StepLimitExceeded, "{text}");
                 assert_eq!(result.final_state.xmm, after.xmm, "{text} on the {engine}");
                 assert_eq!(
@@ -559,6 +591,46 @@ fn every_avx2_form_matches_the_reference_in_both_engines() {
         }
     }
     assert!(checked > 900, "{checked}");
+}
+
+#[test]
+fn extracted_half_faults_before_writing_any_byte() {
+    // VEXTRACTI128 and VEXTRACTF128, m128 [rsi + 4*rdi + 16], ymm9/11, 1.
+    let codes = [
+        [0xc4, 0x63, 0x7d, 0x39, 0x4c, 0xbe, 0x10, 1],
+        [0xc4, 0x63, 0x7d, 0x19, 0x5c, 0xbe, 0x10, 1],
+    ];
+    for code in codes {
+        let machine = Random(0xBEEF).machine();
+        for native in [false, true] {
+            let (mut cpu, mut memory) = load(&machine, &code);
+            cpu.gpr[6] = DATA + 0x100 - 32 - 8;
+            let mut before = [0; 0x100];
+            memory.read_bytes(DATA, &mut before).unwrap();
+            let result = if native {
+                let decoded = decode(ENTRY, |at| {
+                    code.get((at - ENTRY) as usize).copied().ok_or(())
+                })
+                .unwrap();
+                assert!(is_native(&decoded));
+                let mut dbt = DbtEngine::new(64 * 1024).unwrap();
+                let result = dbt.run(&mut cpu.clone(), &mut memory, 1);
+                assert_eq!(dbt.metrics.interpreter_fallbacks, 0);
+                result
+            } else {
+                run(false, &cpu, &mut memory)
+            };
+            assert_eq!(
+                result.exit_reason,
+                ExitReason::MemoryFault(MemoryError::UnmappedAddress(DATA + 0x100))
+            );
+            assert_eq!(result.instructions_executed, 0);
+            assert_eq!(result.final_state, cpu);
+            let mut after = [0; 0x100];
+            memory.read_bytes(DATA, &mut after).unwrap();
+            assert_eq!(after, before);
+        }
+    }
 }
 
 #[test]

@@ -902,6 +902,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn shuffle_neon_words_match_llvm_mc() {
+        // Native LLVM 23.1.6, -triple=aarch64-apple-darwin.
+        let mut asm = Arm64Assembler::new();
+        asm.neon3(0x4e00_2000, 4, 0, 6); // tbl v4.16b, {v0.16b, v1.16b}, v6.16b
+        asm.neon3(0x4e00_0000, 4, 1, 6); // tbl v4.16b, {v1.16b}, v6.16b
+        for width in [1, 2, 4, 8] {
+            asm.neon3(0x4e00_0400 | width << 16, 4, 1, 0);
+        }
+        assert_eq!(
+            asm.instructions(),
+            &[
+                0x4e06_2004,
+                0x4e06_0024,
+                0x4e01_0424,
+                0x4e02_0424,
+                0x4e04_0424,
+                0x4e08_0424
+            ]
+        );
+    }
+
+    #[test]
     fn frame_pair_encodings_cover_every_used_offset() {
         // Cross-checked against the architectural encodings:
         //   stp x29, x30, [sp, #-16]! == 0xa9bf7bfd
