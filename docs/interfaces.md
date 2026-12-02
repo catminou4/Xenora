@@ -71,7 +71,8 @@ returns owned words after command completion or a stage-specific error.
 
 Legacy SSE and SSE2 scalar and 128-bit packed arithmetic, square root,
 minimum/maximum, comparison and binary32/binary64 conversion forms have a
-native-eligible path. `dbt::is_native` indicates eligibility and
+native-eligible path. The guarded path also covers nonalternating FMA3
+scalar and 128-bit packed register forms. `dbt::is_native` indicates eligibility and
 `dbt::is_guarded_native` identifies forms whose runtime operands determine
 whether the shared semantics is needed. Native execution is bounded to masked
 round-to-nearest-even MXCSR, default host FPCR and finite normal or signed-zero
