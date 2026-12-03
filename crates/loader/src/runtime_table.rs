@@ -8,7 +8,7 @@ use crate::runtime::{Call, Parameter, Return, ServiceContext, ServiceMetadata};
 use crate::services::{ServicesState, handlers};
 use std::sync::Arc;
 
-pub static SERVICES: [ServiceMetadata; 1150] = [
+pub static SERVICES: [ServiceMetadata; 1155] = [
     ServiceMetadata {
         library: "kernel32.dll",
         symbol: "SetProcessPriorityBoost",
@@ -3719,6 +3719,61 @@ pub static SERVICES: [ServiceMetadata; 1150] = [
         failure: "never: the saturating arithmetic always answers, the infinite sentinel answering the documented maximum",
         reference: "atomic_wait.cpp __std_atomic_wait_get_remaining_timeout",
         tests: &["guest_msvc_atomic_deadline::atomic_deadlines_follow_the_guest_clock"],
+    },
+    ServiceMetadata {
+        library: "msvcp140_atomic_wait.dll",
+        symbol: "__std_create_threadpool_work",
+        parameters: &[Parameter { name: "callback", kind: "ptr" }, Parameter { name: "context", kind: "ptr" }, Parameter { name: "environment", kind: "ptr" }],
+        result: "ptr",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "answers null with ERROR_INVALID_PARAMETER for a null callback and null with ERROR_NOT_ENOUGH_MEMORY at the bounded object capacity",
+        reference: "parallel_algorithms.cpp __std_create_threadpool_work",
+        tests: &["guest_msvc_threadpool_work::stl_and_win32_threadpool_work_objects_share_the_documented_state"],
+    },
+    ServiceMetadata {
+        library: "msvcp140_atomic_wait.dll",
+        symbol: "__std_submit_threadpool_work",
+        parameters: &[Parameter { name: "work", kind: "ptr" }],
+        result: "void",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "sets ERROR_INVALID_PARAMETER for an unknown or null work object, changing no queued work",
+        reference: "parallel_algorithms.cpp __std_submit_threadpool_work",
+        tests: &["guest_msvc_threadpool_work::stl_and_win32_threadpool_work_objects_share_the_documented_state"],
+    },
+    ServiceMetadata {
+        library: "msvcp140_atomic_wait.dll",
+        symbol: "__std_bulk_submit_threadpool_work",
+        parameters: &[Parameter { name: "work", kind: "ptr" }, Parameter { name: "count", kind: "u64" }],
+        result: "void",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "sets ERROR_INVALID_PARAMETER for an unknown or null work object or pending-count overflow, checking overflow before changing queued work",
+        reference: "parallel_algorithms.cpp __std_bulk_submit_threadpool_work",
+        tests: &["guest_msvc_threadpool_work::stl_and_win32_threadpool_work_objects_share_the_documented_state"],
+    },
+    ServiceMetadata {
+        library: "msvcp140_atomic_wait.dll",
+        symbol: "__std_wait_for_threadpool_work_callbacks",
+        parameters: &[Parameter { name: "work", kind: "ptr" }, Parameter { name: "cancel", kind: "bool32" }],
+        result: "void",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "never of its own: an unknown or null object has no callbacks to drain, matching the void Win32 shape",
+        reference: "parallel_algorithms.cpp __std_wait_for_threadpool_work_callbacks",
+        tests: &["guest_msvc_threadpool_work::stl_and_win32_threadpool_work_objects_share_the_documented_state"],
+    },
+    ServiceMetadata {
+        library: "msvcp140_atomic_wait.dll",
+        symbol: "__std_close_threadpool_work",
+        parameters: &[Parameter { name: "work", kind: "ptr" }],
+        result: "void",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "sets ERROR_INVALID_PARAMETER for an unknown or null work object, leaving existing objects unchanged",
+        reference: "parallel_algorithms.cpp __std_close_threadpool_work",
+        tests: &["guest_msvc_threadpool_work::stl_and_win32_threadpool_work_objects_share_the_documented_state"],
     },
     ServiceMetadata {
         library: "msvcp140.dll",
@@ -15601,6 +15656,47 @@ pub fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
         let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
         let result: u64 = handlers::atomic_wait_get_remaining_timeout(&mut context, a0)?;
         Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msvcp140_atomic_wait.dll", "__std_create_threadpool_work", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::std_create_threadpool_work(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msvcp140_atomic_wait.dll", "__std_submit_threadpool_work", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let () = handlers::std_submit_threadpool_work(&mut context, a0)?;
+        Ok(0)
+    });
+    let s = state.clone();
+    registry.register_with_status("msvcp140_atomic_wait.dll", "__std_bulk_submit_threadpool_work", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let () = handlers::std_bulk_submit_threadpool_work(&mut context, a0, a1)?;
+        Ok(0)
+    });
+    let s = state.clone();
+    registry.register_callback_task("msvcp140_atomic_wait.dll", "__std_wait_for_threadpool_work_callbacks", ServiceStatus::Partial, move |args, teb, memory, scratch| {
+        let a0 = args.get(0, memory).map_err(crate::cpu::ExitReason::MemoryFault)?;
+        let a1 = (args.get(1, memory).map_err(crate::cpu::ExitReason::MemoryFault)?) != 0;
+        handlers::std_wait_for_threadpool_work_callbacks(&s, memory, teb, scratch, a0, a1)
+    });
+    let s = state.clone();
+    registry.register_with_status("msvcp140_atomic_wait.dll", "__std_close_threadpool_work", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let () = handlers::std_close_threadpool_work(&mut context, a0)?;
+        Ok(0)
     });
     let s = state.clone();
     registry.register_with_status("msvcp140.dll", "??0ios_base@std@@IEAA@XZ", ServiceStatus::Partial, move |args, cpu, memory| {

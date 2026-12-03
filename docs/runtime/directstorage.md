@@ -45,7 +45,10 @@ queue. Cancellation uses the documented `(cancellation_tag & mask) == value`
 comparison for staged or not-yet-started submitted requests. Cancelled requests
 are removed without failure and do not poison later markers. Closing a queue
 discards all its outstanding work immediately; incomplete status entries are
-not completed retroactively.
+not completed retroactively. The optional GPU batch path additionally accepts
+a shared cancellation token. That token is checked before dispatch and again
+before completion is published; it cannot recall a Metal command that already
+reached the GPU.
 
 ## Compression slice
 
@@ -66,9 +69,42 @@ matching the public console-facing compressed-input rule. LZ4 frame support is
 a Xenora host middleware addition, not a claim that it is a built-in Xbox
 DirectStorage compression format.
 
-GDeflate, Zstandard, GPU destinations, custom decompression callbacks, batch
-submission, decompression latency hiding and parallel hardware decoding are not
-implemented in this slice.
+GDeflate and Zstandard decompression, LZ4-frame GPU decoding, GPU-private
+buffer or texture destinations, custom decompression callbacks, background
+latency hiding and recall of dispatched Metal commands are not implemented in
+this slice.
+
+## GPU batch execution
+
+With the `metal-codecs` feature, `StorageFactory::process_next_gpu_batch` keeps
+the same caller-driven priority scheduler but completes a bounded batch instead
+of one request. It selects the highest-priority ready queue, takes consecutive
+request entries from that queue front, and stops before the first marker,
+unsupported codec or per-chunk overflow. FIFO marker behavior is therefore
+unchanged. A caller can still use `process_next` for CPU execution or for a
+queue whose front entry is not GPU-compatible.
+
+The GPU path validates before reading sources or allocating batch memory. One
+batch contains at most 64 requests, 16 MiB of aggregate encoded payload and
+16 MiB of aggregate decoded payload; each request additionally retains the
+existing per-chunk Metal codec bounds. Validated file or memory bytes are copied
+into a page-aligned zero-copy shared input allocation. One Metal compute
+invocation decodes one independent request into a disjoint word-aligned range
+of one zero-copy shared output allocation. Stored bytes, RFC 1950 zlib, RFC
+1951 raw DEFLATE and raw LZ4 blocks are supported. LZ4 frames remain CPU-only
+because the Metal kernel is a block codec, not a frame parser.
+
+Successful results are byte ranges owned by the caller in the batch output
+allocation. A malformed stream fails only its own request, records the normal
+queue error information and has its disjoint output range zeroed before the
+allocation is exposed. Unknown GPU status words or native Metal execution
+failure are batch errors and leave the source queue unchanged.
+
+The dispatch is synchronous at this host boundary. `GpuBatchCancellation` is a
+logical in-flight cancellation mechanism: another thread can set the shared
+token while the owner is blocked in the synchronous call, and completion is
+then suppressed even though the bounded GPU work runs to completion. This is
+not command recall, preemption, background worker scheduling or latency hiding.
 
 ## Bounds and evidence
 
@@ -79,14 +115,18 @@ The important host bounds are:
 - 128 MiB pending encoded input and 128 MiB pending output per factory;
 - 64 MiB maximum requested output and configurable staging-buffer bound;
 - 1,024 entries per status array;
-- 256 bytes of request diagnostic name.
+- 256 bytes of request diagnostic name;
+- 64 requests, 16 MiB encoded input and 16 MiB decoded output per GPU batch.
 
 The focused tests cover priority ordering, FIFO order, half-capacity automatic
 submission, explicit submission, cancellation masks, status reuse, error-record
 reset, independent event waiters, atomic validation failures, aligned compressed
 file reads, unaligned plain file reads, zlib, raw DEFLATE primitives already
 covered by archive tests, raw LZ4, LZ4 frames, multi-megabyte memory copies,
-staging limits and output byte budgets. A focused churn suite also performs
+staging limits and output byte budgets. Native Metal batch tests cover
+multi-megabyte mixed-codec bit equality, comparison with independently computed
+CPU queue output, priority selection, malformed-stream isolation, cancellation,
+atomic aggregate-input backpressure and FIFO marker boundaries. A focused churn suite also performs
 10,000 queue create/close cycles and 10,000 submit/process memory-request
 cycles, then verifies that no queue entry, pending source byte or pending output
 byte remains. LZ4 frame hardening checks every strict truncation prefix and one
@@ -107,6 +147,7 @@ arithmetically in the tests. Local execution evidence is recorded in
 CLAIM-DSTORAGE-HOST-M1.
 
 Remaining unsupported contracts are guest COM/API registration, authentic
-Xbox `IDStorage*X` interface layout, GPU buffer or texture destinations,
-background worker scheduling, real title assets, GDeflate/Zstandard, and any
-claim of compatibility with commercial software or console hardware.
+Xbox `IDStorage*X` interface layout, GPU-private buffer or texture
+destinations, GPU decoding of LZ4 frames/GDeflate/Zstandard, background worker
+scheduling, recall of dispatched GPU commands, real title assets, and any claim
+of compatibility with commercial software or console hardware.

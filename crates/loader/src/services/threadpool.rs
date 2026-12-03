@@ -34,8 +34,8 @@ const THREADPOOL_API_DOWNLEVEL: &str = "api-ms-win-downlevel-kernel32-l1-1-0.dll
 struct WorkObject {
     callback: u64,
     context: u64,
-    pending: u32,
-    running: u32,
+    pending: u64,
+    running: u64,
     closed: bool,
 }
 
@@ -65,7 +65,7 @@ struct WaitObject {
 pub(crate) struct ThreadpoolState {
     next_id: u64,
     works: BTreeMap<u64, WorkObject>,
-    queue: VecDeque<u64>,
+    queue: VecDeque<(u64, u64)>,
     timers: BTreeMap<u64, TimerObject>,
     timer_queue: VecDeque<u64>,
     waits: BTreeMap<u64, WaitObject>,
@@ -89,15 +89,31 @@ impl ThreadpoolState {
         Some(id)
     }
 
-    fn submit_work(&mut self, id: u64) -> bool {
+    /// Add `count` submissions atomically. The queue stores a count beside
+    /// the object instead of one node per submission, so a guest-sized bulk
+    /// count cannot allocate proportional host storage. Overflow is checked
+    /// before either the object or the queue changes.
+    fn submit_work(&mut self, id: u64, count: u64) -> bool {
+        if count == 0 {
+            return self.works.contains_key(&id);
+        }
         let Some(work) = self.works.get_mut(&id) else {
             return false;
         };
-        let Some(pending) = work.pending.checked_add(1) else {
+        let Some(pending) = work.pending.checked_add(count) else {
             return false;
         };
+        if let Some((back_id, back_count)) = self.queue.back_mut()
+            && *back_id == id
+        {
+            let Some(next) = back_count.checked_add(count) else {
+                return false;
+            };
+            *back_count = next;
+        } else {
+            self.queue.push_back((id, count));
+        }
         work.pending = pending;
-        self.queue.push_back(id);
         true
     }
 
@@ -106,7 +122,7 @@ impl ThreadpoolState {
             return;
         };
         work.pending = 0;
-        self.queue.retain(|queued| *queued != id);
+        self.queue.retain(|(queued, _)| *queued != id);
         self.maybe_remove_work(id);
     }
 
@@ -129,8 +145,13 @@ impl ThreadpoolState {
     }
 
     fn pop_work(&mut self, target: u64) -> Option<(u64, u64, u64)> {
-        let index = self.queue.iter().position(|id| *id == target)?;
-        let id = self.queue.remove(index)?;
+        let index = self.queue.iter().position(|(id, _)| *id == target)?;
+        let (id, count) = *self.queue.get(index)?;
+        if count == 1 {
+            self.queue.remove(index);
+        } else {
+            self.queue[index].1 = count - 1;
+        }
         let work = self.works.get_mut(&id)?;
         work.pending = work.pending.saturating_sub(1);
         work.running = work.running.saturating_add(1);
@@ -652,6 +673,88 @@ impl CallbackTask for WaitWait {
     }
 }
 
+/// `__std_create_threadpool_work`: exact forwarding to the Win32 work-object
+/// state. The callback environment is accepted and ignored under Xenora's
+/// existing partial scheduler model.
+pub(super) fn std_create_threadpool_work(
+    state: &ServicesState,
+    teb: u64,
+    callback: u64,
+    context: u64,
+) -> Result<u64, ExitReason> {
+    if callback == 0 {
+        return state.fail(teb, ERROR_INVALID_PARAMETER, 0);
+    }
+    let mut tp = state.threadpool().lock().expect("threadpool state");
+    let Some(id) = tp.create_work(callback, context) else {
+        return state.fail(teb, ERROR_NOT_ENOUGH_MEMORY, 0);
+    };
+    Ok(id)
+}
+
+/// `__std_submit_threadpool_work`: queue one callback through the shared
+/// work-object state.
+pub(super) fn std_submit_threadpool_work(
+    state: &ServicesState,
+    teb: u64,
+    work: u64,
+) -> Result<(), ExitReason> {
+    let mut tp = state.threadpool().lock().expect("threadpool state");
+    if work == 0 || !tp.submit_work(work, 1) {
+        state.fail(teb, ERROR_INVALID_PARAMETER, ())?;
+    }
+    Ok(())
+}
+
+/// `__std_bulk_submit_threadpool_work`: queue a guest-sized submission count
+/// as one counted queue node. Overflow refuses the whole bulk operation before
+/// any queued work changes.
+pub(super) fn std_bulk_submit_threadpool_work(
+    state: &ServicesState,
+    teb: u64,
+    work: u64,
+    count: u64,
+) -> Result<(), ExitReason> {
+    let mut tp = state.threadpool().lock().expect("threadpool state");
+    if work == 0 || !tp.submit_work(work, count) {
+        state.fail(teb, ERROR_INVALID_PARAMETER, ())?;
+    }
+    Ok(())
+}
+
+/// `__std_close_threadpool_work`: close through the shared work-object state.
+pub(super) fn std_close_threadpool_work(
+    state: &ServicesState,
+    teb: u64,
+    work: u64,
+) -> Result<(), ExitReason> {
+    let mut tp = state.threadpool().lock().expect("threadpool state");
+    if work == 0 || !tp.works.contains_key(&work) {
+        state.fail(teb, ERROR_INVALID_PARAMETER, ())?;
+    }
+    tp.close_work(work);
+    Ok(())
+}
+
+/// `__std_wait_for_threadpool_work_callbacks`: enter the same callback drain
+/// used by the Win32 service.
+pub(super) fn std_wait_for_threadpool_work_callbacks(
+    state: &Arc<ServicesState>,
+    work: u64,
+    cancel: bool,
+) -> Result<CallbackStart, ExitReason> {
+    start_work_wait(
+        state,
+        &Win64Args {
+            rcx: work,
+            rdx: u64::from(cancel),
+            r8: 0,
+            r9: 0,
+            rsp: 0,
+        },
+    )
+}
+
 pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
     let s = Arc::clone(state);
     registry.register_with_status(
@@ -683,7 +786,7 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
                 return s.fail(cpu.gs_base, ERROR_INVALID_PARAMETER, 0);
             }
             let mut tp = s.threadpool().lock().expect("threadpool state");
-            if !tp.submit_work(work) {
+            if !tp.submit_work(work, 1) {
                 return s.fail(cpu.gs_base, ERROR_INVALID_PARAMETER, 0);
             }
             Ok(cpu.get(crate::cpu::Register::Rax))

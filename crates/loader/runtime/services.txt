@@ -2979,6 +2979,46 @@ service msvcp140_atomic_wait.dll __std_atomic_wait_get_remaining_timeout(deadlin
     ref atomic_wait.cpp __std_atomic_wait_get_remaining_timeout
     test guest_msvc_atomic_deadline::atomic_deadlines_follow_the_guest_clock
 
+
+# The MSVCP STL work-object exports forward exactly to the Win32 threadpool
+# work-object operations. They retain Partial status because Xenora's current
+# scheduler runs the callbacks while a guest thread waits, not on parallel
+# host workers.
+service msvcp140_atomic_wait.dll __std_create_threadpool_work(callback: ptr, context: ptr, environment: ptr) -> ptr
+    handler std_create_threadpool_work
+    status partial
+    fails answers null with ERROR_INVALID_PARAMETER for a null callback and null with ERROR_NOT_ENOUGH_MEMORY at the bounded object capacity
+    ref parallel_algorithms.cpp __std_create_threadpool_work
+    test guest_msvc_threadpool_work::stl_and_win32_threadpool_work_objects_share_the_documented_state
+
+service msvcp140_atomic_wait.dll __std_submit_threadpool_work(work: ptr) -> void
+    handler std_submit_threadpool_work
+    status partial
+    fails sets ERROR_INVALID_PARAMETER for an unknown or null work object, changing no queued work
+    ref parallel_algorithms.cpp __std_submit_threadpool_work
+    test guest_msvc_threadpool_work::stl_and_win32_threadpool_work_objects_share_the_documented_state
+
+service msvcp140_atomic_wait.dll __std_bulk_submit_threadpool_work(work: ptr, count: u64) -> void
+    handler std_bulk_submit_threadpool_work
+    status partial
+    fails sets ERROR_INVALID_PARAMETER for an unknown or null work object or pending-count overflow, checking overflow before changing queued work
+    ref parallel_algorithms.cpp __std_bulk_submit_threadpool_work
+    test guest_msvc_threadpool_work::stl_and_win32_threadpool_work_objects_share_the_documented_state
+
+callback msvcp140_atomic_wait.dll __std_wait_for_threadpool_work_callbacks(work: ptr, cancel: bool32) -> void
+    handler std_wait_for_threadpool_work_callbacks
+    status partial
+    fails never of its own: an unknown or null object has no callbacks to drain, matching the void Win32 shape
+    ref parallel_algorithms.cpp __std_wait_for_threadpool_work_callbacks
+    test guest_msvc_threadpool_work::stl_and_win32_threadpool_work_objects_share_the_documented_state
+
+service msvcp140_atomic_wait.dll __std_close_threadpool_work(work: ptr) -> void
+    handler std_close_threadpool_work
+    status partial
+    fails sets ERROR_INVALID_PARAMETER for an unknown or null work object, leaving existing objects unchanged
+    ref parallel_algorithms.cpp __std_close_threadpool_work
+    test guest_msvc_threadpool_work::stl_and_win32_threadpool_work_objects_share_the_documented_state
+
 # The MSVCP ios lifecycle surface: ios_base and basic_ios construction and
 # destruction, the stream buffer binding and replacement operations, and the
 # istream/iostream constructor-destructor pairs in narrow and wide spellings.

@@ -24,3 +24,7 @@ xenora-isa = { path = "../crates/isa" }
 [[bench]]
 name = "gfx1030_identify"
 harness = false
+
+[[bench]]
+name = "memory_compare"
+harness = false

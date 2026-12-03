@@ -371,6 +371,22 @@ test = "cargo test --locked -p xenora-streaming --test dstorage && cargo test --
 uncertainty = "Local synthetic host evidence only. No guest program, COM ABI, Xbox console, GPU destination, commercial title or GDeflate stream was exercised."
 
 [[claim]]
+id = "CLAIM-DSTORAGE-GPU-BATCH-M1"
+class = "A"
+claim = "The original host DirectStorage-style GPU batch path passed focused native Metal tests for multi-megabyte mixed-codec bit equality, independently computed CPU-reference equality, priority selection, malformed-stream isolation, logical cancellation, aggregate-input backpressure and FIFO marker boundaries on Apple silicon."
+sources = [
+    "crates/streaming/src/dstorage.rs",
+    "crates/streaming/src/gpu_pipeline.rs",
+    "crates/streaming/src/gpu_decode.rs",
+    "crates/streaming/tests/gpu_pipeline.rs",
+    "docs/runtime/directstorage.md",
+]
+retrieved = "2026-12-03"
+architecture = "Apple M1 Max, macOS, native ARM64, Rust 1.100.0"
+test = "MTL_DEBUG_LAYER=1 MTL_SHADER_VALIDATION=1 cargo test --locked -p xenora-streaming --features gpu-tests --test gpu_pipeline -- --test-threads=1"
+uncertainty = "Local synthetic host evidence only. GPU execution is synchronous at the host boundary and already dispatched Metal work cannot be recalled. No guest program, COM ABI, Xbox console, GPU-private or texture destination, LZ4-frame/GDeflate GPU stream, commercial title or parallel hardware decoder was exercised."
+
+[[claim]]
 id = "CLAIM-GDEFLATE-PUBLIC-FORMAT"
 class = "B"
 claim = "The implemented container and bitstream semantics are derived only from RFC 1951, expired public IETF draft draft-uralsky-gdeflate-00, and Microsoft's public DirectStorage/GDeflate documentation."

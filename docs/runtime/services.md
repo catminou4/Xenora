@@ -6,14 +6,14 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 
 | Measure | Count |
 | --- | ---: |
-| Services with a declared ABI | 1150 |
+| Services with a declared ABI | 1155 |
 | Data exports (variables, not functions) | 15 |
-| Generated adapters | 1135 |
-| Unique handler implementations | 1057 |
+| Generated adapters | 1140 |
+| Unique handler implementations | 1062 |
 | Implemented | 295 |
-| Partial | 849 |
+| Partial | 854 |
 | Stub | 6 |
-| Conformance-tested through guest dispatch | 1150 |
+| Conformance-tested through guest dispatch | 1155 |
 | API-set aliases (not services) | 963 |
 | Independently accepted | 0 |
 
@@ -356,6 +356,11 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 | `msvcp140.dll!_Cnd_do_broadcast_at_thread_exit` | `() -> u64` | implemented | never of its own: the drain delivers each registered notification, exactly as the documented thread-exit behavior requires |
 | `msvcp140_atomic_wait.dll!__std_atomic_wait_get_deadline` | `(timeout: u64) -> u64` | partial | never: the arithmetic always answers, the infinite sentinel passing through unchanged |
 | `msvcp140_atomic_wait.dll!__std_atomic_wait_get_remaining_timeout` | `(deadline: u64) -> u64` | partial | never: the saturating arithmetic always answers, the infinite sentinel answering the documented maximum |
+| `msvcp140_atomic_wait.dll!__std_create_threadpool_work` | `(callback: ptr, context: ptr, environment: ptr) -> ptr` | partial | answers null with ERROR_INVALID_PARAMETER for a null callback and null with ERROR_NOT_ENOUGH_MEMORY at the bounded object capacity |
+| `msvcp140_atomic_wait.dll!__std_submit_threadpool_work` | `(work: ptr) -> void` | partial | sets ERROR_INVALID_PARAMETER for an unknown or null work object, changing no queued work |
+| `msvcp140_atomic_wait.dll!__std_bulk_submit_threadpool_work` | `(work: ptr, count: u64) -> void` | partial | sets ERROR_INVALID_PARAMETER for an unknown or null work object or pending-count overflow, checking overflow before changing queued work |
+| `msvcp140_atomic_wait.dll!__std_wait_for_threadpool_work_callbacks` | `(work: ptr, cancel: bool32) -> void` | partial | never of its own: an unknown or null object has no callbacks to drain, matching the void Win32 shape |
+| `msvcp140_atomic_wait.dll!__std_close_threadpool_work` | `(work: ptr) -> void` | partial | sets ERROR_INVALID_PARAMETER for an unknown or null work object, leaving existing objects unchanged |
 | `msvcp140.dll!??0ios_base@std@@IEAA@XZ` | `(object: ptr) -> u64` | partial | never of its own: the object arithmetic the contract documents is the whole behavior |
 | `msvcp140.dll!??1ios_base@std@@UEAA@XZ` | `(object: ptr) -> u64` | partial | never of its own: the object arithmetic the contract documents is the whole behavior |
 | `msvcp140.dll!??0?$basic_ios@DU?$char_traits@D@std@@@std@@IEAA@XZ` | `(object: ptr) -> u64` | partial | never of its own: the object arithmetic the contract documents is the whole behavior |

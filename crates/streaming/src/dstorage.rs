@@ -32,6 +32,9 @@ use crate::lz4frame::{Lz4FrameError, decode_lz4_frame};
 use crate::queue::Priority;
 use crate::signal::{EventMode, StreamEvent, StreamFence, WaitError};
 
+#[cfg(feature = "metal-codecs")]
+use crate::gpu_pipeline::{GpuBatchCancellation, GpuBatchError, StorageGpuBatchCompletion};
+
 pub const MAX_STORAGE_QUEUE_CAPACITY: usize = 256;
 pub const MAX_STORAGE_QUEUES: usize = 16;
 pub const MAX_STORAGE_PENDING_SOURCE_BYTES: usize = MAX_ASSET_READ_BYTES;
@@ -79,6 +82,11 @@ impl StorageFile {
 
     pub fn is_empty(&self) -> bool {
         self.file.is_empty()
+    }
+
+    #[cfg(feature = "metal-codecs")]
+    pub(crate) fn read_range(&self, offset: u64, len: usize) -> Result<Vec<u8>, AssetReadError> {
+        self.file.read_range(offset, len)
     }
 }
 
@@ -763,6 +771,142 @@ impl StorageFactory {
             })
             .max_by_key(|&(_, priority, sequence)| (priority, Reverse(sequence)))
             .map(|(id, _, _)| id)
+    }
+
+    #[cfg(feature = "metal-codecs")]
+    fn discard_submitted_request_prefix(&mut self, id: StorageQueueId, count: usize) -> usize {
+        let mut released_source = 0usize;
+        let mut released_output = 0usize;
+        {
+            let queue = self.queues.get_mut(&id).expect("batch queue exists");
+            for _ in 0..count {
+                let submitted = queue
+                    .submitted
+                    .pop_front()
+                    .expect("batch prefix remains submitted");
+                let Command::Request(request) = submitted.command else {
+                    unreachable!("GPU batch prefix contains only requests")
+                };
+                released_source += request.source_len;
+                released_output += request.uncompressed_size;
+            }
+        }
+        self.pending_source_bytes -= released_source;
+        self.pending_output_bytes -= released_output;
+        count
+    }
+
+    /// Complete a priority-selected batch of consecutive requests on Metal.
+    ///
+    /// Only requests at the front of the selected queue are batched, preserving
+    /// the host model's FIFO marker semantics. The call is synchronous. A shared
+    /// cancellation token checked before dispatch and before publication can
+    /// logically cancel the batch; GPU work already dispatched is not recalled.
+    /// `max_requests` is clamped to the public 64-request batch bound. Returns
+    /// `Ok(None)` when no GPU-compatible request is at the front.
+    #[cfg(feature = "metal-codecs")]
+    pub fn process_next_gpu_batch(
+        &mut self,
+        compute: &xenora_metal::NativeCompute,
+        max_requests: usize,
+        cancellation: Option<&GpuBatchCancellation>,
+    ) -> Result<Option<StorageGpuBatchCompletion>, GpuBatchError> {
+        use crate::gpu_pipeline::{
+            MAX_GPU_BATCH_REQUESTS, decode_prepared_on_gpu, prepare_gpu_request,
+            validate_gpu_request,
+        };
+
+        if max_requests == 0 {
+            return Err(GpuBatchError::InvalidRequest(
+                "GPU batch request count must be nonzero",
+            ));
+        }
+        let max_requests = max_requests.min(MAX_GPU_BATCH_REQUESTS);
+        let Some(id) = self.next_ready_queue() else {
+            return Ok(None);
+        };
+
+        let mut requests = Vec::new();
+        {
+            let queue = self.queues.get(&id).expect("selected queue exists");
+            for submitted in &queue.submitted {
+                match &submitted.command {
+                    Command::Request(request) if requests.len() < max_requests => {
+                        match validate_gpu_request(request) {
+                            Ok(()) => requests.push(request.clone()),
+                            Err(error) if requests.is_empty() => return Err(error),
+                            Err(_) => break,
+                        }
+                    }
+                    _ => break,
+                }
+            }
+        }
+        if requests.is_empty() {
+            return Ok(None);
+        }
+        let mut encoded_total = 0usize;
+        let mut decoded_total = 0usize;
+        for request in &requests {
+            encoded_total = encoded_total
+                .checked_add(request.source_len)
+                .ok_or(GpuBatchError::BatchLimit("encoded byte total overflow"))?;
+            decoded_total = decoded_total
+                .checked_add(request.uncompressed_size)
+                .ok_or(GpuBatchError::BatchLimit("decoded byte total overflow"))?;
+        }
+        if encoded_total > crate::gpu_pipeline::MAX_GPU_BATCH_ENCODED_BYTES {
+            return Err(GpuBatchError::BatchLimit("encoded payload exceeds 16 MiB"));
+        }
+        if decoded_total > crate::gpu_pipeline::MAX_GPU_BATCH_DECODED_BYTES {
+            return Err(GpuBatchError::BatchLimit("decoded payload exceeds 16 MiB"));
+        }
+
+        let mut prepared = Vec::with_capacity(requests.len());
+        for (index, request) in requests.iter().enumerate() {
+            prepared.push(prepare_gpu_request(index, request)?);
+        }
+
+        if cancellation.is_some_and(GpuBatchCancellation::is_cancelled) {
+            let count = self.discard_submitted_request_prefix(id, requests.len());
+            return Ok(Some(StorageGpuBatchCompletion::Cancelled {
+                queue: id,
+                requests: count,
+            }));
+        }
+
+        let decoded = decode_prepared_on_gpu(compute, &prepared)?;
+        if cancellation.is_some_and(GpuBatchCancellation::is_cancelled) {
+            drop(decoded);
+            let count = self.discard_submitted_request_prefix(id, requests.len());
+            return Ok(Some(StorageGpuBatchCompletion::Cancelled {
+                queue: id,
+                requests: count,
+            }));
+        }
+
+        let mut outcomes = decoded.outcomes.into_iter();
+        let mut results = Vec::with_capacity(requests.len());
+        {
+            let queue = self.queues.get_mut(&id).expect("batch queue exists");
+            for request in &requests {
+                let outcome = outcomes.next().expect("one outcome per batch request");
+                if let Err(error) = &outcome {
+                    queue.record_failure(request, error);
+                }
+                results.push(crate::gpu_pipeline::GpuBatchRequestResult {
+                    tag: request.cancellation_tag,
+                    name: request.name.clone(),
+                    result: outcome,
+                });
+            }
+        }
+        self.discard_submitted_request_prefix(id, requests.len());
+        Ok(Some(StorageGpuBatchCompletion::Completed {
+            queue: id,
+            output: decoded.output,
+            results,
+        }))
     }
 
     fn execute_request(request: &StorageRequest) -> Result<Vec<u8>, StorageFailure> {

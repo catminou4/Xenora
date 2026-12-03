@@ -53,6 +53,7 @@ before creating the object.
 | `XenoraCreateBuffer` | `device`, `guestAddr`, `byteLength`, `ppResource` | Creates a buffer whose contents are the `byteLength` guest bytes at `guestAddr`. |
 | `XenoraCreateRenderTarget` | `device`, `width`, `height`, `ppResource` | Creates an `R8G8B8A8_UNORM` two-dimensional render target. |
 | `XenoraCreateTexture2D` | `device`, `width`, `height`, `format`, `guestAddr`, `ppResource` | Creates a single-level 2D texture from tightly packed `R8G8B8A8_UNORM` texels (28) or `BC1_UNORM` blocks (71) at `guestAddr`. `guestAddr` may be `0` for a texture with no guest backing. |
+| `XenoraCreateTexture2DFromDesc` | `device`, `guestDesc`, `ppResource` | Creates a 2D texture with one to eight mip levels from an 8-byte aligned, 64-byte guest block: the Win64 `D3D12_RESOURCE_DESC` (56 bytes) followed by Xenora's extension, the `u64` guest address of the tightly packed mip chain, level 0 first (`0` for none). See [Mip chains](#mip-chains). |
 | `XenoraSetVertexBuffer` | `list`, `slot`, `resource`, `offset`, `stride` | Binds a vertex buffer at `slot`, which must be `0`. `stride` is the size of one vertex record in bytes and must be at least 16. |
 | `XenoraSetIndexBuffer` | `list`, `resource`, `offset`, `dxgiFormat` | Binds an index buffer. `dxgiFormat` is `57` (`R16_UINT`) or `42` (`R32_UINT`). |
 | `XenoraSetRenderTarget` | `list`, `resource`, `clearColor` | Binds the colour target and the clear colour. `resource` may be `0` for no target. `clearColor` is packed `R | G<<8 | B<<16 | A<<24`. |
@@ -65,6 +66,7 @@ before creating the object.
 | `XenoraGetLastFrameInfo` | `ppInfo` | Writes four `u32`s: backend, width, height, draw count. |
 | `XenoraCreateDescriptorHeap` | `device`, `heapType`, `numDescriptors`, `ppHeap` | Creates a descriptor heap. `heapType` is `0` (`CBV_SRV_UAV`) or `1` (`SAMPLER`). |
 | `XenoraCreateShaderResourceView` | `device`, `heap`, `slot`, `resource`, `format` | Writes a shader resource view over `resource` into the heap slot. The format must equal the resource's. |
+| `XenoraCreateShaderResourceViewFromDesc` | `device`, `heap`, `slot`, `resource`, `guestViewDesc` | Writes a `Texture2D` view with an explicit mip range from an 8-byte aligned, 40-byte guest `D3D12_SHADER_RESOURCE_VIEW_DESC`. |
 | `XenoraCreateSampler` | `device`, `heap`, `slot`, `filter`, `addressU`, `addressV`, `addressW` | Writes a sampler into the heap slot. The filter must be `0` (point). U and V each accept clamp (`1` or `3`), mirror (`2`), or mirror-once (`5`); W must be clamp. |
 | `XenoraCreateSamplerFromDesc` | `device`, `heap`, `slot`, `guestDesc` | Reads one aligned 52-byte `D3D12_SAMPLER_DESC` from guest memory. Unlike the legacy call, U/V value `1` means wrap; border (`4`) uses the supplied colour. |
 | `XenoraCreateRootSignature` | `device`, `srvParameter`, `samplerParameter`, `ppRootSignature` | Creates a root signature with exactly two pixel-stage descriptor tables: one for the shader resource view at root parameter index `srvParameter` and one for the sampler at `samplerParameter`. The two indices must differ. |
@@ -126,8 +128,9 @@ therefore needs a stride of at least 32 bytes.
 
 A guest that wants a sampled texture binds it in the usual order:
 
-1. Create the texture with `XenoraCreateTexture2D`, pointing at guest memory
-   that holds its pixels.
+1. Create the texture with `XenoraCreateTexture2D` (one level) or
+   `XenoraCreateTexture2DFromDesc` (a [mip chain](#mip-chains)), pointing at
+   guest memory that holds its pixels.
 2. Create a `CBV_SRV_UAV` descriptor heap and a `SAMPLER` descriptor heap.
 3. Create a shader resource view over the texture in a slot of the first heap,
    and a sampler in a slot of the second.
@@ -141,6 +144,26 @@ A guest that wants a sampled texture binds it in the usual order:
 The service computes the CPU and GPU descriptor handles for a heap slot
 internally, so a guest never performs descriptor handle arithmetic and never
 sees a host pointer. A slot beyond the heap's descriptor count is refused.
+
+## Mip chains
+
+`XenoraCreateTexture2DFromDesc` reads the public Win64 resource description.
+Xenora accepts dimension `TEXTURE2D`, alignment `0` or 65536, one array slice,
+one sample, unknown layout, no flags, format `R8G8B8A8_UNORM` (28) or
+`BC1_UNORM` (71), at most 64 by 64 texels, and `MipLevels` from 1 to the full
+chain of the size (never more than 8). `MipLevels` 0, which asks Direct3D 12 for
+the full chain, is refused. Every level of a BC1 texture must have dimensions
+that are multiples of four, so an 8 by 8 BC1 texture may have two levels but not
+three. Levels are packed one after another without padding; this is Xenora's
+guest layout, not a Direct3D 12 subresource footprint.
+
+`XenoraCreateShaderResourceViewFromDesc` accepts the view dimension
+`TEXTURE2D`, the default four-component mapping (`0x1688`), plane slice 0, a
+`ResourceMinLODClamp` of 0, the resource's own format, and a range that starts at
+`MostDetailedMip` inside the resource and covers a positive number of levels, or
+`0xFFFFFFFF` for the rest. A textured draw samples the view's most detailed mip.
+The draw path samples at level zero only, so the other levels of a view are
+never selected by level of detail.
 
 ## The execution path
 

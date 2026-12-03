@@ -66,6 +66,20 @@ metal_mapping = "Not applicable; native CoreAudio output and headless PCM captur
 limitations = "Bounded Windows audio interfaces and codecs; no effects, capture, XMA decoding, physical waveform measurement or Xbox execution. Independent acceptance remains pending."
 test = "cargo test --locked -p xenora-loader --test guest_audio_stream; explicit CoreAudio tests in guest_xaudio2_callbacks and guest_audio_stream"
 
+
+[[feature]]
+id = "host-streaming"
+implementation = "implemented"
+correctness = "native-gpu-batch-suite-passed"
+hardware_verification = "verified"
+hardware_target = "Apple M1 Max"
+claims = ["CLAIM-DSTORAGE-HOST-M1", "CLAIM-DSTORAGE-GPU-BATCH-M1"]
+architecture = "arm64 macOS"
+semantics = "Host DirectStorage-style prioritized batches decode bounded independent stored, zlib, raw DEFLATE and raw LZ4 requests through Metal compute into zero-copy shared output"
+metal_mapping = "One bounded Metal compute invocation per independent request over page-aligned shared memory"
+limitations = "Host middleware only; no COM or guest registration, authentic Xbox ABI, GPU-private or texture destination, LZ4-frame/GDeflate GPU decoding, recall of dispatched GPU work or commercial-title evidence. Independent acceptance remains pending."
+test = "cargo test --locked -p xenora-streaming; MTL_DEBUG_LAYER=1 MTL_SHADER_VALIDATION=1 cargo test --locked -p xenora-streaming --features gpu-tests --test gpu_pipeline -- --test-threads=1"
+
 [[feature]]
 id = "xbox-execution"
 implementation = "unsupported"

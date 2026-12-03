@@ -2562,6 +2562,19 @@ fn validate_words(source: &str, entry: &str, input: &[u32]) -> Result<(), MetalE
     validate_source(source, &[entry])
 }
 
+/// Validate trusted-MSL source bounds and entry names without compiling.
+///
+/// The check matches the one run before pipeline creation: a nonempty source of
+/// at most 64 KiB and nonempty entry names. It creates no Metal object and is
+/// safe for CPU-only tools and fuzz targets.
+///
+/// # Errors
+///
+/// Returns an error for an empty or oversized source or an empty entry name.
+pub fn validate_msl_source(source: &str, entries: &[&str]) -> Result<(), MetalError> {
+    validate_source(source, entries)
+}
+
 fn validate_source(source: &str, entries: &[&str]) -> Result<(), MetalError> {
     if source.is_empty()
         || source.len() > MAX_SOURCE_BYTES

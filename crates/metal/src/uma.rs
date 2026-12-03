@@ -79,6 +79,101 @@ impl Drop for PageAlignedBacking {
     }
 }
 
+/// Device-allocated shared `MTLBuffer` for bounded host-visible churn.
+///
+/// Unlike [`UmaSharedBuffer`], the driver owns the storage, so this is the raw
+/// allocation path rather than a zero-copy wrap of caller memory.
+pub struct NativeBuffer {
+    buffer: Retained<ProtocolObject<dyn MTLBuffer>>,
+    byte_len: usize,
+}
+
+// SAFETY: The buffer is retained and not shared with the GPU while borrowed;
+// host access happens through exclusive methods on one thread.
+unsafe impl Send for NativeBuffer {}
+
+impl NativeBuffer {
+    /// Allocate a shared device buffer of exactly `byte_len` bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for a zero or oversized length or allocation failure.
+    pub fn new(
+        device: &ProtocolObject<dyn MTLDevice>,
+        byte_len: usize,
+    ) -> Result<Self, MetalError> {
+        if byte_len == 0 || byte_len > MAX_UMA_BUFFER_BYTES {
+            return Err(MetalError::new(
+                "native buffer",
+                format!("expected 1..={MAX_UMA_BUFFER_BYTES} bytes, found {byte_len}"),
+            ));
+        }
+        let buffer = device
+            .newBufferWithLength_options(byte_len, MTLResourceOptions::StorageModeShared)
+            .ok_or_else(|| MetalError::new("newBufferWithLength", "buffer allocation failed"))?;
+        Ok(Self { buffer, byte_len })
+    }
+
+    /// Buffer byte length.
+    #[must_use]
+    pub const fn byte_len(&self) -> usize {
+        self.byte_len
+    }
+
+    /// Write little-endian 32-bit words into the buffer.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the word slice exceeds the buffer length.
+    pub fn write_words(&mut self, words: &[u32]) -> Result<(), MetalError> {
+        let needed = std::mem::size_of_val(words);
+        if needed > self.byte_len {
+            return Err(MetalError::new(
+                "native buffer",
+                "word slice exceeds the allocated length",
+            ));
+        }
+        // SAFETY: The shared buffer holds at least `needed` bytes, no GPU
+        // command is using it, and the source is disjoint from Metal storage.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                words.as_ptr().cast::<u8>(),
+                self.buffer.contents().cast::<u8>().as_ptr(),
+                needed,
+            );
+        }
+        Ok(())
+    }
+
+    /// Read `word_count` little-endian 32-bit words from the buffer.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the read exceeds the buffer length.
+    pub fn read_words(&self, word_count: usize) -> Result<Vec<u32>, MetalError> {
+        let needed = word_count
+            .checked_mul(std::mem::size_of::<u32>())
+            .ok_or_else(|| MetalError::new("native buffer", "readback byte count overflowed"))?;
+        if needed > self.byte_len {
+            return Err(MetalError::new(
+                "native buffer",
+                "readback exceeds the allocated length",
+            ));
+        }
+        let mut words = vec![0_u32; word_count];
+        // SAFETY: The buffer is live and shared, and the destination is a
+        // distinct initialized vector of exactly `needed` bytes.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                self.buffer.contents().cast::<u8>().as_ptr(),
+                words.as_mut_ptr().cast::<u8>(),
+                needed,
+            );
+        }
+        Ok(words)
+    }
+}
+
 /// Timing breakdown for a synchronous zero-copy UMA compute dispatch.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct UmaRunTiming {

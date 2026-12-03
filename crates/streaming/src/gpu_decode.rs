@@ -26,7 +26,7 @@ pub const MAX_GPU_DEFLATE_BLOCKS: usize = 4096;
 
 const DESCRIPTOR_WORDS: usize = 5;
 const WORD_BYTES: usize = std::mem::size_of::<u32>();
-const KERNEL: &str = concat!(
+pub(crate) const ARCHIVE_CODEC_KERNEL: &str = concat!(
     include_str!("gpu_common.metal"),
     "\n",
     include_str!("gpu_lz4.metal"),
@@ -143,7 +143,7 @@ pub fn decode_archive_on_gpu(
 
     compute
         .dispatch_uma_words(
-            KERNEL,
+            ARCHIVE_CODEC_KERNEL,
             "decode_archive_chunks",
             &packed_input,
             &mut packed_output,

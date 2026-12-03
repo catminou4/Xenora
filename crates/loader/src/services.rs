@@ -1405,7 +1405,7 @@ pub fn register_standard_services(registry: &mut ImportRegistry, state: Arc<Serv
     }
     registry.hooks = Some(Arc::clone(&state.hooks));
     threads::register(registry, &state);
-    static_cxx::register(registry);
+    static_cxx::register(registry, Arc::clone(&state));
     msvc_stl::register(registry, &state);
     msvc_thread::register(registry, &state);
     msvc_mutex::register(registry, &state);
@@ -2270,6 +2270,53 @@ pub(crate) mod handlers {
     /// _getpid: the same identifier as GetCurrentProcessId.
     pub fn getpid(context: &mut ServiceContext<'_>) -> Outcome<u64> {
         super::crt_legacy::getpid_typed(context.state)
+    }
+
+    pub(crate) fn std_create_threadpool_work(
+        context: &mut ServiceContext<'_>,
+        callback: u64,
+        context_argument: u64,
+        _environment: u64,
+    ) -> Outcome<u64> {
+        super::threadpool::std_create_threadpool_work(
+            context.state,
+            context.teb,
+            callback,
+            context_argument,
+        )
+    }
+
+    pub(crate) fn std_submit_threadpool_work(
+        context: &mut ServiceContext<'_>,
+        work: u64,
+    ) -> Outcome<()> {
+        super::threadpool::std_submit_threadpool_work(context.state, context.teb, work)
+    }
+
+    pub(crate) fn std_bulk_submit_threadpool_work(
+        context: &mut ServiceContext<'_>,
+        work: u64,
+        count: u64,
+    ) -> Outcome<()> {
+        super::threadpool::std_bulk_submit_threadpool_work(context.state, context.teb, work, count)
+    }
+
+    pub(crate) fn std_close_threadpool_work(
+        context: &mut ServiceContext<'_>,
+        work: u64,
+    ) -> Outcome<()> {
+        super::threadpool::std_close_threadpool_work(context.state, context.teb, work)
+    }
+
+    pub(crate) fn std_wait_for_threadpool_work_callbacks(
+        state: &Arc<ServicesState>,
+        _memory: &mut GuestMemory,
+        _teb: u64,
+        _scratch: u64,
+        work: u64,
+        cancel: bool,
+    ) -> Result<crate::imports::CallbackStart, ExitReason> {
+        super::threadpool::std_wait_for_threadpool_work_callbacks(state, work, cancel)
     }
 
     pub(crate) use super::static_cxx::{

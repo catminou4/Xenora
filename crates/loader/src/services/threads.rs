@@ -752,6 +752,10 @@ impl ServicesState {
         }
         super::msvc_xnotify::drain_thread_exit(self, memory, id, thread.teb);
         self.abandon_mutexes(thread.teb);
+        self.pthreads
+            .lock()
+            .expect("pthread state")
+            .retire_once_owner(thread.teb);
         self.retire_thread_last_error(thread.teb);
         self.com().retire_thread(thread.teb);
         self.wasapi

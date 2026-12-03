@@ -75,7 +75,7 @@ retired prototype's fixture and coverage record is in
 - [Packaged scene fixture](../fixtures/pe/package-scene/README.md) — Relocate a guest DLL, render two reference frames and export the guest file through the CLI.
 - [GDeflate tiled streams](runtime/gdeflate.md) — Bounded clean-room tiled-stream decoding, validation limits, vector provenance and non-goals.
 - [Guest audio runtime](runtime/xaudio2.md) — XAudio2 voices and deferred commands, PCM and ADPCM decoding, audio routing, guest callback scheduling, the native CoreAudio sink and the WASAPI render boundary.
-- [DirectStorage-style host streaming](runtime/directstorage.md) — Bounded host queues, status/fence/event markers, cancellation, memory reads and LZ4 frame decompression, with explicit guest-ABI exclusions.
+- [DirectStorage-style host streaming](runtime/directstorage.md) — Bounded host queues, status/fence/event markers, cancellation, memory reads, LZ4 frame decompression and a bounded native Metal batch path, with explicit guest-ABI exclusions.
 - [Host save containers](runtime/save.md) — Bounded local provider/container/blob persistence with atomic multi-blob updates, quotas, corruption detection and explicit cloud and guest-ABI limits.
 - [Deterministic local user profiles](runtime/profiles.md) — Host-only local profile fixtures, session-local IDs, gamertag components, handle lifecycle and explicit Xbox Live/network limits.
 - [Read-only package VFS](runtime/package-vfs.md) — Bounded multi-drive host package mounts, case-insensitive Windows-style path resolution, traversal refusal and concurrent read-only handles.
@@ -107,7 +107,7 @@ retired prototype's fixture and coverage record is in
 - [Structured startup reports](testing/startup-reports.md) — Interpret the CLI worker’s live startup stages and termination details.
 - [Gate A: a compiled C program](testing/gate-a.md) — The two milestones, what the A1 and A2 tests check and what they do not show.
 - [Application fixture runner](../scripts/compat/README.md) — Run selected original fixture tests and compare their recorded outcomes.
-- [Mutation testing](testing/mutation.md) and [benchmark protocol](testing/benchmarks.md) — Test sensitivity, benchmark inputs, and timing requirements.
+- [Mutation testing](testing/mutation.md), [fuzzing](testing/fuzzing.md) and [benchmark protocol](testing/benchmarks.md) — Test sensitivity, fuzz targets and seed corpora, benchmark inputs, and timing requirements.
 
 ## Research and engineering decisions
 

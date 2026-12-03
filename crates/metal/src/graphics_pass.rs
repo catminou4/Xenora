@@ -541,6 +541,24 @@ fn validate_stage_bindings(
     Ok(())
 }
 
+impl GraphicsPass<'_> {
+    /// Validate this pass's bounded descriptor contract without creating any
+    /// Metal object.
+    ///
+    /// This is the same check the render path runs before compilation. It
+    /// covers source and entry bounds, dimensions, color-target count and clear
+    /// colors, draw and vertex-position limits, depth attachment consistency and
+    /// constant-buffer slots. It is safe to call from CPU-only tools and fuzz
+    /// targets.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first violated graphics-pass contract rule.
+    pub fn validate_contract(&self) -> Result<(), MetalError> {
+        validate_graphics_pass(self)
+    }
+}
+
 fn validate_graphics_pass(pass: &GraphicsPass<'_>) -> Result<(), MetalError> {
     validate_source(pass.source, &pass.entries)?;
     if pass.width == 0

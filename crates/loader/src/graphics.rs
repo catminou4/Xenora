@@ -264,6 +264,8 @@ impl IndexFormat {
 pub const MAX_DESCRIPTORS_PER_HEAP: u32 = 64;
 /// Largest width and height of a texture that a shader resource view reads.
 pub const MAX_TEXTURE_DIMENSION: u32 = 64;
+/// Most mip levels a committed 2D texture may have.
+pub const MAX_TEXTURE_MIP_LEVELS: u32 = 8;
 /// `GetDescriptorHandleIncrementSize` for both supported heap types. Guests
 /// must query it rather than assume a value, as on D3D12.
 pub const DESCRIPTOR_HANDLE_INCREMENT: u32 = 32;
@@ -391,6 +393,27 @@ impl TextureFormat {
             Self::Rgba8Unorm => width as usize * height as usize * 4,
             Self::Bc1Unorm => width.div_ceil(4) as usize * height.div_ceil(4) as usize * 8,
         }
+    }
+
+    /// Width and height of mip `level` of a `width` × `height` texture.
+    pub const fn level_extent(width: u32, height: u32, level: u32) -> (u32, u32) {
+        let width = width >> level;
+        let height = height >> level;
+        (
+            if width == 0 { 1 } else { width },
+            if height == 0 { 1 } else { height },
+        )
+    }
+
+    /// Offset of mip `level` in a tightly packed chain of a `width` ×
+    /// `height` texture, which is also the size of the levels before it.
+    pub fn level_offset(self, width: u32, height: u32, level: u32) -> usize {
+        (0..level)
+            .map(|before| {
+                let (width, height) = Self::level_extent(width, height, before);
+                self.level_size(width, height)
+            })
+            .sum()
     }
 }
 
@@ -745,6 +768,8 @@ enum Descriptor {
     Srv {
         resource: GraphicsHandle,
         format: TextureFormat,
+        /// The view's most detailed mip, which a level-zero sample reads.
+        level: u32,
     },
     Sampler(SamplerDesc),
 }
@@ -1903,6 +1928,32 @@ impl GraphicsContext {
         initial_state: ResourceStates,
         guest_addr: Option<u64>,
     ) -> Result<GraphicsHandle, GraphicsError> {
+        self.create_committed_texture2d_mips(
+            device,
+            width,
+            height,
+            1,
+            format,
+            initial_state,
+            guest_addr,
+        )
+    }
+
+    /// Create a committed 2D texture with `mip_levels` levels, at most
+    /// [`MAX_TEXTURE_MIP_LEVELS`] and no more than the full chain. A guest
+    /// backing holds every level tightly packed, level zero first. Every level
+    /// of a BC1 texture must have dimensions that are multiples of four.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_committed_texture2d_mips(
+        &mut self,
+        device: GraphicsHandle,
+        width: u32,
+        height: u32,
+        mip_levels: u32,
+        format: u32,
+        initial_state: ResourceStates,
+        guest_addr: Option<u64>,
+    ) -> Result<GraphicsHandle, GraphicsError> {
         if !self.devices.contains_key(&device) {
             return Err(GraphicsError::InvalidDeviceHandle);
         }
@@ -1913,8 +1964,15 @@ impl GraphicsContext {
         {
             return Err(GraphicsError::Unsupported("texture size"));
         }
+        let full_chain = u32::BITS - width.max(height).leading_zeros();
+        if mip_levels == 0 || mip_levels > MAX_TEXTURE_MIP_LEVELS.min(full_chain) {
+            return Err(GraphicsError::Unsupported("mip levels"));
+        }
         if format == TextureFormat::Bc1Unorm
-            && (!width.is_multiple_of(4) || !height.is_multiple_of(4))
+            && (0..mip_levels).any(|level| {
+                let (width, height) = TextureFormat::level_extent(width, height, level);
+                !width.is_multiple_of(4) || !height.is_multiple_of(4)
+            })
         {
             return Err(GraphicsError::Unsupported(
                 "BC1 size not a multiple of four",
@@ -1931,12 +1989,12 @@ impl GraphicsContext {
                     width: u64::from(width),
                     height,
                     depth_or_array_size: 1,
-                    mip_levels: 1,
+                    mip_levels: mip_levels as u16,
                     format_rgba8: format == TextureFormat::Rgba8Unorm,
                 },
                 state: initial_state,
                 guest_backing_addr: guest_addr,
-                data: vec![0; format.level_size(width, height)],
+                data: vec![0; format.level_offset(width, height, mip_levels)],
                 texture_format: Some(format),
             },
         );
@@ -2076,12 +2134,9 @@ impl GraphicsContext {
             .resources
             .get(&resource)
             .ok_or(GraphicsError::InvalidResourceHandle)?;
-        if res.desc.dimension != ResourceDimension::Texture2D
-            || res.desc.depth_or_array_size != 1
-            || res.desc.mip_levels != 1
-        {
+        if res.desc.dimension != ResourceDimension::Texture2D || res.desc.depth_or_array_size != 1 {
             return Err(GraphicsError::Unsupported(
-                "SRV of a resource other than a single-level, single-slice 2D texture",
+                "SRV of a resource other than a single-slice 2D texture",
             ));
         }
         if desc.view_dimension != SrvDimension::Texture2D {
@@ -2089,9 +2144,14 @@ impl GraphicsContext {
                 "SRV dimension other than Texture2D",
             ));
         }
-        if desc.most_detailed_mip != 0 || desc.mip_levels != 1 {
+        // `UINT32_MAX` levels takes every level from the most detailed one.
+        let available = u32::from(res.desc.mip_levels).saturating_sub(desc.most_detailed_mip);
+        if available == 0
+            || desc.mip_levels == 0
+            || (desc.mip_levels != u32::MAX && desc.mip_levels > available)
+        {
             return Err(GraphicsError::Unsupported(
-                "SRV mip range other than level 0",
+                "SRV mip range outside the resource",
             ));
         }
         let format = TextureFormat::from_dxgi(desc.format)
@@ -2109,7 +2169,11 @@ impl GraphicsContext {
         self.write_descriptor(
             dest,
             DescriptorHeapType::CbvSrvUav,
-            Descriptor::Srv { resource, format },
+            Descriptor::Srv {
+                resource,
+                format,
+                level: desc.most_detailed_mip,
+            },
             Some(res.device),
         )
     }
@@ -3353,7 +3417,14 @@ impl GraphicsContext {
         let srv = self.resolve_table(bindings, root_signature.srv, bindings.srv_heap)?;
         let sampler =
             self.resolve_table(bindings, root_signature.sampler, bindings.sampler_heap)?;
-        let (Descriptor::Srv { resource, format }, Descriptor::Sampler(sampler)) = (srv, sampler)
+        let (
+            Descriptor::Srv {
+                resource,
+                format,
+                level,
+            },
+            Descriptor::Sampler(sampler),
+        ) = (srv, sampler)
         else {
             return Err(GraphicsError::InvalidDescriptor);
         };
@@ -3369,10 +3440,11 @@ impl GraphicsContext {
         {
             return Err(GraphicsError::ResourceLifetimeViolation);
         }
-        let width = texture.desc.width as u32;
-        let height = texture.desc.height;
+        let (full_width, full_height) = (texture.desc.width as u32, texture.desc.height);
+        let (width, height) = TextureFormat::level_extent(full_width, full_height, level);
         let mut bytes = vec![0; format.level_size(width, height)];
-        Self::read_resource(texture, memory, 0, &mut bytes)?;
+        let offset = format.level_offset(full_width, full_height, level);
+        Self::read_resource(texture, memory, offset, &mut bytes)?;
 
         let (positions, texcoords) = self.fetch_textured_vertices(
             memory,

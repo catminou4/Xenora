@@ -2,7 +2,9 @@
 
 #![cfg(all(target_arch = "aarch64", target_os = "macos"))]
 
-use xenora_metal::{APPLE_VM_PAGE_SIZE, MAX_UMA_BUFFER_BYTES, NativeCompute, UmaSharedBuffer};
+use xenora_metal::{
+    APPLE_VM_PAGE_SIZE, MAX_UMA_BUFFER_BYTES, NativeBuffer, NativeCompute, UmaSharedBuffer,
+};
 
 const SCALE_ADD_KERNEL: &str = r#"
 #include <metal_stdlib>
@@ -97,5 +99,39 @@ fn rejects_invalid_sizes_misaligned_exact_pages_and_oob_dispatches() {
     assert!(
         ctx.dispatch_uma_words(SCALE_ADD_KERNEL, "scale_add", &input, &mut output, 5)
             .is_err()
+    );
+}
+
+#[test]
+fn native_shared_buffer_round_trips_words_and_refuses_overruns() {
+    let ctx = NativeCompute::new().expect("Metal context should open");
+    let words: Vec<u32> = (0..256_u32)
+        .map(|word| word.wrapping_mul(0x9e37_79b9))
+        .collect();
+    let mut buffer = NativeBuffer::new(ctx.device(), words.len() * 4).expect("native buffer");
+    assert_eq!(buffer.byte_len(), words.len() * 4);
+    buffer.write_words(&words).expect("write words");
+    assert_eq!(buffer.read_words(words.len()).expect("read words"), words);
+
+    assert_eq!(
+        buffer
+            .write_words(&vec![0_u32; words.len() + 1])
+            .expect_err("oversized write")
+            .operation,
+        "native buffer"
+    );
+    assert_eq!(
+        buffer
+            .read_words(words.len() + 1)
+            .expect_err("oversized read")
+            .operation,
+        "native buffer"
+    );
+    assert_eq!(
+        NativeBuffer::new(ctx.device(), 0)
+            .err()
+            .expect("zero length")
+            .operation,
+        "native buffer"
     );
 }

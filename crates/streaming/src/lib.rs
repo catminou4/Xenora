@@ -36,6 +36,9 @@ pub mod staging;
 #[cfg(feature = "metal-codecs")]
 pub mod gpu_decode;
 
+#[cfg(feature = "metal-codecs")]
+pub mod gpu_pipeline;
+
 use std::fmt;
 
 const MAGIC: &[u8; 8] = b"XSTRM01\0";

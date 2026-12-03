@@ -320,3 +320,26 @@ loader regressions in each worktree.
 ```sh
 cargo test --locked --target aarch64-apple-darwin -p xenora-loader --lib module_tls::
 ```
+
+## Comparative memory-path and detile benchmark
+
+`benchmarks/benches/memory_compare.rs` compares the backend's memory paths and
+GPU versus CPU tiled BC detiling over identical payloads.
+
+```sh
+MTL_DEBUG_LAYER=0 MTL_SHADER_VALIDATION=0 \
+    cargo bench --locked -p xenora-benchmarks --bench memory_compare
+```
+
+| Suite | Comparison |
+| --- | --- |
+| `memory` | placement `HeapArena` sub-allocation vs raw shared `NativeBuffer` churn vs `UmaSharedBuffer` zero-copy, 30 rounds of 16 allocations of 64 KiB per path after 3 warm-up rounds |
+| `detile` | GPU `detile_tiled_bc` vs CPU `linearize_cpu` for 512×512 BC1 and BC7 with 4 KiB and 64 KiB swizzles |
+
+Every payload is written and read back (memory) or compared byte-for-byte
+against the independent CPU reference (detile) before timing; a mismatch aborts
+the benchmark. Output records the device, macOS and Xcode versions, warm-up and
+sample counts, the validation environment, block, tiled and linear byte counts,
+min/median/p95 and throughput.
+Current numbers and the per-call GPU overhead limitation are recorded in
+[`docs/interfaces.md`](../interfaces.md#local-memory-path-and-detiling-observations).

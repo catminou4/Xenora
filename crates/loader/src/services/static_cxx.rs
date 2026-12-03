@@ -15,7 +15,6 @@
 //! mingw-w64 `errno.h` values. The scheduler runs one guest thread at a time,
 //! so the host keeps the lock and key state and never reads the mutex word.
 
-#[cfg(test)]
 use super::ServicesState;
 use super::advapi::fill_random;
 use super::crt::set_errno;
@@ -23,7 +22,6 @@ use crate::cpu::ExitReason;
 use crate::imports::{CallbackStart, CallbackStep, CallbackTask, ImportRegistry, ServiceStatus};
 use crate::memory::{GuestMemory, MemoryError, PROCESS_HEAP};
 use std::collections::{BTreeSet, HashMap};
-#[cfg(test)]
 use std::sync::Arc;
 
 #[cfg(test)]
@@ -72,31 +70,74 @@ pub(crate) struct Pthreads {
     values: HashMap<(u64, u32), u64>,
     /// Locked mutexes by guest address, with the owning thread's TEB.
     owners: HashMap<u64, u64>,
+    /// Running once initializers by control address, with the owner's TEB.
+    once_pending: HashMap<u64, u64>,
 }
 
-/// `pthread_once`: runs the routine, then returns 0.
-struct Once;
+impl Pthreads {
+    /// A thread that disappears before its initializer returns cannot publish
+    /// completion. Release only the once ownership so a contender may retry;
+    /// the control word itself remains zero.
+    pub(crate) fn retire_once_owner(&mut self, teb: u64) {
+        self.once_pending.retain(|_, owner| *owner != teb);
+    }
+}
+
+/// `pthread_once` after its initializer returns. Publication happens here,
+/// never before the callback, so a competing caller cannot observe completion
+/// before the initializer's writes.
+struct Once {
+    state: Arc<ServicesState>,
+    once: u64,
+}
 
 impl CallbackTask for Once {
-    fn resume(&mut self, _: u64, _: u64, _: &mut GuestMemory) -> Result<CallbackStep, ExitReason> {
+    fn resume(
+        &mut self,
+        _: u64,
+        _: u64,
+        memory: &mut GuestMemory,
+    ) -> Result<CallbackStep, ExitReason> {
+        memory.write_u32(self.once, 1).map_err(fault)?;
+        self.state
+            .pthreads
+            .lock()
+            .expect("pthread state")
+            .once_pending
+            .remove(&self.once);
+        self.state.wake_blocked();
         Ok(CallbackStep::Return(0))
     }
 }
 
-pub(super) fn register(registry: &mut ImportRegistry) {
-    // ponytail: the flag is set before the routine runs, so a thread that
-    // gets a turn during the routine returns before it has finished.
+pub(super) fn register(registry: &mut ImportRegistry, state: Arc<ServicesState>) {
     registry.register_callback_task(
         PTHREAD,
         "pthread_once",
         ServiceStatus::Partial,
-        |args, _, memory, _| {
+        move |args, teb, memory, _| {
+            if args.rcx == 0 || args.rdx == 0 {
+                return Ok(CallbackStart::Return(EINVAL));
+            }
             if memory.read_u32(args.rcx).map_err(fault)? != 0 {
                 return Ok(CallbackStart::Return(0));
             }
-            memory.write_u32(args.rcx, 1).map_err(fault)?;
+            let mut pthreads = state.pthreads.lock().expect("pthread state");
+            if let Some(&owner) = pthreads.once_pending.get(&args.rcx) {
+                if owner == teb {
+                    // Recursive initialization is outside the winpthreads
+                    // contract; refusing it is preferable to a self-deadlock.
+                    return Err(UNSUPPORTED);
+                }
+                return super::synch::blocked(state.as_ref());
+            }
+            pthreads.once_pending.insert(args.rcx, teb);
+            drop(pthreads);
             Ok(CallbackStart::Call {
-                task: Box::new(Once),
+                task: Box::new(Once {
+                    state: Arc::clone(&state),
+                    once: args.rcx,
+                }),
                 entry: args.rdx,
                 args: [0; 4],
             })

@@ -21944,6 +21944,56 @@
       "symbol": "__std_atomic_wait_get_remaining_timeout"
     },
     {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "msvcp140_atomic_wait.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "__std_bulk_submit_threadpool_work"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "msvcp140_atomic_wait.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "__std_close_threadpool_work"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "msvcp140_atomic_wait.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "__std_create_threadpool_work"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "msvcp140_atomic_wait.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "__std_submit_threadpool_work"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "msvcp140_atomic_wait.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "__std_wait_for_threadpool_work_callbacks"
+    },
+    {
       "data_import": true,
       "family": "other",
       "kind": "name",
@@ -29271,7 +29321,27 @@
       "source": "manual",
       "status": "implemented",
       "status_explicit": true,
+      "symbol": "XenoraCreateShaderResourceViewFromDesc"
+    },
+    {
+      "data_import": false,
+      "family": "xenora-fixture",
+      "kind": "name",
+      "library": "xenora_graphics.dll",
+      "source": "manual",
+      "status": "implemented",
+      "status_explicit": true,
       "symbol": "XenoraCreateTexture2D"
+    },
+    {
+      "data_import": false,
+      "family": "xenora-fixture",
+      "kind": "name",
+      "library": "xenora_graphics.dll",
+      "source": "manual",
+      "status": "implemented",
+      "status_explicit": true,
+      "symbol": "XenoraCreateTexture2DFromDesc"
     },
     {
       "data_import": false,
@@ -32947,19 +33017,19 @@
   "summary": {
     "aliases": 1210,
     "api_set_aliases": 990,
-    "canonical_services": 2065,
+    "canonical_services": 2072,
     "data_import_services": 23,
     "duplicate_registrations": 0,
-    "implemented": 419,
+    "implemented": 421,
     "implicit_status_services": 19,
     "libraries": 68,
-    "manual_services": 915,
+    "manual_services": 917,
     "ordinal_aliases": 36,
-    "partial": 1567,
+    "partial": 1572,
     "structural_consistency_findings": 6,
     "stub": 79,
-    "typed_registry_entries": 1150,
-    "typed_services": 1150,
+    "typed_registry_entries": 1155,
+    "typed_services": 1155,
     "wanted_imports": null,
     "wanted_missing": null
   },

@@ -14,6 +14,8 @@ xenora-decoder = { path = "../crates/decoder" }
 xenora-loader = { path = "../crates/loader" }
 xenora-ref = { path = "../crates/ref" }
 xenora-shader = { path = "../crates/shader" }
+xenora-metal = { path = "../crates/metal" }
+xenora-texture = { path = "../crates/texture" }
 
 [workspace]
 
@@ -68,5 +70,17 @@ doc = false
 [[bin]]
 name = "pe_package"
 path = "fuzz_targets/pe_package.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "texture_tiling"
+path = "fuzz_targets/texture_tiling.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "metal_contract"
+path = "fuzz_targets/metal_contract.rs"
 test = false
 doc = false
