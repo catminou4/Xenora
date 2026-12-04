@@ -956,6 +956,13 @@ impl MetalPresenter {
         })
     }
 
+    /// Whether every acquired frame that reached submission has completed.
+    /// Cancelled unsubmitted frames reuse their sequence number and therefore
+    /// do not count as pending submissions.
+    pub fn all_submissions_completed(&self) -> bool {
+        self.completed_sequence() == self.next_sequence.saturating_sub(1)
+    }
+
     /// Highest contiguous frame number with both a signaled event and a
     /// successful terminal command status. A later signal alone cannot advance
     /// this value past a failed or unfinished command.

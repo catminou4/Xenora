@@ -20,7 +20,7 @@ where
     use std::cell::RefCell;
     use std::sync::mpsc::{self, TryRecvError};
     use std::thread;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use objc2::MainThreadMarker;
     use objc2_app_kit::{
@@ -122,6 +122,7 @@ where
         } else {
             (target_w, target_h)
         };
+        let mut pending_resize: Option<((usize, usize), Instant)> = None;
 
         let (frame_tx, frame_rx) = mpsc::sync_channel::<FramePacket>(4);
         let (done_tx, done_rx) = mpsc::sync_channel::<()>(1);
@@ -216,12 +217,21 @@ where
                 && observed_backing.1 > 0
                 && observed_backing != last_observed_backing
             {
-                if observed_backing != presenter.extent() {
-                    presenter
-                        .resize(observed_backing.0, observed_backing.1)
-                        .map_err(|e| e.to_string())?;
-                }
+                pending_resize = Some((observed_backing, Instant::now()));
                 last_observed_backing = observed_backing;
+            }
+            if let Some((resize_extent, requested_at)) = pending_resize {
+                if resize_extent == presenter.extent() {
+                    pending_resize = None;
+                } else if (presenter.all_submissions_completed()
+                    && requested_at.elapsed() >= Duration::from_millis(50))
+                    || requested_at.elapsed() >= Duration::from_millis(500)
+                {
+                    presenter
+                        .resize(resize_extent.0, resize_extent.1)
+                        .map_err(|e| e.to_string())?;
+                    pending_resize = None;
+                }
             }
 
             let mut drained_any = false;

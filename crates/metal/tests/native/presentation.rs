@@ -41,6 +41,7 @@ fn headless_ring_resizes_and_readbacks_exact_pixels() {
     assert_eq!(presenter.extent(), (5, 3));
 
     check_exact_frame(&mut presenter, 1, 5, 3, [17, 91, 203, 255]);
+    assert!(presenter.all_submissions_completed());
     native(presenter.resize(7, 2));
     assert_eq!(presenter.extent(), (7, 2));
     check_exact_frame(&mut presenter, 2, 7, 2, [240, 12, 77, 255]);

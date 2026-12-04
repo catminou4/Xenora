@@ -77,8 +77,22 @@ Switching resolution does not restart guest execution. The presenter uses at
 most three frames in flight, waits for the frame three sequence numbers earlier
 before reusing a ring slot, serializes every submission through one shared Metal
 event, and retires command buffers before replacing incompatible texture rings.
-A zero-sized layer represents a minimized or invisible window as an explicit
-temporary drawable loss; it is not treated as a successful presentation.
+Interactive resize events are coalesced for 50 ms and applied when all
+submitted presentation frames have completed, so drag-generated resize streams
+do not repeatedly block the AppKit input loop or recreate texture rings for
+every intermediate extent. If continuous submission prevents a fully idle
+point, the coalesced resize is applied after at most 500 ms of stable window
+geometry; `MetalPresenter::resize` still performs the required bounded wait
+before exchanging incompatible resources. A zero-sized layer represents a minimized or
+invisible window as an explicit temporary drawable loss; it is not treated as
+a successful presentation.
+
+Shutdown closes the native presentation target and drops the bounded frame
+receiver before joining the guest worker. Any frames still queued in that
+channel are intentionally discarded, and a worker blocked on a full channel
+receives a send error instead of deadlocking shutdown. This is lifecycle
+correctness for synthetic frames; it does not force arbitrary guest code to
+terminate cooperatively.
 
 ## Memory accounting
 
