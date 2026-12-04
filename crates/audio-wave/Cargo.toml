@@ -1,0 +1,10 @@
+[package]
+name = "xenora-audio-wave"
+description = "Original bounded RIFF/WAVE audio file utilities for Xenora"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true

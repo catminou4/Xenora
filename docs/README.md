@@ -92,6 +92,7 @@ retired prototype's fixture and coverage record is in
 - [Native video playback foundation](video-playback.md) — AVFoundation-backed lifecycle, frame timing, seeking, ownership and explicit codec/Bink limitations.
 - [Host GameInput-style input model](runtime/gameinput-host.md) — Deterministic synthetic devices, timestamped snapshots, callback dispatch, bounds and explicit ABI/HID limits.
 - [Host audio/video synchronization core](runtime/media-sync.md) — Bounded timestamp queues, exact sample-clock conversion, hold/present/drop decisions, seeks and loops without a guest Media Foundation ABI.
+- [Bounded RIFF/WAVE audio file utilities](runtime/wave-audio.md) — Strict canonical PCM/float wave-file parsing and bounded offline encoding for original fixtures and captures, without compressed codecs or a guest WAVEFORMAT ABI.
 
 ## Testing, validation, and benchmarks
 
