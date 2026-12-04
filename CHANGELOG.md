@@ -6,6 +6,8 @@ exact revision and known limitations.
 
 ## [Unreleased]
 
+- Extend the typed texture sampler contract with bounded anisotropy (`1..=16`) and documented-range LOD bias. Native Metal sampler creation now programs validated anisotropy, while nonzero LOD bias is explicitly rejected in the legacy fixed-binding path until a descriptor-table implementation is verified; the software reference sampler implements the bias before LOD clamping. Add CPU and native validation coverage without changing existing default sampler behavior.
+
 - Complete documented `XAsync` and `XTaskQueue` runtime services and wire them through both `xgameruntime.dll` named exports and `XThreadingImpl`:
   - Implement `XAsyncRun` across `Manual`, `ThreadPool`, `SerializedThreadPool`, and `Immediate` dispatch modes, automatically completing the `XAsyncBlock` and scheduling its completion callback when the work routine returns (and safely handling `XAsyncCancel` on `XAsyncRun` operations and `E_ABORT` on terminated queues).
   - Implement `IMMEDIATE` (`3`) dispatch mode for `XTaskQueueCreate`, `XTaskQueueSubmitCallback`, `XTaskQueueSubmitDelayedCallback`, `XAsyncSchedule`, and `XAsyncComplete`, and fix `XTaskQueueCreateComposite` to preserve the source port dispatch modes rather than hardcoding `[MANUAL, MANUAL]`.
