@@ -6,6 +6,8 @@ exact revision and known limitations.
 
 ## [Unreleased]
 
+- Extend native Metal presentation resolution support with canonical `720p`, `1080p`, `1440p`, `1800p` and `2160p` presets, a `4k` input alias, custom 3840 × 2160 dimensions, nearest/bilinear scaler selection, explicit guest/internal/output/drawable/window extent reporting, aspect-preserving offscreen output composition, runtime 2160p switching, bounded output-texture reuse and RGBA8 memory high-water estimates. Native headless tests cover exact 4K allocation/readback and output-stage compositing; the authored 120-frame CLI fixture completes through `--resolution 4k` on local Apple Silicon. This remains synthetic-fixture evidence and does not establish native 4K guest rendering or commercial-game compatibility.
+
 - Complete documented `XAsync` and `XTaskQueue` runtime services and wire them through both `xgameruntime.dll` named exports and `XThreadingImpl`:
   - Implement `XAsyncRun` across `Manual`, `ThreadPool`, `SerializedThreadPool`, and `Immediate` dispatch modes, automatically completing the `XAsyncBlock` and scheduling its completion callback when the work routine returns (and safely handling `XAsyncCancel` on `XAsyncRun` operations and `E_ABORT` on terminated queues).
   - Implement `IMMEDIATE` (`3`) dispatch mode for `XTaskQueueCreate`, `XTaskQueueSubmitCallback`, `XTaskQueueSubmitDelayedCallback`, `XAsyncSchedule`, and `XAsyncComplete`, and fix `XTaskQueueCreateComposite` to preserve the source port dispatch modes rather than hardcoding `[MANUAL, MANUAL]`.
