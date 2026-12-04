@@ -294,6 +294,11 @@ where
         let stats = presenter.stats().clone();
         let output_extent = presenter.extent();
         window.close();
+        // The worker may be blocked in `send` on a full bounded channel after
+        // the window closes. Dropping the receiver before joining releases
+        // that send; undelivered frames are intentionally discarded because
+        // their presentation target is gone.
+        drop(frame_rx);
         let join_result = worker.join();
 
         eprintln!(

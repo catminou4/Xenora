@@ -6,6 +6,8 @@ exact revision and known limitations.
 
 ## [Unreleased]
 
+- Harden windowed presentation shutdown by releasing the bounded frame channel before joining the guest worker, preventing a close-time deadlock when the worker is blocked on a full channel; queued frames are explicitly discarded after the native presentation target disappears.
+
 - Extend native Metal presentation resolution support with canonical `720p`, `1080p`, `1440p`, `1800p` and `2160p` presets, a `4k` input alias, custom 3840 × 2160 dimensions, nearest/bilinear scaler selection, explicit guest/internal/output/drawable/window extent reporting, aspect-preserving offscreen output composition, runtime 2160p switching, bounded output-texture reuse and RGBA8 memory high-water estimates. Native headless tests cover exact 4K allocation/readback and output-stage compositing; the authored 120-frame CLI fixture completes through `--resolution 4k` on local Apple Silicon. This remains synthetic-fixture evidence and does not establish native 4K guest rendering or commercial-game compatibility.
 - Phoenix XCIII: report supervisor and worker module configuration
   counts, including empty stores, and verify CLI provisioning handoff.
