@@ -1,8 +1,9 @@
 # Guest audio runtime
 
 Xenora's original audio implementation combines the safe Rust XAudio2 model
-(`crates/xaudio2`), the guest ABI and memory controller (`crates/loader`), and a
-native Apple Silicon PCM output crate (`crates/audio`). The scheduled guest
+(`crates/xaudio2`), original audio DSP utilities (`crates/audio-dsp`), the
+guest ABI and memory controller (`crates/loader`), and a native Apple Silicon
+PCM output crate (`crates/audio`). The scheduled guest
 runtime renders audio independently of voice state queries. It produces signed
 float stereo at 48 kHz from validated original guest buffers. XAudio2 and the
 bounded Windows Audio Session API (WASAPI) render client share the output.
@@ -74,7 +75,9 @@ Xenora bounds an engine to 256 sources, 64 submixes and 32 sends per voice.
 Sources can send to submixes or the mastering voice. Submix sends must point
 to a later processing stage or the mastering voice. All destinations of a
 voice must belong to its engine and have the same input sample rate. Active
-sends keep their destination alive. Effects and send filters are unsupported.
+sends keep their destination alive. Effect chains and per-send output filters
+are unsupported. Source and submix voice creation accepts the public
+`XAUDIO2_VOICE_USEFILTER` flag; other voice flags remain unsupported.
 
 Xenora validates the finite global gain, channel gain and destination-major
 matrix coefficients against the documented amplitude bounds. Each matrix
@@ -84,7 +87,8 @@ Mastering voices have a global gain. `SetChannelVolumes` and
 is valid when the voice has exactly one send.
 
 `Start`, `Stop`, `ExitLoop`, `SetVolume`, `SetFrequencyRatio`,
-`SetChannelVolumes` and `SetOutputMatrix` support deferred operation sets.
+`SetChannelVolumes`, `SetOutputMatrix` and `SetFilterParameters` support
+deferred operation sets.
 `CommitChanges` selects the set in submission order as one atomic change.
 Commit zero selects all pending sets. Ordinary calls during an audio pass take
 effect at the next pass boundary. Immediate callback gain and pitch adjustments
@@ -97,11 +101,25 @@ engine and refuses rerouting while an output-matrix command is pending for
 that voice. Destruction removes pending commands referencing the destroyed
 voice.
 
+`SetFilterParameters` requires `XAUDIO2_VOICE_USEFILTER` at voice creation and
+applies only to source and submix voices. Xenora implements the four public
+state-variable filter outputs (low-pass, band-pass, high-pass and notch) with
+the documented normalized-frequency bound `0..=1` and reciprocal-quality bound
+`(0, 1.5]`. The two XAudio2 2.9 one-pole types are recognized but return
+`E_NOTIMPL` because the public documentation does not state their exact
+recurrence. `GetFilterParameters` reports the committed filter state, not a
+deferred request, matching the public method note. Filter coefficient updates
+preserve existing causal filter memory.
+
 Public sources: [operation sets](https://learn.microsoft.com/en-us/windows/win32/xaudio2/xaudio2-operation-sets),
 [submix creation](https://learn.microsoft.com/en-us/windows/win32/api/xaudio2/nf-xaudio2-ixaudio2-createsubmixvoice),
 [output voices](https://learn.microsoft.com/en-us/windows/win32/api/xaudio2/nf-xaudio2-ixaudio2voice-setoutputvoices),
 [channel gains](https://learn.microsoft.com/en-us/windows/win32/api/xaudio2/nf-xaudio2-ixaudio2voice-setchannelvolumes),
 [matrix indexing](https://learn.microsoft.com/en-us/windows/win32/api/xaudio2/nf-xaudio2-ixaudio2voice-setoutputmatrix),
+[voice processing order](https://learn.microsoft.com/en-us/windows/win32/xaudio2/xaudio2-voices),
+[filter parameters](https://learn.microsoft.com/en-us/windows/win32/api/xaudio2/ns-xaudio2-xaudio2_filter_parameters),
+[filter types](https://learn.microsoft.com/en-us/windows/win32/api/xaudio2/ne-xaudio2-xaudio2_filter_type),
+[voice-volume ordering](https://learn.microsoft.com/en-us/windows/win32/api/xaudio2/nf-xaudio2-ixaudio2voice-setvolume),
 [default channel mapping](https://learn.microsoft.com/en-us/windows/win32/xaudio2/xaudio2-default-channel-mapping).
 
 ## Formats and queued buffers
@@ -149,8 +167,13 @@ Public sources: [WAVEFORMATEX](https://learn.microsoft.com/en-us/windows/win32/a
 
 The renderer reads bounded spans of guest PCM or compressed blocks, tracks
 fractional source progress using fixed integer phase arithmetic, and applies
-frequency ratio conversion. The source and submix graph is rendered in
-processing-stage order at the receiving buses' input rates. Linear
+frequency ratio conversion. A source voice filter runs after that conversion
+and before source volume, channel gain and output routing. A submix filter runs
+after global submix volume and before routing. Xenora evaluates the public
+state-variable recurrence as `low += F * band`, `high = x - low - OneOverQ * band`,
+`band += F * high`, with notch equal to `low + high`; independent state is kept
+per channel and the arithmetic is double precision. The source and submix graph
+is rendered in processing-stage order at the receiving buses' input rates. Linear
 or bounded cubic source interpolation retains the logical loop-neighbor history
 across quanta. Submix and mastering rate conversion uses causal linear
 interpolation, with a one-input-frame delay for unequal rates. The interpolators
@@ -258,18 +281,29 @@ submission closed and all frames were consumed, and joined the disposed
 AudioUnit owner (class A, CLAIM-AUDIO-M1-NATIVE-DRAIN). These are local
 results and independent acceptance remains pending.
 
+The `resonance_bench` DSP timing harness was executed on the same Apple M1
+Max system during this change, on a branch based on revision `2d5228c27`. For a
+480-frame stereo quantum in a release build it measured median/P95 processing
+times of 7,542/7,958 ns for the XAudio2 state-variable filter, 6,542/6,917 ns
+for one cookbook biquad, 9,500/9,709 ns for the compressor and 9,500/9,709 ns
+for the environmental reverb. These are local synthetic single-thread results
+without guest scheduling or device output; they establish headroom relative to
+the 10 ms quantum on that machine only and are not a real-time guarantee.
+
 Reproduce the focused tests with:
 
 ```sh
-cargo test --locked -j 4 -p xenora-xaudio2 -p xenora-audio
+cargo test --locked -j 4 -p xenora-xaudio2 -p xenora-audio -p xenora-audio-dsp
 cargo test --locked -j 4 -p xenora-loader --test guest_xaudio2 --test guest_xaudio2_callbacks --test guest_xaudio2_fractional_clock --test guest_xaudio2_pcm_prefix --test xaudio2_services --test guest_wasapi --test wasapi_services --test guest_audio_stream
 XENORA_AUDIO_OUTPUT=coreaudio cargo test --locked -j 4 -p xenora-loader --test guest_xaudio2_callbacks guest_xaudio2_samples_reach_native_output -- --ignored
 XENORA_AUDIO_OUTPUT=coreaudio cargo test --locked -j 4 -p xenora-loader --test guest_audio_stream guest_sustains_both_audio_apis_on_native_output -- --ignored
 cargo test --locked -j 4 -p xenora-audio --test output native_finish_drains_a_paused_queue_and_disposes_the_owner -- --ignored
+cargo run --release -p xenora-audio-dsp --example resonance_bench
 ```
 
-Engine flags, effects, filters, WMA, XMA decoding, engine callback registration,
-spatial audio, capture and commercial Xbox execution remain unsupported.
+Engine flags, effect chains, per-send output filters, one-pole voice filters,
+WMA, XMA decoding, engine callback registration, spatial audio, capture and
+commercial Xbox execution remain unsupported.
 The real-time path has bounded processing and buffering, and the reported
 underrun and reject counters describe the actual output. No general latency
 or zero-xrun guarantee is made.

@@ -26,6 +26,7 @@ const AUDIO: u64 = 0x9_0000;
 const S_OK: u32 = 0;
 const E_POINTER: u32 = 0x8000_4003;
 const E_INVALIDARG: u32 = 0x8007_0057;
+const E_NOTIMPL: u32 = 0x8000_4001;
 const XAUDIO2_E_INVALID_CALL: u32 = 0x8896_0001;
 
 /// The test environment: a registry, guest memory and a CPU.
@@ -126,8 +127,13 @@ impl Guest {
         engine
     }
 
-    /// Creates a mastering voice and a source voice on an engine.
+    /// Creates a mastering voice and an unfiltered source voice on an engine.
     fn voices(&mut self, engine: u64) -> (u64, u64) {
+        self.voices_with_source_flags(engine, 0)
+    }
+
+    /// Creates a mastering voice and a source voice with explicit creation flags.
+    fn voices_with_source_flags(&mut self, engine: u64, source_flags: u32) -> (u64, u64) {
         for (index, value) in [(4, 0), (5, 0), (6, 0), (7, 6)] {
             self.push(index, value);
         }
@@ -155,7 +161,7 @@ impl Guest {
         let result = self.call(
             MODULE,
             "IXAudio2.CreateSourceVoice",
-            Guest::args(engine, SCRATCH + 16, format, 0),
+            Guest::args(engine, SCRATCH + 16, format, u64::from(source_flags)),
         );
         assert_eq!(result, S_OK);
         let voice = self.memory.read_u64(SCRATCH + 16).unwrap();
@@ -416,4 +422,108 @@ fn an_unreadable_interface_identifier_is_a_pointer_error() {
     );
     assert_eq!(result, E_POINTER);
     assert_eq!(guest.memory.read_u64(SCRATCH + 200).unwrap(), 0);
+}
+
+fn write_filter_parameters(
+    guest: &mut Guest,
+    address: u64,
+    kind: u32,
+    frequency: f32,
+    one_over_q: f32,
+) {
+    let mut bytes = [0u8; 12];
+    bytes[0..4].copy_from_slice(&kind.to_le_bytes());
+    bytes[4..8].copy_from_slice(&frequency.to_le_bytes());
+    bytes[8..12].copy_from_slice(&one_over_q.to_le_bytes());
+    guest.memory.write_bytes(address, &bytes).unwrap();
+}
+
+/// The guest-facing filter methods validate the packed public structure,
+/// reject voices without USEFILTER and round-trip the committed parameters.
+#[test]
+fn voice_filter_parameters_validate_and_roundtrip() {
+    let mut guest = Guest::new();
+    let engine = guest.engine();
+    let (_mastering, unfiltered) = guest.voices(engine);
+    let filtered = {
+        // Create a second source voice with XAUDIO2_VOICE_USEFILTER (0x8).
+        // The mastering voice already exists, so only the source-creation
+        // portion of the helper sequence is needed.
+        let format = SCRATCH + 32;
+        for (index, value) in [(4, 2.0f32.to_bits() as u64), (5, 0), (6, 0), (7, 0)] {
+            guest.push(index, value);
+        }
+        let result = guest.call(
+            MODULE,
+            "IXAudio2.CreateSourceVoice",
+            Guest::args(engine, SCRATCH + 16, format, 8),
+        );
+        assert_eq!(result, S_OK);
+        guest.memory.read_u64(SCRATCH + 16).unwrap()
+    };
+
+    write_filter_parameters(&mut guest, SCRATCH + 256, 0, 0.5, 0.75);
+    let result = guest.call(
+        MODULE,
+        "IXAudio2Voice.SetFilterParameters",
+        Guest::args(filtered, SCRATCH + 256, 0, 0),
+    );
+    assert_eq!(result, S_OK);
+    let result = guest.call(
+        MODULE,
+        "IXAudio2Voice.GetFilterParameters",
+        Guest::args(filtered, SCRATCH + 288, 0, 0),
+    );
+    assert_eq!(result, 0);
+    let bytes = guest.read(SCRATCH + 288, 12);
+    assert_eq!(u32::from_le_bytes(bytes[0..4].try_into().unwrap()), 0);
+    assert_eq!(f32::from_le_bytes(bytes[4..8].try_into().unwrap()), 0.5);
+    assert_eq!(f32::from_le_bytes(bytes[8..12].try_into().unwrap()), 0.75);
+
+    let result = guest.call(
+        MODULE,
+        "IXAudio2Voice.SetFilterParameters",
+        Guest::args(unfiltered, SCRATCH + 256, 0, 0),
+    );
+    assert_eq!(result, XAUDIO2_E_INVALID_CALL);
+    let result = guest.call(
+        MODULE,
+        "IXAudio2Voice.SetFilterParameters",
+        Guest::args(filtered, 0, 0, 0),
+    );
+    assert_eq!(result, E_POINTER);
+
+    write_filter_parameters(&mut guest, SCRATCH + 256, 0, 1.5, 0.75);
+    let result = guest.call(
+        MODULE,
+        "IXAudio2Voice.SetFilterParameters",
+        Guest::args(filtered, SCRATCH + 256, 0, 0),
+    );
+    assert_eq!(result, E_INVALIDARG);
+    write_filter_parameters(&mut guest, SCRATCH + 256, 6, 0.5, 0.75);
+    let result = guest.call(
+        MODULE,
+        "IXAudio2Voice.SetFilterParameters",
+        Guest::args(filtered, SCRATCH + 256, 0, 0),
+    );
+    assert_eq!(result, E_INVALIDARG);
+    write_filter_parameters(&mut guest, SCRATCH + 256, 4, 0.5, 0.75);
+    let result = guest.call(
+        MODULE,
+        "IXAudio2Voice.SetFilterParameters",
+        Guest::args(filtered, SCRATCH + 256, 0, 0),
+    );
+    assert_eq!(result, E_NOTIMPL);
+
+    // Failed calls leave the previously committed parameters intact.
+    let result = guest.call(
+        MODULE,
+        "IXAudio2Voice.GetFilterParameters",
+        Guest::args(filtered, SCRATCH + 288, 0, 0),
+    );
+    assert_eq!(result, 0);
+    let bytes = guest.read(SCRATCH + 288, 12);
+    assert_eq!(u32::from_le_bytes(bytes[0..4].try_into().unwrap()), 0);
+    assert_eq!(f32::from_le_bytes(bytes[4..8].try_into().unwrap()), 0.5);
+    assert_eq!(f32::from_le_bytes(bytes[8..12].try_into().unwrap()), 0.75);
 }

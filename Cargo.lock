@@ -471,6 +471,10 @@ name = "xenora-audio"
 version = "0.1.0"
 
 [[package]]
+name = "xenora-audio-dsp"
+version = "0.1.0"
+
+[[package]]
 name = "xenora-benchmarks"
 version = "0.1.0"
 dependencies = [
@@ -614,6 +618,9 @@ version = "0.1.0"
 [[package]]
 name = "xenora-xaudio2"
 version = "0.1.0"
+dependencies = [
+ "xenora-audio-dsp",
+]
 
 [[package]]
 name = "xenora-xtre"

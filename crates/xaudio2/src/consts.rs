@@ -45,6 +45,15 @@ pub const XAUDIO2_NO_LOOP_REGION: u32 = 0;
 /// Buffer flag that ends the stream when the buffer finishes.
 pub const XAUDIO2_END_OF_STREAM: u32 = 0x40;
 
+/// Source or submix voice flag that enables the built-in voice filter.
+pub const XAUDIO2_VOICE_USEFILTER: u32 = 0x8;
+
+/// Maximum normalized voice-filter frequency coefficient.
+pub const XAUDIO2_MAX_FILTER_FREQUENCY: f32 = 1.0;
+
+/// Maximum reciprocal quality factor of a voice filter.
+pub const XAUDIO2_MAX_FILTER_ONEOVERQ: f32 = 1.5;
+
 /// Stop flag that lets the tail of the voice finish.
 pub const XAUDIO2_PLAY_TAILS: u32 = 0x20;
 

@@ -893,6 +893,7 @@ impl Runtime {
             accumulators.insert(voice, BusBuffer::new(start, end, channels, rate));
         }
         let mut pending_sources = Vec::new();
+        let mut pending_filters = Vec::new();
         let mut pending_histories = Vec::new();
         let mut events = Vec::new();
         for voice in sources {
@@ -910,12 +911,13 @@ impl Runtime {
                 .into());
             }
             let mut next_state = source.clone();
+            let mut next_filter = state.filter.clone();
             let rate = self.output_rate(state)?;
             let span = FrameSpan::at_rate(start, end, rate);
             let budget = MAX_PLAYBACK_EVENTS
                 .checked_sub(events.len() + usize::from(pass_end))
                 .ok_or(Error::OutOfMemory("the playback event budget is exhausted"))?;
-            let (pcm, playback) = render_source(
+            let (mut pcm, playback) = render_source(
                 voice,
                 &mut next_state,
                 span.count,
@@ -924,6 +926,9 @@ impl Runtime {
                 self.interpolation,
                 &mut read,
             )?;
+            if let Some(filter) = &mut next_filter {
+                filter.process_f32(&mut pcm)?;
+            }
             for send in &state.sends {
                 route(
                     &pcm,
@@ -945,11 +950,16 @@ impl Runtime {
                 events.push((voice, ProcessingEvent::PassEnd));
             }
             pending_sources.push((voice, next_state));
+            pending_filters.push((voice, next_filter));
         }
         for voice in submixes {
             let mut bus = accumulators.remove(&voice).expect("submix accumulator");
             let state = self.voice(voice)?;
             bus.apply_volume(state.volume)?;
+            let mut next_filter = state.filter.clone();
+            if let Some(filter) = &mut next_filter {
+                filter.process_f64(&mut bus.pcm)?;
+            }
             let output_rate = self.output_rate(state)?;
             let span = FrameSpan::at_rate(start, end, output_rate);
             if !state.sends.is_empty() {
@@ -970,6 +980,7 @@ impl Runtime {
             let mut history = state.mix_history.clone();
             history.record(bus.span, &bus.pcm, bus.channels);
             pending_histories.push((voice, history));
+            pending_filters.push((voice, next_filter));
         }
         let mut bus = accumulators
             .remove(&mastering)
@@ -1008,6 +1019,9 @@ impl Runtime {
         pending_histories.push((mastering, history));
         for (voice, source) in pending_sources {
             self.voice_mut(voice)?.kind = VoiceKind::Source(source);
+        }
+        for (voice, filter) in pending_filters {
+            self.voice_mut(voice)?.filter = filter;
         }
         for (voice, history) in pending_histories {
             self.voice_mut(voice)?.mix_history = history;

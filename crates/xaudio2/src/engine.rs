@@ -11,6 +11,7 @@ use std::collections::VecDeque;
 use crate::consts::{
     XAUDIO2_MAX_AUDIO_CHANNELS, XAUDIO2_MAX_FREQ_RATIO, XAUDIO2_MAX_SAMPLE_RATE,
     XAUDIO2_MIN_FREQ_RATIO, XAUDIO2_MIN_SAMPLE_RATE, XAUDIO2_QUANTUM_DENOMINATOR,
+    XAUDIO2_VOICE_USEFILTER,
 };
 use crate::format::WaveFormat;
 use crate::hresult::Error;
@@ -175,9 +176,12 @@ impl Runtime {
             sample_rate,
             stream_category,
         };
-        let (slot, generation) =
-            self.voices
-                .insert(Voice::new(VoiceKind::Mastering(state), engine, channels));
+        let (slot, generation) = self.voices.insert(Voice::new(
+            VoiceKind::Mastering(state),
+            engine,
+            channels,
+            false,
+        ));
         let handle = VoiceId::new(slot, generation);
         engine_state.mastering = Some(handle);
         Ok(handle)
@@ -215,9 +219,9 @@ impl Runtime {
         {
             return Err(Error::InvalidCall("the engine has no mastering voice"));
         }
-        if flags != 0 {
+        if flags & !XAUDIO2_VOICE_USEFILTER != 0 {
             return Err(Error::NotImplemented(
-                "source voice flags are not implemented",
+                "source voice flags other than USEFILTER are not implemented",
             ));
         }
         if callback != 0 || send_list != 0 || effect_chain != 0 {
@@ -255,6 +259,7 @@ impl Runtime {
             VoiceKind::Source(state),
             engine,
             u32::from(format.channels),
+            flags & XAUDIO2_VOICE_USEFILTER != 0,
         ));
         let handle = VoiceId::new(slot, generation);
         engine_state.sources.push(handle);
@@ -271,8 +276,10 @@ impl Runtime {
         flags: u32,
         stage: u32,
     ) -> Result<VoiceId, Error> {
-        if flags != 0 {
-            return Err(Error::NotImplemented("submix flags are not implemented"));
+        if flags & !XAUDIO2_VOICE_USEFILTER != 0 {
+            return Err(Error::NotImplemented(
+                "submix voice flags other than USEFILTER are not implemented",
+            ));
         }
         if channels == 0
             || channels > XAUDIO2_MAX_AUDIO_CHANNELS
@@ -299,9 +306,12 @@ impl Runtime {
             sample_rate,
             stage,
         };
-        let (slot, generation) =
-            self.voices
-                .insert(Voice::new(VoiceKind::Submix(submix), engine, channels));
+        let (slot, generation) = self.voices.insert(Voice::new(
+            VoiceKind::Submix(submix),
+            engine,
+            channels,
+            flags & XAUDIO2_VOICE_USEFILTER != 0,
+        ));
         let handle = VoiceId::new(slot, generation);
         state.submixes.push(handle);
         self.set_output_voices(handle, None)?;

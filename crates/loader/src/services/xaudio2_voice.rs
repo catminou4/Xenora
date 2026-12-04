@@ -7,13 +7,14 @@
 //! in the order of the public interfaces, and the loader writes them into
 //! guest memory when it creates an object.
 
-use super::xaudio2::{Method, fault};
+use super::xaudio2::{Method, fault, read_struct};
 use crate::cpu::{CpuState, ExitReason};
 use crate::imports::Win64Args;
 use crate::memory::GuestMemory;
 use crate::runtime::Call;
 use crate::services::ServicesState;
 use xenora_xaudio2::hresult::{E_INVALIDARG, E_NOTIMPL, E_POINTER, S_OK, XAUDIO2_E_INVALID_CALL};
+use xenora_xaudio2::{FilterParameters, FilterType};
 
 /// The voice methods the source voice and the mastering voice share.
 pub(crate) const VOICE_METHODS: [(&str, Method); 19] = [
@@ -161,22 +162,48 @@ fn get_effect_parameters(
 /// IXAudio2Voice::SetFilterParameters.
 fn set_filter_parameters(
     state: &ServicesState,
-    _memory: &mut GuestMemory,
-    _args: &Win64Args,
-    _cpu: &CpuState,
+    memory: &mut GuestMemory,
+    args: &Win64Args,
+    cpu: &CpuState,
 ) -> Result<u64, ExitReason> {
-    state.xaudio2().diagnostics.not_implemented += 1;
-    Ok(E_NOTIMPL as u64)
+    let mut audio = state.xaudio2();
+    let Some(voice) = audio.any_voice_of(args.rcx) else {
+        audio.diagnostics.invalid_call += 1;
+        return Ok(XAUDIO2_E_INVALID_CALL as u64);
+    };
+    let parameters = match read_filter_parameters(memory, args.rdx) {
+        Ok(parameters) => parameters,
+        Err(result) => {
+            if result == E_POINTER as u64 {
+                audio.diagnostics.pointer += 1;
+            }
+            return Ok(result);
+        }
+    };
+    let result = audio.operation_context(cpu.gs_base, |runtime| {
+        runtime.set_filter_parameters(voice, parameters, args.r8 as u32)
+    });
+    if matches!(result, Err(xenora_xaudio2::Error::NotImplemented(_))) {
+        audio.diagnostics.not_implemented += 1;
+    }
+    Ok(hresult(result))
 }
 
 /// IXAudio2Voice::GetFilterParameters.
 fn get_filter_parameters(
     state: &ServicesState,
-    _memory: &mut GuestMemory,
-    _args: &Win64Args,
+    memory: &mut GuestMemory,
+    args: &Win64Args,
     _cpu: &CpuState,
 ) -> Result<u64, ExitReason> {
-    state.xaudio2().diagnostics.silent += 1;
+    let mut audio = state.xaudio2();
+    let success = audio
+        .any_voice_of(args.rcx)
+        .and_then(|voice| audio.runtime.filter_parameters(voice).ok())
+        .is_some_and(|parameters| write_filter_parameters(memory, args.rdx, parameters));
+    if !success {
+        audio.diagnostics.silent += 1;
+    }
     Ok(0)
 }
 
@@ -376,6 +403,39 @@ fn hresult(result: Result<(), xenora_xaudio2::Error>) -> u64 {
         Ok(()) => S_OK as u64,
         Err(error) => error.hresult() as u64,
     }
+}
+
+fn read_filter_parameters(memory: &GuestMemory, pointer: u64) -> Result<FilterParameters, u64> {
+    if pointer == 0 {
+        return Err(E_POINTER as u64);
+    }
+    let Some(bytes) = read_struct::<12>(memory, pointer) else {
+        return Err(E_POINTER as u64);
+    };
+    let raw_type = u32::from_le_bytes(bytes[0..4].try_into().expect("four bytes"));
+    let Some(filter_type) = FilterType::from_u32(raw_type) else {
+        return Err(E_INVALIDARG as u64);
+    };
+    Ok(FilterParameters {
+        filter_type,
+        frequency: f32::from_le_bytes(bytes[4..8].try_into().expect("four bytes")),
+        one_over_q: f32::from_le_bytes(bytes[8..12].try_into().expect("four bytes")),
+    })
+}
+
+fn write_filter_parameters(
+    memory: &mut GuestMemory,
+    pointer: u64,
+    parameters: FilterParameters,
+) -> bool {
+    if pointer == 0 {
+        return false;
+    }
+    let mut bytes = [0u8; 12];
+    bytes[0..4].copy_from_slice(&(parameters.filter_type as u32).to_le_bytes());
+    bytes[4..8].copy_from_slice(&parameters.frequency.to_le_bytes());
+    bytes[8..12].copy_from_slice(&parameters.one_over_q.to_le_bytes());
+    memory.write_bytes(pointer, &bytes).is_ok()
 }
 
 fn read_floats(memory: &GuestMemory, pointer: u64, count: usize) -> Result<Vec<f32>, u64> {

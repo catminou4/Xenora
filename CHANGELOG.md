@@ -6,6 +6,7 @@ exact revision and known limitations.
 
 ## [Unreleased]
 
+- Implement documented XAudio2 source/submix voice filters behind `XAUDIO2_VOICE_USEFILTER`, including validated packed guest `SetFilterParameters`/`GetFilterParameters`, deferred operation integration, low-pass/band-pass/high-pass/notch state-variable processing in the mixer, and independent golden-vector regression coverage. Add the original `xenora-audio-dsp` utility crate with bounded biquad, state-variable filter, compressor, limiter, fractional delay and Schroeder-style environmental reverb primitives plus a release-mode timing harness. One-pole filters, per-send output filters, effect chains, XMA decoding and commercial-game compatibility remain unsupported.
 - Complete documented `XAsync` and `XTaskQueue` runtime services and wire them through both `xgameruntime.dll` named exports and `XThreadingImpl`:
   - Implement `XAsyncRun` across `Manual`, `ThreadPool`, `SerializedThreadPool`, and `Immediate` dispatch modes, automatically completing the `XAsyncBlock` and scheduling its completion callback when the work routine returns (and safely handling `XAsyncCancel` on `XAsyncRun` operations and `E_ABORT` on terminated queues).
   - Implement `IMMEDIATE` (`3`) dispatch mode for `XTaskQueueCreate`, `XTaskQueueSubmitCallback`, `XTaskQueueSubmitDelayedCallback`, `XAsyncSchedule`, and `XAsyncComplete`, and fix `XTaskQueueCreateComposite` to preserve the source port dispatch modes rather than hardcoding `[MANUAL, MANUAL]`.

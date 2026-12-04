@@ -11,6 +11,7 @@ use std::collections::VecDeque;
 use crate::buffer::{BufferDesc, Event};
 use crate::consts::{XAUDIO2_END_OF_STREAM, XAUDIO2_LOOP_INFINITE};
 use crate::engine::EngineId;
+use crate::filter::VoiceFilter;
 use crate::format::WaveFormat;
 use crate::hresult::Error;
 use crate::mixer::MixHistory;
@@ -26,12 +27,19 @@ pub(crate) struct Voice {
     pub channel_volumes: Vec<f32>,
     pub requested_channel_volumes: Vec<f32>,
     pub sends: Vec<Send>,
+    /// Built-in voice-filter state when the voice was created with USEFILTER.
+    pub filter: Option<VoiceFilter>,
     pub mix_history: MixHistory,
 }
 
 impl Voice {
-    pub(crate) fn new(kind: VoiceKind, engine: EngineId, channels: u32) -> Self {
+    pub(crate) fn new(kind: VoiceKind, engine: EngineId, channels: u32, use_filter: bool) -> Self {
         let channel_volumes = vec![1.0; channels as usize];
+        let filter = if use_filter && !matches!(kind, VoiceKind::Mastering(_)) {
+            Some(VoiceFilter::new(channels as usize))
+        } else {
+            None
+        };
         Self {
             kind,
             engine,
@@ -40,6 +48,7 @@ impl Voice {
             requested_channel_volumes: channel_volumes.clone(),
             channel_volumes,
             sends: Vec::new(),
+            filter,
             mix_history: MixHistory::default(),
         }
     }

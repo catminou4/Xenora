@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use xenora_xaudio2::{
-    BufferDesc, EngineId, Error, Event, Runtime, VoiceId, WaveFormat, clock::ProcessingEvent,
+    BufferDesc, EngineId, Error, Event, FilterParameters, FilterType, Runtime, VoiceId, WaveFormat,
+    clock::ProcessingEvent, consts::XAUDIO2_VOICE_USEFILTER,
 };
 
 const BASE: u64 = 0x1000;
@@ -906,4 +907,146 @@ fn terminal_adpcm_block_reads_only_present_bytes_and_pads_silence() {
     )));
     assert_eq!(rt.state(voice, 0).unwrap().samples_played, 64);
     assert_eq!(rt.state(voice, 0).unwrap().buffers_queued, 0);
+}
+
+fn assert_stereo_close(actual: &[f32], mono_expected: &[f64]) {
+    assert_eq!(actual.len(), mono_expected.len() * 2);
+    for (frame, expected) in mono_expected.iter().enumerate() {
+        for channel in 0..2 {
+            let value = f64::from(actual[frame * 2 + channel]);
+            assert!(
+                (value - expected).abs() < 2.0e-6,
+                "frame {frame} channel {channel}: actual {value}, expected {expected}"
+            );
+        }
+    }
+}
+
+#[test]
+fn source_voice_filter_is_wired_after_rate_conversion_and_keeps_state_across_chunks() {
+    let (mut rt, engine, _) = setup(2);
+    let pcm = bytes(&[16384, 0, 0, 0, 0, 0]);
+    let voice = rt
+        .create_source_voice(engine, &pcm16(1), XAUDIO2_VOICE_USEFILTER, 2.0, 0, 0, 0)
+        .unwrap();
+    rt.set_filter_parameters(
+        voice,
+        FilterParameters {
+            filter_type: FilterType::LowPass,
+            frequency: 0.5,
+            one_over_q: 0.75,
+        },
+        0,
+    )
+    .unwrap();
+    rt.set_source_sample_rate(voice, 24_000).unwrap();
+    rt.submit_source_buffer(
+        voice,
+        &BufferDesc {
+            flags: 0,
+            audio_bytes: 12,
+            audio_data: BASE,
+            play_begin: 0,
+            play_length: 0,
+            loop_begin: 0,
+            loop_length: 0,
+            loop_count: 0,
+            context: 31,
+        },
+        0,
+    )
+    .unwrap();
+    rt.start(voice, 0, 0).unwrap();
+
+    let (first, _) = rt
+        .render_engine(engine, 2, |a, o| read_pcm(&pcm, a, o))
+        .unwrap();
+    let (second, _) = rt
+        .render_engine(engine, 2, |a, o| read_pcm(&pcm, a, o))
+        .unwrap();
+    // PCM16 16384 is exactly 0.5. Linear 24-to-48 kHz conversion spreads the
+    // impulse as [0.5, 0.25, 0, 0] before filtering. The independent
+    // state-variable low-pass response at F=0.5, OneOverQ=0.75 then begins as
+    // below; filtering before rate conversion would produce a different span.
+    assert_stereo_close(
+        &[first, second].concat(),
+        &[0.0, 0.125, 0.234375, 0.244140625],
+    );
+}
+
+#[test]
+fn submix_voice_filter_processes_the_mixed_bus_before_routing() {
+    let (mut rt, engine, _) = setup(2);
+    let submix = rt
+        .create_submix_voice(engine, 2, 48_000, XAUDIO2_VOICE_USEFILTER, 0)
+        .unwrap();
+    rt.set_filter_parameters(
+        submix,
+        FilterParameters {
+            filter_type: FilterType::HighPass,
+            frequency: 0.5,
+            one_over_q: 0.75,
+        },
+        0,
+    )
+    .unwrap();
+    let pcm = bytes(&[16384, 0, 0, 0]);
+    let voice = source(&mut rt, engine, 1, BASE, &[16384, 0, 0, 0]);
+    rt.set_output_voices(voice, Some(&[submix])).unwrap();
+    rt.start(voice, 0, 0).unwrap();
+
+    let (output, _) = rt
+        .render_engine(engine, 4, |a, o| read_pcm(&pcm, a, o))
+        .unwrap();
+    // The mono impulse is duplicated into the stereo submix bus. The
+    // independent high-pass recurrence vector scaled by 0.5 begins as below.
+    assert_stereo_close(&output, &[0.5, -0.3125, -0.2421875, -0.1376953125]);
+}
+
+#[test]
+fn filter_validation_usefilter_and_deferred_reporting_are_explicit() {
+    let (mut rt, engine, _) = setup(2);
+    let unfiltered = source(&mut rt, engine, 1, BASE, &[0; 4]);
+    let parameters = FilterParameters {
+        filter_type: FilterType::LowPass,
+        frequency: 0.5,
+        one_over_q: 0.75,
+    };
+    assert!(matches!(
+        rt.set_filter_parameters(unfiltered, parameters, 0),
+        Err(Error::InvalidCall(_))
+    ));
+
+    let filtered = rt
+        .create_source_voice(engine, &pcm16(1), XAUDIO2_VOICE_USEFILTER, 2.0, 0, 0, 0)
+        .unwrap();
+    let invalid = FilterParameters {
+        frequency: 1.5,
+        ..parameters
+    };
+    assert!(matches!(
+        rt.set_filter_parameters(filtered, invalid, 0),
+        Err(Error::InvalidArg(_))
+    ));
+    let one_pole = FilterParameters {
+        filter_type: FilterType::LowPassOnePole,
+        ..parameters
+    };
+    assert!(matches!(
+        rt.set_filter_parameters(filtered, one_pole, 0),
+        Err(Error::NotImplemented(_))
+    ));
+
+    rt.set_filter_parameters(filtered, parameters, 15).unwrap();
+    assert_eq!(
+        rt.filter_parameters(filtered).unwrap(),
+        FilterParameters::default(),
+        "the public getter reports the committed filter, not the deferred request"
+    );
+    assert_eq!(
+        rt.requested_filter_parameters(filtered).unwrap(),
+        parameters
+    );
+    rt.commit_changes(engine, 15).unwrap();
+    assert_eq!(rt.filter_parameters(filtered).unwrap(), parameters);
 }

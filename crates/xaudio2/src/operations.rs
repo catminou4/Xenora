@@ -4,6 +4,7 @@
 
 use crate::consts::{XAUDIO2_MAX_VOLUME_LEVEL, XAUDIO2_MIN_FREQ_RATIO};
 use crate::engine::EngineId;
+use crate::filter::FilterParameters;
 use crate::hresult::Error;
 use crate::runtime::Runtime;
 use crate::voice::{Voice, VoiceId, VoiceKind};
@@ -17,6 +18,7 @@ pub(crate) enum Operation {
     Frequency(VoiceId, f32),
     Channels(VoiceId, Vec<f32>),
     Matrix(VoiceId, VoiceId, Vec<f32>),
+    Filter(VoiceId, FilterParameters),
 }
 
 impl Operation {
@@ -27,7 +29,8 @@ impl Operation {
             | Self::Volume(voice, _)
             | Self::Frequency(voice, _)
             | Self::Channels(voice, _)
-            | Self::Matrix(voice, _, _) => *voice,
+            | Self::Matrix(voice, _, _)
+            | Self::Filter(voice, _) => *voice,
         }
     }
 
@@ -66,6 +69,14 @@ impl Operation {
                     return Err(Error::InvalidArg("the frequency ratio is out of range"));
                 }
                 Ok(())
+            }
+            Self::Filter(_, parameters) => {
+                if matches!(state.kind, VoiceKind::Mastering(_)) || state.filter.is_none() {
+                    return Err(Error::InvalidCall(
+                        "the voice was not created with the USEFILTER flag",
+                    ));
+                }
+                parameters.validate()
             }
             Self::Volume(_, volume) => validate_gains(core::slice::from_ref(volume)),
             Self::Channels(_, volumes) => {
@@ -107,6 +118,11 @@ impl Operation {
                 }
             }
             Self::Channels(_, volumes) => state.requested_channel_volumes.clone_from(volumes),
+            Self::Filter(_, parameters) => state
+                .filter
+                .as_mut()
+                .expect("validated voice filter")
+                .request(*parameters),
             Self::Matrix(_, destination, matrix) => state
                 .sends
                 .iter_mut()
@@ -149,6 +165,11 @@ impl Operation {
                 .expect("validated send")
                 .matrix
                 .clone_from(matrix),
+            Self::Filter(_, _) => state
+                .filter
+                .as_mut()
+                .expect("validated voice filter")
+                .apply(),
         }
     }
 }
@@ -395,6 +416,42 @@ impl Runtime {
             operation.apply(self.voice_mut(operation.voice()).expect("validated voice"));
         }
         Ok(())
+    }
+
+    /// Updates the built-in filter of a source or submix voice, immediately
+    /// or as part of a deferred batch. The voice must have been created with
+    /// XAUDIO2_VOICE_USEFILTER.
+    pub fn set_filter_parameters(
+        &mut self,
+        voice: VoiceId,
+        parameters: FilterParameters,
+        operation_set: u32,
+    ) -> Result<(), Error> {
+        self.schedule(Operation::Filter(voice, parameters), operation_set)
+    }
+
+    /// The committed filter parameters used for audio processing.
+    pub fn filter_parameters(&self, voice: VoiceId) -> Result<FilterParameters, Error> {
+        let state = self.voice(voice)?;
+        state
+            .filter
+            .as_ref()
+            .map(|filter| filter.current())
+            .ok_or(Error::InvalidCall(
+                "the voice was not created with the USEFILTER flag",
+            ))
+    }
+
+    /// The most recently requested filter parameters, including deferred values.
+    pub fn requested_filter_parameters(&self, voice: VoiceId) -> Result<FilterParameters, Error> {
+        let state = self.voice(voice)?;
+        state
+            .filter
+            .as_ref()
+            .map(|filter| filter.requested())
+            .ok_or(Error::InvalidCall(
+                "the voice was not created with the USEFILTER flag",
+            ))
     }
 
     /// Updates the source or submix channel gains, immediately or as a batch.
