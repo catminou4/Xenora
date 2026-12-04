@@ -6,6 +6,8 @@ exact revision and known limitations.
 
 ## [Unreleased]
 
+- Add bounded synchronous RGBA8 mipmap generation to the native Metal texture pipeline. The operation validates multi-level textures and queue ownership, checks command completion, preserves level zero and is covered by exact native uniform-quadrant readback fixtures; arbitrary Metal mip-filter texel values remain implementation-defined rather than a claimed portable algorithm.
+
 - Complete documented `XAsync` and `XTaskQueue` runtime services and wire them through both `xgameruntime.dll` named exports and `XThreadingImpl`:
   - Implement `XAsyncRun` across `Manual`, `ThreadPool`, `SerializedThreadPool`, and `Immediate` dispatch modes, automatically completing the `XAsyncBlock` and scheduling its completion callback when the work routine returns (and safely handling `XAsyncCancel` on `XAsyncRun` operations and `E_ABORT` on terminated queues).
   - Implement `IMMEDIATE` (`3`) dispatch mode for `XTaskQueueCreate`, `XTaskQueueSubmitCallback`, `XTaskQueueSubmitDelayedCallback`, `XAsyncSchedule`, and `XAsyncComplete`, and fix `XTaskQueueCreateComposite` to preserve the source port dispatch modes rather than hardcoding `[MANUAL, MANUAL]`.
