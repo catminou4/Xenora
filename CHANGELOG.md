@@ -6,6 +6,7 @@ exact revision and known limitations.
 
 ## [Unreleased]
 
+- Add the original `xenora-audio-spatial` utility crate with finite 3D vector validation, documented handedness conversion, piecewise-linear and default distance responses, deterministic mono constant-power stereo/5.1/7.1 speaker panning, bounded Doppler coefficients, independent geometric regression coverage and runtime documentation. The crate does not register a guest X3DAudio API, claim exact proprietary matrix behavior or integrate with the separately owned mixer/XAudio2 runtime.
 - Complete documented `XAsync` and `XTaskQueue` runtime services and wire them through both `xgameruntime.dll` named exports and `XThreadingImpl`:
   - Implement `XAsyncRun` across `Manual`, `ThreadPool`, `SerializedThreadPool`, and `Immediate` dispatch modes, automatically completing the `XAsyncBlock` and scheduling its completion callback when the work routine returns (and safely handling `XAsyncCancel` on `XAsyncRun` operations and `E_ABORT` on terminated queues).
   - Implement `IMMEDIATE` (`3`) dispatch mode for `XTaskQueueCreate`, `XTaskQueueSubmitCallback`, `XTaskQueueSubmitDelayedCallback`, `XAsyncSchedule`, and `XAsyncComplete`, and fix `XTaskQueueCreateComposite` to preserve the source port dispatch modes rather than hardcoding `[MANUAL, MANUAL]`.
