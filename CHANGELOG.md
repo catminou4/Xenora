@@ -6,6 +6,8 @@ exact revision and known limitations.
 
 ## [Unreleased]
 
+- Add a capability-gated native MetalFX spatial-scaler wrapper in `xenora-metal`. The Rust backend dynamically loads MetalFX without a new Cargo dependency, validates bounded enlargement dimensions and fixture-covered formats, owns a private output texture, checks required input usage before encoding, and reuses scaler resources for stable configurations. Native Apple Silicon tests cover a real 1920x1080 to 3840x2160 upscale and uniform-pixel correctness; the wrapper is infrastructure only and is not yet connected to CLI presentation.
+
 - Complete documented `XAsync` and `XTaskQueue` runtime services and wire them through both `xgameruntime.dll` named exports and `XThreadingImpl`:
   - Implement `XAsyncRun` across `Manual`, `ThreadPool`, `SerializedThreadPool`, and `Immediate` dispatch modes, automatically completing the `XAsyncBlock` and scheduling its completion callback when the work routine returns (and safely handling `XAsyncCancel` on `XAsyncRun` operations and `E_ABORT` on terminated queues).
   - Implement `IMMEDIATE` (`3`) dispatch mode for `XTaskQueueCreate`, `XTaskQueueSubmitCallback`, `XTaskQueueSubmitDelayedCallback`, `XAsyncSchedule`, and `XAsyncComplete`, and fix `XTaskQueueCreateComposite` to preserve the source port dispatch modes rather than hardcoding `[MANUAL, MANUAL]`.
