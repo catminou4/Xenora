@@ -2,8 +2,8 @@
 
 //! Original bounded audio DSP utilities.
 //!
-//! The crate provides native filter, dynamics, delay and environmental-reverb
-//! building blocks with preallocated state and validated interleaved PCM.
+//! The crate provides native filter, dynamics, delay, environmental-reverb and
+//! band-limited resampling building blocks with validated interleaved PCM.
 //! These are Xenora utilities only: they do not implement or claim XAudio2's
 //! proprietary effect interfaces, Xbox DSP behavior or commercial-game audio
 //! compatibility.
@@ -19,6 +19,9 @@
 //!   compression mathematics.
 //! - Julius O. Smith, [Schroeder Reverberators](https://ccrma.stanford.edu/~jos/pasp/Schroeder_Reverberators.html)
 //!   for the parallel-comb and series-allpass environmental-reverb structure.
+//! - Julius O. Smith, [Windowed Sinc Interpolation](https://ccrma.stanford.edu/~jos/smithbook/Windowed_Sinc_Interpolation.html)
+//!   for the public band-limited interpolation theory used by the original
+//!   streaming resampler implementation.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
@@ -26,12 +29,14 @@
 mod biquad;
 mod delay;
 mod dynamics;
+mod resample;
 mod reverb;
 mod state_variable;
 
 pub use biquad::{Biquad, BiquadCoefficients};
 pub use delay::Delay;
 pub use dynamics::{Compressor, CompressorParameters, Limiter};
+pub use resample::{Resampler, ResamplerProcessOutcome, ResamplerQuality};
 pub use reverb::{Reverb, ReverbParameters};
 pub use state_variable::{StateVariableFilter, StateVariableFilterType};
 
@@ -62,13 +67,16 @@ pub enum DspError {
     InvalidGain,
     /// A time constant, delay or decay duration is outside the supported range.
     InvalidTime,
-    /// A compression ratio is outside the supported range.
+    /// A compression or sample-rate-conversion ratio is outside the supported range.
     InvalidRatio,
     /// An input or output slice is not a whole number of interleaved frames,
     /// or the input and output lengths differ.
     InvalidBuffer,
     /// An input sample is NaN or infinite.
     NonFiniteInput,
+    /// A streaming operation violates the object state, such as submitting
+    /// additional input after the stream was finalized.
+    InvalidStreamState,
 }
 
 impl fmt::Display for DspError {
@@ -84,11 +92,16 @@ impl fmt::Display for DspError {
             Self::InvalidQuality => f.write_str("quality factor is outside the supported range"),
             Self::InvalidGain => f.write_str("gain or feedback is outside the supported range"),
             Self::InvalidTime => f.write_str("time value is outside the supported range"),
-            Self::InvalidRatio => f.write_str("compression ratio is outside the supported range"),
+            Self::InvalidRatio => {
+                f.write_str("compression or conversion ratio is outside the supported range")
+            }
             Self::InvalidBuffer => {
                 f.write_str("audio buffers must have matching whole interleaved frames")
             }
             Self::NonFiniteInput => f.write_str("audio input samples must be finite"),
+            Self::InvalidStreamState => {
+                f.write_str("streaming operation violates the object state")
+            }
         }
     }
 }

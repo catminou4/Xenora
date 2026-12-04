@@ -8,8 +8,8 @@ use std::hint::black_box;
 use std::time::Instant;
 
 use xenora_audio_dsp::{
-    Biquad, Compressor, CompressorParameters, Reverb, ReverbParameters, StateVariableFilter,
-    StateVariableFilterType,
+    Biquad, Compressor, CompressorParameters, Resampler, ResamplerQuality, Reverb,
+    ReverbParameters, StateVariableFilter, StateVariableFilterType,
 };
 
 const FRAMES: usize = 480;
@@ -69,6 +69,44 @@ fn main() {
     bench("reverb stereo 480f", || {
         reverb
             .process_interleaved(black_box(&input), black_box(&mut output))
+            .unwrap();
+    });
+
+    let resample_input = vec![0.1f32; 441 * CHANNELS];
+    let mut resample_output = vec![0.0f32; FRAMES * CHANNELS];
+    let mut resampler =
+        Resampler::new(44_100, 48_000, ResamplerQuality::Balanced, CHANNELS).unwrap();
+    bench("resample-balanced 44.1>48 stereo 480f", || {
+        resampler
+            .process_interleaved(
+                black_box(&resample_input),
+                black_box(&mut resample_output),
+                false,
+            )
+            .unwrap();
+    });
+
+    let mut high_resampler =
+        Resampler::new(44_100, 48_000, ResamplerQuality::High, CHANNELS).unwrap();
+    bench("resample-high 44.1>48 stereo 480f", || {
+        high_resampler
+            .process_interleaved(
+                black_box(&resample_input),
+                black_box(&mut resample_output),
+                false,
+            )
+            .unwrap();
+    });
+
+    let downsample_input = vec![0.1f32; 960 * CHANNELS];
+    let mut downsampler = Resampler::new(96_000, 48_000, ResamplerQuality::High, CHANNELS).unwrap();
+    bench("resample-high 96>48 stereo 480f", || {
+        downsampler
+            .process_interleaved(
+                black_box(&downsample_input),
+                black_box(&mut resample_output),
+                false,
+            )
             .unwrap();
     });
 }
