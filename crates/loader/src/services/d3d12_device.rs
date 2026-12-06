@@ -26,15 +26,42 @@ pub(super) const DEVICE: [u8; 16] = [
 ];
 /// Documented public `ID3D12Device1`..`ID3D12Device8` and `ID3D12Device11` IIDs (little-endian).
 const DEVICE_LEVEL_IIDS: [[u8; 16]; 9] = [
-    [0x80, 0xce, 0xac, 0x77, 0x8e, 0x63, 0x65, 0x4e, 0x88, 0x95, 0xc1, 0xf2, 0x33, 0x86, 0x86, 0x3e],
-    [0x1e, 0xa4, 0xba, 0x30, 0x5b, 0xb1, 0x5c, 0x47, 0xa0, 0xbb, 0x1a, 0xf5, 0xc5, 0xb6, 0x43, 0x28],
-    [0x15, 0xdc, 0xda, 0x81, 0xad, 0x2b, 0x92, 0x43, 0x93, 0xc5, 0x10, 0x13, 0x45, 0xc4, 0xaa, 0x98],
-    [0x17, 0xdf, 0x65, 0xe8, 0xee, 0xa9, 0xf9, 0x46, 0xa4, 0x63, 0x30, 0x98, 0x31, 0x5a, 0xa2, 0xe5],
-    [0x3b, 0x17, 0x4f, 0x8b, 0xea, 0x2f, 0x80, 0x4b, 0x8f, 0x58, 0x43, 0x07, 0x19, 0x1a, 0xb9, 0x5d],
-    [0x1b, 0x22, 0x0b, 0xc7, 0xe4, 0x40, 0x17, 0x4a, 0x89, 0xaf, 0x02, 0x5a, 0x07, 0x27, 0xa6, 0xdc],
-    [0x53, 0x4b, 0x01, 0x5c, 0xa1, 0x68, 0x9b, 0x4b, 0x8b, 0xd1, 0xdd, 0x60, 0x46, 0xb9, 0x35, 0x8b],
-    [0xa2, 0x1f, 0x8f, 0x72, 0x11, 0xea, 0x9f, 0x4a, 0x9b, 0x52, 0x9b, 0x42, 0xa4, 0x84, 0xd5, 0xc9],
-    [0x44, 0xc3, 0x05, 0x54, 0x57, 0xd4, 0x4e, 0x44, 0xb4, 0xdd, 0x23, 0x66, 0xe4, 0x5a, 0xee, 0x39],
+    [
+        0x80, 0xce, 0xac, 0x77, 0x8e, 0x63, 0x65, 0x4e, 0x88, 0x95, 0xc1, 0xf2, 0x33, 0x86, 0x86,
+        0x3e,
+    ],
+    [
+        0x1e, 0xa4, 0xba, 0x30, 0x5b, 0xb1, 0x5c, 0x47, 0xa0, 0xbb, 0x1a, 0xf5, 0xc5, 0xb6, 0x43,
+        0x28,
+    ],
+    [
+        0x15, 0xdc, 0xda, 0x81, 0xad, 0x2b, 0x92, 0x43, 0x93, 0xc5, 0x10, 0x13, 0x45, 0xc4, 0xaa,
+        0x98,
+    ],
+    [
+        0x17, 0xdf, 0x65, 0xe8, 0xee, 0xa9, 0xf9, 0x46, 0xa4, 0x63, 0x30, 0x98, 0x31, 0x5a, 0xa2,
+        0xe5,
+    ],
+    [
+        0x3b, 0x17, 0x4f, 0x8b, 0xea, 0x2f, 0x80, 0x4b, 0x8f, 0x58, 0x43, 0x07, 0x19, 0x1a, 0xb9,
+        0x5d,
+    ],
+    [
+        0x1b, 0x22, 0x0b, 0xc7, 0xe4, 0x40, 0x17, 0x4a, 0x89, 0xaf, 0x02, 0x5a, 0x07, 0x27, 0xa6,
+        0xdc,
+    ],
+    [
+        0x53, 0x4b, 0x01, 0x5c, 0xa1, 0x68, 0x9b, 0x4b, 0x8b, 0xd1, 0xdd, 0x60, 0x46, 0xb9, 0x35,
+        0x8b,
+    ],
+    [
+        0xa2, 0x1f, 0x8f, 0x72, 0x11, 0xea, 0x9f, 0x4a, 0x9b, 0x52, 0x9b, 0x42, 0xa4, 0x84, 0xd5,
+        0xc9,
+    ],
+    [
+        0x44, 0xc3, 0x05, 0x54, 0x57, 0xd4, 0x4e, 0x44, 0xb4, 0xdd, 0x23, 0x66, 0xe4, 0x5a, 0xee,
+        0x39,
+    ],
 ];
 pub(super) fn is_device_iid(iid: &[u8; 16]) -> bool {
     *iid == DEVICE || DEVICE_LEVEL_IIDS.contains(iid)
@@ -48,11 +75,16 @@ const ALLOCATOR: [u8; 16] = [
 const LIST: [u8; 16] = [
     0x0f, 0x0d, 0x16, 0x5b, 0x1b, 0xac, 0x85, 0x41, 0x8b, 0xa8, 0xb3, 0xae, 0x42, 0xa5, 0xa4, 0x55,
 ];
+const CXX_LIST_X: [u8; 16] = [
+    0x90, 0x78, 0x82, 0xc3, 0x24, 0x40, 0x4c, 0x47, 0x98, 0xcf, 0x64, 0x5b, 0x51, 0xdc, 0x48, 0x74,
+];
 const FENCE: [u8; 16] = [
     0xcf, 0x3d, 0x75, 0x0a, 0xd8, 0xc4, 0x91, 0x4b, 0xad, 0xf6, 0xbe, 0x5a, 0x60, 0xd9, 0x5a, 0x76,
 ];
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Kind {
+    CommandSignature,
+    QueryHeap,
     Device,
     Queue,
     Allocator,
@@ -75,6 +107,8 @@ impl Kind {
             return true;
         }
         match self {
+            Self::CommandSignature => *iid == CLXXIX_SIGNATURE_IID,
+            Self::QueryHeap => *iid == CLXXI_QUERY_HEAP_IID,
             Self::Device => is_device_iid(iid),
             Self::Queue => *iid == QUEUE,
             Self::Allocator => *iid == ALLOCATOR,
@@ -92,6 +126,8 @@ impl Kind {
 
     fn iid(self) -> [u8; 16] {
         match self {
+            Self::CommandSignature => CLXXIX_SIGNATURE_IID,
+            Self::QueryHeap => CLXXI_QUERY_HEAP_IID,
             Self::Device => DEVICE,
             Self::Queue => QUEUE,
             Self::Allocator => ALLOCATOR,
@@ -130,6 +166,7 @@ const RTV_HEAP: [u8; 16] = [
     0x1d, 0x47, 0xfb, 0x8e, 0x6c, 0x61, 0x49, 0x4f, 0x90, 0xf7, 0x12, 0x7b, 0xb7, 0x63, 0xfa, 0x51,
 ];
 const RTV_INCREMENT: u64 = 32;
+const MAX_COM_HEAP_DESCRIPTORS: u32 = crate::graphics::MAX_COM_DESCRIPTORS_PER_HEAP;
 struct RtvInfo {
     heap_type: u32,
     base: u64,
@@ -142,14 +179,21 @@ const DXIL_PIPELINE: [u8; 16] = [
     0xf3, 0x30, 0x5a, 0x76, 0x24, 0xf6, 0x6f, 0x4c, 0xa8, 0x28, 0xac, 0xe9, 0x48, 0x62, 0x24, 0x45,
 ];
 pub(super) struct Object {
+    clxxix_signature: Option<[u32; 3]>,
+    clxxi_query_heap: Option<[u32; 3]>,
     pub(super) kind: Kind,
     pub(super) references: u32,
     pub(super) handle: GraphicsHandle,
     pub(super) parent: Option<u64>,
     pub(super) resource: Option<ResourceInfo>,
     rtv: Option<RtvInfo>,
+    descriptor_backing: Option<u64>,
     dxil_pipeline: Option<u32>,
     dxil_mode: bool,
+    cxviii_queue_desc: Option<[u8; 16]>,
+    cxx_list_desc: Option<[u8; 16]>,
+    cxxviii_placed_desc: Option<[u8; 64]>,
+    clxvi_backing: Option<(u64, u64)>,
     pub(super) dxgi: Option<super::dxgi::DxgiObject>,
 }
 #[derive(Default)]
@@ -169,6 +213,9 @@ pub(super) fn read_iid(memory: &GuestMemory, at: u64) -> Result<Option<[u8; 16]>
         .map_err(ExitReason::MemoryFault)?;
     Ok(Some(iid))
 }
+// CXXIII: allow bounded command-list pools beyond the original 512 objects.
+const PHOENIX_CXXIII_MAX_COM_OBJECTS: usize = 2048;
+
 pub(super) fn allocate(
     memory: &mut GuestMemory,
     objects: &mut Objects,
@@ -177,8 +224,22 @@ pub(super) fn allocate(
     parent: Option<u64>,
     vtable: &[u64],
 ) -> Result<Option<u64>, ExitReason> {
-    if objects.0.len() >= 512 {
+    if objects.0.len() >= PHOENIX_CXXIII_MAX_COM_OBJECTS {
+        if std::env::var_os("XENORA_CXXIII_CAP_TRACE").is_some() {
+            eprintln!(
+                "[phoenix-cxxiii] COM capacity exhausted live={} limit={}",
+                objects.0.len(),
+                PHOENIX_CXXIII_MAX_COM_OBJECTS
+            );
+        }
         return Ok(None);
+    }
+    if objects.0.len() == 512 && std::env::var_os("XENORA_CXXIII_CAP_TRACE").is_some() {
+        eprintln!(
+            "[phoenix-cxxiii] crossed former COM limit live={} new_limit={}",
+            objects.0.len(),
+            PHOENIX_CXXIII_MAX_COM_OBJECTS
+        );
     }
     let Ok(at) = memory.map_heap_allocation(PROCESS_HEAP, 8 + vtable.len() * 8) else {
         return Ok(None);
@@ -207,8 +268,15 @@ pub(super) fn allocate(
             parent,
             resource: None,
             rtv: None,
+            descriptor_backing: None,
             dxil_pipeline: None,
             dxil_mode: false,
+            cxviii_queue_desc: None,
+            cxx_list_desc: None,
+            cxxviii_placed_desc: None,
+            clxxi_query_heap: None,
+            clxxix_signature: None,
+            clxvi_backing: None,
             dxgi: None,
         },
     );
@@ -238,7 +306,9 @@ fn query(
     let Some(object) = objects.0.get_mut(&args.rcx) else {
         return Ok(INVALID);
     };
-    if !object.kind.supports_iid(&iid) {
+    if !object.kind.supports_iid(&iid)
+        && !(object.kind == Kind::List && object.cxx_list_desc.is_some() && iid == CXX_LIST_X)
+    {
         return Ok(NO_INTERFACE);
     }
     let Some(next) = object.references.checked_add(1) else {
@@ -289,6 +359,10 @@ pub(super) fn release(
                 first = false;
                 continue;
             }
+            // Final arena-backed release must run the guest free callback.
+            if object.clxvi_backing.is_some() {
+                return Err(FAULT);
+            }
             first = false;
             match object.kind {
                 Kind::Device => graphics.destroy_device(object.handle),
@@ -305,9 +379,13 @@ pub(super) fn release(
                 Kind::ViewHeap => graphics.destroy_descriptor_heap(object.handle),
                 Kind::RootSignature => graphics.destroy_root_signature(object.handle),
                 Kind::Rdna2Pipeline => graphics.destroy_rdna2_pipeline(object.handle),
-                Kind::RtvHeap | Kind::EmptyRoot | Kind::DxilPipeline | Kind::DxgiFactory | Kind::DxgiAdapter => {
-                    Ok(())
-                }
+                Kind::RtvHeap
+                | Kind::CommandSignature
+                | Kind::QueryHeap
+                | Kind::EmptyRoot
+                | Kind::DxilPipeline
+                | Kind::DxgiFactory
+                | Kind::DxgiAdapter => Ok(()),
                 Kind::DxgiSwapChain => {
                     let Some(super::dxgi::DxgiObject::SwapChain(sc)) = &object.dxgi else {
                         return Err(FAULT);
@@ -322,8 +400,18 @@ pub(super) fn release(
             }
             .map_err(|_| FAULT)?;
             let parent = object.parent;
-            let backing = object.resource.as_ref().and_then(|r| r.upload);
+            let backing = if object.cxxviii_placed_desc.is_none() {
+                object.resource.as_ref().and_then(|r| r.upload)
+            } else {
+                None
+            };
+            let descriptor_backing = object.descriptor_backing;
             objects.0.remove(&cur);
+            if let Some(address) = descriptor_backing
+                && !memory.release_heap_allocation(PROCESS_HEAP, address)
+            {
+                return Err(FAULT);
+            }
             if let Some(backing) = backing
                 && !memory.release_heap_allocation(PROCESS_HEAP, backing)
             {
@@ -373,7 +461,8 @@ fn create_device(
         true
     } else {
         let o = objects.lock().unwrap();
-        o.0.get(&args.rcx).is_some_and(|obj| obj.kind == Kind::DxgiAdapter)
+        o.0.get(&args.rcx)
+            .is_some_and(|obj| obj.kind == Kind::DxgiAdapter)
     };
     if !valid_adapter {
         return Ok(UNSUPPORTED);
@@ -404,24 +493,22 @@ fn create_child(
     args: &Win64Args,
     memory: &mut GuestMemory,
 ) -> Result<u64, ExitReason> {
-    let ty = if kind == Kind::Queue {
+    // CXVIII: single-node queue descriptor. Preserve actual descriptor bytes.
+    let queue_desc = if kind == Kind::Queue {
         if args.rdx == 0 {
             return Ok(INVALID);
         }
-        let ty = memory.read_u32(args.rdx).map_err(ExitReason::MemoryFault)?;
-        for offset in [4, 8, 12] {
-            if memory
-                .read_u32(args.rdx + offset)
-                .map_err(ExitReason::MemoryFault)?
-                != 0
-            {
-                return Ok(UNSUPPORTED);
-            }
-        }
-        ty
+        let mut raw = [0u8; 16];
+        memory
+            .read_bytes(args.rdx, &mut raw)
+            .map_err(ExitReason::MemoryFault)?;
+        Some(raw)
     } else {
-        args.rdx as u32
+        None
     };
+    let ty = queue_desc
+        .as_ref()
+        .map_or(args.rdx as u32, |raw| read32(raw, 0));
     if args.r9 == 0 {
         return Ok(INVALID);
     }
@@ -434,6 +521,20 @@ fn create_child(
     let Some(iid) = read_iid(memory, args.r8)? else {
         return Ok(INVALID);
     };
+    if let Some(raw) = queue_desc.as_ref() {
+        let priority = read32(raw, 4) as i32;
+        let flags = read32(raw, 8);
+        let node = read32(raw, 12);
+        if std::env::var_os("XENORA_CXVIII_QUEUE_TRACE").is_some() {
+            eprintln!(
+                "[phoenix-cxviii] queue desc type={ty} priority={priority} flags={flags:#x} node={node:#x} iid={iid:02x?}"
+            );
+        }
+        // No unsupported scheduling priority or timeout flag is silently ignored.
+        if priority != 0 || flags != 0 || node > 1 {
+            return Ok(UNSUPPORTED);
+        }
+    }
     if iid != kind.iid() {
         return Ok(NO_INTERFACE);
     }
@@ -467,6 +568,9 @@ fn create_child(
         }
         return Ok(OUT_OF_MEMORY);
     };
+    if let Some(raw) = queue_desc {
+        objects.0.get_mut(&at).ok_or(FAULT)?.cxviii_queue_desc = Some(raw);
+    }
     memory
         .write_u64(args.r9, at)
         .map_err(ExitReason::MemoryFault)?;
@@ -475,6 +579,166 @@ fn create_child(
 
 // This slice admits only default flags, null PSO, and one-list submissions.
 // It does not claim shader, resource, draw, or DXGI support.
+// CXX: bounded Xbox list descriptor ABI.
+// Descriptor words 1..3 are observed values, not a fully decoded GDK contract.
+// This implements only process-local recording; unmodeled extended calls trap.
+// CXXI: conservative process-local cache ordering.
+// No claims about native RDNA cache controls, address ranges or cross-queue visibility.
+// Keep the full ABI for tracing; serialize through the existing global UAV barrier.
+fn cxxi_cache_order(
+    state: &ServicesState,
+    objects: &Mutex<Objects>,
+    slot: usize,
+    a: &Win64Args,
+    m: &GuestMemory,
+    enabled: bool,
+) -> Result<u64, ExitReason> {
+    if !enabled || !matches!(slot, 131 | 132) {
+        return Err(FAULT);
+    }
+    let fifth = a.get(4, m).map_err(ExitReason::MemoryFault)?;
+    let trace = std::env::var_os("XENORA_CXXI_CACHE_TRACE").is_some();
+    if trace {
+        eprintln!(
+            "[phoenix-cxxi] slot={slot} this={:#x} args=[{:#x},{:#x},{:#x},{:#x}]",
+            a.rcx, a.rdx, a.r8, a.r9, fifth
+        );
+    }
+    // Narrow contract: only the two observed direct/compute initialization pairs.
+    // The range/control words remain opaque; a global barrier is conservative.
+    let o = objects.lock().unwrap();
+    let list =
+        o.0.get(&a.rcx)
+            .filter(|v| v.kind == Kind::List)
+            .ok_or(FAULT)?;
+    let desc = list.cxx_list_desc.as_ref().ok_or(FAULT)?;
+    let ty = read32(desc, 0);
+    let supported = match (ty, slot, a.rdx, a.r8, a.r9, fifth) {
+        (0, 132, 0x700000, 0, 0, 0xffffffffff00) => true,
+        (0, 131, 0xc3c0, 0x80020000, 0, 0xffffffffff00) => true,
+        (2, 132, 0x100000, 0, 0, 0xffffffffff00) => true,
+        (2, 131, 0xc380, 0x20000, 0, 0xffffffffff00) => true,
+        _ => false,
+    };
+    if !supported {
+        return Err(FAULT);
+    }
+    state
+        .graphics
+        .lock()
+        .unwrap()
+        .cmd_uav_barrier(list.handle, None)
+        .map_err(|_| FAULT)?;
+    if trace {
+        eprintln!("[phoenix-cxxi] slot={slot} recorded global UAV barrier (software ordering)");
+    }
+    Ok(0)
+}
+
+fn cxx_new_command_list_x(
+    state: &ServicesState,
+    objects: &Mutex<Objects>,
+    vt: &[u64],
+    a: &Win64Args,
+    m: &mut GuestMemory,
+    enabled: bool,
+) -> Result<u64, ExitReason> {
+    let iid = a.get(4, m).map_err(ExitReason::MemoryFault)?;
+    let out = a.get(5, m).map_err(ExitReason::MemoryFault)?;
+    if out == 0 || a.rdx == 0 || iid == 0 {
+        return Ok(INVALID);
+    }
+    let end = out.checked_add(8).ok_or(FAULT)?;
+    for p in [a.rdx, iid] {
+        if out < p.checked_add(16).ok_or(FAULT)? && p < end {
+            return Ok(INVALID);
+        }
+    }
+    let mut o = objects.lock().unwrap();
+    // Never let an output pointer overwrite a live COM allocation.
+    for &p in o.0.keys() {
+        let size = m.heap_allocation_size(PROCESS_HEAP, p).ok_or(FAULT)?;
+        if out < p.checked_add(size as u64).ok_or(FAULT)? && p < end {
+            return Ok(INVALID);
+        }
+    }
+    m.check_write(out, 8).map_err(ExitReason::MemoryFault)?;
+    m.write_u64(out, 0).map_err(ExitReason::MemoryFault)?;
+    let requested = read_iid(m, iid)?;
+    let mut raw = [0u8; 16];
+    m.read_bytes(a.rdx, &mut raw)
+        .map_err(ExitReason::MemoryFault)?;
+    let words = [
+        read32(&raw, 0),
+        read32(&raw, 4),
+        read32(&raw, 8),
+        read32(&raw, 12),
+    ];
+    let trace = std::env::var_os("XENORA_CXX_LIST_TRACE").is_some();
+    if trace {
+        eprintln!(
+            "[phoenix-cxx] CreateCommandListX this={:#x} desc={words:x?} allocator={:#x} pso={:#x} iid={requested:02x?} out={out:#x}",
+            a.rcx, a.r8, a.r9
+        );
+    }
+    // CXXIV: observed DIRECT and COMPUTE base-interface descriptors on Xbox slot 73.
+    // The extra descriptor bits are preserved, not claimed as fully implemented.
+    let base_list = requested == Some(LIST) && matches!(words, [0, 6, 1, 0] | [2, 6, 1, 0]);
+    if requested != Some(CXX_LIST_X) && !base_list {
+        return Ok(NO_INTERFACE);
+    }
+    if !enabled || a.r9 != 0 {
+        return Ok(UNSUPPORTED);
+    }
+    let ty = match words {
+        [0, 2, 1, 0] => CommandListType::Direct,
+        [2, 2, 1, 0] => CommandListType::Compute,
+        [0, 6, 1, 0] if base_list => CommandListType::Direct,
+        [2, 6, 1, 0] if base_list => CommandListType::Compute,
+        _ => return Ok(UNSUPPORTED),
+    };
+    if trace && base_list {
+        eprintln!("[phoenix-cxxiv] admitted base list descriptor {:?}", words);
+    }
+    let Some(d) = o.0.get(&a.rcx) else {
+        return Ok(INVALID);
+    };
+    let Some(alloc) = o.0.get(&a.r8) else {
+        return Ok(INVALID);
+    };
+    if d.kind != Kind::Device || alloc.kind != Kind::Allocator || alloc.parent != Some(a.rcx) {
+        return Ok(INVALID);
+    }
+    if alloc.references == u32::MAX {
+        return Ok(OUT_OF_MEMORY);
+    }
+    let mut g = state.graphics.lock().unwrap();
+    let Ok(h) = g.create_command_list(d.handle, alloc.handle, ty) else {
+        return Ok(INVALID);
+    };
+    match allocate(m, &mut o, Kind::List, h, Some(a.r8), vt) {
+        Ok(Some(at)) => {
+            o.0.get_mut(&at).ok_or(FAULT)?.cxx_list_desc = Some(raw);
+            m.write_u64(out, at).map_err(ExitReason::MemoryFault)?;
+            if trace {
+                eprintln!(
+                    "[phoenix-cxx] CreateCommandListX created object={at:#x} slots={}",
+                    vt.len()
+                );
+            }
+            Ok(0)
+        }
+        result => {
+            g.close_command_list(h).map_err(|_| FAULT)?;
+            g.destroy_command_list(h).map_err(|_| FAULT)?;
+            match result {
+                Err(e) => Err(e),
+                _ => Ok(OUT_OF_MEMORY),
+            }
+        }
+    }
+}
+
 fn new_command_list(
     state: &ServicesState,
     objects: &Mutex<Objects>,
@@ -543,6 +807,40 @@ fn new_fence(
     a: &Win64Args,
     m: &mut GuestMemory,
 ) -> Result<u64, ExitReason> {
+    // CXIX: bounded process-local fence policy.
+    let local_shared = std::env::var_os("XENORA_CXIX_LOCAL_SHARED_FENCE").is_some_and(|v| v == "1");
+    let trace = std::env::var_os("XENORA_CXIX_FENCE_TRACE").is_some();
+    if trace {
+        eprintln!(
+            "[phoenix-cxix] CreateFence this={:#x} initial={} flags={:#x} iid={:02x?} out={:?}",
+            a.rcx,
+            a.rdx,
+            a.r8 as u32,
+            read_iid(m, a.r9),
+            a.get(4, m)
+        );
+    }
+    let result = cxix_new_fence_local(state, objects, vt, a, m, local_shared);
+    if trace {
+        eprintln!(
+            "[phoenix-cxix] CreateFence result={result:?} object={:?} local_shared={local_shared}",
+            a.get(4, m)
+                .ok()
+                .filter(|p| *p != 0)
+                .and_then(|p| m.read_u64(p).ok())
+        );
+    }
+    result
+}
+
+fn cxix_new_fence_local(
+    state: &ServicesState,
+    objects: &Mutex<Objects>,
+    vt: &[u64],
+    a: &Win64Args,
+    m: &mut GuestMemory,
+    local_shared: bool,
+) -> Result<u64, ExitReason> {
     let out = a.get(4, m).map_err(ExitReason::MemoryFault)?;
     if out == 0 {
         return Ok(INVALID);
@@ -553,7 +851,10 @@ fn new_fence(
     if requested != Some(FENCE) {
         return Ok(NO_INTERFACE);
     }
-    if a.r8 as u32 != 0 || a.rdx == u64::MAX {
+    // Only a local synchronization object is implemented; exported/shared
+    // handles, cross-adapter fences and non-monitored fences remain unsupported.
+    let flags = a.r8 as u32;
+    if (flags != 0 && !(local_shared && flags == 1)) || a.rdx == u64::MAX {
         return Ok(UNSUPPORTED);
     }
     let mut o = objects.lock().unwrap();
@@ -678,22 +979,19 @@ fn list_resource_barrier(
         },
     }
     let o = objects.lock().unwrap();
-    let list = o
-        .0
-        .get(&a.rcx)
-        .filter(|x| x.kind == Kind::List)
-        .ok_or(FAULT)?;
-    let alloc = o
-        .0
-        .get(&list.parent.ok_or(FAULT)?)
-        .filter(|x| x.kind == Kind::Allocator)
-        .ok_or(FAULT)?;
+    let list =
+        o.0.get(&a.rcx)
+            .filter(|x| x.kind == Kind::List)
+            .ok_or(FAULT)?;
+    let alloc =
+        o.0.get(&list.parent.ok_or(FAULT)?)
+            .filter(|x| x.kind == Kind::Allocator)
+            .ok_or(FAULT)?;
     let device_ptr = alloc.parent.ok_or(FAULT)?;
-    let device_obj = o
-        .0
-        .get(&device_ptr)
-        .filter(|x| x.kind == Kind::Device)
-        .ok_or(FAULT)?;
+    let device_obj =
+        o.0.get(&device_ptr)
+            .filter(|x| x.kind == Kind::Device)
+            .ok_or(FAULT)?;
     let g = state.graphics.lock().unwrap();
     let mut parsed = Vec::with_capacity(count);
     for index in 0..count {
@@ -715,11 +1013,10 @@ fn list_resource_barrier(
                 if before == after {
                     return Err(FAULT);
                 }
-                let res = o
-                    .0
-                    .get(&res_ptr)
-                    .filter(|x| x.kind == Kind::Resource)
-                    .ok_or(FAULT)?;
+                let res =
+                    o.0.get(&res_ptr)
+                        .filter(|x| x.kind == Kind::Resource)
+                        .ok_or(FAULT)?;
                 if res.parent != Some(device_ptr)
                     && g.resource_device(res.handle) != Ok(device_obj.handle)
                 {
@@ -743,11 +1040,10 @@ fn list_resource_barrier(
                 let resource = if res_ptr == 0 {
                     None
                 } else {
-                    let res = o
-                        .0
-                        .get(&res_ptr)
-                        .filter(|x| x.kind == Kind::Resource)
-                        .ok_or(FAULT)?;
+                    let res =
+                        o.0.get(&res_ptr)
+                            .filter(|x| x.kind == Kind::Resource)
+                            .ok_or(FAULT)?;
                     if res.parent != Some(device_ptr)
                         && g.resource_device(res.handle) != Ok(device_obj.handle)
                     {
@@ -771,9 +1067,9 @@ fn list_resource_barrier(
             } => g
                 .cmd_resource_barrier(list.handle, resource, before, after)
                 .map_err(|_| FAULT)?,
-            ParsedBarrier::Uav { resource } => {
-                g.cmd_uav_barrier(list.handle, resource).map_err(|_| FAULT)?
-            }
+            ParsedBarrier::Uav { resource } => g
+                .cmd_uav_barrier(list.handle, resource)
+                .map_err(|_| FAULT)?,
         }
     }
     Ok(0)
@@ -945,6 +1241,411 @@ pub(super) fn read16(data: &[u8], offset: usize) -> u16 {
     u16::from_le_bytes(data[offset..offset + 2].try_into().unwrap())
 }
 
+// CXXVIII: bounded seven-argument console placed-buffer ABI.
+// Treat undefined buffer layout as COMMON in the software state tracker.
+// Preserve the observed descriptor; native Xbox cache flags and GPU writes
+// into borrowed guest pages are not implemented by this admission path.
+const CXXVIII_MAX_PLACED: usize = 192 * 1024 * 1024;
+const CXXVIII_MAX_PLACED_TOTAL: usize = 256 * 1024 * 1024;
+fn cxxviii_create_placed_resource_x(
+    state: &ServicesState,
+    objects: &Mutex<Objects>,
+    a: &Win64Args,
+    m: &mut GuestMemory,
+    enabled: bool,
+) -> Result<u64, ExitReason> {
+    let clear = a.get(4, m).map_err(ExitReason::MemoryFault)?;
+    let iid = a.get(5, m).map_err(ExitReason::MemoryFault)?;
+    let out = a.get(6, m).map_err(ExitReason::MemoryFault)?;
+    if out == 0 || a.rdx == 0 || a.r8 == 0 || iid == 0 {
+        return Ok(INVALID);
+    }
+    let end = out.checked_add(8).ok_or(FAULT)?;
+    let overlaps = |p: u64, n: u64| p.checked_add(n).is_none_or(|stop| out < stop && p < end);
+    if overlaps(a.r8, 64) || overlaps(iid, 16) {
+        return Ok(INVALID);
+    }
+    let mut raw = [0u8; 64];
+    m.read_bytes(a.r8, &mut raw)
+        .map_err(ExitReason::MemoryFault)?;
+    let requested = read_iid(m, iid)?;
+    let width = read64(&raw, 16);
+    // CXXIX: log the live descriptor rather than reconstructing stack bytes.
+    if enabled {
+        let words: Vec<u32> = (0..16).map(|i| read32(&raw, i * 4)).collect();
+        eprintln!(
+            "[phoenix-cxxix] placed args clear={clear:#x} iid_ptr={iid:#x} iid={requested:02x?} out={out:#x} words={words:08x?}"
+        );
+    }
+    if overlaps(a.rdx, width) {
+        return Ok(INVALID);
+    }
+    let mut o = objects.lock().unwrap();
+    for &p in o.0.keys() {
+        let size = m.heap_allocation_size(PROCESS_HEAP, p).ok_or(FAULT)?;
+        if overlaps(p, size as u64) {
+            return Ok(INVALID);
+        }
+    }
+    m.check_write(out, 8).map_err(ExitReason::MemoryFault)?;
+    m.write_u64(out, 0).map_err(ExitReason::MemoryFault)?;
+    if !enabled {
+        eprintln!("[phoenix-cxxix] placed rejected reason=disabled");
+        return Ok(UNSUPPORTED);
+    }
+    if requested != Some(RESOURCE) {
+        return Ok(NO_INTERFACE);
+    }
+    let flags = read32(&raw, 48);
+    // +4 is ABI alignment padding between Dimension and Alignment.
+    // The caller need not initialize it. Keep the meaningful fields and
+    // still-unknown console extension bytes strictly validated.
+    let rejection = if clear != 0 {
+        Some("clear-value")
+    } else if a.r9 as u32 != u32::MAX {
+        Some("initial-layout")
+    } else if a.rdx % 65536 != 0 {
+        Some("base-alignment")
+    } else if read32(&raw, 0) != 1 {
+        Some("dimension")
+    } else if read64(&raw, 8) != 0 {
+        Some("alignment")
+    } else if width == 0 || width % 65536 != 0 {
+        Some("width")
+    } else if read32(&raw, 24) != 1 {
+        Some("height")
+    } else if read16(&raw, 28) != 1 {
+        Some("depth")
+    } else if read16(&raw, 30) != 1 {
+        Some("mips")
+    } else if read32(&raw, 32) != 0 {
+        Some("format")
+    } else if read32(&raw, 36) != 1 || read32(&raw, 40) != 0 {
+        Some("sample")
+    } else if read32(&raw, 44) != 1 {
+        Some("layout")
+    } else if flags != 0x20004 {
+        Some("flags")
+    } else if raw[56..].iter().any(|&b| b != 0) {
+        Some("extension-tail")
+    } else {
+        None
+    };
+    if let Some(reason) = rejection {
+        eprintln!("[phoenix-cxxix] placed rejected reason={reason}");
+        return Ok(UNSUPPORTED);
+    }
+    // Preserve the descriptor's meaningful fields but canonicalize public ABI
+    // padding so GetDesc does not expose uninitialized caller stack bytes.
+    raw[4..8].fill(0);
+    raw[52..56].fill(0);
+    if width > CXXVIII_MAX_PLACED as u64 {
+        return Ok(OUT_OF_MEMORY);
+    }
+    let bytes = width as usize;
+    if !m.cxxviii_is_physical_span(a.rdx, width) {
+        return Ok(INVALID);
+    }
+    let Some(device) = o.0.get(&a.rcx) else {
+        return Ok(INVALID);
+    };
+    if device.kind != Kind::Device {
+        return Ok(INVALID);
+    }
+    if device.references == u32::MAX {
+        return Ok(OUT_OF_MEMORY);
+    }
+    let dev = device.handle;
+    let total: usize =
+        o.0.values()
+            .filter(|x| x.cxxviii_placed_desc.is_some())
+            .filter_map(|x| x.resource.as_ref().map(|r| r.bytes))
+            .sum();
+    if total.saturating_add(bytes) > CXXVIII_MAX_PLACED_TOTAL {
+        return Ok(OUT_OF_MEMORY);
+    }
+    // A distinct view overlapping an existing borrowed buffer would require
+    // stronger alias ordering; admit only non-overlapping placed objects.
+    let stop = a.rdx.checked_add(width).ok_or(FAULT)?;
+    for r in
+        o.0.values()
+            .filter(|x| x.cxxviii_placed_desc.is_some())
+            .filter_map(|x| x.resource.as_ref())
+    {
+        if let Some(p) = r.upload {
+            if a.rdx < p.checked_add(r.bytes as u64).ok_or(FAULT)? && p < stop {
+                return Ok(INVALID);
+            }
+        }
+    }
+    let vt = o.2.clone();
+    if vt.len() < 12 {
+        return Err(FAULT);
+    }
+    let desc = ResourceDesc {
+        dimension: ResourceDimension::Buffer,
+        width,
+        height: 1,
+        depth_or_array_size: 1,
+        mip_levels: 1,
+        format_rgba8: false,
+    };
+    let mut g = state.graphics.lock().unwrap();
+    let Ok(h) = g.create_committed_resource(dev, desc, ResourceStates::COMMON, Some(a.rdx)) else {
+        return Ok(OUT_OF_MEMORY);
+    };
+    match allocate(m, &mut o, Kind::Resource, h, Some(a.rcx), &vt) {
+        Ok(Some(ptr)) => {
+            let obj = o.0.get_mut(&ptr).ok_or(FAULT)?;
+            obj.cxxviii_placed_desc = Some(raw);
+            obj.resource = Some(ResourceInfo {
+                bytes,
+                upload: Some(a.rdx),
+                dimension: ResourceDimension::Buffer,
+                width,
+                height: 1,
+                mip_levels: 1,
+                format: 0,
+                initial_state: 0,
+                flags,
+                device_ptr: a.rcx,
+                maps: 0,
+            });
+            m.write_u64(out, ptr).map_err(ExitReason::MemoryFault)?;
+            eprintln!(
+                "[phoenix-cxxviii] placed buffer object={ptr:#x} base={:#x} bytes={bytes} flags={flags:#x} layout=undefined backing=borrowed-guest",
+                a.rdx
+            );
+            Ok(0)
+        }
+        result => {
+            g.destroy_resource(h).map_err(|_| FAULT)?;
+            match result {
+                Err(e) => Err(e),
+                _ => Ok(OUT_OF_MEMORY),
+            }
+        }
+    }
+}
+
+// Phoenix CXLIX: bounded experimental display-resource allocation.
+// Preserve observed resource metadata without claiming Xbox tiling support.
+fn cxlix_create_committed_resource3_x(
+    state: &ServicesState,
+    objects: &Mutex<Objects>,
+    a: &Win64Args,
+    m: &mut GuestMemory,
+    enabled: bool,
+) -> Result<u64, ExitReason> {
+    if !enabled {
+        return Err(FAULT);
+    }
+
+    let layout = a.get(4, m).map_err(ExitReason::MemoryFault)? as u32;
+    let clear = a.get(5, m).map_err(ExitReason::MemoryFault)?;
+    let session = a.get(6, m).map_err(ExitReason::MemoryFault)?;
+    let cast_count = a.get(7, m).map_err(ExitReason::MemoryFault)?;
+    let cast_formats = a.get(8, m).map_err(ExitReason::MemoryFault)?;
+    let iid = a.get(9, m).map_err(ExitReason::MemoryFault)?;
+    let out = a.get(10, m).map_err(ExitReason::MemoryFault)?;
+
+    if a.rdx == 0 || a.r9 == 0 || out == 0 || clear == 0 || iid == 0 {
+        return Ok(INVALID);
+    }
+
+    let out_end = out.checked_add(8).ok_or(FAULT)?;
+
+    let overlaps = |ptr: u64, len: u64| {
+        ptr.checked_add(len)
+            .is_none_or(|end| out < end && ptr < out_end)
+    };
+
+    if overlaps(a.rdx, 20) || overlaps(a.r9, 64) || overlaps(clear, 20) || overlaps(iid, 16) {
+        return Ok(INVALID);
+    }
+
+    let mut o = objects.lock().unwrap();
+
+    for &ptr in o.0.keys() {
+        let len = m.heap_allocation_size(PROCESS_HEAP, ptr).ok_or(FAULT)?;
+
+        if overlaps(ptr, len as u64) {
+            return Ok(INVALID);
+        }
+    }
+
+    m.check_write(out, 8).map_err(ExitReason::MemoryFault)?;
+
+    m.write_u64(out, 0).map_err(ExitReason::MemoryFault)?;
+
+    if read_iid(m, iid)? != Some(RESOURCE) {
+        return Ok(NO_INTERFACE);
+    }
+
+    if a.r8 != 8 || layout != 3 || session != 0 || cast_count != 0 || cast_formats != 0 {
+        eprintln!("[CXLIX] unsupported creation arguments");
+        return Ok(UNSUPPORTED);
+    }
+
+    let mut heap = [0u8; 20];
+    let mut raw = [0u8; 64];
+    let mut optimized_clear = [0u8; 20];
+
+    m.read_bytes(a.rdx, &mut heap)
+        .map_err(ExitReason::MemoryFault)?;
+
+    m.read_bytes(a.r9, &mut raw)
+        .map_err(ExitReason::MemoryFault)?;
+
+    m.read_bytes(clear, &mut optimized_clear)
+        .map_err(ExitReason::MemoryFault)?;
+
+    if read32(&heap, 0) != 1
+        || read32(&heap, 4) != 0
+        || read32(&heap, 8) != 0
+        || read32(&heap, 12) != 1
+        || read32(&heap, 16) != 1
+    {
+        eprintln!("[CXLIX] unsupported heap properties");
+        return Ok(UNSUPPORTED);
+    }
+
+    let width = read64(&raw, 16);
+    let height = read32(&raw, 24);
+    let flags = read32(&raw, 48);
+
+    if read32(&raw, 0) != 3
+        || read64(&raw, 8) != 0
+        || !(1..=4096).contains(&width)
+        || !(1..=4096).contains(&height)
+        || read16(&raw, 28) != 1
+        || read16(&raw, 30) != 1
+        || read32(&raw, 32) != 28
+        || read32(&raw, 36) != 1
+        || read32(&raw, 40) != 0
+        || read32(&raw, 44) != 0
+        || flags != 0x00300005
+        || raw[52..].iter().any(|&b| b != 0)
+    {
+        eprintln!(
+            "[CXLIX] unsupported resource description width={width} height={height} flags={flags:#x}"
+        );
+        return Ok(UNSUPPORTED);
+    }
+
+    if read32(&optimized_clear, 0) != 28 || optimized_clear[4..].iter().any(|&b| b != 0) {
+        eprintln!("[CXLIX] unsupported optimized clear value");
+        return Ok(UNSUPPORTED);
+    }
+
+    let bytes = width
+        .checked_mul(u64::from(height))
+        .and_then(|n| n.checked_mul(4))
+        .ok_or(FAULT)?;
+
+    const MAX_DISPLAY_RESOURCE: u64 = 64 * 1024 * 1024;
+    const MAX_DISPLAY_TOTAL: u64 = 256 * 1024 * 1024;
+
+    if bytes > MAX_DISPLAY_RESOURCE {
+        return Ok(OUT_OF_MEMORY);
+    }
+
+    let total: u64 =
+        o.0.values()
+            .filter(|x| x.cxxviii_placed_desc.is_none())
+            .filter_map(|x| x.resource.as_ref())
+            .map(|r| r.bytes as u64)
+            .sum();
+
+    if total.saturating_add(bytes) > MAX_DISPLAY_TOTAL {
+        eprintln!("[CXLIX] display resource budget exhausted");
+        return Ok(OUT_OF_MEMORY);
+    }
+
+    let Some(device) = o.0.get(&a.rcx) else {
+        return Ok(INVALID);
+    };
+
+    if device.kind != Kind::Device {
+        return Ok(INVALID);
+    }
+
+    if device.references == u32::MAX {
+        return Ok(OUT_OF_MEMORY);
+    }
+
+    let dev = device.handle;
+    let vt = o.2.clone();
+
+    if vt.len() < 12 {
+        return Err(FAULT);
+    }
+
+    let desc = ResourceDesc {
+        dimension: ResourceDimension::Texture2D,
+        width,
+        height,
+        depth_or_array_size: 1,
+        mip_levels: 1,
+        format_rgba8: true,
+    };
+
+    // Public enhanced-barrier mapping:
+    // layout 3 = UNORDERED_ACCESS.
+    let initial = ResourceStates::UNORDERED_ACCESS;
+
+    let mut g = state.graphics.lock().unwrap();
+
+    let handle = match g.create_committed_resource(dev, desc, initial, None) {
+        Ok(h) => h,
+        Err(error) => {
+            eprintln!("[CXLIX] allocation failed: {error:?}");
+            return Ok(OUT_OF_MEMORY);
+        }
+    };
+
+    match allocate(m, &mut o, Kind::Resource, handle, Some(a.rcx), &vt) {
+        Ok(Some(ptr)) => {
+            o.0.get_mut(&ptr).ok_or(FAULT)?.resource = Some(ResourceInfo {
+                bytes: bytes as usize,
+                upload: None,
+                dimension: ResourceDimension::Texture2D,
+                width,
+                height,
+                mip_levels: 1,
+                format: 28,
+                initial_state: initial.0,
+                flags,
+                device_ptr: a.rcx,
+                maps: 0,
+            });
+
+            if let Err(error) = m.write_u64(out, ptr) {
+                g.destroy_resource(handle).map_err(|_| FAULT)?;
+                o.0.remove(&ptr);
+                o.0.get_mut(&a.rcx).ok_or(FAULT)?.references -= 1;
+                m.release_heap_allocation(PROCESS_HEAP, ptr);
+                return Err(ExitReason::MemoryFault(error));
+            }
+
+            eprintln!(
+                "[CXLIX] committed texture object={ptr:#x} handle={handle:?} width={width} height={height} bytes={bytes} flags={flags:#x} layout={layout} state={:#x}",
+                initial.0
+            );
+
+            Ok(0)
+        }
+        other => {
+            g.destroy_resource(handle).map_err(|_| FAULT)?;
+
+            match other {
+                Err(e) => Err(e),
+                _ => Ok(OUT_OF_MEMORY),
+            }
+        }
+    }
+}
+
 fn new_resource(
     state: &ServicesState,
     objects: &Mutex<Objects>,
@@ -1019,10 +1720,13 @@ fn new_resource(
         3 if heap_type == 1
             && (1..=4096).contains(&width)
             && (1..=4096).contains(&height)
-            && matches!(format, 28 | 29 | 71 | 87 | 91 | 40 | 45)
+            && matches!(format, 28 | 29 | 42 | 71 | 87 | 91 | 40 | 45)
             && layout == 0
             && flags & !7 == 0
-            && matches!(initial, 0 | 4 | 8 | 0x10 | 0x20 | 0x40 | 0x80 | 0x400 | 0x800) =>
+            && matches!(
+                initial,
+                0 | 4 | 8 | 0x10 | 0x20 | 0x40 | 0x80 | 0x400 | 0x800
+            ) =>
         {
             let max_dim = width.max(u64::from(height));
             if (1u64 << (actual_mips - 1)) > max_dim {
@@ -1030,7 +1734,12 @@ fn new_resource(
             }
             if let Some(tf) = TextureFormat::from_dxgi(format) {
                 let sz = tf.level_offset(width as u32, height, u32::from(actual_mips));
-                (ResourceDimension::Texture2D, sz as u64, format == 28, Some(tf))
+                (
+                    ResourceDimension::Texture2D,
+                    sz as u64,
+                    format == 28,
+                    Some(tf),
+                )
             } else {
                 (
                     ResourceDimension::Texture2D,
@@ -1062,9 +1771,12 @@ fn new_resource(
     }
     let total: usize =
         o.0.values()
+            .filter(|x| x.cxxviii_placed_desc.is_none())
             .filter_map(|x| x.resource.as_ref().map(|r| r.bytes))
             .sum();
-    if total.saturating_add(bytes) > MAX_TOTAL_RESOURCE_BYTES || o.0.len() >= 512 {
+    if total.saturating_add(bytes) > MAX_TOTAL_RESOURCE_BYTES
+        || o.0.len() >= PHOENIX_CXXIII_MAX_COM_OBJECTS
+    {
         return Ok(OUT_OF_MEMORY);
     }
     let backing = if heap_type == 2 {
@@ -1086,8 +1798,7 @@ fn new_resource(
     let mut g = state.graphics.lock().unwrap();
     let use_tex_mips = tex_format.is_some()
         && (actual_mips > 1
-            || (width <= u64::from(MAX_TEXTURE_DIMENSION)
-                && height <= MAX_TEXTURE_DIMENSION));
+            || (width <= u64::from(MAX_TEXTURE_DIMENSION) && height <= MAX_TEXTURE_DIMENSION));
     let created = if use_tex_mips {
         g.create_committed_texture2d_mips(
             dev,
@@ -1099,7 +1810,13 @@ fn new_resource(
             backing,
         )
     } else {
-        g.create_committed_resource(dev, desc, ResourceStates(initial), backing)
+        g.create_committed_resource_with_texture_format(
+            dev,
+            desc,
+            tex_format,
+            ResourceStates(initial),
+            backing,
+        )
     };
     let h = match created {
         Ok(h) => h,
@@ -1247,6 +1964,244 @@ fn list_copy_buffer(
     Ok(0)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct HeapDescriptor {
+    heap_type: u32,
+    count: u32,
+    flags: u32,
+    node_mask: u32,
+    requested_address: u64,
+    byte_span: u64,
+}
+
+/// Input layout of the descriptor a caller passes to `CreateDescriptorHeap`.
+///
+/// The layout is chosen by the caller, never by how the bytes look. A caller
+/// that declares the public 16-byte `D3D12_DESCRIPTOR_HEAP_DESC` owns exactly
+/// those 16 bytes, and a caller that declares the experimental 32-byte
+/// candidate owns all 32. Bytes past a caller's descriptor are not read to
+/// decide which layout it meant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HeapLayout {
+    /// The public 16-byte `D3D12_DESCRIPTOR_HEAP_DESC`: four 32-bit words for
+    /// type, count, flags and node mask.
+    Standard16,
+    /// Experimental candidate, inferred from local traces and not a verified
+    /// Xbox ABI: the standard words followed by a 64-bit requested CPU address
+    /// and a 64-bit byte span.
+    Extended32,
+}
+
+impl HeapLayout {
+    const fn len(self) -> usize {
+        match self {
+            Self::Standard16 => 16,
+            Self::Extended32 => 32,
+        }
+    }
+
+    const fn trace_name(self) -> &'static str {
+        match self {
+            Self::Standard16 => "Standard16",
+            Self::Extended32 => "Extended32",
+        }
+    }
+}
+
+fn parse_heap_descriptor(raw: &[u8], layout: HeapLayout) -> Option<HeapDescriptor> {
+    if raw.len() < layout.len() {
+        return None;
+    }
+    let read64 = |offset| Some(u64::from_le_bytes(raw[offset..offset + 8].try_into().ok()?));
+    Some(HeapDescriptor {
+        heap_type: read32(raw, 0),
+        count: read32(raw, 4),
+        flags: read32(raw, 8),
+        node_mask: read32(raw, 12),
+        requested_address: if layout == HeapLayout::Extended32 {
+            read64(16)?
+        } else {
+            0
+        },
+        byte_span: if layout == HeapLayout::Extended32 {
+            read64(24)?
+        } else {
+            0
+        },
+    })
+}
+
+/// How the heap-start vtable methods return their eight-byte handles. This is
+/// a property of the whole session: every heap shares one vtable, so a caller
+/// reads a handle the same way whichever input layout created the heap. It is
+/// deliberately independent of [`HeapLayout`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HeapHandleAbi {
+    /// The Win64 aggregate return: `GetCPUDescriptorHandleForHeapStart`
+    /// returns the eight-byte handle in `RAX`.
+    Register,
+    /// The authored desktop fixture form: the handle is written through the
+    /// caller's output pointer, which is returned.
+    OutputPointer,
+}
+
+/// Which input layout each `CreateDescriptorHeap` call site declares.
+///
+/// A call site is identified by the guest return address found just above its
+/// stack frame when the service is entered. Unlisted call sites use the
+/// session default. The layout is never inferred from the descriptor bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct HeapLayoutPolicy {
+    default: HeapLayout,
+    standard_callers: Vec<u64>,
+    extended_callers: Vec<u64>,
+}
+
+const HEAP_LAYOUT_VAR: &str = "XENORA_CLXXII_HEAP_LAYOUT";
+const HEAP_STANDARD_CALLERS_VAR: &str = "XENORA_CLXXII_STANDARD_HEAP_CALLERS";
+const HEAP_EXTENDED_CALLERS_VAR: &str = "XENORA_CLXXII_EXTENDED_HEAP_CALLERS";
+const HEAP_HANDLE_ABI_VAR: &str = "XENORA_CLXXII_HEAP_HANDLE_ABI";
+
+/// Comma-separated guest return addresses. Each entry is hexadecimal with an
+/// optional `0x` prefix or decimal, exactly as the heap trace prints it.
+fn parse_caller_list(raw: &str) -> Result<Vec<u64>, String> {
+    raw.split(',')
+        .filter(|entry| !entry.trim().is_empty())
+        .map(|entry| {
+            let entry = entry.trim();
+            let digits = entry
+                .strip_prefix("0x")
+                .or_else(|| entry.strip_prefix("0X"));
+            match digits {
+                Some(hex) => u64::from_str_radix(hex, 16),
+                None => entry.parse(),
+            }
+            .map_err(|_| format!("unrecognized guest address {entry:?}"))
+        })
+        .collect()
+}
+
+/// The older switches are enabled by any value, including `0`. Keep that
+/// meaning so an existing command line behaves exactly as before.
+fn env_var_present(name: &str) -> bool {
+    std::env::var_os(name).is_some()
+}
+
+impl HeapLayoutPolicy {
+    /// Read the explicit per-call-site policy. A malformed list is reported
+    /// once and disables that list rather than silently dropping entries.
+    fn from_env() -> Self {
+        let read_list = |name: &str, what: &str| {
+            let Some(raw) = std::env::var_os(name) else {
+                return Vec::new();
+            };
+            let text = raw.to_string_lossy();
+            match parse_caller_list(&text) {
+                Ok(list) => list,
+                Err(error) => {
+                    eprintln!("[phoenix-clxxii] ignoring {name}={text:?}: {error} ({what})");
+                    Vec::new()
+                }
+            }
+        };
+        Self {
+            default: session_heap_layout(),
+            standard_callers: read_list(
+                HEAP_STANDARD_CALLERS_VAR,
+                "expected the public 16-byte callers",
+            ),
+            extended_callers: read_list(
+                HEAP_EXTENDED_CALLERS_VAR,
+                "expected the 32-byte candidate callers",
+            ),
+        }
+    }
+
+    fn select(&self, return_address: Option<u64>) -> HeapLayout {
+        let Some(address) = return_address else {
+            return self.default;
+        };
+        if self.standard_callers.contains(&address) {
+            HeapLayout::Standard16
+        } else if self.extended_callers.contains(&address) {
+            HeapLayout::Extended32
+        } else {
+            self.default
+        }
+    }
+}
+
+/// Session default when a call site is not listed and no explicit layout is
+/// configured. Without `XENORA_CLXXII_HEAP_LAYOUT`, the older
+/// `XENORA_CXXX_EXTENDED_HEAP` switch keeps its historical meaning so existing
+/// command lines are unchanged.
+fn session_heap_layout() -> HeapLayout {
+    if let Some(raw) = std::env::var_os(HEAP_LAYOUT_VAR) {
+        return match raw.to_string_lossy().trim().to_ascii_lowercase().as_str() {
+            "standard" | "standard16" => HeapLayout::Standard16,
+            "extended" | "extended32" => HeapLayout::Extended32,
+            _ => {
+                eprintln!(
+                    "[phoenix-clxxii] ignoring {HEAP_LAYOUT_VAR}={raw:?}: expected standard or extended"
+                );
+                HeapLayout::Standard16
+            }
+        };
+    }
+    if env_var_present("XENORA_CXXX_EXTENDED_HEAP") {
+        HeapLayout::Extended32
+    } else {
+        HeapLayout::Standard16
+    }
+}
+
+/// Session-wide handle-return ABI. Without `XENORA_CLXXII_HEAP_HANDLE_ABI`,
+/// the older `XENORA_CXXX_EXTENDED_HEAP` switch keeps its historical meaning.
+fn session_heap_handle_abi() -> HeapHandleAbi {
+    if let Some(raw) = std::env::var_os(HEAP_HANDLE_ABI_VAR) {
+        return match raw.to_string_lossy().trim().to_ascii_lowercase().as_str() {
+            "rax" | "register" => HeapHandleAbi::Register,
+            "out-pointer" | "pointer" => HeapHandleAbi::OutputPointer,
+            _ => {
+                eprintln!(
+                    "[phoenix-clxxii] ignoring {HEAP_HANDLE_ABI_VAR}={raw:?}: expected rax or out-pointer"
+                );
+                HeapHandleAbi::OutputPointer
+            }
+        };
+    }
+    if env_var_present("XENORA_CXXX_EXTENDED_HEAP") {
+        HeapHandleAbi::Register
+    } else {
+        HeapHandleAbi::OutputPointer
+    }
+}
+
+/// The guest return address of the service call, or `None` when the stack
+/// slot is unreadable or holds no code address.
+fn caller_return_address(m: &GuestMemory, a: &Win64Args) -> Option<u64> {
+    m.read_u64(a.rsp).ok().filter(|address| *address != 0)
+}
+
+/// `8efb471d-616c-4f49-90f7-127b7b63fa51`, the text order of a GUID in memory.
+fn guid_text(iid: &[u8; 16]) -> String {
+    let word = |at| u16::from_le_bytes([iid[at], iid[at + 1]]);
+    format!(
+        "{:08x}-{:04x}-{:04x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        u32::from_le_bytes([iid[0], iid[1], iid[2], iid[3]]),
+        word(4),
+        word(6),
+        iid[8],
+        iid[9],
+        iid[10],
+        iid[11],
+        iid[12],
+        iid[13],
+        iid[14],
+        iid[15]
+    )
+}
+
 fn new_rtv_heap(
     state: &ServicesState,
     objects: &Mutex<Objects>,
@@ -1254,61 +2209,283 @@ fn new_rtv_heap(
     a: &Win64Args,
     m: &mut GuestMemory,
 ) -> Result<u64, ExitReason> {
+    let trace = std::env::var_os("XENORA_CXXX_HEAP_TRACE").is_some();
+    let policy = HeapLayoutPolicy::from_env();
+    let return_address = caller_return_address(m, a);
+    let layout = policy.select(return_address);
+    let mut reason = "none";
+    let result = new_rtv_heap_core(state, objects, vt, a, m, layout, &mut reason);
+    if trace {
+        eprintln!(
+            "[phoenix-cxxx] CreateDescriptorHeap device={:#x} layout={} return={return_address:#x?} desc_ptr={:#x} iid={} output={:#x} {} hresult={} reason={reason}",
+            a.rcx,
+            layout.trace_name(),
+            a.rdx,
+            heap_caller_identity(m, a),
+            a.r9,
+            HeapCallerBytes::read(m, a.rdx),
+            match &result {
+                Ok(hr) => format!("{hr:#010x}"),
+                Err(error) => format!("trap={error:?}"),
+            }
+        );
+    }
+    result
+}
+
+/// Interface identity of a heap creation call, for the trace only: the
+/// requested IID in text order, or why it could not be read.
+fn heap_caller_identity(m: &GuestMemory, a: &Win64Args) -> String {
+    if a.r8 == 0 {
+        return "iid=none".to_owned();
+    }
+    let mut iid = [0u8; 16];
+    match m.read_bytes(a.r8, &mut iid) {
+        Ok(()) => format!("iid={}", guid_text(&iid)),
+        Err(_) => "iid=unreadable".to_owned(),
+    }
+}
+
+/// The bytes at the descriptor pointer, for the trace only. The first four
+/// words are every layout's descriptor. The last four are read when mapped so
+/// the log shows what follows a `Standard16` caller's descriptor, but they
+/// never take part in selecting or validating a layout.
+struct HeapCallerBytes {
+    head: [Option<u32>; 4],
+    tail: [Option<u32>; 4],
+}
+
+impl HeapCallerBytes {
+    fn read(m: &GuestMemory, at: u64) -> Self {
+        let word = |index: usize| {
+            let mut bytes = [0u8; 4];
+            at.checked_add((index * 4) as u64)
+                .and_then(|address| m.read_bytes(address, &mut bytes).ok())
+                .map(|_| u32::from_le_bytes(bytes))
+        };
+        let all: Vec<Option<u32>> = (0..8).map(word).collect();
+        Self {
+            head: [all[0], all[1], all[2], all[3]],
+            tail: [all[4], all[5], all[6], all[7]],
+        }
+    }
+}
+
+impl std::fmt::Display for HeapCallerBytes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "desc_words=[")?;
+        for (index, word) in self.head.iter().enumerate() {
+            if index > 0 {
+                write!(f, ",")?;
+            }
+            match word {
+                Some(value) => write!(f, "{value:08x}")?,
+                None => write!(f, "unreadable")?,
+            }
+        }
+        write!(f, "] following=[")?;
+        for (index, word) in self.tail.iter().enumerate() {
+            if index > 0 {
+                write!(f, ",")?;
+            }
+            match word {
+                Some(value) => write!(f, "{value:08x}")?,
+                None => write!(f, "unreadable")?,
+            }
+        }
+        write!(f, "]")
+    }
+}
+
+#[cfg(test)]
+fn new_rtv_heap_inner(
+    state: &ServicesState,
+    objects: &Mutex<Objects>,
+    vt: &[u64],
+    a: &Win64Args,
+    m: &mut GuestMemory,
+    layout: HeapLayout,
+) -> Result<u64, ExitReason> {
+    let mut reason = "none";
+    new_rtv_heap_core(state, objects, vt, a, m, layout, &mut reason)
+}
+
+fn new_rtv_heap_core(
+    state: &ServicesState,
+    objects: &Mutex<Objects>,
+    vt: &[u64],
+    a: &Win64Args,
+    m: &mut GuestMemory,
+    layout: HeapLayout,
+    reason: &mut &'static str,
+) -> Result<u64, ExitReason> {
+    macro_rules! reject {
+        ($hr:expr, $why:literal) => {{
+            *reason = $why;
+            return Ok($hr);
+        }};
+    }
     if a.r9 == 0 {
-        return Ok(INVALID);
+        reject!(INVALID, "null output pointer");
     }
     m.check_write(a.r9, 8).map_err(ExitReason::MemoryFault)?;
     m.write_u64(a.r9, 0).map_err(ExitReason::MemoryFault)?;
     if read_iid(m, a.r8)? != Some(RTV_HEAP) {
-        return Ok(NO_INTERFACE);
+        reject!(NO_INTERFACE, "unsupported descriptor heap IID");
     }
     if a.rdx == 0 {
-        return Ok(INVALID);
+        reject!(INVALID, "null heap descriptor");
     }
-    let mut d = [0u8; 16];
-    m.read_bytes(a.rdx, &mut d)
+    let mut d = [0u8; 32];
+    // Read exactly the bytes the caller's declared layout owns.
+    m.read_bytes(a.rdx, &mut d[..layout.len()])
         .map_err(ExitReason::MemoryFault)?;
-    let heap_type = read32(&d, 0);
-    let count = read32(&d, 4);
-    let flags = read32(&d, 8);
-    let node_mask = read32(&d, 12);
-    if !(1..=64).contains(&count) || node_mask > 1 {
-        return Ok(UNSUPPORTED);
+    let desc = parse_heap_descriptor(&d, layout).ok_or(FAULT)?;
+    let HeapDescriptor {
+        heap_type,
+        count,
+        flags,
+        node_mask,
+        requested_address,
+        byte_span,
+    } = desc;
+    if !(1..=MAX_COM_HEAP_DESCRIPTORS).contains(&count) {
+        reject!(
+            UNSUPPORTED,
+            "descriptor count outside experimental capacity"
+        );
+    }
+    if node_mask > 1 {
+        reject!(UNSUPPORTED, "unsupported node mask");
+    }
+    if layout == HeapLayout::Extended32 {
+        let expected = u64::from(count) * RTV_INCREMENT;
+        if byte_span != 0 && byte_span != expected
+            || requested_address != 0 && byte_span != expected
+        {
+            reject!(
+                INVALID,
+                "byte span differs from descriptor count times increment"
+            );
+        }
+        if requested_address != 0 {
+            if requested_address % RTV_INCREMENT != 0 {
+                reject!(INVALID, "requested address is not increment aligned");
+            }
+            if requested_address.checked_add(byte_span).is_none() {
+                reject!(INVALID, "requested range overflows guest address space");
+            }
+            let Ok(size) = usize::try_from(byte_span) else {
+                reject!(INVALID, "byte span does not fit host size")
+            };
+            if m.check_write(requested_address, size).is_err() {
+                reject!(
+                    INVALID,
+                    "requested range is not wholly writable guest memory"
+                );
+            }
+        }
+        if requested_address >= 0x6000_0000_0000 {
+            reject!(INVALID, "requested address overlaps reserved token space");
+        }
     }
     if matches!(heap_type, 2 | 3) {
         if flags != 0 {
-            return Ok(UNSUPPORTED);
+            reject!(UNSUPPORTED, "RTV or DSV heap cannot be shader visible");
         }
     } else if matches!(heap_type, 0 | 1) {
         if flags > 1 {
-            return Ok(UNSUPPORTED);
+            reject!(UNSUPPORTED, "unsupported shader heap flags");
         }
     } else {
-        return Ok(UNSUPPORTED);
+        reject!(UNSUPPORTED, "unsupported heap type");
     }
     let mut o = objects.lock().unwrap();
     let Some(dev) = o.0.get(&a.rcx) else {
-        return Ok(INVALID);
+        reject!(INVALID, "device object not found");
     };
     if dev.kind != Kind::Device {
-        return Ok(INVALID);
+        reject!(INVALID, "receiver is not a device");
     }
     if dev.references == u32::MAX {
-        return Ok(OUT_OF_MEMORY);
+        reject!(OUT_OF_MEMORY, "device reference count exhausted");
     }
     let dev_handle = dev.handle;
+    // In the extended form, a zero requested address and a complete span
+    // requests a new writable guest range. The COM object owns its lifetime.
+    // A standard descriptor names no range, so it never owns guest backing.
+    let backing = if layout == HeapLayout::Extended32 && requested_address == 0 && byte_span != 0 {
+        let Ok(size) = usize::try_from(byte_span) else {
+            reject!(INVALID, "byte span does not fit host size");
+        };
+        match m.map_heap_allocation(PROCESS_HEAP, size) {
+            Ok(address) => Some(address),
+            Err(_) => reject!(OUT_OF_MEMORY, "writable guest backing allocation failed"),
+        }
+    } else {
+        None
+    };
+    let cpu_address = backing.unwrap_or(requested_address);
+    macro_rules! refuse_heap {
+        ($hr:expr, $why:literal) => {{
+            *reason = $why;
+            if let Some(address) = backing {
+                m.release_heap_allocation(PROCESS_HEAP, address);
+            }
+            return Ok($hr);
+        }};
+    }
+    let requested_span = u64::from(count) * RTV_INCREMENT;
+    if cpu_address != 0
+        && o.0
+            .values()
+            .filter_map(|obj| obj.rtv.as_ref())
+            .any(|other| {
+                let end = other.base + other.slots.len() as u64 * RTV_INCREMENT;
+                cpu_address < end && other.base < cpu_address + requested_span
+            })
+    {
+        refuse_heap!(INVALID, "CPU range overlaps an RTV or DSV heap");
+    }
+    if cpu_address != 0
+        && state
+            .graphics
+            .lock()
+            .unwrap()
+            .cpu_descriptor_range_overlaps(cpu_address, requested_span)
+    {
+        refuse_heap!(INVALID, "CPU range overlaps a shader descriptor heap");
+    }
     if matches!(heap_type, 0 | 1) {
         let mut g = state.graphics.lock().unwrap();
-        let Ok(h) = g.create_com_descriptor_heap(dev_handle, heap_type, count, flags == 1) else {
-            return Ok(UNSUPPORTED);
+        let h = match g.create_com_descriptor_heap_at(
+            dev_handle,
+            heap_type,
+            count,
+            flags == 1,
+            (cpu_address != 0).then_some(cpu_address),
+        ) {
+            Ok(handle) => handle,
+            Err(GraphicsError::InvalidDescriptor) => {
+                refuse_heap!(INVALID, "graphics heap address conflict")
+            }
+            Err(GraphicsError::Unsupported("descriptor heap allocation failed")) => {
+                refuse_heap!(OUT_OF_MEMORY, "graphics descriptor slot allocation failed");
+            }
+            Err(_) => refuse_heap!(UNSUPPORTED, "graphics heap model rejected descriptor"),
         };
         match allocate(m, &mut o, Kind::ViewHeap, h, Some(a.rcx), vt) {
             Ok(Some(ptr)) => {
+                o.0.get_mut(&ptr).ok_or(FAULT)?.descriptor_backing = backing;
                 m.write_u64(a.r9, ptr).map_err(ExitReason::MemoryFault)?;
                 return Ok(0);
             }
             result => {
+                *reason = "COM heap object allocation failed";
                 g.destroy_descriptor_heap(h).map_err(|_| FAULT)?;
+                if let Some(address) = backing {
+                    m.release_heap_allocation(PROCESS_HEAP, address);
+                }
                 return match result {
                     Err(e) => Err(e),
                     _ => Ok(OUT_OF_MEMORY),
@@ -1316,33 +2493,66 @@ fn new_rtv_heap(
             }
         }
     }
-    // Opaque, monotonically assigned CPU descriptor tokens, not guest pointers.
-    let Some(base) =
+    // Extended RTV/DSV ranges use validated guest addresses as CPU handles.
+    // Desktop heaps retain opaque monotonically assigned CPU tokens.
+    let Some(token_base) =
         o.1.checked_mul(4096)
             .and_then(|x| x.checked_add(0x6000_0000_0000))
     else {
-        return Ok(OUT_OF_MEMORY);
+        refuse_heap!(OUT_OF_MEMORY, "RTV token space exhausted");
     };
-    let Some(next) = o.1.checked_add(1) else {
-        return Ok(OUT_OF_MEMORY);
+    let span = u64::from(count) * RTV_INCREMENT;
+    let token_pages = span.div_ceil(4096).max(1);
+    let Some(next) = o.1.checked_add(token_pages) else {
+        refuse_heap!(OUT_OF_MEMORY, "RTV token space exhausted");
     };
-    let Some(ptr) = allocate(
+    let base = if cpu_address != 0 {
+        cpu_address
+    } else {
+        token_base
+    };
+    if o.0
+        .values()
+        .filter_map(|obj| obj.rtv.as_ref())
+        .any(|other| {
+            let other_end = other
+                .base
+                .saturating_add(other.slots.len() as u64 * RTV_INCREMENT);
+            base < other_end && other.base < base.saturating_add(span)
+        })
+    {
+        refuse_heap!(INVALID, "RTV or DSV CPU range overlaps existing heap");
+    }
+    let mut slots = Vec::new();
+    if slots.try_reserve_exact(count as usize).is_err() {
+        refuse_heap!(OUT_OF_MEMORY, "RTV or DSV slots allocation failed");
+    }
+    slots.resize(count as usize, None);
+    let result = allocate(
         m,
         &mut o,
         Kind::RtvHeap,
         GraphicsHandle::NULL,
         Some(a.rcx),
         vt,
-    )?
-    else {
-        return Ok(OUT_OF_MEMORY);
+    );
+    let ptr = match result {
+        Ok(Some(ptr)) => ptr,
+        Ok(None) => refuse_heap!(OUT_OF_MEMORY, "COM heap object allocation failed"),
+        Err(error) => {
+            if let Some(address) = backing {
+                m.release_heap_allocation(PROCESS_HEAP, address);
+            }
+            return Err(error);
+        }
     };
     o.1 = next;
     o.0.get_mut(&ptr).unwrap().rtv = Some(RtvInfo {
         heap_type,
         base,
-        slots: vec![None; count as usize],
+        slots,
     });
+    o.0.get_mut(&ptr).unwrap().descriptor_backing = backing;
     m.write_u64(a.r9, ptr).map_err(ExitReason::MemoryFault)?;
     Ok(0)
 }
@@ -1357,6 +2567,418 @@ fn rtv_slot(o: &Objects, token: u64) -> Option<(u64, usize)> {
         (i < heap.slots.len()).then_some((ptr, i))
     })
 }
+/// Formats this compatibility layer can name in a render-target or depth
+/// view description. The list mirrors the resource formats `new_resource`
+/// admits plus the two sampled formats the renderer already handles.
+fn known_view_format(format: u32) -> bool {
+    matches!(format, 0 | 28 | 29 | 40 | 42 | 45 | 71 | 87 | 91)
+}
+
+// Phoenix CXLIII: experimentally observed GPU-address-backed
+// raw buffer SRV. This is not a verified public Xbox ABI.
+fn cxliii_parse_raw_srv(raw: &[u8; 48]) -> Option<(u64, u64, u32)> {
+    let format = read32(raw, 0);
+    let dimension = read32(raw, 4);
+    let mapping = read32(raw, 8);
+    let first = read64(raw, 16);
+    let count = read32(raw, 24);
+    let stride = read32(raw, 28);
+    let flags = read32(raw, 32);
+    let extension = read32(raw, 36);
+    let base = read64(raw, 40);
+
+    if format != 39
+        || dimension != 1
+        || mapping != 5768
+        || stride != 0
+        || flags != 1
+        || extension != 0xffff
+        || count == 0
+        || base == 0
+        || base % 16 != 0
+    {
+        return None;
+    }
+
+    let offset = first.checked_mul(4)?;
+
+    if offset % 16 != 0 {
+        return None;
+    }
+
+    let bytes = u64::from(count).checked_mul(4)?;
+    base.checked_add(offset.checked_add(bytes)?)?;
+
+    Some((base, offset, count))
+}
+
+
+// Phoenix CLXXV: bounded R16_UINT buffer SRV candidate.
+fn clxxv_parse_r16_srv(raw: &[u8; 48]) -> Option<(u64, u64, u32)> {
+    let format = read32(raw, 0);
+    let dimension = read32(raw, 4);
+    let mapping = read32(raw, 8);
+    let first = read64(raw, 16);
+    let count = read32(raw, 24);
+    let stride = read32(raw, 28);
+    let flags = read32(raw, 32);
+    let extension = read32(raw, 36);
+    let base = read64(raw, 40);
+
+    if format != 57
+        || dimension != 1
+        || mapping != 5768
+        || stride != 0
+        || flags != 0
+        || extension != 0
+        || count == 0
+        || base == 0
+        || base % 16 != 0
+    {
+        return None;
+    }
+
+    let offset = first.checked_mul(2)?;
+    let bytes = u64::from(count).checked_mul(2)?;
+    base.checked_add(offset.checked_add(bytes)?)?;
+
+    Some((base, offset, count))
+}
+
+
+// Phoenix CLXXVI: resolve a described buffer subrange
+// without creating or taking ownership of backing storage.
+fn clxxvi_buffer_relative_offset(
+    parent_base: u64,
+    parent_width: u64,
+    view_base: u64,
+    view_width: u64,
+    element_offset: u64,
+    element_bytes: u64,
+) -> Option<u64> {
+    if view_width == 0 || element_bytes == 0 {
+        return None;
+    }
+
+    parent_base.checked_add(parent_width)?;
+    view_base.checked_add(view_width)?;
+
+    let relative = view_base.checked_sub(parent_base)?;
+
+    if relative.checked_add(view_width)? > parent_width {
+        return None;
+    }
+
+    if element_offset.checked_add(element_bytes)? > view_width {
+        return None;
+    }
+
+    relative.checked_add(element_offset)
+}
+
+fn cxliii_create_raw_srv_x(
+    state: &ServicesState,
+    objects: &Mutex<Objects>,
+    a: &Win64Args,
+    m: &mut GuestMemory,
+    enabled: bool,
+) -> Result<u64, ExitReason> {
+    if !enabled {
+        return Err(FAULT);
+    }
+
+    let trace = std::env::var_os("XENORA_CXXXII_DESCRIPTOR_TRACE").is_some();
+
+    let result = (|| -> Result<(), &'static str> {
+        if a.rdx == 0 || a.r8 == 0 {
+            return Err("missing resource or view description");
+        }
+
+        let mut resource_desc = [0u8; 52];
+        let mut view_desc = [0u8; 48];
+
+        m.read_bytes(a.rdx, &mut resource_desc)
+            .map_err(|_| "unreadable resource description")?;
+
+        m.read_bytes(a.r8, &mut view_desc)
+            .map_err(|_| "unreadable extended SRV description")?;
+
+
+        // Phoenix CLXXIV: bounded raw SRV diagnostics.
+        if trace {
+            eprintln!(
+                "[CLXXIV] RawSrvX caller={:#x?} resource_words={:08x?} view_words={:08x?}",
+                m.read_u64(a.rsp).ok(),
+                (0..13).map(|i| read32(&resource_desc, i * 4)).collect::<Vec<_>>(),
+                (0..12).map(|i| read32(&view_desc, i * 4)).collect::<Vec<_>>(),
+            );
+
+            eprintln!(
+                "[CLXXIV] RawSrvX format={} dimension={} mapping={:#x} first={} count={} stride={} flags={:#x} extension={:#x} base={:#x} width={}",
+                read32(&view_desc, 0),
+                read32(&view_desc, 4),
+                read32(&view_desc, 8),
+                read64(&view_desc, 16),
+                read32(&view_desc, 24),
+                read32(&view_desc, 28),
+                read32(&view_desc, 32),
+                read32(&view_desc, 36),
+                read64(&view_desc, 40),
+                read64(&resource_desc, 16),
+            );
+        }
+
+        let width = read64(&resource_desc, 16);
+
+        if read32(&resource_desc, 0) != 1
+            || width == 0
+            || read32(&resource_desc, 24) != 1
+            || read16(&resource_desc, 28) != 1
+            || read16(&resource_desc, 30) != 1
+            || read32(&resource_desc, 32) != 0
+            || read32(&resource_desc, 36) != 1
+            || read32(&resource_desc, 40) != 0
+            || read32(&resource_desc, 44) != 1
+        {
+            return Err("unsupported buffer resource description");
+        }
+
+        let typed = read32(&view_desc, 0) == 57
+            && std::env::var_os("XENORA_CLXXV_TYPED_SRV")
+                .is_some_and(|v| v == "1");
+
+        let (base, offset, count) = if typed {
+            clxxv_parse_r16_srv(&view_desc)
+                .ok_or("unsupported R16_UINT SRV layout")?
+        } else {
+            cxliii_parse_raw_srv(&view_desc)
+                .ok_or("unsupported extended raw SRV layout")?
+        };
+
+        let element_bytes = if typed { 2 } else { 4 };
+
+        let bytes = u64::from(count)
+            .checked_mul(element_bytes)
+            .ok_or("view size overflow")?;
+
+        let end = offset.checked_add(bytes).ok_or("view range overflow")?;
+
+        if end > width {
+            return Err("view exceeds described buffer");
+        }
+
+        let o = objects.lock().unwrap();
+
+        if !o.0.get(&a.rcx).is_some_and(|x| x.kind == Kind::Device) {
+            return Err("invalid device");
+        }
+
+        let slot =
+            decode_view_heap_slot(&o, state, a.rcx, a.r9).ok_or("invalid destination heap slot")?;
+
+        // Resolve only an existing, matching placed buffer.
+        // Never manufacture a resource for an unknown GPU address.
+
+        let mut candidates = o.0.values().filter_map(|obj| {
+            let info = obj.resource.as_ref()?;
+            let parent_base = info.upload?;
+
+            if obj.cxxviii_placed_desc.is_none()
+                || info.device_ptr != a.rcx
+                || info.dimension != ResourceDimension::Buffer
+            {
+                return None;
+            }
+
+            if typed {
+                let capacity = info.width.min(info.bytes as u64);
+
+                let relative = clxxvi_buffer_relative_offset(
+                    parent_base,
+                    capacity,
+                    base,
+                    width,
+                    offset,
+                    bytes,
+                )?;
+
+                Some((obj.handle, relative))
+            } else if parent_base == base
+                && info.width == width
+                && end <= info.bytes as u64
+            {
+                Some((obj.handle, offset))
+            } else {
+                None
+            }
+        });
+
+        
+let candidate = candidates.next();
+
+        if typed
+            && candidate.is_none()
+            && std::env::var_os("XENORA_CLXXVII_ADDRESS_SRV")
+                .is_some_and(|v| v == "1")
+        {
+            let described_end = base.checked_add(width)
+                .ok_or("described buffer overflow")?;
+
+            // Do not reinterpret another live resource as an
+            // independent sparse-memory descriptor.
+            let overlaps_resource = o.0.values().any(|obj| {
+                obj.resource.as_ref().is_some_and(|info| {
+                    info.upload.is_some_and(|lo| {
+                        lo.checked_add(info.bytes as u64)
+                            .is_none_or(|hi| {
+                                base < hi && lo < described_end
+                            })
+                    })
+                })
+            });
+
+            if overlaps_resource {
+                return Err("sparse view overlaps existing resource");
+            }
+
+            let (allocation_base, allocation_size) =
+                m.clxxvii_sparse_backing(base, width)
+                    .ok_or("no readable sparse allocation backing")?;
+
+            let address = base.checked_add(offset)
+                .ok_or("typed view address overflow")?;
+
+            let device_handle = o.0.get(&a.rcx)
+                .filter(|obj| obj.kind == Kind::Device)
+                .ok_or("invalid sparse view device")?
+                .handle;
+
+            state.graphics.lock().unwrap()
+                .clxxvii_create_sparse_r16_srv(
+                    device_handle,
+                    allocation_base,
+                    allocation_size,
+                    address,
+                    count,
+                    CpuDescriptorHandle(a.r9),
+                )
+                .map_err(|_| "sparse R16_UINT descriptor rejected")?;
+
+            if trace {
+                eprintln!(
+                    "[CLXXVII] SparseR16UintSrv allocation={allocation_base:#x} allocation_size={allocation_size:#x} address={address:#x} count={count} bytes={bytes} slot={slot:?} execution=unsupported"
+                );
+            }
+
+            return Ok(());
+        }
+
+        let (handle, resource_offset) =
+            candidate.ok_or_else(|| {
+
+                if trace && typed {
+                    let physical =
+                        m.cxxviii_is_physical_span(base, width);
+
+                    let writable = usize::try_from(width)
+                        .ok()
+                        .is_some_and(|n| m.check_write(base, n).is_ok());
+
+                    eprintln!(
+                        "[CLXXVI] unresolved typed backing base={base:#x} width={width} physical={physical} writable={writable}"
+                    );
+
+                    for obj in o.0.values().filter(|obj| {
+                        obj.resource.as_ref().is_some_and(|info| {
+                            info.upload.is_some_and(|lo| {
+                                lo.checked_add(info.bytes as u64)
+                                    .is_some_and(|hi| {
+                                        base < hi
+                                            && base.checked_add(width)
+                                                .is_some_and(|end| end > lo)
+                                    })
+                            })
+                        })
+                    }).take(16) {
+                        let info = obj.resource.as_ref().unwrap();
+
+                        eprintln!(
+                            "[CLXXVI] overlapping resource handle={:?} base={:#x?} width={} bytes={} device={:#x} placed={}",
+                            obj.handle,
+                            info.upload,
+                            info.width,
+                            info.bytes,
+                            info.device_ptr,
+                            obj.cxxviii_placed_desc.is_some(),
+                        );
+                    }
+                }
+
+                "no matching live placed buffer"
+            })?;
+
+        if candidates.next().is_some() {
+            return Err("ambiguous placed buffer");
+        }
+
+        if trace && typed {
+            eprintln!(
+                "[CLXXVI] typed buffer resolved handle={handle:?} base={base:#x} relative_offset={resource_offset} bytes={bytes}"
+            );
+        }
+
+        if !m.cxxviii_is_physical_span(base, width) {
+            return Err("placed buffer backing is no longer valid");
+        }
+
+        {
+            let mut graphics = state.graphics.lock().unwrap();
+
+            if typed {
+                graphics.create_r16_uint_buffer_shader_resource_view(
+                    handle,
+                    resource_offset,
+                    count,
+                    CpuDescriptorHandle(a.r9),
+                )
+                .map_err(|_| "typed SRV installation rejected")?;
+            } else {
+                graphics.create_raw_buffer_shader_resource_view(
+                    handle,
+                    offset,
+                    count,
+                    CpuDescriptorHandle(a.r9),
+                )
+                .map_err(|_| "raw SRV installation rejected")?;
+            }
+        }
+
+        if trace && typed {
+            eprintln!(
+                "[CLXXV] R16_UINT SRV installed base={base:#x} offset={offset} count={count} bytes={bytes} execution=unsupported"
+            );
+        }
+
+        if trace {
+            eprintln!(
+                "[CXLIII] RawSrvX base={base:#x} offset={offset} count={count} bytes={bytes} resource={handle:?} slot={slot:?}"
+            );
+        }
+
+        Ok(())
+    })();
+
+    if trace {
+        eprintln!(
+            "[CXLIII] Slot70 resource_desc={:#x} view_desc={:#x} dest={:#x} result={result:?}",
+            a.rdx, a.r8, a.r9
+        );
+    }
+
+    result.map_err(|_| FAULT)?;
+    Ok(0)
+}
+
 fn resolve_upload_buffer(
     o: &Objects,
     device: u64,
@@ -1375,20 +2997,177 @@ fn resolve_upload_buffer(
 }
 fn decode_view_heap_slot(
     o: &Objects,
+    state: &ServicesState,
     device: u64,
     cpu_addr: u64,
 ) -> Option<(GraphicsHandle, u32)> {
-    let heap_id = (cpu_addr >> 32) as u32;
-    let offset = cpu_addr as u32;
-    if heap_id == 0 || !offset.is_multiple_of(RTV_INCREMENT as u32) {
-        return None;
-    }
-    let idx = offset / (RTV_INCREMENT as u32);
+    let (handle, index) = state
+        .graphics
+        .lock()
+        .ok()?
+        .decode_cpu_descriptor_handle(cpu_addr)?;
     o.0.values()
-        .find(|obj| {
-            obj.kind == Kind::ViewHeap && obj.parent == Some(device) && obj.handle.id == heap_id
-        })
-        .map(|obj| (obj.handle, idx))
+        .any(|obj| obj.kind == Kind::ViewHeap && obj.parent == Some(device) && obj.handle == handle)
+        .then_some((handle, index))
+}
+
+/// Number of defined 32-bit words in the active `D3D12_UNORDERED_ACCESS_VIEW_DESC`
+/// union member, or `None` for an undocumented dimension. The values come from
+/// the documented `D3D12_*_UAV` structures, not from a guessed padded size.
+fn uav_union_words(dimension: u32) -> Option<usize> {
+    Some(match dimension {
+        1 => 7, // D3D12_BUFFER_UAV: FirstElement(2), NumElements, Stride, CounterOffset(2), Flags
+        2 => 1, // D3D12_TEX1D_UAV: MipSlice
+        3 => 3, // D3D12_TEX1D_ARRAY_UAV: MipSlice, FirstArraySlice, ArraySize
+        4 => 2, // D3D12_TEX2D_UAV: MipSlice, PlaneSlice
+        5 => 4, // D3D12_TEX2D_ARRAY_UAV: MipSlice, FirstArraySlice, ArraySize, PlaneSlice
+        6 => 1, // D3D12_TEX2DMS_UAV: UnusedField_NothingToDefine
+        7 => 2, // D3D12_TEX2DMS_ARRAY_UAV: FirstArraySlice, ArraySize
+        8 => 3, // D3D12_TEX3D_UAV: MipSlice, FirstWSlice, WSize
+        _ => return None,
+    })
+}
+
+/// Read a UAV description bounded to the words its dimension actually defines.
+/// `fields[0]` is the format, `fields[1]` the dimension, and the rest hold the
+/// active union member; undefined union words stay zero and are never read from
+/// guest memory.
+fn read_uav_fields(m: &GuestMemory, addr: u64, dimension: u32) -> Result<[u32; 9], ExitReason> {
+    let mut fields = [0u32; 9];
+    let count = 2 + uav_union_words(dimension).unwrap_or(0);
+    let mut raw = [0u8; 8 + 7 * 4];
+    m.read_bytes(addr, &mut raw[..count * 4])
+        .map_err(ExitReason::MemoryFault)?;
+    for (index, field) in fields.iter_mut().enumerate().take(count) {
+        *field = read32(&raw, index * 4);
+    }
+    Ok(fields)
+}
+
+/// The experimental zero-filled null UAV policy.
+///
+/// A NULL resource UAV is a null descriptor whose reads return zero and whose
+/// writes are discarded. The observed guest fills the description with the
+/// `R32_UINT` format and leaves every defined union word zero, including a
+/// `BUFFER` view. Only the words the dimension defines are compared, so stale
+/// bytes beyond the active union member cannot reject an otherwise valid null
+/// descriptor. This remains an explicit Xenora compatibility experiment, not a
+/// verified Xbox ABI, and it never applies to a non-NULL resource.
+fn experimental_zero_filled_null_uav(
+    enabled: bool,
+    format: u32,
+    dimension: u32,
+    fields: &[u32; 9],
+) -> bool {
+    enabled
+        && format == 42
+        && matches!(dimension, 1..=8)
+        && uav_union_words(dimension)
+            .is_some_and(|words| fields[2..2 + words].iter().all(|&word| word == 0))
+}
+
+/// Decode and validate the destination of a UAV creation. The handle must land
+/// on a slot boundary inside a `CBV_SRV_UAV` heap owned by this device.
+fn decode_uav_destination(
+    o: &Objects,
+    state: &ServicesState,
+    device: u64,
+    cpu_addr: u64,
+) -> Result<(GraphicsHandle, u32), &'static str> {
+    let slot = decode_view_heap_slot(o, state, device, cpu_addr)
+        .ok_or("destination is not a slot in this device's view heap")?;
+    let heap_type = state
+        .graphics
+        .lock()
+        .map_err(|_| "graphics lock unavailable")?
+        .descriptor_heap_info(slot.0)
+        .map_err(|_| "destination heap is unknown")?
+        .0;
+    if heap_type != 0 {
+        return Err("destination heap is not CBV/SRV/UAV");
+    }
+    Ok(slot)
+}
+
+/// Desktop Win64 uses a 16-byte SRV header. The older 12-byte experimental
+/// encoding remains available only by explicit opt-in.
+// Phoenix CXXXVI/CXXXIX: experimental zero-filled null SRV views.
+//
+// D3D12 treats a NULL resource as a null descriptor whose shader loads read
+// zero. The desktop debug layer accepts an all-zero union for a null view,
+// while a non-null resource with a zero mip count remains invalid. Xenora keeps
+// that strict split: the zero union is admitted only when the resource is NULL,
+// only for the observed `R32_UINT` format and default component mapping, and
+// only behind an explicit opt-in. This is a Xenora compatibility experiment,
+// not a verified Xbox ABI.
+fn experimental_zero_mip_null_srv(
+    enabled: bool,
+    format: u32,
+    dimension: u32,
+    mapping: u32,
+    union_words: &[u32; 5],
+) -> bool {
+    enabled
+        && format == 42
+        && matches!(dimension, 1..=10)
+        && mapping == 5768
+        && union_words.iter().all(|&word| word == 0)
+}
+
+fn srv_dimension_from_d3d12(dimension: u32) -> Option<SrvDimension> {
+    Some(match dimension {
+        1 => SrvDimension::Buffer,
+        2 => SrvDimension::Texture1D,
+        3 => SrvDimension::Texture1DArray,
+        4 => SrvDimension::Texture2D,
+        5 => SrvDimension::Texture2DArray,
+        6 => SrvDimension::Texture2DMs,
+        7 => SrvDimension::Texture2DMsArray,
+        8 => SrvDimension::Texture3D,
+        9 => SrvDimension::TextureCube,
+        10 => SrvDimension::TextureCubeArray,
+        11 => SrvDimension::RaytracingAccelerationStructure,
+        _ => return None,
+    })
+}
+
+fn srv_union_offset(packed_experimental: bool) -> u64 {
+    if packed_experimental { 12 } else { 16 }
+}
+
+fn read_srv_fields(
+    memory: &GuestMemory,
+    address: u64,
+    dimension: u32,
+    packed_experimental: bool,
+) -> Result<[u32; 5], &'static str> {
+    // Exact union sizes from the documented D3D12_SHADER_RESOURCE_VIEW_DESC
+    // layout. Words past the declared union stay zero so the caller can verify
+    // every field that the dimension actually defines.
+    // Buffer SRV: UINT64 FirstElement, NumElements, StructureByteStride, Flags.
+    let len = match (dimension, packed_experimental) {
+        (1, _) => 20,
+        (2, _) => 12,      // Texture1D
+        (3, true) => 16,   // Experimental packed Texture2D
+        (3, false) => 16,  // Texture1DArray
+        (4, false) => 16,  // Texture2D
+        (5, false) => 20,  // Texture2DArray (incl. PlaneSlice)
+        (6, false) => 4,   // Texture2DMS
+        (7, false) => 8,   // Texture2DMSArray
+        (8, false) => 8,   // Texture3D
+        (9, false) => 8,   // TextureCube
+        (10, false) => 16, // TextureCubeArray
+        (11, false) => 8,  // Raytracing acceleration structure (UINT64)
+        _ => return Err("unsupported SRV dimension"),
+    };
+    let start = address
+        .checked_add(srv_union_offset(packed_experimental))
+        .ok_or("SRV description address overflow")?;
+    let mut raw = [0u8; 24];
+    memory
+        .read_bytes(start, &mut raw[..len])
+        .map_err(|_| "unreadable SRV dimension fields")?;
+    Ok(std::array::from_fn(|i| read32(&raw, i * 4)))
 }
 fn list_device(o: &Objects, ptr: u64) -> Option<u64> {
     let list = o.0.get(&ptr).filter(|x| x.kind == Kind::List)?;
@@ -1442,33 +3221,43 @@ fn rtv_method(
             raw[4..8].copy_from_slice(&count.to_le_bytes());
             raw[8..12].copy_from_slice(&flags.to_le_bytes());
             raw[12..16].copy_from_slice(&1u32.to_le_bytes());
-            m.write_bytes(a.rdx, &raw).map_err(ExitReason::MemoryFault)?;
+            m.write_bytes(a.rdx, &raw)
+                .map_err(ExitReason::MemoryFault)?;
             Ok(a.rdx)
         }
-        "RtvCpuStart" => {
-            if a.rdx == 0 {
+        "RtvCpuStart" | "HeapCpuStartAbi" => {
+            if name == "RtvCpuStart" && a.rdx == 0 {
                 return Err(FAULT);
             }
             let obj = o.0.get(&a.rcx).ok_or(FAULT)?;
             let start = match obj.kind {
                 Kind::RtvHeap => obj.rtv.as_ref().ok_or(FAULT)?.base,
-                Kind::ViewHeap => state
-                    .graphics
-                    .lock()
-                    .unwrap()
-                    .cpu_descriptor_handle_for_heap_start(obj.handle)
-                    .map_err(|_| FAULT)?
-                    .0,
+                Kind::ViewHeap => {
+                    state
+                        .graphics
+                        .lock()
+                        .unwrap()
+                        .cpu_descriptor_handle_for_heap_start(obj.handle)
+                        .map_err(|_| FAULT)?
+                        .0
+                }
                 _ => return Err(FAULT),
             };
-            m.write_u64(a.rdx, start).map_err(ExitReason::MemoryFault)?;
-            Ok(a.rdx)
+            if name == "RtvCpuStart" {
+                m.write_u64(a.rdx, start).map_err(ExitReason::MemoryFault)?;
+                Ok(a.rdx)
+            } else {
+                Ok(start)
+            }
         }
-        "HeapGpuStart" => {
-            if a.rdx == 0 {
+        "HeapGpuStart" | "HeapGpuStartAbi" => {
+            if name == "HeapGpuStart" && a.rdx == 0 {
                 return Err(FAULT);
             }
-            let obj = o.0.get(&a.rcx).filter(|x| x.kind == Kind::ViewHeap).ok_or(FAULT)?;
+            let obj =
+                o.0.get(&a.rcx)
+                    .filter(|x| x.kind == Kind::ViewHeap)
+                    .ok_or(FAULT)?;
             let start = state
                 .graphics
                 .lock()
@@ -1476,112 +3265,518 @@ fn rtv_method(
                 .gpu_descriptor_handle_for_heap_start(obj.handle)
                 .map_err(|_| FAULT)?
                 .0;
-            m.write_u64(a.rdx, start).map_err(ExitReason::MemoryFault)?;
-            Ok(a.rdx)
+            if name == "HeapGpuStart" {
+                m.write_u64(a.rdx, start).map_err(ExitReason::MemoryFault)?;
+                Ok(a.rdx)
+            } else {
+                Ok(start)
+            }
         }
         "CreateCbv" => {
-            if a.rdx == 0 {
+            let trace = std::env::var_os("XENORA_CXXXII_DESCRIPTOR_TRACE").is_some();
+
+            let slot = decode_view_heap_slot(&o, state, a.rcx, a.r8);
+
+            if !o.0.get(&a.rcx).is_some_and(|x| x.kind == Kind::Device) || slot.is_none() {
+                if trace {
+                    eprintln!(
+                        "[CXLI] CreateCbv invalid device or destination dest={:#x} slot={slot:?}",
+                        a.r8
+                    );
+                }
                 return Err(FAULT);
             }
-            if !o.0.get(&a.rcx).is_some_and(|x| x.kind == Kind::Device) {
-                return Err(FAULT);
+
+            let mut va = 0u64;
+            let mut size = 0u32;
+
+            if a.rdx != 0 {
+                let mut raw = [0u8; 16];
+
+                m.read_bytes(a.rdx, &mut raw)
+                    .map_err(ExitReason::MemoryFault)?;
+
+                va = read64(&raw, 0);
+                size = read32(&raw, 8);
             }
-            let mut raw = [0u8; 16];
-            m.read_bytes(a.rdx, &mut raw)
-                .map_err(ExitReason::MemoryFault)?;
-            let va = read64(&raw, 0);
-            let size = read32(&raw, 8);
-            let (res_handle, offset) =
-                resolve_upload_buffer(&o, a.rcx, va, size as usize).ok_or(FAULT)?;
-            state
-                .graphics
-                .lock()
-                .unwrap()
-                .create_constant_buffer_view(
-                    res_handle,
-                    &ConstantBufferViewDesc {
-                        offset_bytes: offset as u64,
-                        size_bytes: size,
-                    },
-                    CpuDescriptorHandle(a.r8),
-                )
-                .map_err(|_| FAULT)?;
+
+            let experimental = std::env::var_os("XENORA_CXLI_NULL_CBV").is_some();
+
+            let explicit_null = experimental && a.rdx != 0 && va == 0 && size == 0;
+
+            let result = (|| -> Result<(), &'static str> {
+                if a.rdx == 0 || explicit_null {
+                    state
+                        .graphics
+                        .lock()
+                        .unwrap()
+                        .create_null_constant_buffer_view(CpuDescriptorHandle(a.r8))
+                        .map_err(|_| "null CBV destination rejected")?;
+
+                    return Ok(());
+                }
+
+                let (resource, offset) = resolve_upload_buffer(&o, a.rcx, va, size as usize)
+                    .ok_or("CBV GPU address unresolved")?;
+
+                state
+                    .graphics
+                    .lock()
+                    .unwrap()
+                    .create_constant_buffer_view(
+                        resource,
+                        &ConstantBufferViewDesc {
+                            offset_bytes: offset as u64,
+                            size_bytes: size,
+                        },
+                        CpuDescriptorHandle(a.r8),
+                    )
+                    .map_err(|_| "CBV resource or range rejected")?;
+
+                Ok(())
+            })();
+
+            if trace {
+                eprintln!(
+                    "[CXLI] CreateCbv desc={:#x} dest={:#x} va={:#x} size={} slot={slot:?} explicit_null={} result={result:?}",
+                    a.rdx, a.r8, va, size, explicit_null
+                );
+            }
+
+            result.map_err(|_| FAULT)?;
             Ok(0)
         }
         "CreateSrv" => {
-            if !o.0.get(&a.rcx).is_some_and(|x| x.kind == Kind::Device) {
-                return Err(FAULT);
-            }
-            let res = o.0.get(&a.rdx).ok_or(FAULT)?;
-            let info = res.resource.as_ref().ok_or(FAULT)?;
-            if info.device_ptr != a.rcx || info.dimension != ResourceDimension::Texture2D {
-                return Err(FAULT);
-            }
-            let srv_desc = if a.r8 == 0 {
-                ShaderResourceViewDesc {
-                    format: 28,
-                    view_dimension: SrvDimension::Texture2D,
-                    most_detailed_mip: 0,
-                    mip_levels: u32::MAX,
+            let trace = std::env::var_os("XENORA_CXXXII_DESCRIPTOR_TRACE").is_some();
+            let mut format = 0;
+            let mut dimension = 0;
+            let mut mapping = 0;
+            let mut fields = [0u32; 4];
+            let slot = decode_view_heap_slot(&o, state, a.rcx, a.r9);
+            let result = (|| -> Result<(), &'static str> {
+                if !o.0.get(&a.rcx).is_some_and(|x| x.kind == Kind::Device) {
+                    return Err("invalid device");
                 }
-            } else {
-                let mut raw = [0u8; 24];
-                m.read_bytes(a.r8, &mut raw)
-                    .map_err(ExitReason::MemoryFault)?;
-                let format = read32(&raw, 0);
-                let dim = read32(&raw, 4);
-                if dim != 3 {
-                    return Err(FAULT);
+                if slot.is_none() {
+                    return Err("destination is not a slot in this device's view heap");
                 }
-                ShaderResourceViewDesc {
+                if a.rdx == 0 && a.r8 == 0 {
+                    return Err("null resource requires explicit description");
+                }
+                let srv_desc = if a.r8 == 0 {
+                    ShaderResourceViewDesc {
+                        format: 28,
+                        view_dimension: SrvDimension::Texture2D,
+                        most_detailed_mip: 0,
+                        mip_levels: u32::MAX,
+                    }
+                } else {
+                    let mut header = [0u8; 12];
+                    m.read_bytes(a.r8, &mut header)
+                        .map_err(|_| "unreadable SRV description header")?;
+                    format = read32(&header, 0);
+                    dimension = read32(&header, 4);
+                    mapping = read32(&header, 8);
+                    let packed = std::env::var_os("XENORA_CXXXII_PACKED_SRV_LAYOUT").is_some();
+                    if trace {
+                        let mut words = [None; 10];
+                        for (i, word) in words.iter_mut().enumerate() {
+                            let mut bytes = [0u8; 4];
+                            if let Some(addr) = a.r8.checked_add((i * 4) as u64) {
+                                if m.read_bytes(addr, &mut bytes).is_ok() {
+                                    *word = Some(u32::from_le_bytes(bytes));
+                                }
+                            }
+                        }
+                        eprintln!("[CXXXV] SRV raw words={words:08x?}");
+                        eprintln!(
+                            "[CXXXV] packed mip={:?} levels={:?} lod={:?}; aligned mip={:?} levels={:?} lod={:?}",
+                            words[3], words[4], words[5], words[4], words[5], words[6]
+                        );
+                    }
+                    let parsed = read_srv_fields(m, a.r8, dimension, packed)?;
+                    let view_dimension = if packed && dimension == 3 {
+                        SrvDimension::Texture2D
+                    } else {
+                        srv_dimension_from_d3d12(dimension).ok_or("unsupported SRV dimension")?
+                    };
+                    if view_dimension == SrvDimension::RaytracingAccelerationStructure {
+                        return Err("raytracing acceleration structure SRV unsupported");
+                    }
+                    let texture2d = view_dimension == SrvDimension::Texture2D;
+                    let texture1d = view_dimension == SrvDimension::Texture1D;
+                    let buffer = view_dimension == SrvDimension::Buffer;
+                    fields.copy_from_slice(&parsed[..4]);
+                    if a.rdx == 0 && mapping != 5768 {
+                        return Err("unsupported component mapping");
+                    }
+                    let zero_null = a.rdx == 0
+                        && experimental_zero_mip_null_srv(
+                            std::env::var_os("XENORA_CXXXVI_NULL_HEADER").is_some(),
+                            format,
+                            dimension,
+                            mapping,
+                            &parsed,
+                        );
+                    if zero_null {
+                        if trace {
+                            eprintln!(
+                                "[CXXXIX] experimental zero-filled null SRV admitted dimension={dimension} format={format}"
+                            );
+                        }
+                    } else if a.rdx == 0 {
+                        // A null view without the experimental zero-union policy
+                        // still has to describe one of the supported families.
+                        if texture1d {
+                            if format != 42 {
+                                return Err("unsupported Texture1D null SRV format");
+                            }
+                            if fields[1] == 0 {
+                                return Err("zero Texture1D SRV mip count");
+                            }
+                            let lod = f32::from_bits(fields[2]);
+                            if !lod.is_finite() || lod < 0.0 {
+                                return Err("invalid Texture1D SRV minimum LOD clamp");
+                            }
+                        } else if texture2d {
+                            if fields[1] == 0 {
+                                return Err("zero SRV mip count");
+                            }
+                            if fields[2] != 0 {
+                                return Err("unsupported SRV plane slice");
+                            }
+                            if !f32::from_bits(fields[3]).is_finite()
+                                || f32::from_bits(fields[3]) < 0.0
+                            {
+                                return Err("invalid SRV minimum LOD clamp");
+                            }
+                            if format != 28 && format != 71 {
+                                return Err("unsupported Texture2D SRV format");
+                            }
+                        } else if buffer {
+                            // Buffer null views are retained as typed descriptors,
+                            // but buffer shader execution remains outside the
+                            // supported graphics subset.
+                            if (parsed[4] & !1) != 0 || fields[2] == 0 {
+                                return Err("invalid or unsupported buffer SRV fields");
+                            }
+                            if format == 0 && fields[3] == 0 {
+                                return Err("structured buffer SRV requires stride");
+                            }
+                            if format != 0 && fields[3] != 0 {
+                                return Err("typed buffer SRV must have zero stride");
+                            }
+                        } else {
+                            return Err("unsupported null SRV dimension");
+                        }
+                    } else {
+                        // Resource-backed views remain restricted to the
+                        // single-slice Texture2D subset the renderer executes.
+                        if !texture2d {
+                            return Err("resource-backed SRV of unsupported dimension");
+                        }
+                        if fields[1] == 0 {
+                            return Err("zero SRV mip count");
+                        }
+                        if fields[2] != 0 {
+                            return Err("unsupported SRV plane slice");
+                        }
+                        if !f32::from_bits(fields[3]).is_finite() || f32::from_bits(fields[3]) < 0.0
+                        {
+                            return Err("invalid SRV minimum LOD clamp");
+                        }
+                        if format != 28 && format != 71 {
+                            return Err("unsupported Texture2D SRV format");
+                        }
+                    }
+                    ShaderResourceViewDesc {
+                        format,
+                        view_dimension,
+                        most_detailed_mip: fields[0],
+                        mip_levels: fields[1],
+                    }
+                };
+                let mut graphics = state.graphics.lock().unwrap();
+                if a.rdx == 0 {
+                    graphics
+                        .create_null_shader_resource_view(
+                            srv_desc.view_dimension,
+                            format,
+                            CpuDescriptorHandle(a.r9),
+                        )
+                        .map_err(|_| "null SRV destination rejected")
+                } else {
+                    let res = o.0.get(&a.rdx).ok_or("unknown SRV resource")?;
+                    let info = res
+                        .resource
+                        .as_ref()
+                        .ok_or("SRV object is not a resource")?;
+                    if info.device_ptr != a.rcx {
+                        return Err("resource belongs to another device");
+                    }
+                    if info.dimension != ResourceDimension::Texture2D {
+                        return Err("unsupported resource dimension");
+                    }
+                    graphics
+                        .create_shader_resource_view(
+                            res.handle,
+                            &srv_desc,
+                            CpuDescriptorHandle(a.r9),
+                        )
+                        .map_err(|error| {
+                            if trace {
+                                eprintln!("[CLI] CreateSrv graphics error: {error:?}");
+                            }
+                            "SRV format, mip range or destination rejected"
+                        })
+                }
+            })();
+            if trace {
+                eprintln!(
+                    "[CXXXII] CreateSrv resource={:#x} desc={:#x} format={} dimension={} mapping={:#x} fields={fields:?} dest={:#x} heap_slot={slot:?} result={:?}",
+                    a.rdx,
+                    a.r8,
                     format,
-                    view_dimension: SrvDimension::Texture2D,
-                    most_detailed_mip: read32(&raw, 12),
-                    mip_levels: read32(&raw, 16),
-                }
-            };
-            state
-                .graphics
-                .lock()
-                .unwrap()
-                .create_shader_resource_view(res.handle, &srv_desc, CpuDescriptorHandle(a.r9))
-                .map_err(|_| FAULT)?;
+                    dimension,
+                    mapping,
+                    a.r9,
+                    result.as_ref().err().copied().unwrap_or("ok")
+                );
+            }
+            result.map_err(|_| FAULT)?;
             Ok(0)
         }
         "CreateUav" => {
+            let trace = std::env::var_os("XENORA_CXXXII_DESCRIPTOR_TRACE").is_some();
+            // The fifth Win64 argument carries the destination descriptor.
             let dest = a.get(4, m).map_err(ExitReason::MemoryFault)?;
-            if a.r8 != 0 || a.r9 == 0 {
-                return Err(FAULT);
+            let destination = decode_uav_destination(&o, state, a.rcx, dest);
+            let slot = destination.ok();
+            let packed = std::env::var_os("XENORA_CXXXII_PACKED_SRV_LAYOUT").is_some();
+            let mut format = 0;
+            let mut dimension = 0;
+            let mut fields = [0u32; 9];
+            let result = (|| -> Result<(), &'static str> {
+                if !o.0.get(&a.rcx).is_some_and(|x| x.kind == Kind::Device) {
+                    return Err("invalid device");
+                }
+                // The counter resource precedes the description in the
+                // provider ABI. A null resource never names a counter.
+                if a.r8 != 0 {
+                    return Err("counter resources are unsupported");
+                }
+                if a.r9 == 0 {
+                    return Err("UAV description is required");
+                }
+                // A null resource still needs a description to name the view
+                // type; only the resource-backed path may omit it.
+                if let Err(reason) = destination {
+                    return Err(reason);
+                }
+                let mut header = [0u8; 8];
+                m.read_bytes(a.r9, &mut header)
+                    .map_err(|_| "unreadable UAV description header")?;
+                format = read32(&header, 0);
+                dimension = read32(&header, 4);
+                if uav_union_words(dimension).is_none() {
+                    return Err("unsupported UAV dimension");
+                }
+                fields = read_uav_fields(m, a.r9, dimension)
+                    .map_err(|_| "unreadable UAV description union")?;
+                if a.rdx == 0 {
+                    // The zero-filled null policy mirrors the SRV experiment. A
+                    // null resource never takes a resource-backed path, and the
+                    // admission is gated on the explicit opt-in.
+                    if experimental_zero_filled_null_uav(
+                        std::env::var_os("XENORA_CXXXVI_NULL_HEADER").is_some(),
+                        format,
+                        dimension,
+                        &fields,
+                    ) {
+                        state
+                            .graphics
+                            .lock()
+                            .map_err(|_| "graphics lock unavailable")?
+                            .create_null_unordered_access_view(
+                                dimension,
+                                format,
+                                CpuDescriptorHandle(dest),
+                            )
+                            .map_err(|_| "null UAV destination rejected")?;
+                        return Ok(());
+                    }
+                    match dimension {
+                        // Texture2D, mip zero, no plane selection. The packed
+                        // experimental encoding names Texture2D as value 3.
+                        dim if dim == 4 || (dim == 3 && packed) => {
+                            if format != 28 {
+                                return Err("null Texture2D UAV requires R8G8B8A8_UNORM");
+                            }
+                            if fields[2] != 0 {
+                                return Err("null Texture2D UAV requires mip zero");
+                            }
+                            if fields[3] != 0 {
+                                return Err("null Texture2D UAV requires plane zero");
+                            }
+                        }
+                        // Structured buffer with a nonzero element count and stride.
+                        1 => {
+                            if format != 0 {
+                                return Err("null Buffer UAV requires UNKNOWN format");
+                            }
+                            if fields[4] == 0 || fields[5] == 0 {
+                                return Err("null Buffer UAV requires nonzero elements and stride");
+                            }
+                            if fields[6] != 0 || fields[7] != 0 {
+                                return Err("null Buffer UAV requires zero counter offset");
+                            }
+                            if fields[8] != 0 {
+                                return Err("null Buffer UAV requires zero flags");
+                            }
+                        }
+                        _ => {
+                            return Err(
+                                "experimental null UAV dimension requires XENORA_CXXXVI_NULL_HEADER",
+                            );
+                        }
+                    }
+                    state
+                        .graphics
+                        .lock()
+                        .map_err(|_| "graphics lock unavailable")?
+                        .create_null_unordered_access_view(
+                            dimension,
+                            format,
+                            CpuDescriptorHandle(dest),
+                        )
+                        .map_err(|_| "null UAV destination rejected")?;
+                    return Ok(());
+                }
+                let res = o.0.get(&a.rdx).ok_or("unknown UAV resource")?;
+                let info = res
+                    .resource
+                    .as_ref()
+                    .ok_or("UAV object is not a resource")?;
+                if info.device_ptr != a.rcx {
+                    return Err("resource belongs to another device");
+                }
+                if info.flags & 4 == 0 {
+                    return Err("resource was not created with ALLOW_UNORDERED_ACCESS");
+                }
+                let desc = match (dimension, info.dimension) {
+                    (1, ResourceDimension::Buffer) => {
+                        if fields[6] != 0 || fields[7] != 0 {
+                            return Err("counter offset requires a counter resource");
+                        }
+                        // Phoenix CXLV: resource-backed raw buffer UAV.
+                        if fields[8] == 1 {
+                            if format != 39 {
+                                return Err("raw UAV requires R32_TYPELESS");
+                            }
+
+                            if fields[5] != 0 {
+                                return Err("raw UAV requires zero structure stride");
+                            }
+
+                            if fields[4] == 0 {
+                                return Err("raw UAV requires nonzero elements");
+                            }
+
+                            let first = u64::from(fields[2]) | (u64::from(fields[3]) << 32);
+
+                            let offset = first.checked_mul(4).ok_or("raw UAV offset overflow")?;
+
+                            let count = fields[4];
+
+                            let bytes = u64::from(count)
+                                .checked_mul(4)
+                                .ok_or("raw UAV size overflow")?;
+
+                            let end = offset.checked_add(bytes).ok_or("raw UAV range overflow")?;
+
+                            if end > info.bytes as u64 {
+                                return Err("raw UAV exceeds resource");
+                            }
+
+                            state
+                                .graphics
+                                .lock()
+                                .map_err(|_| "graphics lock unavailable")?
+                                .create_raw_buffer_unordered_access_view(
+                                    res.handle,
+                                    offset,
+                                    count,
+                                    CpuDescriptorHandle(dest),
+                                )
+                                .map_err(|_| "raw UAV installation rejected")?;
+
+                            if trace {
+                                eprintln!(
+                                    "[CXLV] RawUav resource={:?} offset={} count={} bytes={} dest={:#x}",
+                                    res.handle, offset, count, bytes, dest
+                                );
+                            }
+
+                            return Ok(());
+                        }
+
+                        if fields[8] != 0 {
+                            return Err("buffer UAV flags are unsupported");
+                        }
+                        if fields[4] == 0 {
+                            return Err("buffer UAV requires a nonzero element count");
+                        }
+                        if format != 0 {
+                            return Err("typed buffer UAVs are unsupported");
+                        }
+                        if fields[5] == 0 {
+                            return Err("buffer UAV requires a nonzero structure stride");
+                        }
+                        UnorderedAccessViewDesc {
+                            element_count: fields[4],
+                            stride_bytes: fields[5],
+                        }
+                    }
+                    (4, ResourceDimension::Texture2D) => UnorderedAccessViewDesc {
+                        element_count: 1,
+                        stride_bytes: 4,
+                    },
+                    (3, ResourceDimension::Texture2D)
+                        if std::env::var_os("XENORA_CXXXII_PACKED_SRV_LAYOUT").is_some() =>
+                    {
+                        UnorderedAccessViewDesc {
+                            element_count: 1,
+                            stride_bytes: 4,
+                        }
+                    }
+                    (1, _) => return Err("buffer UAV requires a buffer resource"),
+                    (_, ResourceDimension::Texture2D) => {
+                        return Err("unsupported Texture2D UAV dimension");
+                    }
+                    _ => return Err("unsupported UAV resource dimension"),
+                };
+                state
+                    .graphics
+                    .lock()
+                    .map_err(|_| "graphics lock unavailable")?
+                    .create_unordered_access_view(res.handle, &desc, CpuDescriptorHandle(dest))
+                    .map_err(|_| "UAV range or destination rejected")?;
+                Ok(())
+            })();
+            if trace {
+                eprintln!(
+                    "[CXL] CreateUav resource={:#x} counter={:#x} desc={:#x} dest={:#x} format={} dimension={} words={:?} slot={slot:?} result={:?}",
+                    a.rdx,
+                    a.r8,
+                    a.r9,
+                    dest,
+                    format,
+                    dimension,
+                    &fields[..],
+                    result.as_ref().err().copied().unwrap_or("ok")
+                );
             }
-            if !o.0.get(&a.rcx).is_some_and(|x| x.kind == Kind::Device) {
-                return Err(FAULT);
-            }
-            let res = o.0.get(&a.rdx).ok_or(FAULT)?;
-            let info = res.resource.as_ref().ok_or(FAULT)?;
-            if info.device_ptr != a.rcx || info.flags & 4 == 0 {
-                return Err(FAULT);
-            }
-            let mut raw = [0u8; 28];
-            m.read_bytes(a.r9, &mut raw)
-                .map_err(ExitReason::MemoryFault)?;
-            let dim = read32(&raw, 4);
-            let desc = match (dim, info.dimension) {
-                (1, ResourceDimension::Buffer) => UnorderedAccessViewDesc {
-                    element_count: read32(&raw, 16),
-                    stride_bytes: read32(&raw, 20),
-                },
-                (3, ResourceDimension::Texture2D) => UnorderedAccessViewDesc {
-                    element_count: 1,
-                    stride_bytes: 4,
-                },
-                _ => return Err(FAULT),
-            };
-            state
-                .graphics
-                .lock()
-                .unwrap()
-                .create_unordered_access_view(res.handle, &desc, CpuDescriptorHandle(dest))
-                .map_err(|_| FAULT)?;
+            result.map_err(|_| FAULT)?;
             Ok(0)
         }
         "CreateSampler" => {
@@ -1624,8 +3819,8 @@ fn rtv_method(
                 return Err(FAULT);
             }
             if matches!(ty, 0 | 1) {
-                let (dst_h, dst_i) = decode_view_heap_slot(&o, a.rcx, a.r8).ok_or(FAULT)?;
-                let (src_h, src_i) = decode_view_heap_slot(&o, a.rcx, a.r9).ok_or(FAULT)?;
+                let (dst_h, dst_i) = decode_view_heap_slot(&o, state, a.rcx, a.r8).ok_or(FAULT)?;
+                let (src_h, src_i) = decode_view_heap_slot(&o, state, a.rcx, a.r9).ok_or(FAULT)?;
                 state
                     .graphics
                     .lock()
@@ -1646,7 +3841,9 @@ fn rtv_method(
                     let sr = sh.rtv.as_ref().ok_or(FAULT)?;
                     if sh.parent != Some(a.rcx)
                         || sr.heap_type != ty
-                        || src_i.checked_add(cnt).is_none_or(|end| end > sr.slots.len())
+                        || src_i
+                            .checked_add(cnt)
+                            .is_none_or(|end| end > sr.slots.len())
                     {
                         return Err(FAULT);
                     }
@@ -1658,7 +3855,9 @@ fn rtv_method(
                 }
                 let dr = dh.rtv.as_mut().ok_or(FAULT)?;
                 if dr.heap_type != ty
-                    || dst_i.checked_add(cnt).is_none_or(|end| end > dr.slots.len())
+                    || dst_i
+                        .checked_add(cnt)
+                        .is_none_or(|end| end > dr.slots.len())
                 {
                     return Err(FAULT);
                 }
@@ -1676,37 +3875,49 @@ fn rtv_method(
             if !o.0.get(&a.rcx).is_some_and(|x| x.kind == Kind::Device) || !matches!(ty, 0 | 1) {
                 return Err(FAULT);
             }
-            if num_dst == 0 || num_src == 0 || num_dst > 16 || num_src > 16 || a.r8 == 0 || src_starts_ptr == 0 {
+            if num_dst == 0
+                || num_src == 0
+                || num_dst > 16
+                || num_src > 16
+                || a.r8 == 0
+                || src_starts_ptr == 0
+            {
                 return Err(FAULT);
             }
             let mut dst_slots = Vec::new();
             for i in 0..num_dst {
-                let start = m.read_u64(a.r8 + i as u64 * 8).map_err(ExitReason::MemoryFault)?;
+                let start = m
+                    .read_u64(a.r8 + i as u64 * 8)
+                    .map_err(ExitReason::MemoryFault)?;
                 let cnt = if a.r9 == 0 {
                     1
                 } else {
-                    m.read_u32(a.r9 + i as u64 * 4).map_err(ExitReason::MemoryFault)?
+                    m.read_u32(a.r9 + i as u64 * 4)
+                        .map_err(ExitReason::MemoryFault)?
                 };
                 if cnt > 64 {
                     return Err(FAULT);
                 }
-                let (hp, base_idx) = decode_view_heap_slot(&o, a.rcx, start).ok_or(FAULT)?;
+                let (hp, base_idx) = decode_view_heap_slot(&o, state, a.rcx, start).ok_or(FAULT)?;
                 for j in 0..cnt {
                     dst_slots.push((hp, base_idx + j));
                 }
             }
             let mut src_slots = Vec::new();
             for i in 0..num_src {
-                let start = m.read_u64(src_starts_ptr + i as u64 * 8).map_err(ExitReason::MemoryFault)?;
+                let start = m
+                    .read_u64(src_starts_ptr + i as u64 * 8)
+                    .map_err(ExitReason::MemoryFault)?;
                 let cnt = if src_sizes_ptr == 0 {
                     1
                 } else {
-                    m.read_u32(src_sizes_ptr + i as u64 * 4).map_err(ExitReason::MemoryFault)?
+                    m.read_u32(src_sizes_ptr + i as u64 * 4)
+                        .map_err(ExitReason::MemoryFault)?
                 };
                 if cnt > 64 {
                     return Err(FAULT);
                 }
-                let (hp, base_idx) = decode_view_heap_slot(&o, a.rcx, start).ok_or(FAULT)?;
+                let (hp, base_idx) = decode_view_heap_slot(&o, state, a.rcx, start).ok_or(FAULT)?;
                 for j in 0..cnt {
                     src_slots.push((hp, base_idx + j));
                 }
@@ -1721,20 +3932,49 @@ fn rtv_method(
             Ok(0)
         }
         "CreateRtv" => {
-            if a.r8 != 0 {
-                return Err(FAULT);
-            }
             let (hp, i) = rtv_slot(&o, a.r9).ok_or(FAULT)?;
             let heap = o.0.get(&hp).ok_or(FAULT)?;
+            if heap.parent != Some(a.rcx) || heap.rtv.as_ref().is_none_or(|r| r.heap_type != 2) {
+                return Err(FAULT);
+            }
+            if a.rdx == 0 {
+                // A null render target still requires an explicit view
+                // description. It owns no resource and later binds/clears as a
+                // null slot.
+                if a.r8 == 0 {
+                    return Err(FAULT);
+                }
+                let mut view = [0u8; 12];
+                m.read_bytes(a.r8, &mut view)
+                    .map_err(ExitReason::MemoryFault)?;
+                let format = read32(&view, 0);
+                let dimension = read32(&view, 4);
+                let mip = read32(&view, 8);
+                if !known_view_format(format) || dimension != 4 || mip != 0 {
+                    return Err(FAULT);
+                }
+                o.0.get_mut(&hp).unwrap().rtv.as_mut().unwrap().slots[i] =
+                    Some((0, GraphicsHandle::NULL));
+                return Ok(0);
+            }
             let res = o.0.get(&a.rdx).ok_or(FAULT)?;
             let info = res.resource.as_ref().ok_or(FAULT)?;
-            if heap.parent != Some(a.rcx)
-                || heap.rtv.as_ref().is_none_or(|r| r.heap_type != 2)
-                || info.device_ptr != a.rcx
+            if info.device_ptr != a.rcx
                 || info.dimension != ResourceDimension::Texture2D
                 || (info.flags & 1 == 0 && info.initial_state != 4)
             {
                 return Err(FAULT);
+            }
+            if a.r8 != 0 {
+                let mut view = [0u8; 12];
+                m.read_bytes(a.r8, &mut view)
+                    .map_err(ExitReason::MemoryFault)?;
+                let format = read32(&view, 0);
+                let dimension = read32(&view, 4);
+                let mip = read32(&view, 8);
+                if format != info.format || dimension != 4 || mip >= u32::from(info.mip_levels) {
+                    return Err(FAULT);
+                }
             }
             let handle = res.handle;
             o.0.get_mut(&hp).unwrap().rtv.as_mut().unwrap().slots[i] = Some((a.rdx, handle));
@@ -1746,15 +3986,50 @@ fn rtv_method(
             }
             let (hp, i) = rtv_slot(&o, a.r9).ok_or(FAULT)?;
             let heap = o.0.get(&hp).ok_or(FAULT)?;
+            if heap.parent != Some(a.rcx) || heap.rtv.as_ref().is_none_or(|r| r.heap_type != 3) {
+                return Err(FAULT);
+            }
+            if a.rdx == 0 {
+                if a.r8 == 0 {
+                    return Err(FAULT);
+                }
+                let mut view = [0u8; 16];
+                m.read_bytes(a.r8, &mut view)
+                    .map_err(ExitReason::MemoryFault)?;
+                let format = read32(&view, 0);
+                let dimension = read32(&view, 4);
+                let flags = read32(&view, 8);
+                let mip = read32(&view, 12);
+                if !known_view_format(format) || dimension != 3 || flags & !3 != 0 || mip != 0 {
+                    return Err(FAULT);
+                }
+                o.0.get_mut(&hp).unwrap().rtv.as_mut().unwrap().slots[i] =
+                    Some((0, GraphicsHandle::NULL));
+                return Ok(0);
+            }
             let res = o.0.get(&a.rdx).ok_or(FAULT)?;
             let info = res.resource.as_ref().ok_or(FAULT)?;
-            if heap.parent != Some(a.rcx)
-                || heap.rtv.as_ref().is_none_or(|r| r.heap_type != 3)
-                || info.device_ptr != a.rcx
+            if info.device_ptr != a.rcx
                 || info.dimension != ResourceDimension::Texture2D
                 || info.flags & 2 == 0
             {
                 return Err(FAULT);
+            }
+            if a.r8 != 0 {
+                let mut view = [0u8; 16];
+                m.read_bytes(a.r8, &mut view)
+                    .map_err(ExitReason::MemoryFault)?;
+                let format = read32(&view, 0);
+                let dimension = read32(&view, 4);
+                let flags = read32(&view, 8);
+                let mip = read32(&view, 12);
+                if format != info.format
+                    || dimension != 3
+                    || flags & !3 != 0
+                    || mip >= u32::from(info.mip_levels)
+                {
+                    return Err(FAULT);
+                }
             }
             let handle = res.handle;
             o.0.get_mut(&hp).unwrap().rtv.as_mut().unwrap().slots[i] = Some((a.rdx, handle));
@@ -1779,6 +4054,10 @@ fn rtv_method(
                 return Err(FAULT);
             }
             let (ptr, handle) = heap.rtv.as_ref().unwrap().slots[i].ok_or(FAULT)?;
+            if ptr == 0 {
+                // Clearing a null depth view has no effect.
+                return Ok(0);
+            }
             let res = o.0.get(&ptr).ok_or(FAULT)?;
             let info = res.resource.as_ref().ok_or(FAULT)?;
             if res.handle != handle || info.device_ptr != device {
@@ -1801,6 +4080,10 @@ fn rtv_method(
                 return Err(FAULT);
             }
             let (ptr, handle) = heap.rtv.as_ref().ok_or(FAULT)?.slots[i].ok_or(FAULT)?;
+            if ptr == 0 {
+                // Clearing a null render target has no effect.
+                return Ok(0);
+            }
             let res = o.0.get(&ptr).ok_or(FAULT)?;
             let info = res.resource.as_ref().ok_or(FAULT)?;
             if res.handle != handle || info.device_ptr != device {
@@ -2022,6 +4305,30 @@ fn new_empty_root(
         }
     }
 }
+/// Name a shader container by its public magic where one is known.
+fn shader_container_kind(bytes: &[u8]) -> &'static str {
+    if bytes.starts_with(b"XR2S") {
+        "XR2S"
+    } else if bytes.starts_with(b"DXBC") {
+        "DXBC"
+    } else if bytes.starts_with(b"DXIL") {
+        "DXIL"
+    } else {
+        "unknown"
+    }
+}
+
+/// FNV-1a fingerprint of a shader blob. It identifies a pipeline cache entry
+/// by content within diagnostics; it is not a signature or security boundary.
+fn shader_fingerprint(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
 fn new_dxil_pipeline(
     state: &ServicesState,
     objects: &Mutex<Objects>,
@@ -2055,11 +4362,29 @@ fn new_dxil_pipeline(
             .map_err(ExitReason::MemoryFault)?;
         shaders.push(bytes);
     }
+    let shader_trace = std::env::var_os("XENORA_CXXXIX_SHADER_TRACE").is_some();
+    if shader_trace {
+        eprintln!(
+            "[CXXXIX] CreateGraphicsPipelineState vs={} ({} bytes, {:016x}) ps={} ({} bytes, {:016x}) identical={}",
+            shader_container_kind(&shaders[0]),
+            shaders[0].len(),
+            shader_fingerprint(&shaders[0]),
+            shader_container_kind(&shaders[1]),
+            shaders[1].len(),
+            shader_fingerprint(&shaders[1]),
+            shaders[0] == shaders[1]
+        );
+    }
     let is_xr2s = shaders[0].starts_with(b"XR2S") && shaders[1].starts_with(b"XR2S");
     if is_xr2s {
         let input_ptr = read64(&raw, 552);
         let input_count = read32(&raw, 560);
         if input_count > 4 || (input_count > 0 && input_ptr == 0) {
+            if shader_trace {
+                eprintln!(
+                    "[CXXXIX] XR2S input layout rejected: count={input_count} ptr={input_ptr:#x}"
+                );
+            }
             return Ok(UNSUPPORTED);
         }
         if input_count > 0 {
@@ -2072,6 +4397,15 @@ fn new_dxil_pipeline(
             || !matches!(read32(&raw, 580), 28 | 87)
             || read32(&raw, 616) != 1
         {
+            if shader_trace {
+                eprintln!(
+                    "[CXXXIX] XR2S pipeline state rejected: prim={} rtv={} format={} samples={}",
+                    read32(&raw, 572),
+                    read32(&raw, 576),
+                    read32(&raw, 580),
+                    read32(&raw, 616)
+                );
+            }
             return Ok(UNSUPPORTED);
         }
         let mut o = objects.lock().unwrap();
@@ -2091,11 +4425,20 @@ fn new_dxil_pipeline(
             let mut g = state.graphics.lock().unwrap();
             match g.create_rdna2_pipeline(dev_handle, &shaders[0], &shaders[1]) {
                 Ok(h) => h,
-                Err(_) => return Ok(UNSUPPORTED),
+                Err(error) => {
+                    if shader_trace {
+                        eprintln!("[CXXXIX] XR2S pipeline translation rejected: {error:?}");
+                    }
+                    return Ok(UNSUPPORTED);
+                }
             }
         };
         if a.r9 == 0 {
-            let _ = state.graphics.lock().unwrap().destroy_rdna2_pipeline(pso_handle);
+            let _ = state
+                .graphics
+                .lock()
+                .unwrap()
+                .destroy_rdna2_pipeline(pso_handle);
             return Ok(1);
         }
         match allocate(m, &mut o, Kind::Rdna2Pipeline, pso_handle, Some(a.rcx), vt) {
@@ -2104,7 +4447,11 @@ fn new_dxil_pipeline(
                 return Ok(0);
             }
             result => {
-                let _ = state.graphics.lock().unwrap().destroy_rdna2_pipeline(pso_handle);
+                let _ = state
+                    .graphics
+                    .lock()
+                    .unwrap()
+                    .destroy_rdna2_pipeline(pso_handle);
                 return match result {
                     Err(e) => Err(e),
                     _ => Ok(OUT_OF_MEMORY),
@@ -2113,6 +4460,9 @@ fn new_dxil_pipeline(
         }
     }
     if shaders.iter().any(|s| s.len() < 32) {
+        if shader_trace {
+            eprintln!("[CXXXIX] shader container shorter than 32 bytes");
+        }
         return Ok(INVALID);
     }
     // Resource-free VS/PS, no stream output, no vertex inputs, one RGBA8
@@ -2139,6 +4489,18 @@ fn new_dxil_pipeline(
         || read32(&raw, 624) > 1
         || (584..612).step_by(4).any(|i| read32(&raw, i) != 0)
     {
+        if shader_trace {
+            eprintln!(
+                "[CXXXIX] DXIL pipeline rejected: root={:#x} node_mask={:#x} prim={} rtv={} format={} samples={} dsv={}",
+                read64(&raw, 0),
+                read64(&raw, 552),
+                read32(&raw, 572),
+                read32(&raw, 576),
+                read32(&raw, 580),
+                read32(&raw, 616),
+                read32(&raw, 624)
+            );
+        }
         return Ok(UNSUPPORTED);
     }
     let mut o = objects.lock().unwrap();
@@ -2161,6 +4523,13 @@ fn new_dxil_pipeline(
         .unwrap()
         .provisioned_dxil_id(&shaders[0], &shaders[1])
     else {
+        if shader_trace {
+            eprintln!(
+                "[CXXXIX] no provisioned DXIL renderer for vs={} ps={}",
+                shader_container_kind(&shaders[0]),
+                shader_container_kind(&shaders[1])
+            );
+        }
         return Ok(UNSUPPORTED);
     };
     if a.r9 == 0 {
@@ -2199,14 +4568,13 @@ fn dxil_method(
     let device = list_device(&o, a.rcx).ok_or(FAULT)?;
     match name {
         "ListDxilPipeline" => {
-            let p = o
-                .0
-                .get(&a.rdx)
-                .filter(|x| {
-                    matches!(x.kind, Kind::DxilPipeline | Kind::Rdna2Pipeline)
-                        && x.parent == Some(device)
-                })
-                .ok_or(FAULT)?;
+            let p =
+                o.0.get(&a.rdx)
+                    .filter(|x| {
+                        matches!(x.kind, Kind::DxilPipeline | Kind::Rdna2Pipeline)
+                            && x.parent == Some(device)
+                    })
+                    .ok_or(FAULT)?;
             if p.kind == Kind::Rdna2Pipeline {
                 let handle = p.handle;
                 o.0.get_mut(&a.rcx).unwrap().dxil_mode = false;
@@ -2277,34 +4645,40 @@ fn dxil_method(
                 }
                 let token = m.read_u64(a.r8).map_err(ExitReason::MemoryFault)?;
                 let (hp, i) = rtv_slot(&o, token).ok_or(FAULT)?;
-                let heap =
-                    o.0.get(&hp)
-                        .filter(|x| {
-                            x.parent == Some(device) && x.rtv.as_ref().is_some_and(|r| r.heap_type == 2)
-                        })
-                        .ok_or(FAULT)?;
+                let heap = o
+                    .0
+                    .get(&hp)
+                    .filter(|x| {
+                        x.parent == Some(device) && x.rtv.as_ref().is_some_and(|r| r.heap_type == 2)
+                    })
+                    .ok_or(FAULT)?;
                 let (ptr, handle) = heap.rtv.as_ref().unwrap().slots[i].ok_or(FAULT)?;
-                let res = o.0.get(&ptr).ok_or(FAULT)?;
-                let info = res.resource.as_ref().ok_or(FAULT)?;
-                if res.handle != handle || info.device_ptr != device {
-                    return Err(FAULT);
+                if ptr != 0 {
+                    let res = o.0.get(&ptr).ok_or(FAULT)?;
+                    let info = res.resource.as_ref().ok_or(FAULT)?;
+                    if res.handle != handle || info.device_ptr != device {
+                        return Err(FAULT);
+                    }
+                    target_handle = Some(handle);
                 }
-                target_handle = Some(handle);
             }
             if dsv_ptr != 0 {
                 let dsv_token = m.read_u64(dsv_ptr).map_err(ExitReason::MemoryFault)?;
                 let (hp, i) = rtv_slot(&o, dsv_token).ok_or(FAULT)?;
-                let heap =
-                    o.0.get(&hp)
-                        .filter(|x| {
-                            x.parent == Some(device) && x.rtv.as_ref().is_some_and(|r| r.heap_type == 3)
-                        })
-                        .ok_or(FAULT)?;
+                let heap = o
+                    .0
+                    .get(&hp)
+                    .filter(|x| {
+                        x.parent == Some(device) && x.rtv.as_ref().is_some_and(|r| r.heap_type == 3)
+                    })
+                    .ok_or(FAULT)?;
                 let (ptr, handle) = heap.rtv.as_ref().unwrap().slots[i].ok_or(FAULT)?;
-                let res = o.0.get(&ptr).ok_or(FAULT)?;
-                let info = res.resource.as_ref().ok_or(FAULT)?;
-                if res.handle != handle || info.device_ptr != device {
-                    return Err(FAULT);
+                if ptr != 0 {
+                    let res = o.0.get(&ptr).ok_or(FAULT)?;
+                    let info = res.resource.as_ref().ok_or(FAULT)?;
+                    if res.handle != handle || info.device_ptr != device {
+                        return Err(FAULT);
+                    }
                 }
             }
             let mut g = state.graphics.lock().unwrap();
@@ -2530,8 +4904,7 @@ fn list_batch3_method(
             let va = read64(&raw, 0);
             let size = read32(&raw, 8) as usize;
             let format = read32(&raw, 12);
-            let (res_handle, offset) =
-                resolve_upload_buffer(&o, device, va, size).ok_or(FAULT)?;
+            let (res_handle, offset) = resolve_upload_buffer(&o, device, va, size).ok_or(FAULT)?;
             state
                 .graphics
                 .lock()
@@ -2562,7 +4935,11 @@ fn list_batch3_method(
     }
 }
 
-fn object_set_name(objects: &Mutex<Objects>, a: &Win64Args, m: &GuestMemory) -> Result<u64, ExitReason> {
+fn object_set_name(
+    objects: &Mutex<Objects>,
+    a: &Win64Args,
+    m: &GuestMemory,
+) -> Result<u64, ExitReason> {
     if !objects.lock().unwrap().0.contains_key(&a.rcx) {
         return Err(FAULT);
     }
@@ -2610,7 +4987,8 @@ fn child_get_device(
         return Ok(OUT_OF_MEMORY);
     };
     dev.references = next;
-    m.write_u64(a.r8, device_ptr).map_err(ExitReason::MemoryFault)?;
+    m.write_u64(a.r8, device_ptr)
+        .map_err(ExitReason::MemoryFault)?;
     Ok(0)
 }
 
@@ -2619,7 +4997,13 @@ fn device_check_feature_support(
     a: &Win64Args,
     m: &mut GuestMemory,
 ) -> Result<u64, ExitReason> {
-    if !objects.lock().unwrap().0.get(&a.rcx).is_some_and(|x| x.kind == Kind::Device) {
+    if !objects
+        .lock()
+        .unwrap()
+        .0
+        .get(&a.rcx)
+        .is_some_and(|x| x.kind == Kind::Device)
+    {
         return Err(FAULT);
     }
     if a.r8 == 0 {
@@ -2634,9 +5018,7 @@ fn device_check_feature_support(
                 return Ok(INVALID);
             }
             m.check_write(a.r8, 64).map_err(ExitReason::MemoryFault)?;
-            let opts: [u32; 16] = [
-                1, 1, 2, 3, 3, 1, 1, 1, 3, 40, 0, 0, 0, 0, 1, 2,
-            ];
+            let opts: [u32; 16] = [1, 1, 2, 3, 3, 1, 1, 1, 3, 40, 0, 0, 0, 0, 1, 2];
             let mut buf = [0u8; 64];
             for (i, w) in opts.iter().enumerate() {
                 buf[i * 4..i * 4 + 4].copy_from_slice(&w.to_le_bytes());
@@ -2650,7 +5032,8 @@ fn device_check_feature_support(
                 return Ok(INVALID);
             }
             let mut buf = [0u8; 16];
-            m.read_bytes(a.r8, &mut buf).map_err(ExitReason::MemoryFault)?;
+            m.read_bytes(a.r8, &mut buf)
+                .map_err(ExitReason::MemoryFault)?;
             if read32(&buf, 0) != 0 {
                 return Ok(INVALID);
             }
@@ -2666,7 +5049,8 @@ fn device_check_feature_support(
                 return Ok(INVALID);
             }
             let mut buf = [0u8; 24];
-            m.read_bytes(a.r8, &mut buf).map_err(ExitReason::MemoryFault)?;
+            m.read_bytes(a.r8, &mut buf)
+                .map_err(ExitReason::MemoryFault)?;
             let count = read32(&buf, 0) as usize;
             let requested_ptr = read64(&buf, 8);
             if count == 0 || count > 32 || requested_ptr == 0 {
@@ -2679,7 +5063,16 @@ fn device_check_feature_support(
                     .map_err(ExitReason::MemoryFault)?;
                 if matches!(
                     lvl,
-                    0x9100 | 0x9200 | 0x9300 | 0xa000 | 0xa100 | 0xb000 | 0xb100 | 0xc000 | 0xc100 | 0xc200
+                    0x9100
+                        | 0x9200
+                        | 0x9300
+                        | 0xa000
+                        | 0xa100
+                        | 0xb000
+                        | 0xb100
+                        | 0xc000
+                        | 0xc100
+                        | 0xc200
                 ) {
                     best = Some(best.map_or(lvl, |prev: u32| prev.max(lvl)));
                 }
@@ -2687,7 +5080,8 @@ fn device_check_feature_support(
             let Some(highest) = best else {
                 return Ok(UNSUPPORTED);
             };
-            m.write_u32(a.r8 + 16, highest).map_err(ExitReason::MemoryFault)?;
+            m.write_u32(a.r8 + 16, highest)
+                .map_err(ExitReason::MemoryFault)?;
             Ok(0)
         }
         // D3D12_FEATURE_FORMAT_SUPPORT (12 bytes)
@@ -2696,7 +5090,8 @@ fn device_check_feature_support(
                 return Ok(INVALID);
             }
             let mut buf = [0u8; 12];
-            m.read_bytes(a.r8, &mut buf).map_err(ExitReason::MemoryFault)?;
+            m.read_bytes(a.r8, &mut buf)
+                .map_err(ExitReason::MemoryFault)?;
             let fmt = read32(&buf, 0);
             let (s1, s2): (u32, u32) = match fmt {
                 28 | 29 | 87 | 91 => (0x0000_ffff, 0x0000_00ff),
@@ -2716,10 +5111,12 @@ fn device_check_feature_support(
                 return Ok(INVALID);
             }
             let mut buf = [0u8; 16];
-            m.read_bytes(a.r8, &mut buf).map_err(ExitReason::MemoryFault)?;
+            m.read_bytes(a.r8, &mut buf)
+                .map_err(ExitReason::MemoryFault)?;
             let sample_count = read32(&buf, 4);
             let quality_levels = if sample_count == 1 { 1u32 } else { 0u32 };
-            m.write_u32(a.r8 + 12, quality_levels).map_err(ExitReason::MemoryFault)?;
+            m.write_u32(a.r8 + 12, quality_levels)
+                .map_err(ExitReason::MemoryFault)?;
             Ok(0)
         }
         // D3D12_FEATURE_SHADER_MODEL (4 bytes)
@@ -2728,7 +5125,8 @@ fn device_check_feature_support(
                 return Ok(INVALID);
             }
             let requested = m.read_u32(a.r8).map_err(ExitReason::MemoryFault)?;
-            m.write_u32(a.r8, requested.min(0x66)).map_err(ExitReason::MemoryFault)?;
+            m.write_u32(a.r8, requested.min(0x66))
+                .map_err(ExitReason::MemoryFault)?;
             Ok(0)
         }
         // D3D12_FEATURE_D3D12_OPTIONS1 (24 bytes)
@@ -2751,7 +5149,8 @@ fn device_check_feature_support(
                 return Ok(INVALID);
             }
             let mut buf = [0u8; 20];
-            m.read_bytes(a.r8, &mut buf).map_err(ExitReason::MemoryFault)?;
+            m.read_bytes(a.r8, &mut buf)
+                .map_err(ExitReason::MemoryFault)?;
             if read32(&buf, 0) != 0 {
                 return Ok(INVALID);
             }
@@ -2786,7 +5185,11 @@ fn resource_desc_size(raw: &[u8; 56]) -> u64 {
     if dim == 1 {
         width.div_ceil(256) * 256
     } else if let Some(tf) = TextureFormat::from_dxgi(fmt) {
-        let bytes = tf.level_offset(width.min(u64::from(u32::MAX)) as u32, height as u32, mips as u32) as u64;
+        let bytes = tf.level_offset(
+            width.min(u64::from(u32::MAX)) as u32,
+            height as u32,
+            mips as u32,
+        ) as u64;
         bytes.div_ceil(65536) * 65536
     } else {
         (width.saturating_mul(height).saturating_mul(4)).div_ceil(65536) * 65536
@@ -2798,29 +5201,104 @@ fn device_get_resource_allocation_info(
     a: &Win64Args,
     m: &mut GuestMemory,
 ) -> Result<u64, ExitReason> {
-    if !objects.lock().unwrap().0.get(&a.rcx).is_some_and(|x| x.kind == Kind::Device) {
+    // Phoenix CXLVI: support both the existing fixture ABI
+    // and the observed hidden-return-buffer-first ABI.
+    let (device, out, layout) = {
+        let o = objects.lock().unwrap();
+
+        match (o.0.get(&a.rcx), o.0.get(&a.rdx)) {
+            (Some(x), None) if x.kind == Kind::Device => (a.rcx, a.rdx, "this-first"),
+            (None, Some(x)) if x.kind == Kind::Device => (a.rdx, a.rcx, "sret-first"),
+            _ => return Err(FAULT),
+        }
+    };
+
+    let trace = std::env::var_os("XENORA_CXXXII_DESCRIPTOR_TRACE").is_some();
+
+    if out == 0 || !matches!(a.r8, 0 | 1) {
         return Err(FAULT);
     }
-    let out = a.rdx;
-    if out == 0 {
+
+    let out_end = out.checked_add(16).ok_or(FAULT)?;
+
+    let object_size = m.heap_allocation_size(PROCESS_HEAP, device).ok_or(FAULT)?;
+
+    let object_end = device.checked_add(object_size as u64).ok_or(FAULT)?;
+
+    if out < object_end && device < out_end {
         return Err(FAULT);
     }
+
     m.check_write(out, 16).map_err(ExitReason::MemoryFault)?;
+
     let num_descs = a.r9 as u32;
     let p_descs = a.get(4, m).map_err(ExitReason::MemoryFault)?;
-    let mut total_size = 0u64;
-    if num_descs > 0 && p_descs != 0 && num_descs <= 64 {
-        for i in 0..u64::from(num_descs) {
-            let mut raw = [0u8; 56];
-            m.read_bytes(p_descs + i * 56, &mut raw)
-                .map_err(ExitReason::MemoryFault)?;
-            total_size = total_size.saturating_add(resource_desc_size(&raw).max(65536));
-        }
+
+    if trace {
+        eprintln!(
+            "[CXLVI] GetResourceAllocationInfo layout={layout} device={device:#x} out={out:#x} node={} count={} descs={p_descs:#x}",
+            a.r8, num_descs
+        );
     }
+
+    if num_descs == 0 || num_descs > 64 || p_descs == 0 {
+        return Err(FAULT);
+    }
+
+    let desc_end = p_descs
+        .checked_add(u64::from(num_descs) * 56)
+        .ok_or(FAULT)?;
+
+    if out < desc_end && p_descs < out_end {
+        return Err(FAULT);
+    }
+
+    let mut total_size = 0u64;
+
+    for index in 0..u64::from(num_descs) {
+        let mut raw = [0u8; 56];
+
+        let addr = p_descs.checked_add(index * 56).ok_or(FAULT)?;
+
+        m.read_bytes(addr, &mut raw)
+            .map_err(ExitReason::MemoryFault)?;
+
+        let dim = read32(&raw, 0);
+        let width = read64(&raw, 16);
+        let height = read32(&raw, 24);
+        let depth = read16(&raw, 28);
+        let mips = read16(&raw, 30);
+        let format = read32(&raw, 32);
+
+        if trace {
+            eprintln!(
+                "[CXLVI] allocation-desc index={index} dim={dim} width={width} height={height} depth={depth} mips={mips} format={format} words={:08x?}",
+                (0..14).map(|i| read32(&raw, i * 4)).collect::<Vec<_>>()
+            );
+        }
+
+        // Retain existing supported sizing logic.
+        // Exact Xbox texture tiling remains a separate contract.
+        if !matches!(dim, 1..=4) || width == 0 || width > (1u64 << 40) || mips > 32 {
+            return Err(FAULT);
+        }
+
+        let size = resource_desc_size(&raw).max(65536);
+
+        total_size = total_size.checked_add(size).ok_or(FAULT)?;
+    }
+
     let mut info = [0u8; 16];
+
     info[0..8].copy_from_slice(&total_size.to_le_bytes());
     info[8..16].copy_from_slice(&65536u64.to_le_bytes());
+
     m.write_bytes(out, &info).map_err(ExitReason::MemoryFault)?;
+
+    if trace {
+        eprintln!("[CXLVI] allocation-result size={total_size} alignment=65536 result=ok");
+    }
+
     Ok(out)
 }
 
@@ -2829,28 +5307,48 @@ fn device_get_custom_heap_properties(
     a: &Win64Args,
     m: &mut GuestMemory,
 ) -> Result<u64, ExitReason> {
-    if !objects.lock().unwrap().0.get(&a.rcx).is_some_and(|x| x.kind == Kind::Device) {
-        return Err(FAULT);
-    }
-    let out = a.rdx;
-    if out == 0 {
-        return Err(FAULT);
-    }
-    m.check_write(out, 20).map_err(ExitReason::MemoryFault)?;
-    let heap_type = a.r9 as u32;
-    let (cpu_page, pool) = match heap_type {
-        1 => (1u32, 2u32), // DEFAULT -> NOT_AVAILABLE, L1
-        2 => (2u32, 1u32), // UPLOAD -> WRITE_COMBINE, L0
-        3 => (3u32, 1u32), // READBACK -> WRITE_BACK, L0
-        _ => (0u32, 0u32),
+    // CXVII: support the existing this-first fixture ABI and the observed
+    // hidden-return-buffer-first ABI. Never select an unregistered device.
+    let (device, out, layout) = {
+        let o = objects.lock().unwrap();
+        match (o.0.get(&a.rcx), o.0.get(&a.rdx)) {
+            (Some(x), None) if x.kind == Kind::Device => (a.rcx, a.rdx, "this-first"),
+            (None, Some(x)) if x.kind == Kind::Device => (a.rdx, a.rcx, "sret-first"),
+            _ => return Err(FAULT),
+        }
     };
+    // Only one node is advertised by this compatibility device.
+    if out == 0 || !matches!(a.r8, 0 | 1) {
+        return Err(FAULT);
+    }
+    let end = out.checked_add(20).ok_or(FAULT)?;
+    let object_size = m.heap_allocation_size(PROCESS_HEAP, device).ok_or(FAULT)?;
+    let object_end = device.checked_add(object_size as u64).ok_or(FAULT)?;
+    if out < object_end && device < end {
+        return Err(FAULT);
+    }
+    // The existing ARCHITECTURE feature reports cache-coherent UMA.
+    // All supported custom heap descriptions use L0; type is CUSTOM (4).
+    let cpu_page: u32 = match a.r9 {
+        1 => 1,     // DEFAULT: NOT_AVAILABLE
+        2 | 3 => 3, // UPLOAD/READBACK: WRITE_BACK
+        _ => return Err(FAULT),
+    };
+    let words = [4u32, cpu_page, 1, 1, 1];
     let mut props = [0u8; 20];
-    props[0..4].copy_from_slice(&heap_type.to_le_bytes());
-    props[4..8].copy_from_slice(&cpu_page.to_le_bytes());
-    props[8..12].copy_from_slice(&pool.to_le_bytes());
-    props[12..16].copy_from_slice(&1u32.to_le_bytes());
-    props[16..20].copy_from_slice(&1u32.to_le_bytes());
-    m.write_bytes(out, &props).map_err(ExitReason::MemoryFault)?;
+    for (i, word) in words.iter().enumerate() {
+        props[i * 4..i * 4 + 4].copy_from_slice(&word.to_le_bytes());
+    }
+    m.check_write(out, props.len())
+        .map_err(ExitReason::MemoryFault)?;
+    m.write_bytes(out, &props)
+        .map_err(ExitReason::MemoryFault)?;
+    if std::env::var_os("XENORA_CXVII_HEAP_TRACE").is_some() {
+        eprintln!(
+            "[phoenix-cxvii] GetCustomHeapProperties layout={layout} device={device:#x} out={out:#x} node={} heap={} props={words:?}",
+            a.r8, a.r9
+        );
+    }
     Ok(out)
 }
 
@@ -2859,14 +5357,21 @@ fn device_get_copyable_footprints(
     a: &Win64Args,
     m: &mut GuestMemory,
 ) -> Result<u64, ExitReason> {
-    if !objects.lock().unwrap().0.get(&a.rcx).is_some_and(|x| x.kind == Kind::Device) {
+    if !objects
+        .lock()
+        .unwrap()
+        .0
+        .get(&a.rcx)
+        .is_some_and(|x| x.kind == Kind::Device)
+    {
         return Err(FAULT);
     }
     if a.rdx == 0 {
         return Ok(0);
     }
     let mut desc = [0u8; 56];
-    m.read_bytes(a.rdx, &mut desc).map_err(ExitReason::MemoryFault)?;
+    m.read_bytes(a.rdx, &mut desc)
+        .map_err(ExitReason::MemoryFault)?;
     let dim = read32(&desc, 0);
     let base_w = read64(&desc, 16).max(1);
     let base_h = read32(&desc, 24).max(1);
@@ -2887,7 +5392,14 @@ fn device_get_copyable_footprints(
         let (w, h, d, rows, row_bytes, pitch) = if dim == 1 {
             let row_bytes = base_w;
             let pitch = ((row_bytes + 255) / 256 * 256).min(u64::from(u32::MAX)) as u32;
-            (base_w.min(u64::from(u32::MAX)) as u32, 1u32, 1u32, 1u32, row_bytes, pitch)
+            (
+                base_w.min(u64::from(u32::MAX)) as u32,
+                1u32,
+                1u32,
+                1u32,
+                row_bytes,
+                pitch,
+            )
         } else {
             let shift = sub.min(30);
             let w = ((base_w >> shift).max(1)).min(u64::from(u32::MAX)) as u32;
@@ -2925,11 +5437,14 @@ fn device_get_copyable_footprints(
         let sub_bytes = u64::from(pitch) * u64::from(rows.saturating_sub(1)) * u64::from(d)
             + u64::from(pitch) * u64::from(d.saturating_sub(1))
             + row_bytes;
-        total_bytes = aligned_offset.saturating_sub(base_offset).saturating_add(sub_bytes);
+        total_bytes = aligned_offset
+            .saturating_sub(base_offset)
+            .saturating_add(sub_bytes);
         cur_offset = aligned_offset.saturating_add(sub_bytes);
     }
     if p_total != 0 {
-        m.write_u64(p_total, total_bytes).map_err(ExitReason::MemoryFault)?;
+        m.write_u64(p_total, total_bytes)
+            .map_err(ExitReason::MemoryFault)?;
     }
     Ok(0)
 }
@@ -2941,18 +5456,20 @@ fn queue_get_desc(
     m: &mut GuestMemory,
 ) -> Result<u64, ExitReason> {
     let o = objects.lock().unwrap();
-    let Some(obj) = o.0.get(&a.rcx).filter(|x| x.kind == Kind::Queue) else {
-        return Err(FAULT);
+    let (queue, out, obj) = match (o.0.get(&a.rcx), o.0.get(&a.rdx)) {
+        (Some(x), None) if x.kind == Kind::Queue => (a.rcx, a.rdx, x),
+        (None, Some(x)) if x.kind == Kind::Queue => (a.rdx, a.rcx, x),
+        _ => return Err(FAULT),
     };
-    let out = a.rdx;
-    if out == 0 {
+    let end = out.checked_add(16).ok_or(FAULT)?;
+    let size = m.heap_allocation_size(PROCESS_HEAP, queue).ok_or(FAULT)?;
+    if out == 0 || (out < queue.checked_add(size as u64).ok_or(FAULT)? && queue < end) {
         return Err(FAULT);
     }
-    m.check_write(out, 16).map_err(ExitReason::MemoryFault)?;
+    // Existing QueueX path stores no descriptor; retain its old default.
+    let raw = obj.cxviii_queue_desc.unwrap_or([0u8; 16]);
     let _ = state;
-    let mut raw = [0u8; 16];
-    let _ = obj.handle;
-    raw[0..4].copy_from_slice(&0u32.to_le_bytes()); // DIRECT default
+    m.check_write(out, 16).map_err(ExitReason::MemoryFault)?;
     m.write_bytes(out, &raw).map_err(ExitReason::MemoryFault)?;
     Ok(out)
 }
@@ -2972,6 +5489,11 @@ fn resource_get_desc(
         return Err(FAULT);
     }
     m.check_write(out, 56).map_err(ExitReason::MemoryFault)?;
+    if let Some(raw) = obj.cxxviii_placed_desc.as_ref() {
+        m.write_bytes(out, &raw[..56])
+            .map_err(ExitReason::MemoryFault)?;
+        return Ok(out);
+    }
     let mut raw = [0u8; 56];
     let dim = match info.dimension {
         ResourceDimension::Buffer => 1u32,
@@ -3007,8 +5529,12 @@ fn create_queue_x(
     if args.rdx == 0 || args.r9 == 0 {
         return Ok(INVALID);
     }
-    memory.check_write(args.r9, 8).map_err(ExitReason::MemoryFault)?;
-    memory.write_u64(args.r9, 0).map_err(ExitReason::MemoryFault)?;
+    memory
+        .check_write(args.r9, 8)
+        .map_err(ExitReason::MemoryFault)?;
+    memory
+        .write_u64(args.r9, 0)
+        .map_err(ExitReason::MemoryFault)?;
     let Some(iid) = read_iid(memory, args.r8)? else {
         return Ok(INVALID);
     };
@@ -3029,12 +5555,24 @@ fn create_queue_x(
         return Ok(INVALID);
     }
     let mut graphics = state.graphics.lock().unwrap();
-    let handle = graphics.create_command_queue(owner.handle, ty).map_err(|_| FAULT)?;
-    let Some(at) = allocate(memory, &mut objects, Kind::Queue, handle, Some(args.rcx), vtable)? else {
+    let handle = graphics
+        .create_command_queue(owner.handle, ty)
+        .map_err(|_| FAULT)?;
+    let Some(at) = allocate(
+        memory,
+        &mut objects,
+        Kind::Queue,
+        handle,
+        Some(args.rcx),
+        vtable,
+    )?
+    else {
         graphics.destroy_command_queue(handle).map_err(|_| FAULT)?;
         return Ok(OUT_OF_MEMORY);
     };
-    memory.write_u64(args.r9, at).map_err(ExitReason::MemoryFault)?;
+    memory
+        .write_u64(args.r9, at)
+        .map_err(ExitReason::MemoryFault)?;
     Ok(0)
 }
 
@@ -3064,9 +5602,15 @@ pub(super) fn create_xbox_device_object(
         return Ok(OUT_OF_MEMORY);
     };
     let write = (|| {
-        memory.write_bytes(at, &[0u8; 0x58]).map_err(ExitReason::MemoryFault)?;
-        memory.write_u64(at, at + 0x58).map_err(ExitReason::MemoryFault)?;
-        memory.write_u32(at + 0x18, 1).map_err(ExitReason::MemoryFault)?;
+        memory
+            .write_bytes(at, &[0u8; 0x58])
+            .map_err(ExitReason::MemoryFault)?;
+        memory
+            .write_u64(at, at + 0x58)
+            .map_err(ExitReason::MemoryFault)?;
+        memory
+            .write_u32(at + 0x18, 1)
+            .map_err(ExitReason::MemoryFault)?;
         for (i, entry) in vtable.iter().enumerate() {
             memory
                 .write_u64(at + 0x58 + i as u64 * 8, *entry)
@@ -3088,8 +5632,15 @@ pub(super) fn create_xbox_device_object(
             parent: None,
             resource: None,
             rtv: None,
+            descriptor_backing: None,
             dxil_pipeline: None,
             dxil_mode: false,
+            cxviii_queue_desc: None,
+            cxx_list_desc: None,
+            cxxviii_placed_desc: None,
+            clxxi_query_heap: None,
+            clxxix_signature: None,
+            clxvi_backing: None,
             dxgi: None,
         },
     );
@@ -3180,6 +5731,8 @@ fn register_rtv_services(
         "HeapGetDesc",
         "RtvCpuStart",
         "HeapGpuStart",
+        "HeapCpuStartAbi",
+        "HeapGpuStartAbi",
         "CreateCbv",
         "CreateSrv",
         "CreateUav",
@@ -3210,8 +5763,18 @@ fn register_rtv_services(
     vt[6] = set_name;
     vt[7] = get_device;
     vt[8] = tr(registry, "HeapGetDesc");
-    vt[9] = tr(registry, "RtvCpuStart");
-    vt[10] = tr(registry, "HeapGpuStart");
+    // One handle-return ABI serves every heap of the session. It is chosen on
+    // its own and does not follow the input layout of any caller.
+    match session_heap_handle_abi() {
+        HeapHandleAbi::Register => {
+            vt[9] = tr(registry, "HeapCpuStartAbi");
+            vt[10] = tr(registry, "HeapGpuStartAbi");
+        }
+        HeapHandleAbi::OutputPointer => {
+            vt[9] = tr(registry, "RtvCpuStart");
+            vt[10] = tr(registry, "HeapGpuStart");
+        }
+    }
     let st = Arc::clone(state);
     let o = Arc::clone(objects);
     registry.register_with_status(
@@ -3231,7 +5794,12 @@ fn register_resource_services(
     get_device: u64,
     unsupported: u64,
 ) {
-    for name in ["ResourceMap", "ResourceUnmap", "ResourceGetDesc", "ListCopyBuffer"] {
+    for name in [
+        "ResourceMap",
+        "ResourceUnmap",
+        "ResourceGetDesc",
+        "ListCopyBuffer",
+    ] {
         let st = Arc::clone(state);
         let o = Arc::clone(objects);
         registry.register_with_status(PRIVATE, name, ServiceStatus::Partial, move |a, _, m| {
@@ -3264,6 +5832,233 @@ fn register_resource_services(
         ServiceStatus::Partial,
         move |a, _, m| new_resource(&st, &o, &vt, a, m),
     );
+}
+
+// CLXVI: use the existing guest callback dispatcher for display resources.
+// The attribute is an experimental allocation class, not a general Xbox ABI.
+const CLXVI_ATTR: u64 = 0x00808000;
+const CLXVI_GRAN: u64 = 65536;
+fn clxvi_aligned(bytes: usize) -> Option<u64> {
+    u64::try_from(bytes)
+        .ok()?
+        .checked_add(CLXVI_GRAN - 1)
+        .map(|n| n & !(CLXVI_GRAN - 1))
+        .filter(|n| *n != 0)
+}
+
+pub(super) fn clxvi_register_arena(
+    registry: &mut ImportRegistry,
+    state: &Arc<ServicesState>,
+    objects: &Arc<Mutex<Objects>>,
+) {
+    use crate::imports::{CallbackStart, CallbackStep, CallbackTask};
+    if std::env::var_os("XENORA_CLXVI_RESOURCE_ARENA").as_deref() != Some(std::ffi::OsStr::new("1"))
+    {
+        return;
+    }
+    assert_eq!(
+        std::env::var_os("XENORA_CLXIV_XMEM_HOOKS").as_deref(),
+        Some(std::ffi::OsStr::new("1"))
+    );
+    for name in ["CreateCommittedResource3X", "Release"] {
+        assert!(registry.can_attach_phoenix_callback(PRIVATE, name));
+    }
+    let tramp = registry.dynamic_trampolines();
+    let alloc = tramp.expose(
+        registry
+            .service_index("xmem.dll", "XMemAlloc")
+            .expect("XMemAlloc"),
+    );
+    let free = tramp.expose(
+        registry
+            .service_index("xmem.dll", "XMemFree")
+            .expect("XMemFree"),
+    );
+
+    struct Create {
+        state: Arc<ServicesState>,
+        objects: Arc<Mutex<Objects>>,
+        object: u64,
+        out: u64,
+        bytes: u64,
+        free: u64,
+        rollback: bool,
+    }
+    impl CallbackTask for Create {
+        fn resume(
+            &mut self,
+            value: u64,
+            _: u64,
+            m: &mut GuestMemory,
+        ) -> Result<CallbackStep, ExitReason> {
+            if self.rollback {
+                return Ok(CallbackStep::Return(OUT_OF_MEMORY));
+            }
+            // Never publish a resource whose allocator returned null, a bad span,
+            // an overlapping span, or a non-aligned address.
+            let valid = value != 0
+                && value % CLXVI_GRAN == 0
+                && usize::try_from(self.bytes)
+                    .ok()
+                    .is_some_and(|n| m.validate_access(value, n, "write").is_ok())
+                && value.checked_add(self.bytes).is_some()
+                && m.check_write(self.out, 8).is_ok();
+            let accepted = if valid {
+                let mut o = self.objects.lock().map_err(|_| FAULT)?;
+                let end = value + self.bytes;
+                let overlaps = (self.out < end && value < self.out.saturating_add(8))
+                    || o.0.iter().any(|(&p, x)| {
+                        m.heap_allocation_size(PROCESS_HEAP, p)
+                            .is_none_or(|n| p < end && value < p.saturating_add(n as u64))
+                            || x.clxvi_backing
+                                .is_some_and(|(p, n)| p < end && value < p.saturating_add(n))
+                    });
+                if overlaps {
+                    false
+                } else if let Some(obj) = o.0.get_mut(&self.object) {
+                    let mut g = self.state.graphics.lock().map_err(|_| FAULT)?;
+                    if g.clxvi_bind_guest_backing(obj.handle, value).is_ok() {
+                        obj.clxvi_backing = Some((value, self.bytes));
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            if accepted {
+                m.write_u64(self.out, self.object)
+                    .map_err(ExitReason::MemoryFault)?;
+                eprintln!(
+                    "[CLXVI] display resource={:#x} guest_backing={value:#x} bytes={:#x} attr={CLXVI_ATTR:#x}",
+                    self.object, self.bytes
+                );
+                return Ok(CallbackStep::Return(0));
+            }
+            eprintln!(
+                "[CLXVI] allocator returned unusable backing={value:#x} size={:#x}",
+                self.bytes
+            );
+            release(&self.objects, &self.state, m, self.object)?;
+            if value == 0 {
+                return Ok(CallbackStep::Return(OUT_OF_MEMORY));
+            }
+            self.rollback = true;
+            Ok(CallbackStep::Call {
+                entry: self.free,
+                args: [value, CLXVI_ATTR, 0, 0],
+            })
+        }
+    }
+
+    struct Free;
+    impl CallbackTask for Free {
+        fn resume(
+            &mut self,
+            _: u64,
+            _: u64,
+            _: &mut GuestMemory,
+        ) -> Result<CallbackStep, ExitReason> {
+            Ok(CallbackStep::Return(0))
+        }
+    }
+
+    let st = state.clone();
+    let objs = objects.clone();
+    registry.attach_phoenix_callback(PRIVATE, "CreateCommittedResource3X", move |a, _, m, _| {
+        if super::phoenix_clxiv_xmem::hooks(m)?.is_none() {
+            eprintln!("[CLXVI] no mapped title allocator hook");
+            return Ok(CallbackStart::Return(UNSUPPORTED));
+        }
+        // Reuse all CXLIX validation and host shadow allocation. The resource
+        // remains unpublished during the callback; no graphics lock spans it.
+        let out = a.get(10, m).map_err(ExitReason::MemoryFault)?;
+        let hr = cxlix_create_committed_resource3_x(&st, &objs, a, m,
+            std::env::var_os("XENORA_CXLIX_DISPLAY_RESOURCE").is_some_and(|v| v == "1"))?;
+        if hr != 0 { return Ok(CallbackStart::Return(hr)); }
+        let object = m.read_u64(out).map_err(ExitReason::MemoryFault)?;
+        let bytes = {
+            let o = objs.lock().map_err(|_| FAULT)?;
+            let info = o.0.get(&object).and_then(|x| x.resource.as_ref()).ok_or(FAULT)?;
+            clxvi_aligned(info.bytes).filter(|n| *n <= 64 * 1024 * 1024).ok_or(FAULT)?
+        };
+        m.write_u64(out, 0).map_err(ExitReason::MemoryFault)?;
+        eprintln!("[CLXVI] request guest backing resource={object:#x} size={bytes:#x} attr={CLXVI_ATTR:#x}");
+        Ok(CallbackStart::Call { entry: alloc, args: [bytes, CLXVI_ATTR, 0, 0],
+            task: Box::new(Create { state: st.clone(), objects: objs.clone(), object, out, bytes, free, rollback: false }) })
+    });
+
+    let st = state.clone();
+    let objs = objects.clone();
+    registry.attach_phoenix_callback(PRIVATE, "Release", move |a, _, m, _| {
+        let backing = {
+            let mut o = objs.lock().map_err(|_| FAULT)?;
+            match o.0.get_mut(&a.rcx) {
+                Some(obj) if obj.references == 1 => obj.clxvi_backing.take(),
+                _ => None,
+            }
+        };
+        let Some((ptr, bytes)) = backing else {
+            return release(&objs, &st, m, a.rcx).map(CallbackStart::Return);
+        };
+        match release(&objs, &st, m, a.rcx) {
+            Ok(0) => {
+                eprintln!("[CLXVI] release guest backing={ptr:#x} bytes={bytes:#x}");
+                Ok(CallbackStart::Call {
+                    entry: free,
+                    args: [ptr, CLXVI_ATTR, 0, 0],
+                    task: Box::new(Free),
+                })
+            }
+            result => {
+                if let Some(obj) = objs.lock().map_err(|_| FAULT)?.0.get_mut(&a.rcx) {
+                    obj.clxvi_backing = Some((ptr, bytes));
+                }
+                result.and_then(|_| Err(FAULT))
+            }
+        }
+    });
+    eprintln!("[CLXVI] installed committed-resource allocator callbacks");
+}
+
+#[cfg(test)]
+#[test]
+fn phoenix_clxvi_allocation_rounding() {
+    assert_eq!(clxvi_aligned(3840 * 2160 * 4), Some(33_226_752));
+    assert_eq!(clxvi_aligned(0), None);
+    assert_eq!(clxvi_aligned(1), Some(65536));
+    assert_eq!(clxvi_aligned(65536), Some(65536));
+    assert_eq!(clxvi_aligned(usize::MAX), None);
+    assert_eq!(CLXVI_ATTR & 0xc000, 0x8000);
+}
+
+#[cfg(test)]
+#[test]
+fn phoenix_clxvi_backing_binding() {
+    let mut g = crate::graphics::GraphicsContext::new();
+    let device = g.create_device().unwrap();
+    let res = g
+        .create_committed_resource(
+            device,
+            ResourceDesc {
+                dimension: ResourceDimension::Texture2D,
+                width: 32,
+                height: 32,
+                depth_or_array_size: 1,
+                mip_levels: 1,
+                format_rgba8: true,
+            },
+            ResourceStates::COMMON,
+            None,
+        )
+        .unwrap();
+    assert!(g.clxvi_bind_guest_backing(res, 0x1234).is_err());
+    g.clxvi_bind_guest_backing(res, 0x10000).unwrap();
+    assert!(g.clxvi_bind_guest_backing(res, 0x20000).is_err());
+    g.destroy_resource(res).unwrap();
 }
 
 #[cfg(test)]
@@ -3352,7 +6147,13 @@ pub(super) fn register_objects(
                     device_get_custom_heap_properties(&objects, args, memory)
                 }
                 "DeviceGetDeviceRemovedReason" => {
-                    if objects.lock().unwrap().0.get(&args.rcx).is_some_and(|x| x.kind == Kind::Device) {
+                    if objects
+                        .lock()
+                        .unwrap()
+                        .0
+                        .get(&args.rcx)
+                        .is_some_and(|x| x.kind == Kind::Device)
+                    {
                         Ok(0)
                     } else {
                         Err(FAULT)
@@ -3363,38 +6164,74 @@ pub(super) fn register_objects(
                 }
                 "QueueGetDesc" => queue_get_desc(&state, &objects, args, memory),
                 "QueueGetTimestampFrequency" => {
-                    if !objects.lock().unwrap().0.get(&args.rcx).is_some_and(|x| x.kind == Kind::Queue) {
+                    if !objects
+                        .lock()
+                        .unwrap()
+                        .0
+                        .get(&args.rcx)
+                        .is_some_and(|x| x.kind == Kind::Queue)
+                    {
                         return Err(FAULT);
                     }
                     if args.rdx == 0 {
                         return Ok(INVALID);
                     }
-                    memory.check_write(args.rdx, 8).map_err(ExitReason::MemoryFault)?;
-                    memory.write_u64(args.rdx, 100_000_000).map_err(ExitReason::MemoryFault)?;
+                    memory
+                        .check_write(args.rdx, 8)
+                        .map_err(ExitReason::MemoryFault)?;
+                    memory
+                        .write_u64(args.rdx, 100_000_000)
+                        .map_err(ExitReason::MemoryFault)?;
                     Ok(0)
                 }
                 "QueueGetClockCalibration" => {
-                    if !objects.lock().unwrap().0.get(&args.rcx).is_some_and(|x| x.kind == Kind::Queue) {
+                    if !objects
+                        .lock()
+                        .unwrap()
+                        .0
+                        .get(&args.rcx)
+                        .is_some_and(|x| x.kind == Kind::Queue)
+                    {
                         return Err(FAULT);
                     }
                     if args.rdx == 0 || args.r8 == 0 {
                         return Ok(INVALID);
                     }
                     let ticks = crate::graphics::monotonic_nanos() / 10;
-                    memory.check_write(args.rdx, 8).map_err(ExitReason::MemoryFault)?;
-                    memory.check_write(args.r8, 8).map_err(ExitReason::MemoryFault)?;
-                    memory.write_u64(args.rdx, ticks).map_err(ExitReason::MemoryFault)?;
-                    memory.write_u64(args.r8, ticks).map_err(ExitReason::MemoryFault)?;
+                    memory
+                        .check_write(args.rdx, 8)
+                        .map_err(ExitReason::MemoryFault)?;
+                    memory
+                        .check_write(args.r8, 8)
+                        .map_err(ExitReason::MemoryFault)?;
+                    memory
+                        .write_u64(args.rdx, ticks)
+                        .map_err(ExitReason::MemoryFault)?;
+                    memory
+                        .write_u64(args.r8, ticks)
+                        .map_err(ExitReason::MemoryFault)?;
                     Ok(0)
                 }
                 "SetFrameIntervalX" | "ScheduleFrameEventX" => {
-                    if !objects.lock().unwrap().0.get(&args.rcx).is_some_and(|x| x.kind == Kind::Device) {
+                    if !objects
+                        .lock()
+                        .unwrap()
+                        .0
+                        .get(&args.rcx)
+                        .is_some_and(|x| x.kind == Kind::Device)
+                    {
                         return Err(FAULT);
                     }
                     Ok(0)
                 }
                 "WaitFrameEventX" => {
-                    if !objects.lock().unwrap().0.get(&args.rcx).is_some_and(|x| x.kind == Kind::Device) {
+                    if !objects
+                        .lock()
+                        .unwrap()
+                        .0
+                        .get(&args.rcx)
+                        .is_some_and(|x| x.kind == Kind::Device)
+                    {
                         return Err(FAULT);
                     }
                     let token_out = args.get(5, memory).map_err(ExitReason::MemoryFault)?;
@@ -3402,11 +6239,58 @@ pub(super) fn register_objects(
                         static FRAME_TOKEN: std::sync::atomic::AtomicU64 =
                             std::sync::atomic::AtomicU64::new(1);
                         let token = FRAME_TOKEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        memory.write_u64(token_out, token).map_err(ExitReason::MemoryFault)?;
+                        memory
+                            .write_u64(token_out, token)
+                            .map_err(ExitReason::MemoryFault)?;
                     }
                     Ok(0)
                 }
-                "Unsupported" => Err(FAULT),
+                "Unsupported" => {
+                    if std::env::var_os("XENORA_CLXXVIII_TRACE")
+                        .is_some_and(|v| v == "1")
+                    {
+                        let caller = memory.read_u64(args.rsp).ok();
+
+                        let words = |base: u64, count: usize| {
+                            (0..count)
+                                .map(|i| {
+                                    base.checked_add((i * 4) as u64)
+                                        .and_then(|p| memory.read_u32(p).ok())
+                                })
+                                .collect::<Vec<_>>()
+                        };
+
+                        let iid = read_iid(memory, args.r9).ok();
+
+                        eprintln!(
+                            "[CLXXVIII] Unsupported this={:#x} caller={caller:#x?} rdx={:#x} r8={:#x} r9={:#x} iid={iid:02x?} arg5={:#x?}",
+                            args.rcx,
+                            args.rdx,
+                            args.r8,
+                            args.r9,
+                            args.get(4, memory).ok(),
+                        );
+
+                        eprintln!(
+                            "[CLXXVIII] desc_words={:08x?}",
+                            words(args.rdx, 6),
+                        );
+
+                        if let Some(ret) = caller {
+                            if let Some(start) = ret.checked_sub(12) {
+                                let mut raw = [0u8; 12];
+
+                                if memory.read_bytes(start, &mut raw).is_ok() {
+                                    eprintln!(
+                                        "[CLXXVIII] call_bytes address={start:#x} bytes={raw:02x?}"
+                                    );
+                                }
+                            }
+                        }
+                    }
+
+                    Err(FAULT)
+                },
                 _ => command_method(name, &state, &objects, args, memory),
             },
         );
@@ -3423,9 +6307,80 @@ pub(super) fn register_objects(
     let set_name = trampoline(registry, "ObjectSetName");
     let get_device = trampoline(registry, "ChildGetDevice");
     let unsupported = trampoline(registry, "Unsupported");
-    register_rtv_services(registry, state, &objects, &base, set_name, get_device, unsupported);
-    register_dxil_services(registry, state, &objects, &base, set_name, get_device, unsupported);
-    register_resource_services(registry, state, &objects, &base, set_name, get_device, unsupported);
+    register_rtv_services(
+        registry,
+        state,
+        &objects,
+        &base,
+        set_name,
+        get_device,
+        unsupported,
+    );
+    register_dxil_services(
+        registry,
+        state,
+        &objects,
+        &base,
+        set_name,
+        get_device,
+        unsupported,
+    );
+    register_resource_services(
+        registry,
+        state,
+        &objects,
+        &base,
+        set_name,
+        get_device,
+        unsupported,
+    );
+    // CLXXI: ID3D12QueryHeap derives from ID3D12Pageable (8 base slots).
+    let mut clxxi_vt = vec![unsupported; 8];
+    clxxi_vt[..3].copy_from_slice(&base);
+    clxxi_vt[6] = set_name;
+    clxxi_vt[7] = get_device;
+    let clxxi_objects = Arc::clone(&objects);
+    registry.register_with_status(
+        PRIVATE,
+        "CreateQueryHeap",
+        ServiceStatus::Partial,
+        move |a, _, m| {
+            if !std::env::var_os("XENORA_CLXXI_QUERY_HEAP").is_some_and(|v| v == "1") {
+                return Err(FAULT);
+            }
+            clxxi_create_query_heap(&clxxi_objects, &clxxi_vt, a, m)
+        },
+    );
+
+    // CLXXIX: ID3D12CommandSignature derives from Pageable.
+    let mut clxxix_vt = vec![unsupported; 8];
+
+    clxxix_vt[..3].copy_from_slice(&base);
+    clxxix_vt[6] = set_name;
+    clxxix_vt[7] = get_device;
+
+    let clxxix_objects = Arc::clone(&objects);
+
+    registry.register_with_status(
+        PRIVATE,
+        "CreateCommandSignature",
+        ServiceStatus::Partial,
+        move |a, _, m| {
+            if !std::env::var_os(
+                "XENORA_CLXXIX_COMMAND_SIGNATURE"
+            ).is_some_and(|v| v == "1") {
+                return Err(FAULT);
+            }
+
+            clxxix_create_command_signature(
+                &clxxix_objects,
+                &clxxix_vt,
+                a,
+                m,
+            )
+        },
+    );
+
     let mut device = vec![unsupported; 82];
     device[..3].copy_from_slice(&base);
     device[6] = set_name;
@@ -3497,7 +6452,13 @@ pub(super) fn register_objects(
             PRIVATE,
             name,
             ServiceStatus::Partial,
-            move |args, _, memory| create_child(&state, &objects, &methods, kind, args, memory),
+            move |args, _, memory| {
+                let result = create_child(&state, &objects, &methods, kind, args, memory);
+                if std::env::var_os("XENORA_CXVIII_QUEUE_TRACE").is_some() {
+                    eprintln!("[phoenix-cxviii] {name} this={:#x} arg2={:#x} iid={:#x} out={:#x} result={result:?}", args.rcx, args.rdx, args.r8, args.r9);
+                }
+                result
+            },
         );
     }
     let st_qx = Arc::clone(state);
@@ -3508,6 +6469,43 @@ pub(super) fn register_objects(
         "CreateCommandQueueX",
         ServiceStatus::Partial,
         move |args, _, memory| create_queue_x(&st_qx, &o_qx, &q_vt_x, args, memory),
+    );
+    // Keep desktop slot 12 unchanged. Extend only the Xbox list vtable to
+    // cover observed extension slots, with explicit traps for unknown methods.
+    let mut cxx_vt = list.clone();
+    cxx_vt.resize(133, unsupported);
+    for (slot, name) in [
+        (131usize, "ListXFlushGpuCacheRange"),
+        (132usize, "ListXFlushShaderCacheRange"),
+    ] {
+        let st = Arc::clone(state);
+        let obs = Arc::clone(&objects);
+        registry.register_with_status(PRIVATE, name, ServiceStatus::Partial, move |a, _, m| {
+            cxxi_cache_order(
+                &st,
+                &obs,
+                slot,
+                a,
+                m,
+                std::env::var_os("XENORA_CXXI_CACHE_ORDER").is_some_and(|v| v == "1"),
+            )
+        });
+        cxx_vt[slot] = trampoline(registry, name);
+    }
+    let cxx_state = Arc::clone(state);
+    let cxx_objects = Arc::clone(&objects);
+    registry.register_with_status(
+        PRIVATE,
+        "CreateCommandListX",
+        ServiceStatus::Partial,
+        move |a, _, m| {
+            let enabled = std::env::var_os("XENORA_CXX_LIST_X").is_some_and(|v| v == "1");
+            let result = cxx_new_command_list_x(&cxx_state, &cxx_objects, &cxx_vt, a, m, enabled);
+            if std::env::var_os("XENORA_CXX_LIST_TRACE").is_some() {
+                eprintln!("[phoenix-cxx] CreateCommandListX result={result:?}");
+            }
+            result
+        },
     );
     let st = Arc::clone(state);
     let o = Arc::clone(&objects);
@@ -3549,9 +6547,230 @@ pub(super) fn register_objects(
     device[24] = trampoline(registry, "CopyDescriptorsSimple");
     device[10] = trampoline(registry, "CreateDxilGraphicsPipeline");
     device[16] = trampoline(registry, "CreateEmptyRootSignature");
-    device[73] = device[12];
+
+    let cxliii_st = Arc::clone(&state);
+    let cxliii_objects = Arc::clone(&objects);
+
+    registry.register_with_status(
+        PRIVATE,
+        "CreateRawSrvX",
+        ServiceStatus::Partial,
+        move |a, _, m| {
+            let enabled = std::env::var_os("XENORA_CXLIII_RAW_SRV").is_some_and(|v| v == "1");
+
+            cxliii_create_raw_srv_x(&cxliii_st, &cxliii_objects, a, m, enabled)
+        },
+    );
+
+    device[73] = trampoline(registry, "CreateCommandListX");
     device[76] = device[27];
-    objects.lock().unwrap().3 = device.clone();
+    // Keep the public desktop vtable unchanged. Every unimplemented Xbox
+    // extension in this expanded table has an explicit unsupported thunk.
+    let cxxviii_st = Arc::clone(&state);
+    let cxxviii_o = Arc::clone(&objects);
+    registry.register_with_status(PRIVATE, "CreatePlacedResourceX", ServiceStatus::Partial,
+        move |a, _, m| {
+            let enabled = std::env::var_os("XENORA_CXXVIII_PLACED_BUFFER").is_some_and(|v| v == "1");
+            let result = cxxviii_create_placed_resource_x(&cxxviii_st, &cxxviii_o, a, m, enabled);
+            if enabled {
+                eprintln!("[phoenix-cxxviii] CreatePlacedResourceX this={:#x} va={:#x} desc={:#x} layout={:#x} result={result:?}", a.rcx, a.rdx, a.r8, a.r9);
+            }
+            result
+        });
+    let mut xbox_device = device.clone();
+    xbox_device[39] = trampoline(registry, "CreateQueryHeap");
+    xbox_device[41] =
+        trampoline(registry, "CreateCommandSignature");
+
+    xbox_device.resize(134, unsupported);
+    xbox_device[70] = trampoline(registry, "CreateRawSrvX");
+
+    // CLXXXII: console sampler ABI diagnostics.
+    let clxxxii_state = Arc::clone(&state);
+    let clxxxii_objects = Arc::clone(&objects);
+
+    registry.register_with_status(
+        PRIVATE,
+        "CreateSamplerX",
+        ServiceStatus::Partial,
+        move |a, _, m| {
+            if !std::env::var_os("XENORA_CLXXXII_SAMPLER_TRACE")
+                .is_some_and(|v| v == "1")
+            {
+                return Err(FAULT);
+            }
+
+            let o = clxxxii_objects.lock().unwrap();
+
+            if !o.0.get(&a.rcx)
+                .is_some_and(|x| x.kind == Kind::Device)
+            {
+                return Err(FAULT);
+            }
+
+            let caller = m.read_u64(a.rsp).ok();
+
+            let words = |base: u64, count: usize| {
+                (0..count)
+                    .map(|i| {
+                        base.checked_add((i * 4) as u64)
+                            .and_then(|p| m.read_u32(p).ok())
+                    })
+                    .collect::<Vec<_>>()
+            };
+
+            let slot = decode_view_heap_slot(
+                &o,
+                &clxxxii_state,
+                a.rcx,
+                a.r8,
+            );
+
+            let dest_readable = m.can_read(a.r8, 16);
+            let dest_writable = m.check_write(a.r8, 16).is_ok();
+
+            eprintln!(
+                "[CLXXXII] sampler caller={caller:#x?} device={:#x} desc={:#x} dest={:#x} arg4={:#x} arg5={:#x?} arg6={:#x?}",
+                a.rcx,
+                a.rdx,
+                a.r8,
+                a.r9,
+                a.get(4, m).ok(),
+                a.get(5, m).ok(),
+            );
+
+            eprintln!(
+                "[CLXXXII] sampler desc_words={:08x?}",
+                words(a.rdx, 27),
+            );
+
+            eprintln!(
+                "[CLXXXII] sampler destination slot={slot:?} readable={dest_readable} writable={dest_writable} words={:08x?}",
+                words(a.r8, 4),
+            );
+
+            // Distinguish a descriptor destination from a COM object.
+            if let Some(obj) = o.0.get(&a.r8) {
+                eprintln!(
+                    "[CLXXXII] sampler destination_is_com_object handle={:?} parent={:#x?}",
+                    obj.handle,
+                    obj.parent,
+                );
+            }
+
+
+            // CLXXXIII: bounded, opt-in metadata admission.
+            if std::env::var_os(
+                "XENORA_CLXXXIII_CONSOLE_SAMPLER"
+            ).is_some_and(|v| v == "1") {
+                let Some((heap, index)) = slot else {
+                    eprintln!(
+                        "[CLXXXIII] rejected: no live destination heap"
+                    );
+
+                    return Err(FAULT);
+                };
+
+                if !dest_readable || !dest_writable {
+                    eprintln!(
+                        "[CLXXXIII] rejected: inaccessible destination"
+                    );
+
+                    return Err(FAULT);
+                }
+
+                let arg5 = a.get(4, m)
+                    .map_err(ExitReason::MemoryFault)?;
+
+                // Read only the observed 84-byte prefix.
+                // Do not assume trailing captured words belong
+                // to the same descriptor.
+                let mut raw = [0u8; 84];
+
+                m.read_bytes(a.rdx, &mut raw)
+                    .map_err(ExitReason::MemoryFault)?;
+
+                let mut descriptor = [0u32; 21];
+
+                for (i, value) in
+                    descriptor.iter_mut().enumerate()
+                {
+                    *value = read32(&raw, i * 4);
+                }
+
+                let device = o.0.get(&a.rcx)
+                    .filter(|obj| obj.kind == Kind::Device)
+                    .ok_or(FAULT)?
+                    .handle;
+
+                let result = clxxxii_state
+                    .graphics
+                    .lock()
+                    .unwrap()
+                    .clxxxiii_create_console_sampler(
+                        device,
+                        descriptor,
+                        a.r9,
+                        arg5,
+                        CpuDescriptorHandle(a.r8),
+                    );
+
+                match result {
+                    Ok(()) => {
+                        eprintln!(
+                            "[CLXXXIII] ConsoleSampler installed heap={heap:?} slot={index} dest={:#x} arg4={:#x} arg5={arg5:#x} execution=unsupported",
+                            a.r8,
+                            a.r9,
+                        );
+
+                        return Ok(0);
+                    }
+
+                    Err(error) => {
+                        eprintln!(
+                            "[CLXXXIII] sampler rejected error={error:?} words={descriptor:08x?}"
+                        );
+
+                        return Err(FAULT);
+                    }
+                }
+            }
+
+            // Preserve the diagnostic-only path when disabled.
+            Err(FAULT)
+        },
+    );
+
+    xbox_device[61] =
+        trampoline(registry, "CreateSamplerX");
+
+
+
+    // Phoenix CXLIX: slot 127 resource creation.
+    let cxlix_st = Arc::clone(&state);
+    let cxlix_objects = Arc::clone(&objects);
+
+    registry.register_with_status(
+        PRIVATE,
+        "CreateCommittedResource3X",
+        ServiceStatus::Partial,
+        move |a, _, m| {
+            let enabled =
+                std::env::var_os("XENORA_CXLIX_DISPLAY_RESOURCE").is_some_and(|v| v == "1");
+
+            let result =
+                cxlix_create_committed_resource3_x(&cxlix_st, &cxlix_objects, a, m, enabled);
+
+            eprintln!("[CXLIX] CreateCommittedResource3X result={result:?}");
+
+            result
+        },
+    );
+
+    xbox_device[127] = trampoline(registry, "CreateCommittedResource3X");
+
+    xbox_device[133] = trampoline(registry, "CreatePlacedResourceX");
+    objects.lock().unwrap().3 = xbox_device;
     registry.register_with_status(
         DLL,
         "D3D12CreateDevice",
@@ -3564,8 +6783,12 @@ pub(super) fn register_objects(
         ServiceStatus::Partial,
         move |args, _, memory| {
             if args.rdx != 0 {
-                memory.check_write(args.rdx, 8).map_err(ExitReason::MemoryFault)?;
-                memory.write_u64(args.rdx, 0).map_err(ExitReason::MemoryFault)?;
+                memory
+                    .check_write(args.rdx, 8)
+                    .map_err(ExitReason::MemoryFault)?;
+                memory
+                    .write_u64(args.rdx, 0)
+                    .map_err(ExitReason::MemoryFault)?;
             }
             if read_iid(memory, args.rcx)?.is_none() {
                 return Ok(INVALID);
@@ -3581,6 +6804,1442 @@ mod phoenix_iv_tests {
     use super::*;
     use crate::cpu::CpuState;
     use crate::memory::MemoryPermissions;
+
+    #[test]
+    fn phoenix_cxxxi_five_observed_heap_descriptors() {
+        // Literal trace vectors, authored independently of the descriptor parser.
+        const EXPLICIT: u64 = 125_032_267_776;
+        const LARGE_SPAN: u64 = 39_845_888;
+        let state = Arc::new(ServicesState::new(Arc::new(super::super::MockClock::new(
+            0,
+        ))));
+        let mut registry = ImportRegistry::new();
+        let objects = register_objects(&mut registry, &state);
+        let mut memory = GuestMemory::new();
+        memory
+            .map_region(0x8000, 4096, MemoryPermissions::READ_WRITE)
+            .unwrap();
+        memory
+            .map_region(0x10000, 4096, MemoryPermissions::READ_WRITE)
+            .unwrap();
+        memory
+            .map_region(EXPLICIT, LARGE_SPAN as usize, MemoryPermissions::READ_WRITE)
+            .unwrap();
+        memory.write_bytes(0x10040, &RTV_HEAP).unwrap();
+        assert_eq!(
+            create_xbox_device_object(&state, &objects, &mut memory, &DEVICE, 0x10100).unwrap(),
+            0
+        );
+        let device = memory.read_u64(0x10100).unwrap();
+        let args = Win64Args {
+            rcx: device,
+            rdx: 0x10200,
+            r8: 0x10040,
+            r9: 0x10108,
+            rsp: 0x8000,
+        };
+        for (ty, count, flags, requested, span) in [
+            (0u32, 1_245_184u32, 1u32, EXPLICIT, LARGE_SPAN),
+            (1, 128, 1, 0, 4096),
+            (1, 128, 0, 0, 4096),
+            (2, 4096, 0, 0, 131_072),
+            (3, 2048, 0, 0, 65_536),
+        ] {
+            let mut raw = [0u8; 32];
+            raw[0..4].copy_from_slice(&ty.to_le_bytes());
+            raw[4..8].copy_from_slice(&count.to_le_bytes());
+            raw[8..12].copy_from_slice(&flags.to_le_bytes());
+            raw[12..16].copy_from_slice(&1u32.to_le_bytes());
+            raw[16..24].copy_from_slice(&requested.to_le_bytes());
+            raw[24..32].copy_from_slice(&span.to_le_bytes());
+            memory.write_bytes(args.rdx, &raw).unwrap();
+            assert_eq!(
+                new_rtv_heap_inner(
+                    &state,
+                    &objects,
+                    &[0; 11],
+                    &args,
+                    &mut memory,
+                    HeapLayout::Extended32
+                )
+                .unwrap(),
+                0,
+                "type {ty}"
+            );
+            let object = memory.read_u64(args.r9).unwrap();
+            assert_ne!(object, 0);
+            assert_eq!(
+                call(
+                    &registry,
+                    PRIVATE,
+                    "RtvCpuStart",
+                    &mut memory,
+                    [object, 0x10110, 0, 0]
+                ),
+                0x10110
+            );
+            let base = memory.read_u64(0x10110).unwrap();
+            if requested != 0 {
+                assert_eq!(base, requested);
+            } else {
+                assert_ne!(base, 0);
+            }
+            assert_eq!(
+                call(
+                    &registry,
+                    PRIVATE,
+                    "RtvIncrement",
+                    &mut memory,
+                    [device, ty as u64, 0, 0]
+                ),
+                32
+            );
+            let last = base + (count as u64 - 1) * 32;
+            memory.write_u32(base, 0x1122_3344).unwrap();
+            memory.write_u32(last, 0xaabb_ccdd).unwrap();
+            assert_eq!(memory.read_u32(base).unwrap(), 0x1122_3344);
+            assert_eq!(memory.read_u32(last).unwrap(), 0xaabb_ccdd);
+            if ty <= 1 && flags == 1 {
+                assert_eq!(
+                    call(
+                        &registry,
+                        PRIVATE,
+                        "HeapGpuStart",
+                        &mut memory,
+                        [object, 0x10118, 0, 0]
+                    ),
+                    0x10118
+                );
+                assert_ne!(memory.read_u64(0x10118).unwrap() & (1 << 63), 0);
+            }
+            let mut overlap = raw;
+            overlap[16..24].copy_from_slice(&base.to_le_bytes());
+            memory.write_bytes(args.rdx, &overlap).unwrap();
+            let mut reason = "none";
+            assert_eq!(
+                new_rtv_heap_core(
+                    &state,
+                    &objects,
+                    &[0; 11],
+                    &args,
+                    &mut memory,
+                    HeapLayout::Extended32,
+                    &mut reason
+                )
+                .unwrap(),
+                INVALID
+            );
+            assert!(reason.contains("overlaps"), "{reason}");
+            assert_eq!(
+                call(
+                    &registry,
+                    PRIVATE,
+                    "Release",
+                    &mut memory,
+                    [object, 0, 0, 0]
+                ),
+                0
+            );
+            if requested == 0 {
+                assert!(memory.check_write(base, span as usize).is_err());
+            } else {
+                assert!(memory.check_write(base, span as usize).is_ok());
+            }
+        }
+        assert_eq!(
+            call(
+                &registry,
+                PRIVATE,
+                "Release",
+                &mut memory,
+                [device, 0, 0, 0]
+            ),
+            0
+        );
+    }
+
+    #[test]
+    fn phoenix_cxxx_extended_descriptor_layout() {
+        let mut raw = [0u8; 32];
+        for (offset, word) in [(0, 3u32), (4, 128), (8, 0), (12, 1)] {
+            raw[offset..offset + 4].copy_from_slice(&word.to_le_bytes());
+        }
+        raw[16..24].copy_from_slice(&0x20_000u64.to_le_bytes());
+        raw[24..32].copy_from_slice(&4096u64.to_le_bytes());
+        assert_eq!(
+            parse_heap_descriptor(&raw, HeapLayout::Extended32),
+            Some(HeapDescriptor {
+                heap_type: 3,
+                count: 128,
+                flags: 0,
+                node_mask: 1,
+                requested_address: 0x20_000,
+                byte_span: 4096,
+            })
+        );
+        assert_eq!(
+            parse_heap_descriptor(&raw[..16], HeapLayout::Standard16)
+                .unwrap()
+                .requested_address,
+            0
+        );
+        assert_eq!(
+            parse_heap_descriptor(&raw[..16], HeapLayout::Extended32),
+            None
+        );
+    }
+
+    /// Phoenix CLXXII: a caller that declares the standard 16-byte layout owns
+    /// only those bytes. Unrelated nonzero memory after the descriptor must
+    /// never widen validation, and the same bytes must still be rejected when
+    /// a caller explicitly declares the extended layout.
+    #[test]
+    fn phoenix_clxxii_standard_layout_ignores_adjacent_words() {
+        let state = Arc::new(ServicesState::new(Arc::new(super::super::MockClock::new(
+            0,
+        ))));
+        let mut registry = ImportRegistry::new();
+        let objects = register_objects(&mut registry, &state);
+        let mut memory = GuestMemory::new();
+        for base in [0x8000, 0x10000] {
+            memory
+                .map_region(base, 4096, MemoryPermissions::READ_WRITE)
+                .unwrap();
+        }
+        memory.write_bytes(0x10040, &RTV_HEAP).unwrap();
+        assert_eq!(
+            create_xbox_device_object(&state, &objects, &mut memory, &DEVICE, 0x10100).unwrap(),
+            0
+        );
+        let device = memory.read_u64(0x10100).unwrap();
+        let args = Win64Args {
+            rcx: device,
+            rdx: 0x10200,
+            r8: 0x10040,
+            r9: 0x10108,
+            rsp: 0x8000,
+        };
+        // Standard words for a CBV/SRV/UAV heap of 64, followed by unrelated
+        // nonzero words shaped like the sixth observed call's tail.
+        let mut raw = [0u8; 32];
+        raw[0..4].copy_from_slice(&0u32.to_le_bytes());
+        raw[4..8].copy_from_slice(&64u32.to_le_bytes());
+        raw[8..12].copy_from_slice(&0u32.to_le_bytes());
+        raw[12..16].copy_from_slice(&1u32.to_le_bytes());
+        raw[16..24].copy_from_slice(&11u64.to_le_bytes());
+        raw[24..32].copy_from_slice(&1_444_807_681u64.to_le_bytes());
+        memory.write_bytes(args.rdx, &raw).unwrap();
+        assert_eq!(
+            new_rtv_heap_inner(
+                &state,
+                &objects,
+                &[0; 11],
+                &args,
+                &mut memory,
+                HeapLayout::Standard16
+            )
+            .unwrap(),
+            0
+        );
+        let heap = memory.read_u64(args.r9).unwrap();
+        assert_ne!(heap, 0);
+        {
+            let o = objects.lock().unwrap();
+            let object = o.0.get(&heap).unwrap();
+            assert_eq!(object.kind, Kind::ViewHeap);
+            assert_eq!(object.descriptor_backing, None);
+            let base = state
+                .graphics
+                .lock()
+                .unwrap()
+                .cpu_descriptor_handle_for_heap_start(object.handle)
+                .unwrap()
+                .0;
+            assert_ne!(base, 0);
+        }
+        // Lifetime: release drops the object.
+        assert_eq!(
+            call(&registry, PRIVATE, "Release", &mut memory, [heap, 0, 0, 0]),
+            0
+        );
+        assert!(!objects.lock().unwrap().0.contains_key(&heap));
+
+        // The identical bytes are invalid when the caller declares the
+        // extended layout: the adjacent words are a malformed span.
+        let mut reason = "none";
+        assert_eq!(
+            new_rtv_heap_core(
+                &state,
+                &objects,
+                &[0; 11],
+                &args,
+                &mut memory,
+                HeapLayout::Extended32,
+                &mut reason
+            )
+            .unwrap(),
+            INVALID
+        );
+        assert_eq!(
+            reason,
+            "byte span differs from descriptor count times increment"
+        );
+        assert_eq!(memory.read_u64(args.r9).unwrap(), 0);
+    }
+
+    /// Phoenix CLXXII: the sixth locally observed descriptor is exactly the
+    /// failure vector that started this work. Standard selection must accept
+    /// it through its first 16 bytes; extended selection must reject it with
+    /// the span reason and never fall back on its own.
+    #[test]
+    fn phoenix_clxxii_sixth_call_vector_per_layout() {
+        let state = Arc::new(ServicesState::new(Arc::new(super::super::MockClock::new(
+            0,
+        ))));
+        let mut registry = ImportRegistry::new();
+        let objects = register_objects(&mut registry, &state);
+        let mut memory = GuestMemory::new();
+        for base in [0x8000, 0x10000] {
+            memory
+                .map_region(base, 4096, MemoryPermissions::READ_WRITE)
+                .unwrap();
+        }
+        memory.write_bytes(0x10040, &RTV_HEAP).unwrap();
+        assert_eq!(
+            create_xbox_device_object(&state, &objects, &mut memory, &DEVICE, 0x10100).unwrap(),
+            0
+        );
+        let device = memory.read_u64(0x10100).unwrap();
+        let args = Win64Args {
+            rcx: device,
+            rdx: 0x10200,
+            r8: 0x10040,
+            r9: 0x10108,
+            rsp: 0x8000,
+        };
+        let mut raw = [0u8; 32];
+        raw[0..4].copy_from_slice(&0u32.to_le_bytes());
+        raw[4..8].copy_from_slice(&3128u32.to_le_bytes());
+        raw[8..12].copy_from_slice(&0u32.to_le_bytes());
+        raw[12..16].copy_from_slice(&1u32.to_le_bytes());
+        raw[16..24].copy_from_slice(&11u64.to_le_bytes());
+        raw[24..32].copy_from_slice(&1_444_807_681u64.to_le_bytes());
+        memory.write_bytes(args.rdx, &raw).unwrap();
+        // Standard selection accepts the first 16 bytes.
+        assert_eq!(
+            new_rtv_heap_inner(
+                &state,
+                &objects,
+                &[0; 11],
+                &args,
+                &mut memory,
+                HeapLayout::Standard16
+            )
+            .unwrap(),
+            0
+        );
+        let heap = memory.read_u64(args.r9).unwrap();
+        assert_eq!(
+            call(&registry, PRIVATE, "Release", &mut memory, [heap, 0, 0, 0]),
+            0
+        );
+        // Extended selection rejects it, twice in a row, without ever
+        // degrading to the standard reading.
+        for _ in 0..2 {
+            let mut reason = "none";
+            assert_eq!(
+                new_rtv_heap_core(
+                    &state,
+                    &objects,
+                    &[0; 11],
+                    &args,
+                    &mut memory,
+                    HeapLayout::Extended32,
+                    &mut reason
+                )
+                .unwrap(),
+                INVALID
+            );
+            assert_eq!(
+                reason,
+                "byte span differs from descriptor count times increment"
+            );
+            assert_eq!(memory.read_u64(args.r9).unwrap(), 0);
+        }
+    }
+
+    /// Phoenix CLXXII: layout and handle-return ABI are independent. A heap
+    /// created from an extended descriptor is readable through the output-
+    /// pointer ABI and a heap created from a standard descriptor through the
+    /// register ABI; each heap holds exactly one handle form.
+    #[test]
+    fn phoenix_clxxii_layout_and_handle_abi_are_independent() {
+        let state = Arc::new(ServicesState::new(Arc::new(super::super::MockClock::new(
+            0,
+        ))));
+        let mut registry = ImportRegistry::new();
+        let objects = register_objects(&mut registry, &state);
+        let mut memory = GuestMemory::new();
+        for base in [0x8000, 0x10000, 0x20000] {
+            memory
+                .map_region(base, 4096, MemoryPermissions::READ_WRITE)
+                .unwrap();
+        }
+        memory.write_bytes(0x10040, &RTV_HEAP).unwrap();
+        assert_eq!(
+            create_xbox_device_object(&state, &objects, &mut memory, &DEVICE, 0x10100).unwrap(),
+            0
+        );
+        let device = memory.read_u64(0x10100).unwrap();
+        let args = Win64Args {
+            rcx: device,
+            rdx: 0x10200,
+            r8: 0x10040,
+            r9: 0x10108,
+            rsp: 0x8000,
+        };
+        // Extended, explicit address: 64 descriptors at 0x20000.
+        let mut raw = [0u8; 32];
+        raw[4..8].copy_from_slice(&64u32.to_le_bytes());
+        raw[8..12].copy_from_slice(&1u32.to_le_bytes());
+        raw[16..24].copy_from_slice(&0x20000u64.to_le_bytes());
+        raw[24..32].copy_from_slice(&2048u64.to_le_bytes());
+        memory.write_bytes(args.rdx, &raw).unwrap();
+        assert_eq!(
+            new_rtv_heap_inner(
+                &state,
+                &objects,
+                &[0; 11],
+                &args,
+                &mut memory,
+                HeapLayout::Extended32
+            )
+            .unwrap(),
+            0
+        );
+        let extended_heap = memory.read_u64(args.r9).unwrap();
+        // Output-pointer ABI still returns its handle.
+        assert_eq!(
+            call(
+                &registry,
+                PRIVATE,
+                "RtvCpuStart",
+                &mut memory,
+                [extended_heap, 0x10110, 0, 0]
+            ),
+            0x10110
+        );
+        assert_eq!(memory.read_u64(0x10110).unwrap(), 0x20000);
+        // Register ABI returns the same handle in RAX.
+        assert_eq!(
+            call(
+                &registry,
+                PRIVATE,
+                "HeapCpuStartAbi",
+                &mut memory,
+                [extended_heap, 0, 0, 0]
+            ),
+            0x20000
+        );
+        // Standard: no backing, synthetic handle.
+        let mut std_raw = [0u8; 16];
+        std_raw[4..8].copy_from_slice(&64u32.to_le_bytes());
+        std_raw[8..12].copy_from_slice(&1u32.to_le_bytes());
+        memory.write_bytes(args.rdx, &std_raw).unwrap();
+        assert_eq!(
+            new_rtv_heap_inner(
+                &state,
+                &objects,
+                &[0; 11],
+                &args,
+                &mut memory,
+                HeapLayout::Standard16
+            )
+            .unwrap(),
+            0
+        );
+        let standard_heap = memory.read_u64(args.r9).unwrap();
+        let standard_base = {
+            let o = objects.lock().unwrap();
+            let object = o.0.get(&standard_heap).unwrap();
+            assert_eq!(object.kind, Kind::ViewHeap);
+            state
+                .graphics
+                .lock()
+                .unwrap()
+                .cpu_descriptor_handle_for_heap_start(object.handle)
+                .unwrap()
+                .0
+        };
+        assert_ne!(standard_base, 0);
+        assert_ne!(standard_base, 0x20000);
+        // Register ABI reads the standard heap too.
+        assert_eq!(
+            call(
+                &registry,
+                PRIVATE,
+                "HeapCpuStartAbi",
+                &mut memory,
+                [standard_heap, 0, 0, 0]
+            ),
+            standard_base
+        );
+        for heap in [extended_heap, standard_heap] {
+            assert_eq!(
+                call(&registry, PRIVATE, "Release", &mut memory, [heap, 0, 0, 0]),
+                0
+            );
+        }
+        // The explicit extended range is writable again after release.
+        assert!(memory.check_write(0x20000, 2048).is_ok());
+    }
+
+    /// Phoenix CLXXII: per-call-site layout selection is explicit, and a
+    /// return address outside every list falls back to the configured
+    /// default. The descriptor bytes never choose the layout.
+    #[test]
+    fn phoenix_clxxii_caller_policy_selection() {
+        let standard_at = 0x1555_e8c0_0u64;
+        let extended_at = 0x1519_f4f5_4u64;
+        let standard_only = HeapLayoutPolicy {
+            default: HeapLayout::Standard16,
+            standard_callers: vec![standard_at],
+            extended_callers: Vec::new(),
+        };
+        assert_eq!(
+            standard_only.select(Some(standard_at)),
+            HeapLayout::Standard16
+        );
+        assert_eq!(
+            standard_only.select(Some(extended_at)),
+            HeapLayout::Standard16,
+            "unlisted return address uses the default, not byte inspection"
+        );
+        assert_eq!(standard_only.select(None), HeapLayout::Standard16);
+        let mut extended_only = HeapLayoutPolicy {
+            default: HeapLayout::Extended32,
+            standard_callers: Vec::new(),
+            extended_callers: vec![extended_at],
+        };
+        assert_eq!(
+            extended_only.select(Some(extended_at)),
+            HeapLayout::Extended32
+        );
+        assert_eq!(extended_only.select(None), HeapLayout::Extended32);
+        // A listed standard caller overrides an extended session default.
+        extended_only.standard_callers.push(standard_at);
+        assert_eq!(
+            extended_only.select(Some(standard_at)),
+            HeapLayout::Standard16
+        );
+        // Address lists accept hexadecimal with the 0x prefix and decimal,
+        // and reject anything else without partial results.
+        assert_eq!(
+            parse_caller_list("0x1555e8c00, 2684364801 ,2684364800").unwrap(),
+            vec![0x1555_e8c0_0, 2_684_364_801, 2_684_364_800]
+        );
+        assert!(parse_caller_list("").unwrap().is_empty());
+        assert!(parse_caller_list("   ").unwrap().is_empty());
+        assert_eq!(
+            parse_caller_list("nope")
+                .unwrap_err()
+                .contains("unrecognized guest address"),
+            true
+        );
+        assert_eq!(
+            parse_caller_list("0x1555e8c00,bogus")
+                .unwrap_err()
+                .contains("unrecognized guest address"),
+            true
+        );
+    }
+
+    /// Phoenix CLXXII: invalid standard descriptors fail exactly like invalid
+    /// extended ones, and the trace identity helper prints the requested IID
+    /// in GUID text order.
+    #[test]
+    fn phoenix_clxxii_standard_validation_and_trace_identity() {
+        assert_eq!(guid_text(&RTV_HEAP), "8efb471d-616c-4f49-90f7-127bb763fa51");
+        let state = Arc::new(ServicesState::new(Arc::new(super::super::MockClock::new(
+            0,
+        ))));
+        let mut registry = ImportRegistry::new();
+        let objects = register_objects(&mut registry, &state);
+        let mut memory = GuestMemory::new();
+        for base in [0x8000, 0x10000] {
+            memory
+                .map_region(base, 4096, MemoryPermissions::READ_WRITE)
+                .unwrap();
+        }
+        memory.write_bytes(0x10040, &RTV_HEAP).unwrap();
+        assert_eq!(
+            create_xbox_device_object(&state, &objects, &mut memory, &DEVICE, 0x10100).unwrap(),
+            0
+        );
+        let device = memory.read_u64(0x10100).unwrap();
+        let args = Win64Args {
+            rcx: device,
+            rdx: 0x10200,
+            r8: 0x10040,
+            r9: 0x10108,
+            rsp: 0x8000,
+        };
+        let base_words = [0u32, 64, 0, 1];
+        for (words, expected, why) in [
+            ([9, 64, 0, 1], UNSUPPORTED, "unsupported heap type"),
+            (
+                [0, 0, 0, 1],
+                UNSUPPORTED,
+                "descriptor count outside experimental capacity",
+            ),
+            (
+                [0, MAX_COM_HEAP_DESCRIPTORS + 1, 0, 1],
+                UNSUPPORTED,
+                "descriptor count outside experimental capacity",
+            ),
+            ([0, 64, 0, 7], UNSUPPORTED, "unsupported node mask"),
+            (
+                [2, 64, 1, 1],
+                UNSUPPORTED,
+                "RTV or DSV heap cannot be shader visible",
+            ),
+            ([0, 64, 5, 1], UNSUPPORTED, "unsupported shader heap flags"),
+        ] {
+            let mut raw = [0u8; 16];
+            for (index, word) in words.iter().enumerate() {
+                raw[index * 4..index * 4 + 4].copy_from_slice(&word.to_le_bytes());
+            }
+            memory.write_bytes(args.rdx, &raw).unwrap();
+            let mut reason = "none";
+            assert_eq!(
+                new_rtv_heap_core(
+                    &state,
+                    &objects,
+                    &[0; 11],
+                    &args,
+                    &mut memory,
+                    HeapLayout::Standard16,
+                    &mut reason
+                )
+                .unwrap(),
+                expected,
+                "{words:?}"
+            );
+            assert_eq!(reason, why, "{words:?}");
+            assert_eq!(memory.read_u64(args.r9).unwrap(), 0);
+        }
+        // The valid standard descriptor from the same slot still succeeds.
+        let mut raw = [0u8; 16];
+        for (index, word) in base_words.iter().enumerate() {
+            raw[index * 4..index * 4 + 4].copy_from_slice(&word.to_le_bytes());
+        }
+        memory.write_bytes(args.rdx, &raw).unwrap();
+        assert_eq!(
+            new_rtv_heap_inner(
+                &state,
+                &objects,
+                &[0; 11],
+                &args,
+                &mut memory,
+                HeapLayout::Standard16
+            )
+            .unwrap(),
+            0
+        );
+        let heap = memory.read_u64(args.r9).unwrap();
+        assert_eq!(
+            call(&registry, PRIVATE, "Release", &mut memory, [heap, 0, 0, 0]),
+            0
+        );
+        assert_eq!(
+            call(
+                &registry,
+                PRIVATE,
+                "Release",
+                &mut memory,
+                [device, 0, 0, 0]
+            ),
+            0
+        );
+    }
+
+    #[test]
+    fn phoenix_cxxxii_null_srv_description_and_guest_heap_slot() {
+        let state = Arc::new(ServicesState::new(Arc::new(super::super::MockClock::new(
+            0,
+        ))));
+        let mut registry = ImportRegistry::new();
+        let objects = register_objects(&mut registry, &state);
+        let mut memory = GuestMemory::new();
+        for base in [0x8000, 0x10000, 0x20000] {
+            memory
+                .map_region(base, 4096, MemoryPermissions::READ_WRITE)
+                .unwrap();
+        }
+        create_xbox_device_object(&state, &objects, &mut memory, &DEVICE, 0x10100).unwrap();
+        let device = memory.read_u64(0x10100).unwrap();
+        let mut heap = [0u8; 32];
+        heap[4..8].copy_from_slice(&64u32.to_le_bytes());
+        heap[8..12].copy_from_slice(&1u32.to_le_bytes());
+        heap[16..24].copy_from_slice(&0x20000u64.to_le_bytes());
+        heap[24..32].copy_from_slice(&2048u64.to_le_bytes());
+        memory.write_bytes(0x10200, &heap).unwrap();
+        memory.write_bytes(0x10040, &RTV_HEAP).unwrap();
+        let args = Win64Args {
+            rcx: device,
+            rdx: 0x10200,
+            r8: 0x10040,
+            r9: 0x10108,
+            rsp: 0x8000,
+        };
+        new_rtv_heap_inner(
+            &state,
+            &objects,
+            &[0; 11],
+            &args,
+            &mut memory,
+            HeapLayout::Extended32,
+        )
+        .unwrap();
+        let mut desc = [0u8; 32];
+        desc[0..4].copy_from_slice(&28u32.to_le_bytes());
+        desc[4..8].copy_from_slice(&4u32.to_le_bytes());
+        desc[8..12].copy_from_slice(&5768u32.to_le_bytes());
+        desc[20..24].copy_from_slice(&1u32.to_le_bytes());
+        memory.write_bytes(0x10300, &desc).unwrap();
+        let srv = Win64Args {
+            rcx: device,
+            rdx: 0,
+            r8: 0x10300,
+            r9: 0x20000 + 63 * 32,
+            rsp: 0x8000,
+        };
+        assert_eq!(
+            rtv_method("CreateSrv", &state, &objects, &srv, &mut memory).unwrap(),
+            0
+        );
+        let (handle, index) =
+            decode_view_heap_slot(&objects.lock().unwrap(), &state, device, srv.r9).unwrap();
+        assert_eq!(index, 63);
+        assert_eq!(
+            state
+                .graphics
+                .lock()
+                .unwrap()
+                .descriptor_heap_revision(handle)
+                .unwrap(),
+            1
+        );
+        // Phoenix CXXXIV: standard Win64 null Texture1D R32_UINT.
+        let mut desc1d = [0u8; 40];
+        desc1d[0..4].copy_from_slice(&42u32.to_le_bytes());
+        desc1d[4..8].copy_from_slice(&2u32.to_le_bytes());
+        desc1d[8..12].copy_from_slice(&5768u32.to_le_bytes());
+        desc1d[20..24].copy_from_slice(&1u32.to_le_bytes());
+        memory.write_bytes(0x10380, &desc1d).unwrap();
+
+        let srv1d = Win64Args {
+            r8: 0x10380,
+            r9: 0x20000 + 60 * 32,
+            ..srv
+        };
+
+        assert_eq!(
+            rtv_method("CreateSrv", &state, &objects, &srv1d, &mut memory).unwrap(),
+            0
+        );
+
+        memory.write_u32(0x10380 + 20, 0).unwrap();
+        assert!(rtv_method("CreateSrv", &state, &objects, &srv1d, &mut memory).is_err());
+
+        let mut uav_desc = [0u8; 40];
+        uav_desc[4..8].copy_from_slice(&1u32.to_le_bytes()); // BUFFER
+        uav_desc[16..20].copy_from_slice(&4u32.to_le_bytes()); // NumElements at +16
+        uav_desc[20..24].copy_from_slice(&16u32.to_le_bytes()); // Stride at +20
+        memory.write_bytes(0x10340, &uav_desc).unwrap();
+        memory.write_u64(0x8000 + 40, 0x20000 + 62 * 32).unwrap();
+        let uav = Win64Args {
+            r8: 0,
+            r9: 0x10340,
+            ..srv
+        };
+        assert_eq!(
+            rtv_method("CreateUav", &state, &objects, &uav, &mut memory).unwrap(),
+            0
+        );
+        memory.write_u32(0x10340 + 28, 1).unwrap(); // upper half of CounterOffset
+        assert!(rtv_method("CreateUav", &state, &objects, &uav, &mut memory).is_err());
+        let cbv = Win64Args {
+            rdx: 0,
+            r8: 0x20000 + 61 * 32,
+            r9: 0,
+            ..srv
+        };
+        assert_eq!(
+            rtv_method("CreateCbv", &state, &objects, &cbv, &mut memory).unwrap(),
+            0
+        );
+        let invalid = Win64Args {
+            r9: 0x20000 + 64 * 32,
+            ..srv
+        };
+        assert!(rtv_method("CreateSrv", &state, &objects, &invalid, &mut memory).is_err());
+        memory.write_u32(0x10300 + 20, 0).unwrap();
+        assert!(rtv_method("CreateSrv", &state, &objects, &srv, &mut memory).is_err());
+    }
+
+    #[test]
+    fn phoenix_cxxxvi_zero_mip_null_policy() {
+        let zero = [0u32; 5];
+
+        // Every texture/buffer SRV family is admitted only as a null view with
+        // the observed R32_UINT format and the default component mapping.
+        // Raytracing acceleration structures share the enum range but are not
+        // a zero-filled texture union, so dimension 11 is never admitted here.
+        for dimension in 1..=10 {
+            assert!(
+                experimental_zero_mip_null_srv(true, 42, dimension, 5768, &zero),
+                "dimension {dimension}"
+            );
+        }
+        assert!(experimental_zero_mip_null_srv(true, 42, 2, 5768, &zero));
+        assert!(experimental_zero_mip_null_srv(true, 42, 4, 5768, &zero));
+        assert!(!experimental_zero_mip_null_srv(false, 42, 2, 5768, &zero));
+        assert!(!experimental_zero_mip_null_srv(true, 28, 2, 5768, &zero));
+        assert!(!experimental_zero_mip_null_srv(true, 42, 0, 5768, &zero));
+        assert!(!experimental_zero_mip_null_srv(true, 42, 11, 5768, &zero));
+        assert!(!experimental_zero_mip_null_srv(true, 42, 12, 5768, &zero));
+        assert!(!experimental_zero_mip_null_srv(true, 42, 2, 0, &zero));
+        // Every word the dimension defines must be zero, including the fifth
+        // word (buffer flags, Texture2DArray plane slice, cube-array counts).
+        assert!(!experimental_zero_mip_null_srv(
+            true,
+            42,
+            2,
+            5768,
+            &[1, 0, 0, 0, 0]
+        ));
+        assert!(!experimental_zero_mip_null_srv(
+            true,
+            42,
+            2,
+            5768,
+            &[0, 0, 0, 0, 1]
+        ));
+    }
+
+    #[test]
+    fn phoenix_cxliii_raw_srv_parser() {
+        let mut raw = [0u8; 48];
+
+        raw[0..4].copy_from_slice(&39u32.to_le_bytes());
+        raw[4..8].copy_from_slice(&1u32.to_le_bytes());
+        raw[8..12].copy_from_slice(&5768u32.to_le_bytes());
+        raw[24..28].copy_from_slice(&256u32.to_le_bytes());
+        raw[32..36].copy_from_slice(&1u32.to_le_bytes());
+        raw[36..40].copy_from_slice(&0xffffu32.to_le_bytes());
+        raw[40..48].copy_from_slice(&0x100000u64.to_le_bytes());
+
+        assert_eq!(cxliii_parse_raw_srv(&raw), Some((0x100000, 0, 256)));
+
+        raw[32..36].copy_from_slice(&0u32.to_le_bytes());
+        assert!(cxliii_parse_raw_srv(&raw).is_none());
+
+        raw[32..36].copy_from_slice(&1u32.to_le_bytes());
+        raw[24..28].copy_from_slice(&0u32.to_le_bytes());
+        assert!(cxliii_parse_raw_srv(&raw).is_none());
+    }
+
+    #[test]
+    fn phoenix_cxl_uav_union_words_are_dimension_specific() {
+        // Documented D3D12_*_UAV member sizes in 32-bit words. A Buffer is the
+        // widest member; the array and 3D members differ from the SRV table.
+        let cases = [
+            (1, 7),
+            (2, 1),
+            (3, 3),
+            (4, 2),
+            (5, 4),
+            (6, 1),
+            (7, 2),
+            (8, 3),
+        ];
+        for (dimension, words) in cases {
+            assert_eq!(
+                uav_union_words(dimension),
+                Some(words),
+                "dimension {dimension}"
+            );
+        }
+        for dimension in [0, 9, 11, 12] {
+            assert_eq!(uav_union_words(dimension), None, "dimension {dimension}");
+        }
+
+        // A Texture2D description at the very end of a mapped page has room for
+        // the header and its two union words but not for the wider Buffer
+        // member. The bounded reader must succeed for Texture2D and fault for
+        // Buffer, proving the union size follows the active dimension.
+        let mut memory = GuestMemory::new();
+        memory
+            .map_region(0x21000, 4096, MemoryPermissions::READ_WRITE)
+            .unwrap();
+        let tail = 0x21000 + 4096 - 16;
+        let mut desc = [0u8; 16];
+        desc[0..4].copy_from_slice(&42u32.to_le_bytes());
+        desc[4..8].copy_from_slice(&4u32.to_le_bytes());
+        memory.write_bytes(tail, &desc).unwrap();
+        let fields = read_uav_fields(&memory, tail, 4).unwrap();
+        assert_eq!(fields[..4], [42, 4, 0, 0]);
+        assert!(fields[4..].iter().all(|&word| word == 0));
+        assert!(read_uav_fields(&memory, tail, 1).is_err());
+    }
+
+    #[test]
+    fn phoenix_cxl_zero_filled_null_uav_policy() {
+        let zero = [0u32; 9];
+        // Every documented UAV dimension is admitted, including BUFFER (1).
+        for dimension in 1..=8 {
+            assert!(
+                experimental_zero_filled_null_uav(true, 42, dimension, &zero),
+                "dimension {dimension}"
+            );
+        }
+        assert!(!experimental_zero_filled_null_uav(false, 42, 4, &zero));
+        assert!(!experimental_zero_filled_null_uav(true, 28, 4, &zero));
+        assert!(!experimental_zero_filled_null_uav(true, 42, 0, &zero));
+        assert!(!experimental_zero_filled_null_uav(true, 42, 9, &zero));
+        assert!(!experimental_zero_filled_null_uav(true, 42, 11, &zero));
+
+        // A nonzero word the active member defines rejects the admission.
+        let mut texture = [0u32; 9];
+        texture[2] = 1; // MipSlice
+        assert!(!experimental_zero_filled_null_uav(true, 42, 4, &texture));
+        let mut buffer = [0u32; 9];
+        buffer[8] = 1; // Flags, the seventh union word
+        assert!(!experimental_zero_filled_null_uav(true, 42, 1, &buffer));
+
+        // Words beyond the active member are undefined and ignored, so a
+        // reused description buffer cannot reject a valid Texture2D null view.
+        let mut stale = [0u32; 9];
+        stale[4] = 0xdead_beef;
+        assert!(experimental_zero_filled_null_uav(true, 42, 4, &stale));
+    }
+
+    #[test]
+    fn phoenix_cxl_create_uav_null_descriptions_and_destination_checks() {
+        let state = Arc::new(ServicesState::new(Arc::new(super::super::MockClock::new(
+            0,
+        ))));
+        let mut registry = ImportRegistry::new();
+        let objects = register_objects(&mut registry, &state);
+        let mut memory = GuestMemory::new();
+        for base in [0x8000, 0x10000, 0x20000, 0x22000] {
+            memory
+                .map_region(base, 4096, MemoryPermissions::READ_WRITE)
+                .unwrap();
+        }
+        create_xbox_device_object(&state, &objects, &mut memory, &DEVICE, 0x10100).unwrap();
+        let device = memory.read_u64(0x10100).unwrap();
+        memory.write_bytes(0x10040, &RTV_HEAP).unwrap();
+
+        // One CBV/SRV/UAV heap and one sampler heap, both owned by the device.
+        for (desc, ty, base) in [(0x10200u64, 0u32, 0x20000u64), (0x10240, 1, 0x22000)] {
+            let mut heap = [0u8; 32];
+            heap[0..4].copy_from_slice(&ty.to_le_bytes());
+            heap[4..8].copy_from_slice(&64u32.to_le_bytes());
+            heap[8..12].copy_from_slice(&1u32.to_le_bytes());
+            heap[16..24].copy_from_slice(&base.to_le_bytes());
+            heap[24..32].copy_from_slice(&2048u64.to_le_bytes());
+            memory.write_bytes(desc, &heap).unwrap();
+            let args = Win64Args {
+                rcx: device,
+                rdx: desc,
+                r8: 0x10040,
+                r9: 0x10108,
+                rsp: 0x8000,
+            };
+            assert_eq!(
+                new_rtv_heap_inner(
+                    &state,
+                    &objects,
+                    &[0; 11],
+                    &args,
+                    &mut memory,
+                    HeapLayout::Extended32
+                )
+                .unwrap(),
+                0
+            );
+        }
+
+        let uav = Win64Args {
+            rcx: device,
+            rdx: 0,
+            r8: 0,
+            r9: 0x10400,
+            rsp: 0x8000,
+        };
+        // Null Texture2D: R8G8B8A8_UNORM, mip 0, plane 0.
+        let mut desc = [0u8; 16];
+        desc[0..4].copy_from_slice(&28u32.to_le_bytes());
+        desc[4..8].copy_from_slice(&4u32.to_le_bytes());
+        memory.write_bytes(uav.r9, &desc).unwrap();
+        memory.write_u64(0x8000 + 40, 0x20000 + 5 * 32).unwrap();
+        assert_eq!(
+            rtv_method("CreateUav", &state, &objects, &uav, &mut memory).unwrap(),
+            0
+        );
+
+        // A nonzero mip on the null Texture2D description is rejected.
+        desc[8..12].copy_from_slice(&1u32.to_le_bytes());
+        memory.write_bytes(uav.r9, &desc).unwrap();
+        assert!(rtv_method("CreateUav", &state, &objects, &uav, &mut memory).is_err());
+
+        // A null structured Buffer is accepted, but a counter offset without a
+        // counter resource is rejected.
+        let mut buffer = [0u8; 36];
+        buffer[4..8].copy_from_slice(&1u32.to_le_bytes());
+        buffer[16..20].copy_from_slice(&4u32.to_le_bytes());
+        buffer[20..24].copy_from_slice(&16u32.to_le_bytes());
+        memory.write_bytes(uav.r9, &buffer).unwrap();
+        assert_eq!(
+            rtv_method("CreateUav", &state, &objects, &uav, &mut memory).unwrap(),
+            0
+        );
+        buffer[28..32].copy_from_slice(&4096u32.to_le_bytes());
+        memory.write_bytes(uav.r9, &buffer).unwrap();
+        assert!(rtv_method("CreateUav", &state, &objects, &uav, &mut memory).is_err());
+
+        // Destination must be an increment-aligned slot of a CBV/SRV/UAV heap
+        // owned by this device.
+        let mut valid_desc = desc;
+        valid_desc[8..12].copy_from_slice(&0u32.to_le_bytes());
+        memory.write_bytes(uav.r9, &valid_desc).unwrap();
+        for dest in [
+            0x20000 + 6 * 32 + 1, // misaligned
+            0x20000 + 64 * 32,    // outside the heap
+            0x22000,              // sampler heap
+            0x21000,              // unmapped
+        ] {
+            memory.write_u64(0x8000 + 40, dest).unwrap();
+            assert!(
+                rtv_method("CreateUav", &state, &objects, &uav, &mut memory).is_err(),
+                "destination {dest:#x}"
+            );
+        }
+    }
+
+    #[test]
+    fn phoenix_cxxxix_srv_dimension_table_covers_the_documented_values() {
+        let cases = [
+            (1, SrvDimension::Buffer),
+            (2, SrvDimension::Texture1D),
+            (3, SrvDimension::Texture1DArray),
+            (4, SrvDimension::Texture2D),
+            (5, SrvDimension::Texture2DArray),
+            (6, SrvDimension::Texture2DMs),
+            (7, SrvDimension::Texture2DMsArray),
+            (8, SrvDimension::Texture3D),
+            (9, SrvDimension::TextureCube),
+            (10, SrvDimension::TextureCubeArray),
+            (11, SrvDimension::RaytracingAccelerationStructure),
+        ];
+        for (raw, expected) in cases {
+            assert_eq!(srv_dimension_from_d3d12(raw), Some(expected));
+        }
+        assert_eq!(srv_dimension_from_d3d12(0), None);
+        assert_eq!(srv_dimension_from_d3d12(12), None);
+        // Only a 2D texture satisfies the executing 2D sample contract.
+        assert!(SrvDimension::Texture2D.supports_texture2d_sample());
+        for dimension in [
+            SrvDimension::Buffer,
+            SrvDimension::Texture1D,
+            SrvDimension::Texture1DArray,
+            SrvDimension::Texture2DArray,
+            SrvDimension::Texture2DMs,
+            SrvDimension::Texture2DMsArray,
+            SrvDimension::Texture3D,
+            SrvDimension::TextureCube,
+            SrvDimension::TextureCubeArray,
+            SrvDimension::RaytracingAccelerationStructure,
+        ] {
+            assert!(!dimension.supports_texture2d_sample(), "{dimension:?}");
+        }
+    }
+
+    #[test]
+    fn phoenix_cxxxix_srv_union_sizes_verify_every_defined_word() {
+        let mut memory = GuestMemory::new();
+        memory
+            .map_region(0x10000, 4096, MemoryPermissions::READ_WRITE)
+            .unwrap();
+        // Texture2DArray defines five words; a nonzero plane slice must remain
+        // visible to the zero-filled null check instead of being truncated.
+        let mut plane = [0u8; 40];
+        plane[16..20].copy_from_slice(&7u32.to_le_bytes());
+        plane[20..24].copy_from_slice(&1u32.to_le_bytes());
+        plane[32..36].copy_from_slice(&9u32.to_le_bytes());
+        memory.write_bytes(0x10000, &plane).unwrap();
+        let words = read_srv_fields(&memory, 0x10000, 5, false).unwrap();
+        assert_eq!(words, [7, 1, 0, 0, 9]);
+        // Texture3D defines two words; the trailing words stay zero.
+        let mut cube = [0u8; 32];
+        cube[16..20].copy_from_slice(&9u32.to_le_bytes());
+        cube[20..24].copy_from_slice(&2u32.to_le_bytes());
+        cube[24..28].copy_from_slice(&0xffff_ffffu32.to_le_bytes());
+        memory.write_bytes(0x10100, &cube).unwrap();
+        assert_eq!(
+            read_srv_fields(&memory, 0x10100, 8, false).unwrap(),
+            [9, 2, 0, 0, 0]
+        );
+        // Raytracing acceleration structures carry an eight-byte GPU address.
+        let mut accel = [0u8; 32];
+        accel[16..24].copy_from_slice(&0x1234u64.to_le_bytes());
+        memory.write_bytes(0x10200, &accel).unwrap();
+        assert_eq!(
+            read_srv_fields(&memory, 0x10200, 11, false).unwrap()[..2],
+            [0x1234, 0]
+        );
+    }
+
+    #[test]
+    fn phoenix_cxxxix_shader_container_and_fingerprint_diagnostics() {
+        assert_eq!(shader_container_kind(b"XR2S-payload"), "XR2S");
+        assert_eq!(shader_container_kind(b"DXBC-payload"), "DXBC");
+        assert_eq!(shader_container_kind(b"DXIL-payload"), "DXIL");
+        assert_eq!(shader_container_kind(b"abcd-payload"), "unknown");
+        assert_eq!(shader_fingerprint(b""), 0xcbf2_9ce4_8422_2325);
+        assert_eq!(shader_fingerprint(b"a"), 0xaf63_dc4c_8601_ec8c);
+        assert_ne!(
+            shader_fingerprint(b"x9-varying-vs"),
+            shader_fingerprint(b"x9-varying-vs\0")
+        );
+    }
+
+    #[test]
+    fn phoenix_cxxxii_desktop_and_opt_in_packed_srv_offsets() {
+        let mut memory = GuestMemory::new();
+        memory
+            .map_region(0x10000, 4096, MemoryPermissions::READ_WRITE)
+            .unwrap();
+        let mut desktop = [0u8; 40];
+        desktop[12..16].copy_from_slice(&0xdead_beefu32.to_le_bytes());
+        desktop[16..20].copy_from_slice(&2u32.to_le_bytes());
+        desktop[20..24].copy_from_slice(&3u32.to_le_bytes());
+        memory.write_bytes(0x10000, &desktop).unwrap();
+        assert_eq!(
+            read_srv_fields(&memory, 0x10000, 4, false).unwrap()[..2],
+            [2, 3]
+        );
+        assert!(read_srv_fields(&memory, 0x10000, 4, true).is_err());
+        let mut packed = [0u8; 32];
+        packed[12..16].copy_from_slice(&4u32.to_le_bytes());
+        packed[16..20].copy_from_slice(&5u32.to_le_bytes());
+        memory.write_bytes(0x10100, &packed).unwrap();
+        assert_eq!(
+            read_srv_fields(&memory, 0x10100, 3, true).unwrap()[..2],
+            [4, 5]
+        );
+        // The expanded desktop table reads Texture1DArray at byte 16 as well;
+        // dimension 3 remains the packed-layout Texture2D spelling.
+        assert_eq!(
+            read_srv_fields(&memory, 0x10100, 3, false).unwrap()[..2],
+            [5, 0]
+        );
+        assert!(read_srv_fields(&memory, 0x10100, 12, false).is_err());
+    }
+
+    #[test]
+    fn phoenix_cxxx_guest_rtv_dsv_ranges_and_desktop_heap() {
+        let state = Arc::new(ServicesState::new(Arc::new(super::super::MockClock::new(
+            0,
+        ))));
+        let mut registry = ImportRegistry::new();
+        let objects = register_objects(&mut registry, &state);
+        let mut memory = GuestMemory::new();
+        for base in [0x8000, 0x10000, 0x20000, 0x21000, 0x22000] {
+            memory
+                .map_region(base, 4096, MemoryPermissions::READ_WRITE)
+                .unwrap();
+        }
+        memory.write_bytes(0x10040, &RTV_HEAP).unwrap();
+        assert_eq!(
+            create_xbox_device_object(&state, &objects, &mut memory, &DEVICE, 0x10100).unwrap(),
+            0
+        );
+        let device = memory.read_u64(0x10100).unwrap();
+        let args = Win64Args {
+            rcx: device,
+            rdx: 0x10200,
+            r8: 0x10040,
+            r9: 0x10108,
+            rsp: 0x8000,
+        };
+        let vt = [0u64; 11];
+        for (ty, base) in [(2u32, 0x20000u64), (3, 0x21000)] {
+            let mut raw = [0u8; 32];
+            raw[0..4].copy_from_slice(&ty.to_le_bytes());
+            raw[4..8].copy_from_slice(&64u32.to_le_bytes());
+            raw[16..24].copy_from_slice(&base.to_le_bytes());
+            raw[24..32].copy_from_slice(&2048u64.to_le_bytes());
+            memory.write_bytes(args.rdx, &raw).unwrap();
+            assert_eq!(
+                new_rtv_heap_inner(
+                    &state,
+                    &objects,
+                    &vt,
+                    &args,
+                    &mut memory,
+                    HeapLayout::Extended32
+                )
+                .unwrap(),
+                0
+            );
+            let heap = memory.read_u64(args.r9).unwrap();
+            assert_eq!(
+                call(
+                    &registry,
+                    PRIVATE,
+                    "RtvCpuStart",
+                    &mut memory,
+                    [heap, 0x10110, 0, 0]
+                ),
+                0x10110
+            );
+            assert_eq!(memory.read_u64(0x10110).unwrap(), base);
+            assert_eq!(
+                rtv_slot(&objects.lock().unwrap(), base + 63 * RTV_INCREMENT),
+                Some((heap, 63))
+            );
+            assert_eq!(
+                rtv_slot(&objects.lock().unwrap(), base + 64 * RTV_INCREMENT),
+                None
+            );
+            assert_eq!(
+                call(
+                    &registry,
+                    PRIVATE,
+                    "RtvIncrement",
+                    &mut memory,
+                    [device, ty as u64, 0, 0]
+                ),
+                32
+            );
+            assert_eq!(
+                call(&registry, PRIVATE, "Release", &mut memory, [heap, 0, 0, 0]),
+                0
+            );
+        }
+        let mut shader_desc = [0u8; 32];
+        shader_desc[4..8].copy_from_slice(&64u32.to_le_bytes());
+        shader_desc[8..12].copy_from_slice(&1u32.to_le_bytes());
+        shader_desc[16..24].copy_from_slice(&0x22000u64.to_le_bytes());
+        shader_desc[24..32].copy_from_slice(&2048u64.to_le_bytes());
+        memory.write_bytes(args.rdx, &shader_desc).unwrap();
+        assert_eq!(
+            new_rtv_heap_inner(
+                &state,
+                &objects,
+                &vt,
+                &args,
+                &mut memory,
+                HeapLayout::Extended32
+            )
+            .unwrap(),
+            0
+        );
+        let shader_heap = memory.read_u64(args.r9).unwrap();
+        assert_eq!(
+            call(
+                &registry,
+                PRIVATE,
+                "RtvCpuStart",
+                &mut memory,
+                [shader_heap, 0x10110, 0, 0]
+            ),
+            0x10110
+        );
+        assert_eq!(memory.read_u64(0x10110).unwrap(), 0x22000);
+        assert_eq!(
+            call(
+                &registry,
+                PRIVATE,
+                "HeapGpuStart",
+                &mut memory,
+                [shader_heap, 0x10118, 0, 0]
+            ),
+            0x10118
+        );
+        assert_ne!(memory.read_u64(0x10118).unwrap() & (1 << 63), 0);
+        assert_eq!(
+            decode_view_heap_slot(&objects.lock().unwrap(), &state, device, 0x22000 + 63 * 32)
+                .unwrap()
+                .1,
+            63
+        );
+        assert_eq!(
+            call(
+                &registry,
+                PRIVATE,
+                "Release",
+                &mut memory,
+                [shader_heap, 0, 0, 0]
+            ),
+            0
+        );
+        let mut raw = [0u8; 16];
+        raw[0..4].copy_from_slice(&2u32.to_le_bytes());
+        raw[4..8].copy_from_slice(&100_000u32.to_le_bytes());
+        memory.write_bytes(args.rdx, &raw).unwrap();
+        assert_eq!(
+            new_rtv_heap_inner(
+                &state,
+                &objects,
+                &vt,
+                &args,
+                &mut memory,
+                HeapLayout::Standard16
+            )
+            .unwrap(),
+            0
+        );
+        let heap = memory.read_u64(args.r9).unwrap();
+        assert_eq!(
+            objects
+                .lock()
+                .unwrap()
+                .0
+                .get(&heap)
+                .unwrap()
+                .rtv
+                .as_ref()
+                .unwrap()
+                .slots
+                .len(),
+            100_000
+        );
+        let first_base = objects
+            .lock()
+            .unwrap()
+            .0
+            .get(&heap)
+            .unwrap()
+            .rtv
+            .as_ref()
+            .unwrap()
+            .base;
+        assert_eq!(
+            new_rtv_heap_inner(
+                &state,
+                &objects,
+                &vt,
+                &args,
+                &mut memory,
+                HeapLayout::Standard16
+            )
+            .unwrap(),
+            0
+        );
+        let second = memory.read_u64(args.r9).unwrap();
+        let second_base = objects
+            .lock()
+            .unwrap()
+            .0
+            .get(&second)
+            .unwrap()
+            .rtv
+            .as_ref()
+            .unwrap()
+            .base;
+        assert!(second_base >= first_base + 100_000 * RTV_INCREMENT);
+        assert_eq!(
+            call(
+                &registry,
+                PRIVATE,
+                "Release",
+                &mut memory,
+                [second, 0, 0, 0]
+            ),
+            0
+        );
+        assert_eq!(
+            call(&registry, PRIVATE, "Release", &mut memory, [heap, 0, 0, 0]),
+            0
+        );
+        assert_eq!(
+            call(
+                &registry,
+                PRIVATE,
+                "Release",
+                &mut memory,
+                [device, 0, 0, 0]
+            ),
+            0
+        );
+    }
+
+    #[test]
+    fn phoenix_cxxx_invalid_ranges_and_overflow() {
+        let state = Arc::new(ServicesState::new(Arc::new(super::super::MockClock::new(
+            0,
+        ))));
+        let mut registry = ImportRegistry::new();
+        let objects = register_objects(&mut registry, &state);
+        let mut memory = GuestMemory::new();
+        for base in [0x8000, 0x10000] {
+            memory
+                .map_region(base, 4096, MemoryPermissions::READ_WRITE)
+                .unwrap();
+        }
+        memory.write_bytes(0x10040, &RTV_HEAP).unwrap();
+        assert_eq!(
+            create_xbox_device_object(&state, &objects, &mut memory, &DEVICE, 0x10100).unwrap(),
+            0
+        );
+        let args = Win64Args {
+            rcx: memory.read_u64(0x10100).unwrap(),
+            rdx: 0x10200,
+            r8: 0x10040,
+            r9: 0x10108,
+            rsp: 0x8000,
+        };
+        let mut raw = [0u8; 32];
+        raw[0..4].copy_from_slice(&2u32.to_le_bytes());
+        raw[4..8].copy_from_slice(&64u32.to_le_bytes());
+        raw[24..32].copy_from_slice(&2048u64.to_le_bytes());
+        for base in [0x20000u64, u64::MAX - 31, 0x10001] {
+            raw[16..24].copy_from_slice(&base.to_le_bytes());
+            memory.write_bytes(args.rdx, &raw).unwrap();
+            assert_eq!(
+                new_rtv_heap_inner(
+                    &state,
+                    &objects,
+                    &[0; 11],
+                    &args,
+                    &mut memory,
+                    HeapLayout::Extended32
+                )
+                .unwrap(),
+                INVALID
+            );
+            assert_eq!(memory.read_u64(args.r9).unwrap(), 0);
+        }
+        raw[16..24].copy_from_slice(&0x10000u64.to_le_bytes());
+        raw[24..32].copy_from_slice(&32u64.to_le_bytes());
+        memory.write_bytes(args.rdx, &raw).unwrap();
+        assert_eq!(
+            new_rtv_heap_inner(
+                &state,
+                &objects,
+                &[0; 11],
+                &args,
+                &mut memory,
+                HeapLayout::Extended32
+            )
+            .unwrap(),
+            INVALID
+        );
+    }
 
     fn call(
         registry: &ImportRegistry,
@@ -3625,6 +8284,63 @@ mod phoenix_iv_tests {
         memory.write_bytes(0x10060, &UNKNOWN).unwrap();
 
         (registry, memory)
+    }
+
+    #[test]
+    fn phoenix_cxvii_custom_heap_properties() {
+        let (r, mut m) = setup();
+        assert_eq!(
+            call(
+                &r,
+                DLL,
+                "D3D12CreateDevice",
+                &mut m,
+                [0, 0xb000, 0x10000, 0x10100]
+            ),
+            0
+        );
+        let d = m.read_u64(0x10100).unwrap();
+        let out = 0x10200;
+        for (kind, cpu_page) in [(1u64, 1u32), (2, 3), (3, 3)] {
+            for args in [[d, out, 1, kind], [out, d, 1, kind]] {
+                m.write_bytes(out, &[0xa5; 24]).unwrap();
+                assert_eq!(
+                    call(&r, PRIVATE, "DeviceGetCustomHeapProperties", &mut m, args),
+                    out
+                );
+                for (i, expected) in [4u32, cpu_page, 1, 1, 1].iter().enumerate() {
+                    assert_eq!(m.read_u32(out + i as u64 * 4).unwrap(), *expected);
+                }
+                assert_eq!(m.read_u32(out + 20).unwrap(), 0xa5a5a5a5);
+            }
+        }
+        let b = r.binding(PRIVATE, "DeviceGetCustomHeapProperties").unwrap();
+        let mut cpu = CpuState::new(0x1000, 0x8000);
+        for args in [
+            [out, 0x123, 1, 1],
+            [d, d, 1, 1],
+            [out, d, 2, 1],
+            [out, d, 1, 4],
+            [d + 8, d, 1, 1],
+        ] {
+            m.write_bytes(out, &[0x5a; 24]).unwrap();
+            assert!(
+                (b.handler)(
+                    &Win64Args {
+                        rcx: args[0],
+                        rdx: args[1],
+                        r8: args[2],
+                        r9: args[3],
+                        rsp: 0x8000,
+                    },
+                    &mut cpu,
+                    &mut m
+                )
+                .is_err()
+            );
+            assert_eq!(m.read_u32(out).unwrap(), 0x5a5a5a5a);
+        }
+        assert_eq!(call(&r, PRIVATE, "Release", &mut m, [d, 0, 0, 0]), 0);
     }
 
     #[test]
@@ -3673,6 +8389,67 @@ mod phoenix_iv_tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn phoenix_cxviii_single_node_queue() {
+        let (r, mut m) = setup();
+        assert_eq!(
+            call(
+                &r,
+                DLL,
+                "D3D12CreateDevice",
+                &mut m,
+                [0, 0xb000, 0x10000, 0x10100]
+            ),
+            0
+        );
+        let d = m.read_u64(0x10100).unwrap();
+        for ty in [0u32, 2, 3] {
+            let desc = 0x10200;
+            let mut raw = [0u8; 16];
+            raw[0..4].copy_from_slice(&ty.to_le_bytes());
+            raw[12..16].copy_from_slice(&1u32.to_le_bytes());
+            m.write_bytes(desc, &raw).unwrap();
+            assert_eq!(
+                call(
+                    &r,
+                    PRIVATE,
+                    "CreateCommandQueue",
+                    &mut m,
+                    [d, desc, 0x10020, 0x10108]
+                ),
+                0
+            );
+            let q = m.read_u64(0x10108).unwrap();
+            assert_ne!(q, 0);
+            for args in [[q, 0x10300, 0, 0], [0x10300, q, 0, 0]] {
+                m.write_bytes(0x10300, &[0xa5; 20]).unwrap();
+                assert_eq!(call(&r, PRIVATE, "QueueGetDesc", &mut m, args), 0x10300);
+                let mut observed = [0u8; 16];
+                m.read_bytes(0x10300, &mut observed).unwrap();
+                assert_eq!(observed, raw);
+                assert_eq!(m.read_u32(0x10310).unwrap(), 0xa5a5a5a5);
+            }
+            assert_eq!(call(&r, PRIVATE, "Release", &mut m, [q, 0, 0, 0]), 0);
+            for offset in [4u64, 8, 12] {
+                m.write_bytes(desc, &raw).unwrap();
+                m.write_u32(desc + offset, 2).unwrap();
+                m.write_u64(0x10108, u64::MAX).unwrap();
+                assert_eq!(
+                    call(
+                        &r,
+                        PRIVATE,
+                        "CreateCommandQueue",
+                        &mut m,
+                        [d, desc, 0x10020, 0x10108]
+                    ),
+                    UNSUPPORTED
+                );
+                assert_eq!(m.read_u64(0x10108).unwrap(), 0);
+            }
+        }
+        assert_eq!(call(&r, PRIVATE, "Release", &mut m, [d, 0, 0, 0]), 0);
     }
 
     #[test]
@@ -3755,6 +8532,694 @@ mod phoenix_iv_tests {
         );
 
         assert_eq!(m.read_u64(0x10100).unwrap(), 0);
+    }
+
+    #[test]
+    fn phoenix_cxix_local_shared_fence() {
+        let state = Arc::new(ServicesState::new(Arc::new(super::super::MockClock::new(
+            0,
+        ))));
+        let mut r = ImportRegistry::new();
+        let objects = register_objects(&mut r, &state);
+        let mut m = GuestMemory::new();
+        for at in [0x8000, 0x10000] {
+            m.map_region(at, 4096, MemoryPermissions::READ_WRITE)
+                .unwrap();
+        }
+        m.write_bytes(0x10000, &DEVICE).unwrap();
+        m.write_bytes(0x10020, &QUEUE).unwrap();
+        m.write_bytes(0x100c0, &FENCE).unwrap();
+        assert_eq!(
+            call(
+                &r,
+                DLL,
+                "D3D12CreateDevice",
+                &mut m,
+                [0, 0xb000, 0x10000, 0x10100]
+            ),
+            0
+        );
+        let d = m.read_u64(0x10100).unwrap();
+        m.write_bytes(0x10200, &[0; 16]).unwrap();
+        assert_eq!(
+            call(
+                &r,
+                PRIVATE,
+                "CreateCommandQueue",
+                &mut m,
+                [d, 0x10200, 0x10020, 0x10108]
+            ),
+            0
+        );
+        let q = m.read_u64(0x10108).unwrap();
+        let mut vt = vec![
+            r.dynamic_trampolines()
+                .expose(r.service_index(PRIVATE, "Unsupported").unwrap());
+            11
+        ];
+        for (slot, name) in [
+            (0, "QueryInterface"),
+            (1, "AddRef"),
+            (2, "Release"),
+            (6, "ObjectSetName"),
+            (7, "ChildGetDevice"),
+            (8, "FenceCompleted"),
+            (9, "FenceSetEvent"),
+            (10, "FenceSignal"),
+        ] {
+            vt[slot] = r
+                .dynamic_trampolines()
+                .expose(r.service_index(PRIVATE, name).unwrap());
+        }
+        m.write_u64(0x8028, 0x10120).unwrap();
+        let mut a = Win64Args {
+            rcx: d,
+            rdx: 0,
+            r8: 1,
+            r9: 0x100c0,
+            rsp: 0x8000,
+        };
+        m.write_u64(0x10120, u64::MAX).unwrap();
+        assert_eq!(
+            cxix_new_fence_local(&state, &objects, &vt, &a, &mut m, false).unwrap(),
+            UNSUPPORTED
+        );
+        assert_eq!(m.read_u64(0x10120).unwrap(), 0);
+        for flags in [2, 3, 4, 8] {
+            a.r8 = flags;
+            m.write_u64(0x10120, u64::MAX).unwrap();
+            assert_eq!(
+                cxix_new_fence_local(&state, &objects, &vt, &a, &mut m, true).unwrap(),
+                UNSUPPORTED
+            );
+            assert_eq!(m.read_u64(0x10120).unwrap(), 0);
+        }
+        a.r8 = 1;
+        a.r9 = 0x10020;
+        assert_eq!(
+            cxix_new_fence_local(&state, &objects, &vt, &a, &mut m, true).unwrap(),
+            NO_INTERFACE
+        );
+        assert_eq!(m.read_u64(0x10120).unwrap(), 0);
+        a.r9 = 0x100c0;
+        assert_eq!(
+            cxix_new_fence_local(&state, &objects, &vt, &a, &mut m, true).unwrap(),
+            0
+        );
+        let f = m.read_u64(0x10120).unwrap();
+        assert_ne!(f, 0);
+        assert_eq!(call(&r, PRIVATE, "FenceCompleted", &mut m, [f, 0, 0, 0]), 0);
+        assert_eq!(call(&r, PRIVATE, "QueueSignal", &mut m, [q, f, 7, 0]), 0);
+        assert_eq!(call(&r, PRIVATE, "FenceCompleted", &mut m, [f, 0, 0, 0]), 7);
+        assert_eq!(call(&r, PRIVATE, "Release", &mut m, [f, 0, 0, 0]), 0);
+        assert_eq!(call(&r, PRIVATE, "Release", &mut m, [q, 0, 0, 0]), 0);
+        assert_eq!(call(&r, PRIVATE, "Release", &mut m, [d, 0, 0, 0]), 0);
+    }
+
+    #[test]
+    fn phoenix_cxxi_cache_order() {
+        let state = Arc::new(ServicesState::new(Arc::new(super::super::MockClock::new(
+            0,
+        ))));
+        let mut r = ImportRegistry::new();
+        let objects = register_objects(&mut r, &state);
+        let mut m = GuestMemory::new();
+        for p in [0x8000, 0x10000] {
+            m.map_region(p, 4096, MemoryPermissions::READ_WRITE)
+                .unwrap();
+        }
+        m.write_bytes(0x10040, &ALLOCATOR).unwrap();
+        m.write_bytes(0x10080, &CXX_LIST_X).unwrap();
+        assert_eq!(
+            create_xbox_device_object(&state, &objects, &mut m, &DEVICE, 0x10100).unwrap(),
+            0
+        );
+        let d = m.read_u64(0x10100).unwrap();
+        let vt = vec![
+            r.dynamic_trampolines()
+                .expose(r.service_index(PRIVATE, "Unsupported").unwrap());
+            133
+        ];
+        for ty in [0u32, 2] {
+            assert_eq!(
+                call(
+                    &r,
+                    PRIVATE,
+                    "CreateCommandAllocator",
+                    &mut m,
+                    [d, ty as u64, 0x10040, 0x10108]
+                ),
+                0
+            );
+            let alloc = m.read_u64(0x10108).unwrap();
+            let mut desc = [0u8; 16];
+            for (i, w) in [ty, 2, 1, 0].iter().enumerate() {
+                desc[i * 4..i * 4 + 4].copy_from_slice(&w.to_le_bytes());
+            }
+            m.write_bytes(0x10200, &desc).unwrap();
+            m.write_u64(0x8028, 0x10080).unwrap();
+            m.write_u64(0x8030, 0x10110).unwrap();
+            let args = Win64Args {
+                rcx: d,
+                rdx: 0x10200,
+                r8: alloc,
+                r9: 0,
+                rsp: 0x8000,
+            };
+            assert_eq!(
+                cxx_new_command_list_x(&state, &objects, &vt, &args, &mut m, true).unwrap(),
+                0
+            );
+            let list = m.read_u64(0x10110).unwrap();
+            m.write_u64(0x8028, 0xffffffffff00).unwrap();
+            let (shader, gpu, ctrl) = if ty == 0 {
+                (0x700000, 0xc3c0, 0x80020000)
+            } else {
+                (0x100000, 0xc380, 0x20000)
+            };
+            let a = Win64Args {
+                rcx: list,
+                rdx: shader,
+                r8: 0,
+                r9: 0,
+                rsp: 0x8000,
+            };
+            assert!(cxxi_cache_order(&state, &objects, 132, &a, &m, false).is_err());
+            assert!(cxxi_cache_order(&state, &objects, 131, &a, &m, true).is_err());
+            assert_eq!(
+                cxxi_cache_order(&state, &objects, 132, &a, &m, true).unwrap(),
+                0
+            );
+            let b = Win64Args {
+                rcx: list,
+                rdx: gpu,
+                r8: ctrl,
+                r9: 0,
+                rsp: 0x8000,
+            };
+            assert_eq!(
+                cxxi_cache_order(&state, &objects, 131, &b, &m, true).unwrap(),
+                0
+            );
+            assert_eq!(call(&r, PRIVATE, "ListClose", &mut m, [list, 0, 0, 0]), 0);
+            assert!(cxxi_cache_order(&state, &objects, 132, &a, &m, true).is_err());
+            assert_eq!(call(&r, PRIVATE, "Release", &mut m, [list, 0, 0, 0]), 0);
+            assert_eq!(call(&r, PRIVATE, "Release", &mut m, [alloc, 0, 0, 0]), 0);
+        }
+        assert_eq!(call(&r, PRIVATE, "Release", &mut m, [d, 0, 0, 0]), 0);
+    }
+
+    #[test]
+    fn phoenix_cxxiii_large_list_pool() {
+        let state = Arc::new(ServicesState::new(Arc::new(super::super::MockClock::new(
+            0,
+        ))));
+        let mut r = ImportRegistry::new();
+        let objects = register_objects(&mut r, &state);
+        let mut m = GuestMemory::new();
+        for p in [0x8000, 0x10000] {
+            m.map_region(p, 4096, MemoryPermissions::READ_WRITE)
+                .unwrap();
+        }
+        m.write_bytes(0x10040, &ALLOCATOR).unwrap();
+        m.write_bytes(0x10080, &LIST).unwrap();
+        assert_eq!(
+            create_xbox_device_object(&state, &objects, &mut m, &DEVICE, 0x10100).unwrap(),
+            0
+        );
+        let d = m.read_u64(0x10100).unwrap();
+        let mut vt = vec![
+            r.dynamic_trampolines()
+                .expose(r.service_index(PRIVATE, "Unsupported").unwrap());
+            133
+        ];
+        for (slot, name) in [
+            (0, "QueryInterface"),
+            (1, "AddRef"),
+            (2, "Release"),
+            (9, "ListClose"),
+        ] {
+            vt[slot] = r
+                .dynamic_trampolines()
+                .expose(r.service_index(PRIVATE, name).unwrap());
+        }
+        // Two independently owned pools, using the six-argument Xbox ABI.
+        // Close each list before recording another with the same allocator.
+        let mut pools: Vec<(u64, Vec<u64>)> = Vec::new();
+        for (kind, count) in [(0u32, 512usize), (2u32, 64usize)] {
+            assert_eq!(
+                call(
+                    &r,
+                    PRIVATE,
+                    "CreateCommandAllocator",
+                    &mut m,
+                    [d, kind as u64, 0x10040, 0x10108]
+                ),
+                0
+            );
+            let alloc = m.read_u64(0x10108).unwrap();
+            let mut desc = [0u8; 16];
+            for (i, w) in [kind, 6, 1, 0].iter().enumerate() {
+                desc[i * 4..i * 4 + 4].copy_from_slice(&w.to_le_bytes());
+            }
+            m.write_bytes(0x10200, &desc).unwrap();
+            m.write_u64(0x8028, 0x10080).unwrap();
+            m.write_u64(0x8030, 0x10110).unwrap();
+            let a = Win64Args {
+                rcx: d,
+                rdx: 0x10200,
+                r8: alloc,
+                r9: 0,
+                rsp: 0x8000,
+            };
+            if kind == 2 {
+                let wrong = Win64Args {
+                    rcx: d,
+                    rdx: 0x10200,
+                    r8: pools[0].0,
+                    r9: 0,
+                    rsp: 0x8000,
+                };
+                assert_eq!(
+                    cxx_new_command_list_x(&state, &objects, &vt, &wrong, &mut m, true).unwrap(),
+                    INVALID
+                );
+                assert_eq!(m.read_u64(0x10110).unwrap(), 0);
+            }
+            let mut lists = Vec::with_capacity(count);
+            for i in 0..count {
+                assert_eq!(
+                    cxx_new_command_list_x(&state, &objects, &vt, &a, &mut m, true).unwrap(),
+                    0,
+                    "pool allocation {i}"
+                );
+                let list = m.read_u64(0x10110).unwrap();
+                assert_ne!(list, 0);
+                assert_eq!(
+                    objects.lock().unwrap().0.get(&list).unwrap().cxx_list_desc,
+                    Some(desc)
+                );
+                assert_eq!(call(&r, PRIVATE, "ListClose", &mut m, [list, 0, 0, 0]), 0);
+                lists.push(list);
+            }
+            pools.push((alloc, lists));
+        }
+        assert_eq!(objects.lock().unwrap().0.len(), 579);
+        // Verify that all objects remain distinct and can be released normally.
+        let unique: std::collections::BTreeSet<_> = pools
+            .iter()
+            .flat_map(|(_, lists)| lists.iter().copied())
+            .collect();
+        assert_eq!(unique.len(), 576);
+        for (alloc, lists) in pools {
+            for list in lists {
+                assert_eq!(call(&r, PRIVATE, "Release", &mut m, [list, 0, 0, 0]), 0);
+            }
+            assert_eq!(call(&r, PRIVATE, "Release", &mut m, [alloc, 0, 0, 0]), 0);
+        }
+        assert_eq!(call(&r, PRIVATE, "Release", &mut m, [d, 0, 0, 0]), 0);
+        assert!(objects.lock().unwrap().0.is_empty());
+    }
+
+    #[test]
+    fn phoenix_cxxii_base_list_descriptor() {
+        let state = Arc::new(ServicesState::new(Arc::new(super::super::MockClock::new(
+            0,
+        ))));
+        let mut r = ImportRegistry::new();
+        let objects = register_objects(&mut r, &state);
+        let mut m = GuestMemory::new();
+        for p in [0x8000, 0x10000] {
+            m.map_region(p, 4096, MemoryPermissions::READ_WRITE)
+                .unwrap();
+        }
+        m.write_bytes(0x10040, &ALLOCATOR).unwrap();
+        m.write_bytes(0x10080, &LIST).unwrap();
+        m.write_bytes(0x100a0, &CXX_LIST_X).unwrap();
+        assert_eq!(
+            create_xbox_device_object(&state, &objects, &mut m, &DEVICE, 0x10100).unwrap(),
+            0
+        );
+        let d = m.read_u64(0x10100).unwrap();
+        assert_eq!(
+            call(
+                &r,
+                PRIVATE,
+                "CreateCommandAllocator",
+                &mut m,
+                [d, 0, 0x10040, 0x10108]
+            ),
+            0
+        );
+        let alloc = m.read_u64(0x10108).unwrap();
+        let mut desc = [0u8; 16];
+        for (i, w) in [0u32, 6, 1, 0].iter().enumerate() {
+            desc[i * 4..i * 4 + 4].copy_from_slice(&w.to_le_bytes());
+        }
+        m.write_bytes(0x10200, &desc).unwrap();
+        m.write_u64(0x8028, 0x10080).unwrap();
+        m.write_u64(0x8030, 0x10110).unwrap();
+        m.write_u64(0x8038, 0xf00).unwrap();
+        let a = Win64Args {
+            rcx: d,
+            rdx: 0x10200,
+            r8: alloc,
+            r9: 0,
+            rsp: 0x8000,
+        };
+        let mut vt = vec![
+            r.dynamic_trampolines()
+                .expose(r.service_index(PRIVATE, "Unsupported").unwrap());
+            133
+        ];
+        for (slot, name) in [
+            (0, "QueryInterface"),
+            (1, "AddRef"),
+            (2, "Release"),
+            (9, "ListClose"),
+            (131, "ListXFlushGpuCacheRange"),
+            (132, "ListXFlushShaderCacheRange"),
+        ] {
+            vt[slot] = r
+                .dynamic_trampolines()
+                .expose(r.service_index(PRIVATE, name).unwrap());
+        }
+        assert_eq!(
+            cxx_new_command_list_x(&state, &objects, &vt, &a, &mut m, false).unwrap(),
+            UNSUPPORTED
+        );
+        assert_eq!(m.read_u64(0x10110).unwrap(), 0);
+        m.write_u64(0x8028, 0x100a0).unwrap();
+        assert_eq!(
+            cxx_new_command_list_x(&state, &objects, &vt, &a, &mut m, true).unwrap(),
+            UNSUPPORTED
+        );
+        m.write_u64(0x8028, 0x10080).unwrap();
+        m.write_u32(0x10204, 2).unwrap();
+        assert_eq!(
+            cxx_new_command_list_x(&state, &objects, &vt, &a, &mut m, true).unwrap(),
+            NO_INTERFACE
+        );
+        m.write_bytes(0x10200, &desc).unwrap();
+        assert_eq!(
+            cxx_new_command_list_x(&state, &objects, &vt, &a, &mut m, true).unwrap(),
+            0
+        );
+        let list = m.read_u64(0x10110).unwrap();
+        assert_ne!(list, 0);
+        assert_eq!(
+            objects.lock().unwrap().0.get(&list).unwrap().cxx_list_desc,
+            Some(desc)
+        );
+        assert_eq!(
+            call(
+                &r,
+                PRIVATE,
+                "QueryInterface",
+                &mut m,
+                [list, 0x10080, 0x10118, 0]
+            ),
+            0
+        );
+        assert_eq!(m.read_u64(0x10118).unwrap(), list);
+        assert_eq!(call(&r, PRIVATE, "Release", &mut m, [list, 0, 0, 0]), 1);
+        assert_eq!(call(&r, PRIVATE, "ListClose", &mut m, [list, 0, 0, 0]), 0);
+        assert_eq!(call(&r, PRIVATE, "Release", &mut m, [list, 0, 0, 0]), 0);
+        assert_eq!(call(&r, PRIVATE, "Release", &mut m, [alloc, 0, 0, 0]), 0);
+        assert_eq!(call(&r, PRIVATE, "Release", &mut m, [d, 0, 0, 0]), 0);
+    }
+
+    #[test]
+    fn phoenix_cxx_xbox_list_descriptor() {
+        let state = Arc::new(ServicesState::new(Arc::new(super::super::MockClock::new(
+            0,
+        ))));
+        let mut r = ImportRegistry::new();
+        let objects = register_objects(&mut r, &state);
+        let mut m = GuestMemory::new();
+        for p in [0x8000, 0x10000] {
+            m.map_region(p, 4096, MemoryPermissions::READ_WRITE)
+                .unwrap();
+        }
+        m.write_bytes(0x10000, &DEVICE).unwrap();
+        m.write_bytes(0x10040, &ALLOCATOR).unwrap();
+        m.write_bytes(0x10080, &CXX_LIST_X).unwrap();
+        m.write_bytes(0x100a0, &LIST).unwrap();
+        assert_eq!(
+            create_xbox_device_object(&state, &objects, &mut m, &DEVICE, 0x10100).unwrap(),
+            0
+        );
+        let d = m.read_u64(0x10100).unwrap();
+        let dvt = m.read_u64(d).unwrap();
+        assert_ne!(
+            m.read_u64(dvt + 12 * 8).unwrap(),
+            m.read_u64(dvt + 73 * 8).unwrap()
+        );
+        assert_eq!(
+            m.read_u64(dvt + 73 * 8).unwrap(),
+            r.dynamic_trampolines()
+                .expose(r.service_index(PRIVATE, "CreateCommandListX").unwrap())
+        );
+        let mut vt = vec![
+            r.dynamic_trampolines()
+                .expose(r.service_index(PRIVATE, "Unsupported").unwrap());
+            133
+        ];
+        for (slot, name) in [
+            (0, "QueryInterface"),
+            (1, "AddRef"),
+            (2, "Release"),
+            (9, "ListClose"),
+            (10, "ListReset"),
+            (131, "ListXFlushGpuCacheRange"),
+            (132, "ListXFlushShaderCacheRange"),
+        ] {
+            vt[slot] = r
+                .dynamic_trampolines()
+                .expose(r.service_index(PRIVATE, name).unwrap());
+        }
+        for ty in [0u32, 2] {
+            assert_eq!(
+                call(
+                    &r,
+                    PRIVATE,
+                    "CreateCommandAllocator",
+                    &mut m,
+                    [d, ty as u64, 0x10040, 0x10108]
+                ),
+                0
+            );
+            let alloc = m.read_u64(0x10108).unwrap();
+            let mut raw = [0u8; 16];
+            for (i, word) in [ty, 2, 1, 0].iter().enumerate() {
+                raw[i * 4..i * 4 + 4].copy_from_slice(&word.to_le_bytes());
+            }
+            m.write_bytes(0x10200, &raw).unwrap();
+            m.write_u64(0x8028, 0x10080).unwrap();
+            m.write_u64(0x8030, 0x10110).unwrap();
+            // The seventh argument is deliberately unmapped and must not be read.
+            m.write_u64(0x8038, 0xf00).unwrap();
+            let a = Win64Args {
+                rcx: d,
+                rdx: 0x10200,
+                r8: alloc,
+                r9: 0,
+                rsp: 0x8000,
+            };
+            assert_eq!(
+                cxx_new_command_list_x(&state, &objects, &vt, &a, &mut m, false).unwrap(),
+                UNSUPPORTED
+            );
+            assert_eq!(m.read_u64(0x10110).unwrap(), 0);
+            m.write_u32(0x10204, 99).unwrap();
+            assert_eq!(
+                cxx_new_command_list_x(&state, &objects, &vt, &a, &mut m, true).unwrap(),
+                UNSUPPORTED
+            );
+            m.write_bytes(0x10200, &raw).unwrap();
+            m.write_u64(0x8028, 0x100a0).unwrap();
+            assert_eq!(
+                cxx_new_command_list_x(&state, &objects, &vt, &a, &mut m, true).unwrap(),
+                NO_INTERFACE
+            );
+            m.write_u64(0x8028, 0x10080).unwrap();
+            assert_eq!(
+                cxx_new_command_list_x(&state, &objects, &vt, &a, &mut m, true).unwrap(),
+                0
+            );
+            let list = m.read_u64(0x10110).unwrap();
+            assert_ne!(list, 0);
+            assert_eq!(
+                objects.lock().unwrap().0.get(&list).unwrap().cxx_list_desc,
+                Some(raw)
+            );
+            let lv = m.read_u64(list).unwrap();
+            assert_eq!(m.read_u64(lv + 132 * 8).unwrap(), vt[132]);
+            assert_eq!(
+                call(
+                    &r,
+                    PRIVATE,
+                    "QueryInterface",
+                    &mut m,
+                    [list, 0x10080, 0x10118, 0]
+                ),
+                0
+            );
+            assert_eq!(m.read_u64(0x10118).unwrap(), list);
+            assert_eq!(call(&r, PRIVATE, "Release", &mut m, [list, 0, 0, 0]), 1);
+            assert_eq!(call(&r, PRIVATE, "ListClose", &mut m, [list, 0, 0, 0]), 0);
+            assert_eq!(call(&r, PRIVATE, "Release", &mut m, [list, 0, 0, 0]), 0);
+            assert_eq!(call(&r, PRIVATE, "Release", &mut m, [alloc, 0, 0, 0]), 0);
+        }
+        assert_eq!(call(&r, PRIVATE, "Release", &mut m, [d, 0, 0, 0]), 0);
+    }
+
+    #[test]
+    fn phoenix_cxxviii_placed_buffer_lifecycle() {
+        let state = Arc::new(ServicesState::new(Arc::new(super::super::MockClock::new(
+            0,
+        ))));
+        let mut r = ImportRegistry::new();
+        let objects = register_objects(&mut r, &state);
+        let mut m = GuestMemory::new();
+        for p in [0x8000, 0x10000] {
+            m.map_region(p, 4096, MemoryPermissions::READ_WRITE)
+                .unwrap();
+        }
+        m.wave48_configure_gpu_va(4).unwrap();
+        m.write_u64(0x10000, 3).unwrap();
+        assert_eq!(m.cxiv_allocate_pages(0x280, 0x10000, 0x10020), Ok(3));
+        let base = m.cxxvi_reserve_placeholder(3 * 65536).unwrap();
+        m.cxxvi_split_placeholder(base, 65536).unwrap();
+        m.cxxvi_replace_placeholder(base, 65536, 0x8404).unwrap();
+        m.cxxvi_replace_placeholder(base + 65536, 2 * 65536, 0x2404)
+            .unwrap();
+        assert_eq!(m.cxxvii_map_physical_pages(base, 1, 0x10020), Ok(base));
+        assert!(!m.cxxviii_is_physical_span(base, 3 * 65536));
+        assert_eq!(
+            m.cxxvii_map_physical_pages(base + 65536, 2, 0x10028),
+            Ok(base + 65536)
+        );
+        assert!(m.cxxviii_is_physical_span(base, 3 * 65536));
+        assert!(!m.cxxviii_is_physical_span(base, 4 * 65536));
+        assert!(!m.cxxviii_is_physical_span(0x10000, 16));
+        assert_eq!(
+            create_xbox_device_object(&state, &objects, &mut m, &DEVICE, 0x10100).unwrap(),
+            0
+        );
+        let d = m.read_u64(0x10100).unwrap();
+        let dvt = m.read_u64(d).unwrap();
+        let tr = |name| {
+            r.dynamic_trampolines()
+                .expose(r.service_index(PRIVATE, name).unwrap())
+        };
+        assert_eq!(
+            m.read_u64(dvt + 133 * 8).unwrap(),
+            tr("CreatePlacedResourceX")
+        );
+        assert_eq!(m.read_u64(dvt + 132 * 8).unwrap(), tr("Unsupported"));
+        let mut raw = [0u8; 64];
+        for (i, word) in [
+            1u32,
+            0,
+            0,
+            0,
+            3 * 65536,
+            0,
+            1,
+            0x10001,
+            0,
+            1,
+            0,
+            1,
+            0x20004,
+            0,
+            0,
+            0,
+        ]
+        .iter()
+        .enumerate()
+        {
+            raw[i * 4..i * 4 + 4].copy_from_slice(&word.to_le_bytes());
+        }
+        m.write_bytes(0x10200, &raw).unwrap();
+        m.write_bytes(0x10080, &RESOURCE).unwrap();
+        m.write_u64(0x8028, 0).unwrap();
+        m.write_u64(0x8030, 0x10080).unwrap();
+        m.write_u64(0x8038, 0x10108).unwrap();
+        let mut a = Win64Args {
+            rcx: d,
+            rdx: base,
+            r8: 0x10200,
+            r9: u32::MAX as u64,
+            rsp: 0x8000,
+        };
+        assert_eq!(
+            cxxviii_create_placed_resource_x(&state, &objects, &a, &mut m, false).unwrap(),
+            UNSUPPORTED
+        );
+        a.rdx = base + 65536;
+        assert_eq!(
+            cxxviii_create_placed_resource_x(&state, &objects, &a, &mut m, true).unwrap(),
+            INVALID
+        );
+        a.rdx = base;
+        // CXXIX: verify a nonzero substantive field still rejects before
+        // resource creation, then admit unspecified ABI padding.
+        m.write_u32(0x10200 + 48, 0x20008).unwrap();
+        assert_eq!(
+            cxxviii_create_placed_resource_x(&state, &objects, &a, &mut m, true).unwrap(),
+            UNSUPPORTED
+        );
+        assert_eq!(m.read_u64(0x10108).unwrap(), 0);
+        m.write_u32(0x10200 + 48, 0x20004).unwrap();
+        m.write_u32(0x10200 + 4, 0xa5a5a5a5).unwrap();
+        m.write_u32(0x10200 + 52, 0x5a5a5a5a).unwrap();
+        assert_eq!(
+            cxxviii_create_placed_resource_x(&state, &objects, &a, &mut m, true).unwrap(),
+            0
+        );
+        let res = m.read_u64(0x10108).unwrap();
+        assert_ne!(res, 0);
+        assert_eq!(
+            objects
+                .lock()
+                .unwrap()
+                .0
+                .get(&res)
+                .unwrap()
+                .cxxviii_placed_desc,
+            Some(raw)
+        );
+        assert_eq!(
+            call(&r, PRIVATE, "ResourceGpuVa", &mut m, [res, 0, 0, 0]),
+            base
+        );
+        assert_eq!(
+            call(&r, PRIVATE, "ResourceMap", &mut m, [res, 0, 0, 0x10110]),
+            0
+        );
+        assert_eq!(m.read_u64(0x10110).unwrap(), base);
+        m.write_u64(base + 65536 - 4, 0x123456789abcdef0).unwrap();
+        assert_eq!(m.read_u64(base + 65536 - 4).unwrap(), 0x123456789abcdef0);
+        assert_eq!(
+            call(&r, PRIVATE, "ResourceUnmap", &mut m, [res, 0, 0, 0]),
+            0
+        );
+        assert_eq!(
+            call(&r, PRIVATE, "ResourceGetDesc", &mut m, [res, 0x10300, 0, 0]),
+            0x10300
+        );
+        let mut got = [0u8; 56];
+        m.read_bytes(0x10300, &mut got).unwrap();
+        assert_eq!(&got[..], &raw[..56]);
+        assert_eq!(
+            cxxviii_create_placed_resource_x(&state, &objects, &a, &mut m, true).unwrap(),
+            INVALID
+        );
+        assert_eq!(call(&r, PRIVATE, "Release", &mut m, [res, 0, 0, 0]), 0);
+        assert_eq!(m.read_u64(base + 65536 - 4).unwrap(), 0x123456789abcdef0);
+        assert_eq!(call(&r, PRIVATE, "Release", &mut m, [d, 0, 0, 0]), 0);
     }
 
     #[test]
@@ -4576,39 +10041,21 @@ mod phoenix_iv_tests {
 
         // Cross-queue wait on q2 for f1==2 before signaling q1 makes q2 signal fail;
         // once q1 signals 2, q2 consumes wait and signals f2==5; then f1==3 wakes ev_pending.
-        assert_eq!(
-            call(&r, PRIVATE, "QueueWait", &mut m, [q2, f1, 2, 0]),
-            0
-        );
-        assert_ne!(
-            call(&r, PRIVATE, "QueueSignal", &mut m, [q2, f2, 5, 0]),
-            0
-        );
-        assert_eq!(
-            call(&r, PRIVATE, "QueueSignal", &mut m, [q1, f1, 2, 0]),
-            0
-        );
-        assert_eq!(
-            call(&r, PRIVATE, "QueueSignal", &mut m, [q2, f2, 5, 0]),
-            0
-        );
+        assert_eq!(call(&r, PRIVATE, "QueueWait", &mut m, [q2, f1, 2, 0]), 0);
+        assert_ne!(call(&r, PRIVATE, "QueueSignal", &mut m, [q2, f2, 5, 0]), 0);
+        assert_eq!(call(&r, PRIVATE, "QueueSignal", &mut m, [q1, f1, 2, 0]), 0);
+        assert_eq!(call(&r, PRIVATE, "QueueSignal", &mut m, [q2, f2, 5, 0]), 0);
         assert_eq!(
             call(&r, PRIVATE, "FenceCompleted", &mut m, [f2, 0, 0, 0]),
             5
         );
-        assert_eq!(
-            call(&r, PRIVATE, "FenceSignal", &mut m, [f1, 3, 0, 0]),
-            0
-        );
+        assert_eq!(call(&r, PRIVATE, "FenceSignal", &mut m, [f1, 3, 0, 0]), 0);
         assert_eq!(
             super::super::events::wait_for_single(&state, &mut m, 0, ev_pending, 0, 0, false)
                 .unwrap(),
             0
         );
-        assert_eq!(
-            call(&r, PRIVATE, "FenceSetEvent", &mut m, [f1, 3, 0, 0]),
-            0
-        );
+        assert_eq!(call(&r, PRIVATE, "FenceSetEvent", &mut m, [f1, 3, 0, 0]), 0);
         for ptr in [f2, f1, q2, q1, d] {
             assert_eq!(call(&r, PRIVATE, "Release", &mut m, [ptr, 0, 0, 0]), 0);
         }
@@ -4702,10 +10149,7 @@ mod phoenix_iv_tests {
             0x10130
         );
         let rtv = m.read_u64(0x10130).unwrap();
-        assert_eq!(
-            call(&r, PRIVATE, "CreateRtv", &mut m, [d, tex, 0, rtv]),
-            0
-        );
+        assert_eq!(call(&r, PRIVATE, "CreateRtv", &mut m, [d, tex, 0, rtv]), 0);
         for (i, f) in [0.25f32, 0.5, 0.75, 1.0].into_iter().enumerate() {
             m.write_u32(0x10600 + i as u64 * 4, f.to_bits()).unwrap();
         }
@@ -4788,10 +10232,7 @@ mod phoenix_iv_tests {
             assert_eq!(g.resource_state(th).unwrap(), ResourceStates::PRESENT);
         }
         // Now verify QueueExecute fails when clearing tex while in PRESENT state.
-        assert_eq!(
-            call(&r, PRIVATE, "ListReset", &mut m, [l1, alloc, 0, 0]),
-            0
-        );
+        assert_eq!(call(&r, PRIVATE, "ListReset", &mut m, [l1, alloc, 0, 0]), 0);
         m.write_u64(0x8028, 0).unwrap();
         m.write_u64(0x8030, 0).unwrap();
         assert_eq!(
@@ -4814,10 +10255,7 @@ mod phoenix_iv_tests {
             &mut m,
         );
         assert!(err.is_err());
-        assert_eq!(
-            call(&r, PRIVATE, "ListReset", &mut m, [l1, alloc, 0, 0]),
-            0
-        );
+        assert_eq!(call(&r, PRIVATE, "ListReset", &mut m, [l1, alloc, 0, 0]), 0);
         assert_eq!(call(&r, PRIVATE, "ListClose", &mut m, [l1, 0, 0, 0]), 0);
         for ptr in [l2, l1, heap, tex, alloc, q, d] {
             assert_eq!(call(&r, PRIVATE, "Release", &mut m, [ptr, 0, 0, 0]), 0);
@@ -4883,12 +10321,13 @@ mod phoenix_iv_tests {
         let list = m.read_u64(0x10118).unwrap();
 
         // Create staging CBV_SRV_UAV (cpu-only), shader-visible CBV_SRV_UAV, SAMPLER, RTV, DSV heaps.
-        let write_heap_desc = |mem: &mut GuestMemory, addr: u64, ty: u32, count: u32, flags: u32| {
-            mem.write_u32(addr, ty).unwrap();
-            mem.write_u32(addr + 4, count).unwrap();
-            mem.write_u32(addr + 8, flags).unwrap();
-            mem.write_u32(addr + 12, 0).unwrap();
-        };
+        let write_heap_desc =
+            |mem: &mut GuestMemory, addr: u64, ty: u32, count: u32, flags: u32| {
+                mem.write_u32(addr, ty).unwrap();
+                mem.write_u32(addr + 4, count).unwrap();
+                mem.write_u32(addr + 8, flags).unwrap();
+                mem.write_u32(addr + 12, 0).unwrap();
+            };
         write_heap_desc(&mut m, 0x10300, 0, 4, 0); // staging CBV_SRV_UAV
         write_heap_desc(&mut m, 0x10320, 0, 4, 1); // shader-visible CBV_SRV_UAV
         write_heap_desc(&mut m, 0x10340, 1, 2, 1); // shader-visible SAMPLER
@@ -4923,7 +10362,10 @@ mod phoenix_iv_tests {
         for ty in 0..=3 {
             assert_eq!(call_slot(&r, &mut m, d, 15, &[ty]).unwrap(), 32);
         }
-        assert_eq!(call_slot(&r, &mut m, stage_heap, 8, &[0x103a0]).unwrap(), 0x103a0);
+        assert_eq!(
+            call_slot(&r, &mut m, stage_heap, 8, &[0x103a0]).unwrap(),
+            0x103a0
+        );
         assert_eq!(m.read_u32(0x103a0).unwrap(), 0);
         assert_eq!(m.read_u32(0x103a8).unwrap(), 0); // Flags == 0 (CPU-only)
         assert!(call_slot(&r, &mut m, stage_heap, 10, &[0x103c0]).is_err());
@@ -4962,7 +10404,15 @@ mod phoenix_iv_tests {
                 &mut m,
                 d,
                 27,
-                &[0x10480, 0, 0x104a0, u64::from(GENERIC_READ), 0, 0x100e0, 0x10148]
+                &[
+                    0x10480,
+                    0,
+                    0x104a0,
+                    u64::from(GENERIC_READ),
+                    0,
+                    0x100e0,
+                    0x10148
+                ]
             )
             .unwrap(),
             0
@@ -4975,7 +10425,11 @@ mod phoenix_iv_tests {
             [3.0, 1.0, 0.0, 1.0],
             [-1.0, -3.0, 0.0, 1.0],
         ];
-        let vb_bytes: Vec<u8> = verts.into_iter().flatten().flat_map(f32::to_le_bytes).collect();
+        let vb_bytes: Vec<u8> = verts
+            .into_iter()
+            .flatten()
+            .flat_map(f32::to_le_bytes)
+            .collect();
         m.write_bytes(up_va, &vb_bytes).unwrap();
         call_slot(&r, &mut m, up_buf, 9, &[0, 0]).unwrap();
         let cbv_gpu = call_slot(&r, &mut m, up_buf, 11, &[]).unwrap();
@@ -4992,7 +10446,14 @@ mod phoenix_iv_tests {
         m.write_u32(0x10480, 1).unwrap(); // DEFAULT heap
         m.write_u32(0x104a0 + 48, 4).unwrap(); // ALLOW_UNORDERED_ACCESS
         assert_eq!(
-            call_slot(&r, &mut m, d, 27, &[0x10480, 0, 0x104a0, 8, 0, 0x100e0, 0x10150]).unwrap(),
+            call_slot(
+                &r,
+                &mut m,
+                d,
+                27,
+                &[0x10480, 0, 0x104a0, 8, 0, 0x100e0, 0x10150]
+            )
+            .unwrap(),
             0
         );
         let uav_buf = m.read_u64(0x10150).unwrap();
@@ -5032,7 +10493,14 @@ mod phoenix_iv_tests {
         tdesc[48..52].copy_from_slice(&1u32.to_le_bytes());
         m.write_bytes(0x105a0, &tdesc).unwrap();
         assert_eq!(
-            call_slot(&r, &mut m, d, 27, &[0x10480, 0, 0x105a0, 4, 0, 0x100e0, 0x10158]).unwrap(),
+            call_slot(
+                &r,
+                &mut m,
+                d,
+                27,
+                &[0x10480, 0, 0x105a0, 4, 0, 0x100e0, 0x10158]
+            )
+            .unwrap(),
             0
         );
         let rtv_tex = m.read_u64(0x10158).unwrap();
@@ -5130,7 +10598,14 @@ mod phoenix_iv_tests {
         m.write_u64(0x106a0, rtv_cpu).unwrap();
         m.write_u64(0x106a8, dsv_cpu).unwrap();
         call_slot(&r, &mut m, list, 46, &[1, 0x106a0, 0, 0x106a8]).unwrap();
-        call_slot(&r, &mut m, list, 47, &[dsv_cpu, 1, u64::from(1.0f32.to_bits()), 0, 0]).unwrap();
+        call_slot(
+            &r,
+            &mut m,
+            list,
+            47,
+            &[dsv_cpu, 1, u64::from(1.0f32.to_bits()), 0, 0],
+        )
+        .unwrap();
         m.write_u64(0x106b0, cbv_gpu).unwrap();
         m.write_u32(0x106b8, 512).unwrap();
         m.write_u32(0x106bc, 16).unwrap();
@@ -5206,7 +10681,14 @@ mod phoenix_iv_tests {
             m.write_u32(addr + 8, flags).unwrap();
             m.write_u32(addr + 12, 0).unwrap();
             assert_eq!(
-                call_slot(&r, &mut m, d, 14, &[addr, 0x100f0, 0x10120 + idx as u64 * 8]).unwrap(),
+                call_slot(
+                    &r,
+                    &mut m,
+                    d,
+                    14,
+                    &[addr, 0x100f0, 0x10120 + idx as u64 * 8]
+                )
+                .unwrap(),
                 0
             );
         }
@@ -5243,7 +10725,15 @@ mod phoenix_iv_tests {
                 &mut m,
                 d,
                 27,
-                &[0x10400, 0, 0x10420, u64::from(GENERIC_READ), 0, 0x100e0, 0x10140]
+                &[
+                    0x10400,
+                    0,
+                    0x10420,
+                    u64::from(GENERIC_READ),
+                    0,
+                    0x100e0,
+                    0x10140
+                ]
             )
             .unwrap(),
             0
@@ -5308,18 +10798,25 @@ mod phoenix_iv_tests {
         mip_desc[48..52].copy_from_slice(&1u32.to_le_bytes());
         m.write_bytes(0x104e0, &mip_desc).unwrap();
         assert_eq!(
-            call_slot(&r, &mut m, d, 27, &[0x10480, 0, 0x104e0, 4, 0, 0x100e0, 0x10150]).unwrap(),
+            call_slot(
+                &r,
+                &mut m,
+                d,
+                27,
+                &[0x10480, 0, 0x104e0, 4, 0, 0x100e0, 0x10150]
+            )
+            .unwrap(),
             0
         );
         let target = m.read_u64(0x10150).unwrap();
         call_slot(&r, &mut m, d, 20, &[target, 0, rtv_cpu]).unwrap();
 
         // SRV reading MostDetailedMip = 1, MipLevels = 2!
-        let mut srv_desc = [0u8; 24];
+        let mut srv_desc = [0u8; 32];
         srv_desc[0..4].copy_from_slice(&28u32.to_le_bytes());
-        srv_desc[4..8].copy_from_slice(&3u32.to_le_bytes());
-        srv_desc[12..16].copy_from_slice(&1u32.to_le_bytes());
-        srv_desc[16..20].copy_from_slice(&2u32.to_le_bytes());
+        srv_desc[4..8].copy_from_slice(&4u32.to_le_bytes());
+        srv_desc[16..20].copy_from_slice(&1u32.to_le_bytes());
+        srv_desc[20..24].copy_from_slice(&2u32.to_le_bytes());
         m.write_bytes(0x10520, &srv_desc).unwrap();
         assert_eq!(
             call_slot(&r, &mut m, d, 18, &[mip_tex, 0x10520, srv_cpu]).unwrap(),
@@ -5432,7 +10929,12 @@ mod phoenix_iv_tests {
 
         let target_h = objects.lock().unwrap().0.get(&target).unwrap().handle;
         assert_eq!(
-            state.graphics.lock().unwrap().resource_bytes(target_h).unwrap(),
+            state
+                .graphics
+                .lock()
+                .unwrap()
+                .resource_bytes(target_h)
+                .unwrap(),
             [0u8, 255, 128, 255].repeat(16).as_slice()
         );
 
@@ -5442,5 +10944,871 @@ mod phoenix_iv_tests {
             assert_eq!(call_slot(&r, &mut m, ptr, 2, &[]).unwrap(), 0);
         }
         assert!(objects.lock().unwrap().0.is_empty());
+    }
+}
+
+// CLXXI: public D3D12 query-heap creation. Query results are not fabricated;
+// command-list query execution is outside this creation/lifetime contract.
+const CLXXI_QUERY_HEAP_IID: [u8; 16] = [
+    0xae, 0x58, 0x96, 0x0d, 0x45, 0xed, 0x9e, 0x46, 0xa6, 0x1d, 0x97, 0x0e, 0xc5, 0x83, 0xca, 0xb4,
+];
+const CLXXI_MAX_QUERIES: u32 = 65536;
+const CLXXI_MAX_TOTAL_QUERIES: usize = 262144;
+
+
+// Phoenix CLXXIX: public ID3D12CommandSignature ABI.
+// Supports validated single-command signatures.
+// ExecuteIndirect remains unsupported.
+
+const CLXXIX_SIGNATURE_IID: [u8; 16] = [
+    0x7c, 0x79, 0x6a, 0xc3,
+    0x80, 0xec,
+    0x0a, 0x4f,
+    0x89, 0x85, 0xa7, 0xb2,
+    0x47, 0x50, 0x82, 0xd1,
+];
+
+
+// CLXXX: observed console dispatch-related signature.
+// Preserve its original type; execution semantics are not verified.
+const CLXXX_CONSOLE_DISPATCH: u32 = 105;
+
+// CLXXXI: public D3D12 mesh dispatch argument.
+const CLXXXI_DISPATCH_MESH: u32 = 10;
+
+fn clxxix_command_bytes(kind: u32) -> Option<u32> {
+    match kind {
+        0 => Some(16), // DRAW
+        1 => Some(20), // DRAW_INDEXED
+        2 => Some(12), // DISPATCH
+        CLXXX_CONSOLE_DISPATCH => Some(12),
+        CLXXXI_DISPATCH_MESH => Some(12),
+        _ => None,
+    }
+}
+
+fn clxxix_validate_signature(
+    stride: u32,
+    count: u32,
+    node: u32,
+    kind: u32,
+) -> Result<(), u64> {
+    if count == 0 || !matches!(node, 0 | 1) {
+        return Err(INVALID);
+    }
+
+    // Multi-argument signatures require additional root-binding
+    // validation and execution support.
+    if count != 1 {
+        return Err(UNSUPPORTED);
+    }
+
+
+    if kind == CLXXX_CONSOLE_DISPATCH {
+        if stride != 12 || node != 0 {
+            return Err(UNSUPPORTED);
+        }
+
+        return Ok(());
+    }
+
+    let minimum = clxxix_command_bytes(kind)
+        .ok_or(UNSUPPORTED)?;
+
+    if stride < minimum || stride % 4 != 0 {
+        return Err(INVALID);
+    }
+
+    Ok(())
+}
+
+fn clxxix_create_command_signature(
+    objects: &Mutex<Objects>,
+    vt: &[u64],
+    a: &Win64Args,
+    m: &mut GuestMemory,
+) -> Result<u64, ExitReason> {
+    let out = a.get(4, m)
+        .map_err(ExitReason::MemoryFault)?;
+
+    if a.rdx == 0 || a.r9 == 0 || out == 0 {
+        return Ok(INVALID);
+    }
+
+    let mut o = objects.lock().map_err(|_| FAULT)?;
+
+    let Some(dev) = o.0.get(&a.rcx)
+        .filter(|d| d.kind == Kind::Device)
+    else {
+        return Ok(INVALID);
+    };
+
+    let refs = dev.references;
+
+    let mut raw = [0u8; 24];
+
+    m.read_bytes(a.rdx, &mut raw)
+        .map_err(ExitReason::MemoryFault)?;
+
+    let stride = read32(&raw, 0);
+    let count = read32(&raw, 4);
+    let arguments = read64(&raw, 8);
+    let node = read32(&raw, 16);
+
+    let out_end = out.checked_add(8).ok_or(FAULT)?;
+
+    let overlaps = |p: u64, n: u64| {
+        p.checked_add(n)
+            .is_none_or(|end| out < end && p < out_end)
+    };
+
+    if overlaps(a.rdx, 24) || overlaps(a.r9, 16) {
+        return Ok(INVALID);
+    }
+
+    if arguments != 0 {
+        let argument_bytes = u64::from(count) * 16;
+
+        if overlaps(arguments, argument_bytes) {
+            return Ok(INVALID);
+        }
+    }
+
+    // Never overwrite another live COM object's storage.
+    for &ptr in o.0.keys() {
+        let size = m.heap_allocation_size(PROCESS_HEAP, ptr)
+            .ok_or(FAULT)?;
+
+        if overlaps(ptr, size as u64) {
+            return Ok(INVALID);
+        }
+    }
+
+    m.check_write(out, 8)
+        .map_err(ExitReason::MemoryFault)?;
+
+    m.write_u64(out, 0)
+        .map_err(ExitReason::MemoryFault)?;
+
+    let iid = read_iid(m, a.r9)?;
+
+    if iid != Some(CLXXIX_SIGNATURE_IID)
+        && iid != Some(UNKNOWN)
+    {
+        return Ok(NO_INTERFACE);
+    }
+
+    if arguments == 0 || count == 0 {
+        return Ok(INVALID);
+    }
+
+    // Only single-command signatures with no root signature
+    // dependency are currently admitted.
+    if count != 1 || a.r8 != 0 {
+        eprintln!(
+            "[CLXXIX] unsupported signature count={count} root={:#x}",
+            a.r8
+        );
+
+        return Ok(UNSUPPORTED);
+    }
+
+    // Read the active Type field only.
+    // The inactive union and ABI padding need not be initialized.
+    let kind = m.read_u32(arguments)
+        .map_err(ExitReason::MemoryFault)?;
+
+    eprintln!(
+        "[CLXXIX] CreateCommandSignature device={:#x} stride={stride} count={count} type={kind} node={node} arguments={arguments:#x} out={out:#x}",
+        a.rcx
+    );
+
+    if let Err(hr) =
+        clxxix_validate_signature(stride, count, node, kind)
+    {
+        eprintln!(
+            "[CLXXIX] signature rejected type={kind} stride={stride} hr={hr:#x}"
+        );
+
+        return Ok(hr);
+    }
+
+
+
+    if kind == CLXXXI_DISPATCH_MESH {
+        eprintln!(
+            "[CLXXXI] admitted DispatchMesh signature stride={stride} count={count} node={node} execution=unsupported"
+        );
+    }
+
+    if kind == CLXXX_CONSOLE_DISPATCH {
+        eprintln!(
+            "[CLXXX] admitted console signature type={kind} stride={stride} node={node} execution=unsupported"
+        );
+    }
+
+    if refs == u32::MAX {
+        return Ok(OUT_OF_MEMORY);
+    }
+
+    let Some(ptr) = allocate(
+        m,
+        &mut o,
+        Kind::CommandSignature,
+        GraphicsHandle::NULL,
+        Some(a.rcx),
+        vt,
+    )? else {
+        return Ok(OUT_OF_MEMORY);
+    };
+
+    o.0.get_mut(&ptr)
+        .expect("new command signature")
+        .clxxix_signature = Some([stride, kind, node]);
+
+    // Roll back object creation if output publication fails.
+    if let Err(error) = m.write_u64(out, ptr) {
+        o.0.remove(&ptr);
+
+        o.0.get_mut(&a.rcx)
+            .expect("parent device")
+            .references -= 1;
+
+        if !m.release_heap_allocation(PROCESS_HEAP, ptr) {
+            return Err(FAULT);
+        }
+
+        return Err(ExitReason::MemoryFault(error));
+    }
+
+    eprintln!(
+        "[CLXXIX] command signature created object={ptr:#x} stride={stride} type={kind} execution=unsupported"
+    );
+
+    Ok(0)
+}
+
+fn clxxi_create_query_heap(
+    objects: &Mutex<Objects>,
+    vt: &[u64],
+    a: &Win64Args,
+    m: &mut GuestMemory,
+) -> Result<u64, ExitReason> {
+    if a.rdx == 0 || a.r8 == 0 {
+        return Ok(INVALID);
+    }
+    let mut o = objects.lock().map_err(|_| FAULT)?;
+    if a.r9 != 0 {
+        let end = a.r9.checked_add(8).ok_or(FAULT)?;
+        let overlaps = |p: u64, n: u64| p.checked_add(n).is_none_or(|stop| a.r9 < stop && p < end);
+        if overlaps(a.rdx, 12) || overlaps(a.r8, 16) {
+            return Ok(INVALID);
+        }
+        // Never clear or publish through another live COM object's storage.
+        for &p in o.0.keys() {
+            let n = m.heap_allocation_size(PROCESS_HEAP, p).ok_or(FAULT)?;
+            if overlaps(p, n as u64) {
+                return Ok(INVALID);
+            }
+        }
+        m.check_write(a.r9, 8).map_err(ExitReason::MemoryFault)?;
+        m.write_u64(a.r9, 0).map_err(ExitReason::MemoryFault)?;
+    }
+    let Some(dev) = o.0.get(&a.rcx).filter(|d| d.kind == Kind::Device) else {
+        return Ok(INVALID);
+    };
+    let refs = dev.references;
+    let iid = read_iid(m, a.r8)?;
+    if iid != Some(CLXXI_QUERY_HEAP_IID) && iid != Some(UNKNOWN) {
+        return Ok(NO_INTERFACE);
+    }
+    let mut raw = [0u8; 12];
+    m.read_bytes(a.rdx, &mut raw)
+        .map_err(ExitReason::MemoryFault)?;
+    let desc = [read32(&raw, 0), read32(&raw, 4), read32(&raw, 8)];
+    let [ty, count, node] = desc;
+    eprintln!(
+        "[CLXXI] CreateQueryHeap device={:#x} type={ty} count={count} node={node:#x} out={:#x}",
+        a.rcx, a.r9
+    );
+    if count == 0 || !matches!(node, 0 | 1) {
+        return Ok(INVALID);
+    }
+    // Public heap types: occlusion, timestamps, pipeline statistics.
+    if !matches!(ty, 0..=2) {
+        return Ok(UNSUPPORTED);
+    }
+    if count > CLXXI_MAX_QUERIES {
+        return Ok(OUT_OF_MEMORY);
+    }
+    // NULL output is a documented descriptor-validation probe, not creation.
+    if a.r9 == 0 {
+        return Ok(1);
+    }
+    let live: usize =
+        o.0.values()
+            .filter_map(|x| x.clxxi_query_heap)
+            .map(|d| d[1] as usize)
+            .sum();
+    if live
+        .checked_add(count as usize)
+        .is_none_or(|n| n > CLXXI_MAX_TOTAL_QUERIES)
+        || refs == u32::MAX
+    {
+        return Ok(OUT_OF_MEMORY);
+    }
+    let Some(p) = allocate(
+        m,
+        &mut o,
+        Kind::QueryHeap,
+        GraphicsHandle::NULL,
+        Some(a.rcx),
+        vt,
+    )?
+    else {
+        return Ok(OUT_OF_MEMORY);
+    };
+    // Keep the validated descriptor and reserved logical slots in the COM
+    // object. No query is valid/resolved until a real execution path exists.
+    o.0.get_mut(&p).expect("new query heap").clxxi_query_heap = Some(desc);
+    if let Err(e) = m.write_u64(a.r9, p) {
+        o.0.remove(&p);
+        o.0.get_mut(&a.rcx).expect("parent device").references -= 1;
+        if !m.release_heap_allocation(PROCESS_HEAP, p) {
+            return Err(FAULT);
+        }
+        return Err(ExitReason::MemoryFault(e));
+    }
+    eprintln!(
+        "[CLXXI] query heap created object={p:#x} type={ty} count={count} execution=unsupported"
+    );
+    Ok(0)
+}
+
+#[cfg(test)]
+mod phoenix_clxxi_tests {
+    use super::*;
+    use crate::memory::MemoryPermissions;
+
+    #[test]
+    fn phoenix_clxxi_query_heap_lifetime() {
+        let state = Arc::new(ServicesState::new(Arc::new(super::super::MockClock::new(
+            0,
+        ))));
+        let mut registry = ImportRegistry::new();
+        let objects = register_objects(&mut registry, &state);
+        let mut m = GuestMemory::new();
+        m.map_region(0x10000, 4096, MemoryPermissions::READ_WRITE)
+            .unwrap();
+        assert_eq!(
+            create_xbox_device_object(&state, &objects, &mut m, &DEVICE, 0x10050).unwrap(),
+            0
+        );
+        let dev = m.read_u64(0x10050).unwrap();
+        m.write_u32(0x10000, 2).unwrap();
+        m.write_u32(0x10004, 32).unwrap();
+        m.write_u32(0x10008, 1).unwrap();
+        m.write_bytes(0x10020, &CLXXI_QUERY_HEAP_IID).unwrap();
+        let mut a = Win64Args {
+            rcx: dev,
+            rdx: 0x10000,
+            r8: 0x10020,
+            r9: 0x10040,
+            rsp: 0,
+        };
+        let vt = [0x1234u64; 8];
+        assert_eq!(
+            clxxi_create_query_heap(&objects, &vt, &a, &mut m).unwrap(),
+            0
+        );
+        let p = m.read_u64(a.r9).unwrap();
+        assert_ne!(p, 0);
+        {
+            let o = objects.lock().unwrap();
+            assert!(o.0[&p].kind == Kind::QueryHeap);
+            assert_eq!(o.0[&p].clxxi_query_heap, Some([2, 32, 1]));
+            assert_eq!(o.0[&p].parent, Some(dev));
+            assert_eq!(o.0[&dev].references, 2);
+        }
+        a.rcx = p;
+        a.rdx = 0x10020;
+        a.r8 = 0x10060;
+        assert_eq!(query(&objects, &a, &mut m).unwrap(), 0);
+        assert_eq!(m.read_u64(0x10060).unwrap(), p);
+        assert_eq!(release(&objects, &state, &mut m, p).unwrap(), 1);
+        assert_eq!(release(&objects, &state, &mut m, p).unwrap(), 0);
+        assert!(!objects.lock().unwrap().0.contains_key(&p));
+        assert_eq!(objects.lock().unwrap().0[&dev].references, 1);
+        assert_eq!(release(&objects, &state, &mut m, dev).unwrap(), 0);
+    }
+
+    #[test]
+    fn phoenix_clxxi_query_heap_validation() {
+        let state = Arc::new(ServicesState::new(Arc::new(super::super::MockClock::new(
+            0,
+        ))));
+        let mut registry = ImportRegistry::new();
+        let objects = register_objects(&mut registry, &state);
+        let mut m = GuestMemory::new();
+        m.map_region(0x10000, 4096, MemoryPermissions::READ_WRITE)
+            .unwrap();
+        assert_eq!(
+            create_xbox_device_object(&state, &objects, &mut m, &DEVICE, 0x10050).unwrap(),
+            0
+        );
+        let dev = m.read_u64(0x10050).unwrap();
+        m.write_bytes(0x10020, &CLXXI_QUERY_HEAP_IID).unwrap();
+        let mut a = Win64Args {
+            rcx: dev,
+            rdx: 0x10000,
+            r8: 0x10020,
+            r9: 0x10040,
+            rsp: 0,
+        };
+        let vt = [0x1234u64; 8];
+        for (ty, count, node, expected) in [
+            (0, 0, 1, INVALID),
+            (2, 1, 3, INVALID),
+            (4, 1, 1, UNSUPPORTED),
+            (0, CLXXI_MAX_QUERIES + 1, 1, OUT_OF_MEMORY),
+        ] {
+            m.write_u32(0x10000, ty).unwrap();
+            m.write_u32(0x10004, count).unwrap();
+            m.write_u32(0x10008, node).unwrap();
+            assert_eq!(
+                clxxi_create_query_heap(&objects, &vt, &a, &mut m).unwrap(),
+                expected
+            );
+            assert_eq!(m.read_u64(a.r9).unwrap(), 0);
+        }
+        m.write_u32(0x10000, 0).unwrap();
+        m.write_u32(0x10004, 8).unwrap();
+        m.write_u32(0x10008, 1).unwrap();
+        a.r9 = 0;
+        assert_eq!(
+            clxxi_create_query_heap(&objects, &vt, &a, &mut m).unwrap(),
+            1
+        );
+        a.r9 = 0x10000;
+        assert_eq!(
+            clxxi_create_query_heap(&objects, &vt, &a, &mut m).unwrap(),
+            INVALID
+        );
+        assert_eq!(objects.lock().unwrap().0.len(), 1);
+        assert_eq!(release(&objects, &state, &mut m, dev).unwrap(), 0);
+    }
+}
+
+#[cfg(test)]
+mod phoenix_clxxv_tests {
+    use super::*;
+
+    fn descriptor(format: u32, count: u32, flags: u32,
+                  extension: u32) -> [u8; 48] {
+        let mut raw = [0u8; 48];
+
+        for (at, value) in [
+            (0, format),
+            (4, 1),
+            (8, 5768),
+            (24, count),
+            (32, flags),
+            (36, extension),
+        ] {
+            raw[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        }
+
+        raw[40..48].copy_from_slice(&0x20000u64.to_le_bytes());
+        raw
+    }
+
+    #[test]
+    fn phoenix_clxxv_typed_r16_layout() {
+        let raw = descriptor(57, 3072, 0, 0);
+        assert_eq!(
+            clxxv_parse_r16_srv(&raw),
+            Some((0x20000, 0, 3072))
+        );
+        assert!(cxliii_parse_raw_srv(&raw).is_none());
+    }
+
+    #[test]
+    fn phoenix_clxxv_raw_layout_preserved() {
+        let raw = descriptor(39, 64, 1, 0xffff);
+        assert_eq!(
+            cxliii_parse_raw_srv(&raw),
+            Some((0x20000, 0, 64))
+        );
+        assert!(clxxv_parse_r16_srv(&raw).is_none());
+    }
+
+    #[test]
+    fn phoenix_clxxv_reject_invalid_typed_layouts() {
+        for raw in [
+            descriptor(57, 0, 0, 0),
+            descriptor(57, 3072, 1, 0),
+            descriptor(57, 3072, 0, 0xffff),
+            descriptor(39, 3072, 0, 0),
+        ] {
+            assert!(clxxv_parse_r16_srv(&raw).is_none());
+        }
+
+        let mut raw = descriptor(57, 3072, 0, 0);
+        raw[16..24].copy_from_slice(&u64::MAX.to_le_bytes());
+        assert!(clxxv_parse_r16_srv(&raw).is_none());
+    }
+
+    #[test]
+    fn phoenix_clxxv_two_byte_element_offset() {
+        let mut raw = descriptor(57, 16, 0, 0);
+        raw[16..24].copy_from_slice(&3u64.to_le_bytes());
+
+        assert_eq!(
+            clxxv_parse_r16_srv(&raw),
+            Some((0x20000, 6, 16))
+        );
+    }
+}
+
+
+#[cfg(test)]
+mod phoenix_clxxvi_tests {
+    use super::*;
+
+    #[test]
+    fn phoenix_clxxvi_contained_typed_view() {
+        assert_eq!(
+            clxxvi_buffer_relative_offset(
+                0x10000, 65536, 0x12000, 6144, 0, 6144
+            ),
+            Some(8192)
+        );
+
+        assert_eq!(
+            clxxvi_buffer_relative_offset(
+                0x10000, 65536, 0x12000, 6144, 6, 32
+            ),
+            Some(8198)
+        );
+    }
+
+    #[test]
+    fn phoenix_clxxvi_reject_invalid_ranges() {
+        for args in [
+            (0x10000, 65536, 0xffff, 6144, 0, 6144),
+            (0x10000, 65536, 0x1f000, 6144, 0, 6144),
+            (0x10000, 65536, 0x12000, 6144, 2, 6144),
+            (0x10000, 65536, 0x12000, 0, 0, 0),
+            (u64::MAX - 16, 65536, u64::MAX - 8, 8, 0, 8),
+        ] {
+            assert_eq!(
+                clxxvi_buffer_relative_offset(
+                    args.0, args.1, args.2,
+                    args.3, args.4, args.5
+                ),
+                None
+            );
+        }
+    }
+}
+
+
+#[cfg(test)]
+mod phoenix_clxxix_tests {
+    use super::*;
+    use crate::memory::MemoryPermissions;
+
+    #[test]
+    fn phoenix_clxxix_command_sizes() {
+        assert_eq!(clxxix_command_bytes(0), Some(16));
+        assert_eq!(clxxix_command_bytes(1), Some(20));
+        assert_eq!(clxxix_command_bytes(2), Some(12));
+        assert_eq!(clxxix_command_bytes(255), None);
+    }
+
+    #[test]
+    fn phoenix_clxxix_valid_signatures() {
+        assert!(clxxix_validate_signature(
+            16, 1, 0, 0
+        ).is_ok());
+
+        assert!(clxxix_validate_signature(
+            20, 1, 0, 1
+        ).is_ok());
+
+        assert!(clxxix_validate_signature(
+            16, 1, 0, 2
+        ).is_ok());
+
+        assert!(clxxix_validate_signature(
+            12, 1, 1, 2
+        ).is_ok());
+    }
+
+    #[test]
+    fn phoenix_clxxix_invalid_signatures() {
+        for (stride, count, node, kind) in [
+            (0, 1, 0, 0),
+            (12, 1, 0, 0),
+            (16, 1, 0, 1),
+            (17, 1, 0, 0),
+            (16, 0, 0, 0),
+            (16, 2, 0, 0),
+            (16, 1, 3, 0),
+            (16, 1, 0, 255),
+        ] {
+            assert!(
+                clxxix_validate_signature(
+                    stride, count, node, kind
+                ).is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn phoenix_clxxix_signature_lifecycle() {
+        let state = Arc::new(ServicesState::new(
+            Arc::new(super::super::MockClock::new(0))
+        ));
+
+        let mut registry = ImportRegistry::new();
+
+        let objects = register_objects(
+            &mut registry, &state
+        );
+
+        let mut m = GuestMemory::new();
+
+        for base in [0x8000, 0x10000] {
+            m.map_region(
+                base,
+                4096,
+                MemoryPermissions::READ_WRITE,
+            ).unwrap();
+        }
+
+        assert_eq!(
+            create_xbox_device_object(
+                &state,
+                &objects,
+                &mut m,
+                &DEVICE,
+                0x10100,
+            ).unwrap(),
+            0
+        );
+
+        let dev = m.read_u64(0x10100).unwrap();
+
+        // D3D12_COMMAND_SIGNATURE_DESC
+        m.write_u32(0x10200, 16).unwrap();
+        m.write_u32(0x10204, 1).unwrap();
+        m.write_u64(0x10208, 0x10300).unwrap();
+        m.write_u32(0x10210, 0).unwrap();
+
+        // DRAW
+        m.write_u32(0x10300, 0).unwrap();
+
+        m.write_bytes(
+            0x10400,
+            &CLXXIX_SIGNATURE_IID,
+        ).unwrap();
+
+        m.write_u64(0x8028, 0x10108).unwrap();
+
+        let a = Win64Args {
+            rcx: dev,
+            rdx: 0x10200,
+            r8: 0,
+            r9: 0x10400,
+            rsp: 0x8000,
+        };
+
+        let vt = [0x1234u64; 8];
+
+        assert_eq!(
+            clxxix_create_command_signature(
+                &objects, &vt, &a, &mut m
+            ).unwrap(),
+            0
+        );
+
+        let sig = m.read_u64(0x10108).unwrap();
+
+        assert_ne!(sig, 0);
+
+        {
+            let o = objects.lock().unwrap();
+
+            assert!(o.0[&sig].kind == Kind::CommandSignature);
+
+            assert_eq!(
+                o.0[&sig].clxxix_signature,
+                Some([16, 0, 0])
+            );
+
+            assert_eq!(
+                o.0[&sig].parent,
+                Some(dev)
+            );
+
+            assert_eq!(o.0[&dev].references, 2);
+        }
+
+        let dvt = m.read_u64(dev).unwrap();
+
+        let expected = registry.dynamic_trampolines()
+            .expose(
+                registry.service_index(
+                    PRIVATE,
+                    "CreateCommandSignature",
+                ).unwrap()
+            );
+
+        assert_eq!(
+            m.read_u64(dvt + 41 * 8).unwrap(),
+            expected
+        );
+
+        assert_eq!(
+            release(
+                &objects, &state, &mut m, sig
+            ).unwrap(),
+            0
+        );
+
+        {
+            let o = objects.lock().unwrap();
+
+            assert!(!o.0.contains_key(&sig));
+            assert_eq!(o.0[&dev].references, 1);
+        }
+
+        assert_eq!(
+            release(
+                &objects, &state, &mut m, dev
+            ).unwrap(),
+            0
+        );
+    }
+}
+
+
+#[cfg(test)]
+mod phoenix_clxxx_tests {
+    use super::*;
+
+    #[test]
+    fn phoenix_clxxx_console_signature() {
+        assert_eq!(
+            clxxix_command_bytes(CLXXX_CONSOLE_DISPATCH),
+            Some(12)
+        );
+
+        assert_eq!(
+            clxxix_validate_signature(12, 1, 0, 105),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn phoenix_clxxx_reject_invalid_console_signatures() {
+        for (stride, count, node) in [
+            (8, 1, 0),
+            (16, 1, 0),
+            (12, 0, 0),
+            (12, 2, 0),
+            (12, 1, 1),
+            (12, 1, 2),
+        ] {
+            assert!(
+                clxxix_validate_signature(
+                    stride, count, node, 105
+                ).is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn phoenix_clxxx_standard_signatures_preserved() {
+        assert_eq!(
+            clxxix_validate_signature(16, 1, 0, 0),
+            Ok(())
+        );
+
+        assert_eq!(
+            clxxix_validate_signature(20, 1, 0, 1),
+            Ok(())
+        );
+
+        assert_eq!(
+            clxxix_validate_signature(12, 1, 0, 2),
+            Ok(())
+        );
+
+        assert!(
+            clxxix_validate_signature(
+                12, 1, 0, 106
+            ).is_err()
+        );
+    }
+}
+
+
+#[cfg(test)]
+mod phoenix_clxxxi_tests {
+    use super::*;
+
+    #[test]
+    fn phoenix_clxxxi_mesh_argument_size() {
+        assert_eq!(
+            clxxix_command_bytes(CLXXXI_DISPATCH_MESH),
+            Some(12)
+        );
+    }
+
+    #[test]
+    fn phoenix_clxxxi_mesh_validation() {
+        assert_eq!(
+            clxxix_validate_signature(12, 1, 0, 10),
+            Ok(())
+        );
+
+        assert_eq!(
+            clxxix_validate_signature(16, 1, 0, 10),
+            Ok(())
+        );
+
+        for (stride, count, node) in [
+            (0, 1, 0),
+            (8, 1, 0),
+            (13, 1, 0),
+            (12, 0, 0),
+            (12, 2, 0),
+            (12, 1, 3),
+        ] {
+            assert!(
+                clxxix_validate_signature(
+                    stride, count, node, 10
+                ).is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn phoenix_clxxxi_previous_contracts() {
+        for (stride, kind) in [
+            (16, 0),
+            (20, 1),
+            (12, 2),
+            (12, 105),
+        ] {
+            assert_eq!(
+                clxxix_validate_signature(
+                    stride, 1, 0, kind
+                ),
+                Ok(())
+            );
+        }
     }
 }
