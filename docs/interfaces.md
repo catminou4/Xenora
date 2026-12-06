@@ -2672,6 +2672,69 @@ virtual addresses are an explicit reservation and mapping model with bounds,
 overlap, alignment and translation checks; no guest address is cast to a host
 pointer and the model makes no Xbox page-table claim.
 
+The separate `d3d12.dll` COM device path uses vtable slot 14 for
+`CreateDescriptorHeap` and slot 15 for `GetDescriptorHandleIncrementSize`.
+`XENORA_CXXX_HEAP_TRACE=1` logs the creation call with the selected input
+layout, the guest return address, the descriptor pointer, the requested
+interface ID in GUID text order, all eight descriptor words (the four after a
+standard descriptor are informational and never validated), the returned
+object, effective CPU base, HRESULT and rejection reason.
+The input layout is selected explicitly, never inferred from the descriptor
+bytes. `XENORA_CLXXII_HEAP_LAYOUT` chooses the session default:
+`standard` for the public 16-byte `D3D12_DESCRIPTOR_HEAP_DESC`, or
+`extended` for the experimental 32-byte candidate.
+`XENORA_CLXXII_STANDARD_HEAP_CALLERS` and
+`XENORA_CLXXII_EXTENDED_HEAP_CALLERS` take comma-separated guest return
+addresses (hexadecimal with the `0x` prefix, or decimal) and override the
+default per call site. Without these variables, the older
+`XENORA_CXXX_EXTENDED_HEAP` switch keeps its historical meaning as the
+session default. A caller that declares the standard layout owns exactly 16
+bytes: the four 32-bit words for type, count, flags and node mask. Bytes
+after the descriptor are not read to decide the layout and never widen
+validation. A caller that declares the extended layout owns all 32 bytes:
+those words followed by a 64-bit requested CPU address and 64-bit byte span.
+A nonzero address must name a writable mapped range aligned to the
+reported 32-byte increment, and the span must equal count times 32. A zero
+address with an exact nonzero span allocates writable guest memory, released
+with the heap. A malformed extended descriptor is rejected; it is never
+silently reread as a standard descriptor. Heap ranges cannot overlap. The
+descriptor contents remain in Xenora's checked
+host-side slots; the guest address is used as the CPU descriptor handle.
+Shader-visible heaps retain their existing GPU handle encoding. The
+handle-return ABI of the heap-start methods is selected separately through
+`XENORA_CLXXII_HEAP_HANDLE_ABI`: `rax` returns the eight-byte CPU and GPU
+handles in `RAX`, and `out-pointer` writes them through the caller's output
+pointer (the authored desktop fixture form). Without that variable, the older
+`XENORA_CXXX_EXTENDED_HEAP` switch keeps its historical meaning. One ABI
+serves every heap of the session, whichever input layout created it.
+The 32-byte
+layout is a candidate inferred from local traces, not a verified Xbox ABI.
+The standard layout is the documented desktop contract.
+COM heaps admit at most 2,097,152 descriptors, with sparse storage for large
+empty heaps; the public `xenora_graphics.dll`
+heap and root-table limits remain 64.
+
+Null descriptor support is typed, and descriptor creation is a separate
+capability from shader execution. A null SRV records its declared
+`D3D12_SRV_DIMENSION` and DXGI format. The executing pipeline performs a 2D
+float `Texture2D.Sample`, so a null view binds only when its dimension is
+`TEXTURE2D` and its format is a float sampling format. An integer format such
+as `R32_UINT` is rejected with an explicit unsupported binding error rather than
+being sampled as zero. `D3D12_SRV_DIMENSION` value 11 is the raytracing
+acceleration-structure view, not a buffer view; it is recognised and rejected
+explicitly. `XENORA_CXXXVI_NULL_HEADER=1` admits the experimentally observed
+all-zero null SRV/UAV union, and every union word defined by the view dimension
+must be zero. The UAV description is read with the documented per-dimension
+union size, so only the active `D3D12_*_UAV` member is compared; `BUFFER`
+dimension 1 is included in the experimental null admission, and a non-NULL
+resource keeps strict validation. A UAV destination must be an increment-aligned
+slot in a `CBV_SRV_UAV` heap owned by the calling device.
+Null render-target and depth-stencil descriptors can also be
+created; binding or clearing one is a no-op. `XENORA_CXXXIX_SHADER_TRACE=1`
+reports shader container magic, byte length, content fingerprint and pipeline
+rejection fields. The fingerprint is a local pipeline-cache identity diagnostic,
+not a signature or a security boundary.
+
 The exact exports, arguments and limits are in the
 [guest graphics command path](runtime/guest-graphics.md).
 
