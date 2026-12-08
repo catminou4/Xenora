@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Local Schannel SSPI adapter for TLS 1.2, using explicit guest trust anchors
-//! and synthetic server credentials. Public Win64 layouts follow sspi.h and schannel.h.
+//! Local Schannel SSPI adapter for TLS 1.2 and TLS 1.3, using explicit guest
+//! trust anchors and synthetic credentials. Public Win64 layouts follow sspi.h
+//! and schannel.h.
+//!
+//! Post-handshake TLS 1.3 messages follow the documented `DecryptMessage`
+//! contract: `SEC_I_RENEGOTIATE`, then `InitializeSecurityContext` or
+//! `AcceptSecurityContext`. Microsoft documents no way to request a KeyUpdate;
+//! Xenora maps `ApplyControlToken(SCHANNEL_RENEGOTIATE)` to one. Ed25519
+//! credentials are a Xenora extension.
 #![allow(clippy::too_many_arguments)]
 
 use super::crypt32;
@@ -9,14 +16,19 @@ use crate::memory::{GuestMemory, PROCESS_HEAP};
 use crate::runtime::ServiceContext;
 use std::collections::{BTreeMap, BTreeSet};
 use xenora_tls::Error;
+use xenora_tls::negotiate::{Connection, TLS13, Versions};
 use xenora_tls::pk::SigningKey;
-use xenora_tls::tls12::{self, ClientConfig, ServerConfig, TlsConnection};
+use xenora_tls::tls13::{
+    self, ClientAuth, ClientConfig, GROUP_X25519, Identity, MAX_PLAINTEXT, ServerConfig, Session,
+    Suite,
+};
 use xenora_tls::x509::Certificate;
 
 type Outcome = Result<u32, ExitReason>;
 const OK: u32 = 0;
 const CONTINUE: u32 = 0x0009_0312;
 const CONTEXT_EXPIRED: u32 = 0x0009_0317;
+const RENEGOTIATE: u32 = 0x0009_0321;
 const CONTEXT_EXPIRED_ERROR: u32 = 0x8009_0317;
 const INSUFFICIENT_MEMORY: u32 = 0x8009_0300;
 const INVALID_HANDLE: u32 = 0x8009_0301;
@@ -33,6 +45,7 @@ const ILLEGAL_MESSAGE: u32 = 0x8009_0326;
 const CERT_UNKNOWN: u32 = 0x8009_0327;
 const CERT_EXPIRED: u32 = 0x8009_0328;
 const DECRYPT_FAILURE: u32 = 0x8009_0330;
+const APPLICATION_PROTOCOL_MISMATCH: u32 = 0x8009_0367;
 const CRED_COOKIE: u64 = 0x5353_5049_4352_4544;
 const CTX_COOKIE: u64 = 0x5353_5049_4354_5854;
 const MAX_HANDLES: usize = 64;
@@ -46,23 +59,73 @@ const MISSING: u32 = 4;
 const EXTRA: u32 = 5;
 const STREAM_TRAILER: u32 = 6;
 const STREAM_HEADER: u32 = 7;
+const APPLICATION_PROTOCOLS: u32 = 18;
+const MAX_SESSIONS: usize = 32;
+const PROTOCOL_TLS12_SERVER: u32 = 0x400;
+const PROTOCOL_TLS12_CLIENT: u32 = 0x800;
+const PROTOCOL_TLS13_SERVER: u32 = 0x1000;
+const PROTOCOL_TLS13_CLIENT: u32 = 0x2000;
+const PROTOCOLS: u32 = 0x3c00;
+const MUTUAL_AUTH: u32 = 2;
 const ALLOCATE_MEMORY: u32 = 0x100;
 const INBOUND: u32 = 1;
 const OUTBOUND: u32 = 2;
 
+/// Protocol and cipher limits chosen by the credential structure.
+#[derive(Clone)]
+struct Policy {
+    /// `grbitEnabledProtocols` bits this adapter implements.
+    protocols: u32,
+    suites: Vec<Suite>,
+    /// The only TLS 1.2 suites use AES-128.
+    tls12_cipher: bool,
+    /// Session tickets are issued and offered.
+    reconnect: bool,
+}
+impl Policy {
+    fn versions(&self, server: bool) -> Versions {
+        let (old, new) = if server {
+            (PROTOCOL_TLS12_SERVER, PROTOCOL_TLS13_SERVER)
+        } else {
+            (PROTOCOL_TLS12_CLIENT, PROTOCOL_TLS13_CLIENT)
+        };
+        Versions {
+            tls12: self.protocols & old != 0 && self.tls12_cipher,
+            tls13: self.protocols & new != 0 && !self.suites.is_empty(),
+        }
+    }
+}
 #[derive(Clone)]
 struct Credentials {
     usage: u32,
     roots: Vec<Certificate>,
     material: Option<(Vec<Certificate>, SigningKey)>,
+    policy: Policy,
+    /// Scopes tickets to the server identity that issued them.
+    ticket_key: [u8; 32],
 }
 #[derive(Clone)]
 struct ContextEntry {
     server: bool,
     credential: u64,
-    tls: TlsConnection,
+    tls: Connection,
     shutdown: bool,
     shutdown_sent: bool,
+    /// `ApplyControlToken` asked for a KeyUpdate.
+    key_update: bool,
+    /// `DecryptMessage` returned `SEC_I_RENEGOTIATE`.
+    post_handshake: bool,
+    /// The client's session cache name, when tickets are allowed.
+    cache_name: Option<String>,
+    /// The identifier of the offered cached session.
+    offered: Option<[u8; 32]>,
+    session_id: [u8; 32],
+}
+
+#[derive(Clone)]
+struct CachedSession {
+    session: Session,
+    id: [u8; 32],
 }
 
 #[derive(Default)]
@@ -71,11 +134,32 @@ pub(crate) struct SspiState {
     credentials: BTreeMap<u64, Credentials>,
     contexts: BTreeMap<u64, ContextEntry>,
     allocations: BTreeSet<u64>,
+    /// Client tickets by credential handle and server name (SNI).
+    sessions: BTreeMap<(u64, String), CachedSession>,
 }
 impl SspiState {
     fn next_handle(&mut self) -> Option<u64> {
         self.next = self.next.checked_add(1)?;
         Some(self.next)
+    }
+    fn remember(&mut self, entry: &mut ContextEntry) {
+        let (Some(session), Some(name)) = (entry.tls.take_session(), &entry.cache_name) else {
+            return;
+        };
+        let key = (entry.credential, name.clone());
+        if self.sessions.len() >= MAX_SESSIONS
+            && !self.sessions.contains_key(&key)
+            && let Some(oldest) = self.sessions.keys().next().cloned()
+        {
+            self.sessions.remove(&oldest);
+        }
+        self.sessions.insert(
+            key,
+            CachedSession {
+                session,
+                id: entry.session_id,
+            },
+        );
     }
 }
 
@@ -86,10 +170,21 @@ fn status(error: Error) -> u32 {
         Error::UntrustedRoot => UNTRUSTED_ROOT,
         Error::CertificateExpired => CERT_EXPIRED,
         Error::InvalidCertificate | Error::InvalidUsage => CERT_UNKNOWN,
-        Error::InvalidKey => NO_CREDENTIALS,
+        Error::InvalidKey | Error::CertificateRequired => NO_CREDENTIALS,
         Error::Closed => CONTEXT_EXPIRED_ERROR,
         Error::Unsupported => UNSUPPORTED,
         Error::Limit => INSUFFICIENT_MEMORY,
+        Error::NoApplicationProtocol => APPLICATION_PROTOCOL_MISMATCH,
+        Error::PeerAlert(alert) => match alert {
+            20 | 51 => DECRYPT_FAILURE,
+            42 | 43 | 46 => CERT_UNKNOWN,
+            45 => CERT_EXPIRED,
+            48 => UNTRUSTED_ROOT,
+            70 => UNSUPPORTED,
+            116 => NO_CREDENTIALS,
+            120 => APPLICATION_PROTOCOL_MISMATCH,
+            _ => ILLEGAL_MESSAGE,
+        },
         _ => ILLEGAL_MESSAGE,
     }
 }
@@ -167,32 +262,101 @@ fn string(memory: &GuestMemory, address: u64, wide: bool) -> Option<String> {
 struct CredentialInput {
     cert: u64,
     root: u64,
+    policy: Policy,
 }
+
+fn cipher_strength(suite: Suite) -> u32 {
+    match suite {
+        Suite::Aes128GcmSha256 => 128,
+        Suite::Aes256GcmSha384 | Suite::Chacha20Poly1305Sha256 => 256,
+    }
+}
+
+/// `TLS_PARAMETERS` of `SCH_CREDENTIALS`: disabled protocols and ciphers. Any
+/// restriction this adapter cannot honour rejects the credential.
+fn tls_parameters(memory: &GuestMemory, address: u64, policy: &mut Policy) -> Option<()> {
+    let parameters = read::<40>(memory, address)?;
+    if le32(&parameters, 0) != 0 || le64(&parameters, 8) != 0 || le32(&parameters, 32) > 1 {
+        return None;
+    }
+    policy.protocols &= !le32(&parameters, 16);
+    let count = le32(&parameters, 20);
+    if count > 8 {
+        return None;
+    }
+    for index in 0..u64::from(count) {
+        let at = le64(&parameters, 24).checked_add(index * 48)?;
+        let setting = read::<48>(memory, at)?;
+        let length = usize::from(u16::from_le_bytes([setting[8], setting[9]]));
+        // Cipher usage only, with no chaining mode or key length qualifier.
+        if le32(&setting, 0) != 2
+            || le32(&setting, 24) != 0
+            || le32(&setting, 40) != 0
+            || le32(&setting, 44) != 0
+            || length > 64
+            || !length.is_multiple_of(2)
+        {
+            return None;
+        }
+        let mut bytes = vec![0; length];
+        memory.read_bytes(le64(&setting, 16), &mut bytes).ok()?;
+        let units: Vec<u16> = bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| u16::from_le_bytes(*pair))
+            .collect();
+        match String::from_utf16(&units).ok()?.as_str() {
+            "AES" => {
+                policy.tls12_cipher = false;
+                policy
+                    .suites
+                    .retain(|suite| *suite == Suite::Chacha20Poly1305Sha256);
+            }
+            "CHACHA20_POLY1305" => policy
+                .suites
+                .retain(|suite| *suite != Suite::Chacha20Poly1305Sha256),
+            _ => return None,
+        }
+    }
+    Some(())
+}
+
 fn parse_credentials(memory: &GuestMemory, address: u64, usage: u32) -> Option<CredentialInput> {
+    let mut policy = Policy {
+        protocols: PROTOCOLS,
+        suites: Suite::ALL.to_vec(),
+        tls12_cipher: true,
+        reconnect: true,
+    };
     if address == 0 {
-        return (usage == OUTBOUND).then_some(CredentialInput { cert: 0, root: 0 });
+        return (usage == OUTBOUND).then_some(CredentialInput {
+            cert: 0,
+            root: 0,
+            policy,
+        });
     }
     let version = le32(&read::<4>(memory, address)?, 0);
     let (count, certs, root, flags) = match version {
         4 => {
             let cred = read::<80>(memory, address)?;
-            let protocols = le32(&cred, 56);
-            let allowed = if usage == INBOUND {
-                0x400
-            } else if usage == OUTBOUND {
-                0x800
-            } else {
-                0xc00
-            };
-            if protocols != 0 && protocols & allowed == 0
-                || le32(&cred, 24) != 0
+            let (minimum, maximum) = (le32(&cred, 60), le32(&cred, 64));
+            if le32(&cred, 24) != 0
                 || le32(&cred, 40) != 0
                 || le32(&cred, 76) != 0
-                || le32(&cred, 60) > 128
-                || (le32(&cred, 64) != 0 && le32(&cred, 64) < 128)
+                || minimum > 256
+                || (maximum != 0 && maximum < 128)
             {
                 return None;
             }
+            if le32(&cred, 56) != 0 {
+                policy.protocols &= le32(&cred, 56);
+            }
+            let allowed = |bits: u32| bits >= minimum && (maximum == 0 || bits <= maximum);
+            policy
+                .suites
+                .retain(|suite| allowed(cipher_strength(*suite)));
+            policy.tls12_cipher = allowed(128);
             (
                 le32(&cred, 4),
                 le64(&cred, 8),
@@ -202,8 +366,11 @@ fn parse_credentials(memory: &GuestMemory, address: u64, usage: u32) -> Option<C
         }
         5 => {
             let cred = read::<72>(memory, address)?;
-            if le32(&cred, 4) != 0 || le32(&cred, 32) != 0 || le32(&cred, 56) != 0 {
+            if le32(&cred, 4) != 0 || le32(&cred, 32) != 0 || le32(&cred, 56) > 1 {
                 return None;
+            }
+            if le32(&cred, 56) == 1 {
+                tls_parameters(memory, le64(&cred, 64), &mut policy)?;
             }
             (
                 le32(&cred, 8),
@@ -219,6 +386,15 @@ fn parse_credentials(memory: &GuestMemory, address: u64, usage: u32) -> Option<C
     if count > 1 || flags & !(0x2 | 0x10 | 0x20 | 0x80 | 0x400000) != 0 {
         return None;
     }
+    // SCH_CRED_DISABLE_RECONNECTS.
+    policy.reconnect = flags & 0x80 == 0;
+    // Each requested direction needs at least one implemented protocol.
+    for (bit, server) in [(INBOUND, true), (OUTBOUND, false)] {
+        let versions = policy.versions(server);
+        if usage & bit != 0 && !versions.tls12 && !versions.tls13 {
+            return None;
+        }
+    }
     let cert = if count == 1 {
         le64(&read::<8>(memory, certs)?, 0)
     } else {
@@ -227,7 +403,33 @@ fn parse_credentials(memory: &GuestMemory, address: u64, usage: u32) -> Option<C
     if count == 1 && cert == 0 || usage & INBOUND != 0 && cert == 0 {
         return None;
     }
-    Some(CredentialInput { cert, root })
+    Some(CredentialInput { cert, root, policy })
+}
+
+/// The ALPN names of a `SECBUFFER_APPLICATION_PROTOCOLS` buffer holding one
+/// `SEC_APPLICATION_PROTOCOL_LIST`.
+fn application_protocols(bytes: &[u8]) -> Option<Vec<Vec<u8>>> {
+    let total = le32(bytes.get(..4)?, 0) as usize;
+    let list = bytes.get(4..4usize.checked_add(total)?)?;
+    // SecApplicationProtocolNegotiationExt_ALPN.
+    if le32(list.get(..4)?, 0) != 2 {
+        return None;
+    }
+    let size = usize::from(u16::from_le_bytes(list.get(4..6)?.try_into().ok()?));
+    let mut names = list.get(6..)?;
+    if size == 0 || names.len() != size {
+        return None;
+    }
+    let mut out = Vec::new();
+    while let Some((&length, rest)) = names.split_first() {
+        if length == 0 || out.len() >= 32 {
+            return None;
+        }
+        let (name, rest) = rest.split_at_checked(usize::from(length))?;
+        out.push(name.to_vec());
+        names = rest;
+    }
+    Some(out)
 }
 
 fn acquire(
@@ -290,6 +492,10 @@ fn acquire(
         .and_then(|seconds| u64::try_from(seconds).ok())
         .and_then(|seconds| seconds.checked_mul(10_000_000))
         .unwrap_or(i64::MAX as u64);
+    let mut ticket_key = [0; 32];
+    if crypt32::fill_random(&mut ticket_key).is_err() {
+        return Ok(INTERNAL_ERROR);
+    }
     let mut state = ctx.state.secur32.lock().expect("SSPI state");
     if state.credentials.len() >= MAX_HANDLES {
         return Ok(INSUFFICIENT_MEMORY);
@@ -305,6 +511,8 @@ fn acquire(
             usage,
             roots,
             material,
+            policy: input.policy,
+            ticket_key,
         },
     );
     Ok(OK)
@@ -428,58 +636,121 @@ fn missing(memory: &mut GuestMemory, bufs: &[Buffer], data: &[u8]) -> Result<(),
     Ok(())
 }
 
+fn random_bytes() -> Result<[u8; 32], u32> {
+    let mut bytes = [0; 32];
+    crypt32::fill_random(&mut bytes).map_err(|_| INTERNAL_ERROR)?;
+    Ok(bytes)
+}
+
+/// What one `InitializeSecurityContext` or `AcceptSecurityContext` call asks of
+/// a new context.
+struct NewContext {
+    server: bool,
+    wide: bool,
+    target: u64,
+    mutual: bool,
+    alpn: Vec<Vec<u8>>,
+}
+
 fn new_connection(
     ctx: &ServiceContext<'_>,
     credentials: &Credentials,
-    server: bool,
-    target: u64,
-    wide: bool,
-) -> Result<(TlsConnection, Vec<u8>), u32> {
+    sessions: &BTreeMap<(u64, String), CachedSession>,
+    credential: u64,
+    request: NewContext,
+) -> Result<(ContextEntry, Vec<u8>), u32> {
+    let server = request.server;
     let role = if server { INBOUND } else { OUTBOUND };
     if credentials.usage & role == 0 {
         return Err(NO_CREDENTIALS);
     }
-    let mut random = [0; 32];
+    let versions = credentials.policy.versions(server);
+    let random = random_bytes()?;
+    let x25519 = random_bytes()?;
     let mut ephemeral = [0; 32];
-    crypt32::fill_random(&mut random).map_err(|_| INTERNAL_ERROR)?;
     // TLS library rejects out-of-domain ephemeral scalars; generate until valid.
     for _ in 0..8 {
-        crypt32::fill_random(&mut ephemeral).map_err(|_| INTERNAL_ERROR)?;
+        ephemeral = random_bytes()?;
         if xenora_tls::pk::p256_public(&ephemeral).is_ok() {
             break;
         }
     }
-    if server {
-        let (certificates, signing_key) = credentials.material.clone().ok_or(NO_CREDENTIALS)?;
-        let tls = TlsConnection::server(ServerConfig {
-            certificates,
-            signing_key,
+    let identity = credentials
+        .material
+        .clone()
+        .map(|(certificates, key)| Identity { certificates, key });
+    let now = crypt32::session_unix_time(ctx.state).map_err(status)?;
+    let session_id = random_bytes()?;
+    let mut cache_name = None;
+    let mut offered = None;
+    let (tls, initial) = if server {
+        let mut config = ServerConfig::new(
+            identity.ok_or(NO_CREDENTIALS)?,
+            now,
             random,
+            x25519,
             ephemeral,
-        })
-        .map_err(status)?;
-        Ok((tls, Vec::new()))
+        );
+        config.suites.clone_from(&credentials.policy.suites);
+        config.alpn = request.alpn;
+        config.client_auth = request.mutual.then(|| ClientAuth {
+            roots: credentials.roots.clone(),
+            required: true,
+        });
+        config.ticket_key = credentials
+            .policy
+            .reconnect
+            .then_some(credentials.ticket_key);
+        let tls = Connection::server(versions, config).map_err(status)?;
+        (tls, Vec::new())
     } else {
-        let server_name = string(ctx.memory, target, wide).ok_or(WRONG_PRINCIPAL)?;
+        let server_name =
+            string(ctx.memory, request.target, request.wide).ok_or(WRONG_PRINCIPAL)?;
         if server_name.is_empty() {
             return Err(WRONG_PRINCIPAL);
         }
-        let now = crypt32::session_unix_time(ctx.state).map_err(status)?;
-        TlsConnection::client(ClientConfig {
-            server_name,
-            roots: credentials.roots.clone(),
+        let mut config = ClientConfig::new(
+            server_name.clone(),
+            credentials.roots.clone(),
             now,
             random,
+            x25519,
             ephemeral,
-        })
-        .map_err(|error| {
+        );
+        config.suites.clone_from(&credentials.policy.suites);
+        config.alpn = request.alpn;
+        config.identity = identity;
+        if credentials.policy.reconnect {
+            let name = server_name.to_ascii_lowercase();
+            if let Some(cached) = sessions.get(&(credential, name.clone())) {
+                config.session = Some(cached.session.clone());
+                offered = Some(cached.id);
+            }
+            cache_name = Some(name);
+        }
+        Connection::client(versions, config).map_err(|error| {
             if error == Error::InvalidInput {
                 WRONG_PRINCIPAL
             } else {
                 status(error)
             }
-        })
-    }
+        })?
+    };
+    Ok((
+        ContextEntry {
+            server,
+            credential,
+            tls,
+            shutdown: false,
+            shutdown_sent: false,
+            key_update: false,
+            post_handshake: false,
+            cache_name,
+            offered,
+            session_id,
+        },
+        initial,
+    ))
 }
 
 fn handshake(
@@ -496,9 +767,8 @@ fn handshake(
     attributes: u64,
     expiry: u64,
 ) -> Outcome {
-    // The local protocol offers confidentiality and integrity but no mutual
-    // certificate authentication or manual-validation mode.
-    if requirements & 0x2 != 0 || (!server && requirements & 0x0008_0000 != 0) {
+    // The local protocol has no manual-validation mode (ISC_REQ_MANUAL_CRED_VALIDATION).
+    if !server && requirements & 0x0008_0000 != 0 {
         return Ok(UNSUPPORTED);
     }
     if !can_write(ctx.memory, new_ptr, 16)
@@ -535,6 +805,21 @@ fn handshake(
             return Ok(INVALID_TOKEN);
         };
         bufs
+    };
+    let alpn = match input_buffers
+        .iter()
+        .find(|buffer| buffer.kind == APPLICATION_PROTOCOLS)
+    {
+        Some(buffer) => {
+            let Some(names) = buffer
+                .bytes(ctx.memory)
+                .and_then(|bytes| application_protocols(&bytes))
+            else {
+                return Ok(INVALID_TOKEN);
+            };
+            names
+        }
+        None => Vec::new(),
     };
     let mut input_tokens = input_buffers
         .iter()
@@ -596,21 +881,19 @@ fn handshake(
         let Some(creds) = state.credentials.get(&credential) else {
             return Ok(INVALID_HANDLE);
         };
-        let (tls, initial) = match new_connection(ctx, creds, server, target, wide) {
-            Ok(pair) => pair,
-            Err(code) => return Ok(code),
+        let request = NewContext {
+            server,
+            wide,
+            target,
+            mutual: server && requirements & MUTUAL_AUTH != 0,
+            alpn,
         };
-        (
-            ContextEntry {
-                server,
-                credential,
-                tls,
-                shutdown: false,
-                shutdown_sent: false,
-            },
-            initial,
-            None,
-        )
+        let (entry, initial) =
+            match new_connection(ctx, creds, &state.sessions, credential, request) {
+                Ok(pair) => pair,
+                Err(code) => return Ok(code),
+            };
+        (entry, initial, None)
     };
     let (consumed, complete) = if entry.shutdown {
         if !input_bytes.is_empty() {
@@ -623,8 +906,19 @@ fn handshake(
         entry.shutdown = false;
         entry.shutdown_sent = true;
         (0, true)
+    } else if entry.key_update {
+        if !input_bytes.is_empty() {
+            return Ok(INVALID_TOKEN);
+        }
+        // The peer is asked to update its own keys as well.
+        result = match entry.tls.update_keys(true) {
+            Ok(result) => result,
+            Err(e) => return Ok(status(e)),
+        };
+        entry.key_update = false;
+        (0, true)
     } else if server || prior_id.is_some() {
-        if entry.tls.is_complete() {
+        if entry.tls.is_complete() && !entry.post_handshake {
             return Ok(INVALID_TOKEN);
         }
         match entry.tls.handshake(&input_bytes) {
@@ -632,7 +926,7 @@ fn handshake(
                 // Cryptographic chain validation is only one part of the
                 // guest session policy. Check every verified path member
                 // before exposing any client flight or completion.
-                if !server && crypt32::is_distrusted(ctx.state, entry.tls.verified_peer_chain()) {
+                if crypt32::is_distrusted(ctx.state, entry.tls.verified_peer_chain()) {
                     entry.tls.reject_verified_peer();
                     if let Some(id) = prior_id {
                         state.contexts.insert(id, entry);
@@ -646,6 +940,7 @@ fn handshake(
                     return Ok(CERT_UNKNOWN);
                 }
                 result = handshake.output;
+                entry.post_handshake = false;
                 (handshake.consumed, handshake.complete)
             }
             Err(Error::IncompleteMessage) => {
@@ -747,12 +1042,31 @@ fn handshake(
     write_u32(
         ctx.memory,
         attributes,
-        stream_and_integrity | 0x10 | 4 | 8 | if allocate { ALLOCATE_MEMORY } else { 0 },
+        stream_and_integrity
+            | 0x10
+            | 4
+            | 8
+            | (requirements & MUTUAL_AUTH)
+            | if allocate { ALLOCATE_MEMORY } else { 0 },
     )?;
     write_u64(ctx.memory, expiry, i64::MAX as u64)?;
     if allocate && output_ptr != 0 {
         state.allocations.insert(output_ptr);
     }
+    // A ticket is offered once. A resumed connection keeps its session id.
+    if prior_id.is_none()
+        && entry.offered.is_some()
+        && let Some(name) = &entry.cache_name
+    {
+        state.sessions.remove(&(entry.credential, name.clone()));
+    }
+    if complete
+        && entry.tls.resumed()
+        && let Some(offered) = entry.offered
+    {
+        entry.session_id = offered;
+    }
+    state.remember(&mut entry);
     state.contexts.insert(id, entry);
     Ok(if complete { OK } else { CONTINUE })
 }
@@ -843,7 +1157,84 @@ pub(crate) fn accept_security_context(
         expiry,
     )
 }
-fn query(ctx: &mut ServiceContext<'_>, handle: u64, attribute: u32, output: u64) -> Outcome {
+/// `SecPkgContext_ConnectionInfo`. ChaCha20-Poly1305 has no `ALG_ID`.
+fn connection_info(entry: &ContextEntry) -> [u32; 7] {
+    let modern = entry.tls.version() == Some(TLS13);
+    let protocol = match (modern, entry.server) {
+        (true, true) => PROTOCOL_TLS13_SERVER,
+        (true, false) => PROTOCOL_TLS13_CLIENT,
+        (false, true) => PROTOCOL_TLS12_SERVER,
+        (false, false) => PROTOCOL_TLS12_CLIENT,
+    };
+    // CALG_AES_128, CALG_AES_256, CALG_SHA_256, CALG_SHA_384.
+    let (cipher, strength, hash, hash_strength) = match entry.tls.cipher_suite() {
+        Some(tls13::TLS_AES_256_GCM_SHA384) => (0x6610, 256, 0x800d, 384),
+        Some(tls13::TLS_CHACHA20_POLY1305_SHA256) => (0, 256, 0x800c, 256),
+        _ => (0x660e, 128, 0x800c, 256),
+    };
+    let exchange_strength = if entry.tls.group() == Some(GROUP_X25519) {
+        255
+    } else {
+        256
+    };
+    // CALG_ECDH_EPHEM.
+    [
+        protocol,
+        cipher,
+        strength,
+        hash,
+        hash_strength,
+        0xae06,
+        exchange_strength,
+    ]
+}
+
+/// `SecPkgInfoA/W` followed by its strings, in one `FreeContextBuffer` block.
+fn package_info(ctx: &mut ServiceContext<'_>, wide: bool) -> Result<Option<u64>, ExitReason> {
+    let encode = |text: &str| -> Vec<u8> {
+        if wide {
+            text.encode_utf16()
+                .chain([0])
+                .flat_map(u16::to_le_bytes)
+                .collect()
+        } else {
+            text.bytes().chain([0]).collect()
+        }
+    };
+    let name = encode("Microsoft Unified Security Protocol Provider");
+    let comment = encode("Xenora local Schannel");
+    let size = 32 + name.len() + comment.len();
+    let mut state = ctx.state.secur32.lock().expect("SSPI state");
+    if state.allocations.len() >= MAX_ALLOCATIONS {
+        return Ok(None);
+    }
+    let Ok(base) = ctx.memory.map_heap_allocation(PROCESS_HEAP, size) else {
+        return Ok(None);
+    };
+    let mut block = vec![0; 32];
+    // Integrity, privacy, connection, multi-leg, extended error, Win32 names,
+    // stream and mutual authentication.
+    block[..4].copy_from_slice(&0x0001_06b3u32.to_le_bytes());
+    block[4..6].copy_from_slice(&1u16.to_le_bytes());
+    // UNISP_RPC_ID.
+    block[6..8].copy_from_slice(&14u16.to_le_bytes());
+    block[8..12].copy_from_slice(&0x6000u32.to_le_bytes());
+    block[16..24].copy_from_slice(&(base + 32).to_le_bytes());
+    block[24..32].copy_from_slice(&(base + 32 + name.len() as u64).to_le_bytes());
+    block.extend(name);
+    block.extend(comment);
+    write(ctx.memory, base, &block)?;
+    state.allocations.insert(base);
+    Ok(Some(base))
+}
+
+fn query(
+    ctx: &mut ServiceContext<'_>,
+    handle: u64,
+    attribute: u32,
+    output: u64,
+    wide: bool,
+) -> Outcome {
     let Some(id) = read_handle(ctx.memory, handle, CTX_COOKIE) else {
         return Ok(INVALID_HANDLE);
     };
@@ -854,25 +1245,56 @@ fn query(ctx: &mut ServiceContext<'_>, handle: u64, attribute: u32, output: u64)
     if !entry.tls.is_complete() {
         return Ok(INVALID_HANDLE);
     }
+    let size = match attribute {
+        // SECPKG_ATTR_STREAM_SIZES.
+        4 => 20,
+        // SECPKG_ATTR_NEGOTIATION_INFO.
+        12 => 16,
+        // SECPKG_ATTR_APPLICATION_PROTOCOL.
+        35 => 264,
+        // SECPKG_ATTR_REMOTE_CERT_CONTEXT.
+        0x53 => 8,
+        // SECPKG_ATTR_CONNECTION_INFO.
+        0x5a => 28,
+        // SECPKG_ATTR_SESSION_INFO.
+        0x5d => 40,
+        _ => return Ok(UNSUPPORTED),
+    };
+    if !can_write(ctx.memory, output, size) {
+        return Ok(INVALID_TOKEN);
+    }
+    let mut bytes = Vec::with_capacity(size);
     match attribute {
         4 => {
-            if !can_write(ctx.memory, output, 20) {
-                return Ok(INVALID_TOKEN);
-            }
             let values = [
-                tls12::RECORD_HEADER as u32,
-                tls12::RECORD_TRAILER as u32,
-                tls12::MAX_PLAINTEXT as u32,
+                entry.tls.header_len() as u32,
+                entry.tls.trailer_len() as u32,
+                MAX_PLAINTEXT as u32,
                 4,
                 1,
             ];
-            let bytes: Vec<_> = values.into_iter().flat_map(u32::to_le_bytes).collect();
-            write(ctx.memory, output, &bytes)?;
+            bytes.extend(values.into_iter().flat_map(u32::to_le_bytes));
+        }
+        12 => {
+            drop(state);
+            let Some(info) = package_info(ctx, wide)? else {
+                return Ok(INSUFFICIENT_MEMORY);
+            };
+            bytes.extend(info.to_le_bytes());
+            // SECPKG_NEGOTIATION_COMPLETE and padding.
+            bytes.resize(size, 0);
+        }
+        35 => {
+            bytes.resize(size, 0);
+            if let Some(name) = entry.tls.alpn() {
+                // Success, ALPN, then the selected identifier.
+                bytes[..4].copy_from_slice(&1u32.to_le_bytes());
+                bytes[4..8].copy_from_slice(&2u32.to_le_bytes());
+                bytes[8] = name.len() as u8;
+                bytes[9..9 + name.len()].copy_from_slice(name);
+            }
         }
         0x53 => {
-            if !can_write(ctx.memory, output, 8) {
-                return Ok(INVALID_TOKEN);
-            }
             let Some(cert) = entry.tls.peer_certificate().cloned() else {
                 return Ok(NO_CREDENTIALS);
             };
@@ -881,26 +1303,21 @@ fn query(ctx: &mut ServiceContext<'_>, handle: u64, attribute: u32, output: u64)
             if cert_ptr == 0 {
                 return Ok(INSUFFICIENT_MEMORY);
             }
-            write_u64(ctx.memory, output, cert_ptr)?;
+            bytes.extend(cert_ptr.to_le_bytes());
         }
-        0x5a => {
-            if !can_write(ctx.memory, output, 28) {
-                return Ok(INVALID_TOKEN);
-            }
-            let values: [u32; 7] = [
-                if entry.server { 0x400 } else { 0x800 },
-                0x660e,
-                128,
-                0x800c,
-                256,
-                0xaa06,
-                256,
-            ];
-            let bytes: Vec<_> = values.into_iter().flat_map(u32::to_le_bytes).collect();
-            write(ctx.memory, output, &bytes)?;
+        0x5a => bytes.extend(
+            connection_info(entry)
+                .into_iter()
+                .flat_map(u32::to_le_bytes),
+        ),
+        _ => {
+            // SSL_SESSION_RECONNECT.
+            bytes.extend(u32::from(entry.tls.resumed()).to_le_bytes());
+            bytes.extend(32u32.to_le_bytes());
+            bytes.extend(entry.session_id);
         }
-        _ => return Ok(UNSUPPORTED),
     }
+    write(ctx.memory, output, &bytes)?;
     Ok(OK)
 }
 pub(crate) fn query_context_attributes_a(
@@ -909,7 +1326,7 @@ pub(crate) fn query_context_attributes_a(
     attribute: u32,
     output: u64,
 ) -> Outcome {
-    query(ctx, handle, attribute, output)
+    query(ctx, handle, attribute, output, false)
 }
 pub(crate) fn query_context_attributes_w(
     ctx: &mut ServiceContext<'_>,
@@ -917,7 +1334,7 @@ pub(crate) fn query_context_attributes_w(
     attribute: u32,
     output: u64,
 ) -> Outcome {
-    query(ctx, handle, attribute, output)
+    query(ctx, handle, attribute, output, true)
 }
 
 fn optional_span(address: u64, size: usize) -> (u64, usize) {
@@ -958,9 +1375,14 @@ pub(crate) fn encrypt_message(
     ) else {
         return Ok(INVALID_TOKEN);
     };
-    let h = tls12::RECORD_HEADER;
-    let t = tls12::RECORD_TRAILER;
-    if header.len < h || trailer.len < t || data.len > tls12::MAX_PLAINTEXT {
+    let (h, t) = {
+        let state = ctx.state.secur32.lock().expect("SSPI state");
+        let Some(entry) = state.contexts.get(&id) else {
+            return Ok(INVALID_HANDLE);
+        };
+        (entry.tls.header_len(), entry.tls.trailer_len())
+    };
+    if header.len < h || trailer.len < t || data.len > MAX_PLAINTEXT {
         return Ok(BUFFER_TOO_SMALL);
     }
     let spans = [(header.ptr, h), (data.ptr, data.len), (trailer.ptr, t)];
@@ -981,7 +1403,7 @@ pub(crate) fn encrypt_message(
     let Some(entry) = state.contexts.get_mut(&id) else {
         return Ok(INVALID_HANDLE);
     };
-    if entry.shutdown || entry.shutdown_sent {
+    if entry.shutdown || entry.shutdown_sent || entry.post_handshake {
         return Ok(CONTEXT_EXPIRED_ERROR);
     }
     let mut tls = entry.tls.clone();
@@ -1042,6 +1464,9 @@ pub(crate) fn decrypt_message(
     let Some(entry) = state.contexts.get_mut(&id) else {
         return Ok(INVALID_HANDLE);
     };
+    if entry.post_handshake {
+        return Ok(CONTEXT_EXPIRED_ERROR);
+    }
     let mut tls = entry.tls.clone();
     let record = match tls.decrypt(&bytes) {
         Ok(record) => record,
@@ -1055,9 +1480,20 @@ pub(crate) fn decrypt_message(
             return Ok(DECRYPT_FAILURE);
         }
     };
-    let h = tls12::RECORD_HEADER;
-    let t = tls12::RECORD_TRAILER;
     let base = data.ptr;
+    if record.post_handshake {
+        // The record is left untouched and unconsumed: the handshake function
+        // receives this same buffer as a token and processes it.
+        data.store(ctx.memory, bytes.len(), TOKEN, base)?;
+        empties[0].store(ctx.memory, 0, EMPTY, 0)?;
+        empties[1].store(ctx.memory, 0, EMPTY, 0)?;
+        empties[2].store(ctx.memory, bytes.len(), EXTRA, base)?;
+        write_u32(ctx.memory, qop, 0)?;
+        entry.post_handshake = true;
+        return Ok(RENEGOTIATE);
+    }
+    let h = tls.header_len();
+    let t = record.consumed - h - record.plaintext.len();
     if !record.plaintext.is_empty() {
         write(ctx.memory, base + h as u64, &record.plaintext)?;
     }
@@ -1097,9 +1533,11 @@ pub(crate) fn apply_control_token(
     let Some(token) = find(&bufs, TOKEN) else {
         return Ok(INVALID_TOKEN);
     };
-    if token.len != 4 || token.bytes(ctx.memory).as_deref() != Some(&[1, 0, 0, 0]) {
-        return Ok(INVALID_TOKEN);
-    }
+    // SCHANNEL_RENEGOTIATE (0) or SCHANNEL_SHUTDOWN (1).
+    let control = match token.bytes(ctx.memory).as_deref() {
+        Some(&[control @ 0..=1, 0, 0, 0]) => control,
+        _ => return Ok(INVALID_TOKEN),
+    };
     let mut state = ctx.state.secur32.lock().expect("SSPI state");
     let Some(entry) = state.contexts.get_mut(&id) else {
         return Ok(INVALID_HANDLE);
@@ -1107,7 +1545,14 @@ pub(crate) fn apply_control_token(
     if !entry.tls.is_complete() || entry.shutdown || entry.shutdown_sent {
         return Ok(INVALID_HANDLE);
     }
-    entry.shutdown = true;
+    if control == 1 {
+        entry.shutdown = true;
+    } else if entry.tls.version() == Some(TLS13) && !entry.post_handshake {
+        entry.key_update = true;
+    } else {
+        // TLS 1.2 renegotiation is not implemented.
+        return Ok(UNSUPPORTED);
+    }
     Ok(OK)
 }
 pub(crate) fn delete_security_context(ctx: &mut ServiceContext<'_>, handle: u64) -> Outcome {
@@ -1126,6 +1571,9 @@ pub(crate) fn free_credentials_handle(ctx: &mut ServiceContext<'_>, handle: u64)
         return Ok(INVALID_HANDLE);
     };
     let mut state = ctx.state.secur32.lock().expect("SSPI state");
+    state
+        .sessions
+        .retain(|(credential, _), _| *credential != id);
     Ok(if state.credentials.remove(&id).is_some() {
         OK
     } else {
