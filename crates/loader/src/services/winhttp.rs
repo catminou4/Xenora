@@ -1659,6 +1659,21 @@ fn reset_for_resend(request: &mut TransportState) {
     request.request_headers.truncate(request.base_headers);
 }
 
+/// Remove the named headers, keeping count of those that a later
+/// `WinHttpSendRequest` on the same handle still starts from.
+fn drop_request_headers(request: &mut TransportState, names: &[&str]) {
+    let dropped = |name: &str| {
+        names
+            .iter()
+            .any(|dropped| name.eq_ignore_ascii_case(dropped))
+    };
+    request.base_headers -= request.request_headers[..request.base_headers]
+        .iter()
+        .filter(|(name, _)| dropped(name))
+        .count();
+    request.request_headers.retain(|(name, _)| !dropped(name));
+}
+
 /// Reads the response head for a sent request, following supported redirects.
 fn receive_response(
     state: &ServicesState,
@@ -1743,9 +1758,7 @@ fn receive_response(
                 .eq_ignore_ascii_case(&transport_guard.server)
         {
             transport_guard.credentials = None;
-            transport_guard.request_headers.retain(|(name, _)| {
-                !name.eq_ignore_ascii_case("authorization") && !name.eq_ignore_ascii_case("cookie")
-            });
+            drop_request_headers(transport_guard, &["authorization", "cookie"]);
         }
         // POST rewrites to GET and drops its body for the historical
         // statuses only; 307 and 308 preserve the verb and body.
@@ -1755,10 +1768,7 @@ fn receive_response(
             transport_guard.replay_overflow = false;
             transport_guard.total_length = 0;
             transport_guard.chunked_upload = false;
-            transport_guard.request_headers.retain(|(name, _)| {
-                !name.eq_ignore_ascii_case("transfer-encoding")
-                    && !name.eq_ignore_ascii_case("expect")
-            });
+            drop_request_headers(transport_guard, &["transfer-encoding", "expect"]);
         }
         if transport_guard.replay_overflow {
             transport_guard.phase = TransportPhase::Failed;

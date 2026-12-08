@@ -19,6 +19,7 @@ const IMPORTS: &[(&str, &str)] = &[
     ("winhttp.dll", "WinHttpOpen"),
     ("winhttp.dll", "WinHttpConnect"),
     ("winhttp.dll", "WinHttpOpenRequest"),
+    ("winhttp.dll", "WinHttpAddRequestHeaders"),
     ("winhttp.dll", "WinHttpSetOption"),
     ("winhttp.dll", "WinHttpQueryOption"),
     ("winhttp.dll", "WinHttpSetTimeouts"),
@@ -538,6 +539,61 @@ fn a_challenge_is_answered_with_credentials_and_cookies_persist() {
     let request = client.open("GET", "/anonymous");
     client.set(request, OPTION_DISABLE_FEATURE, 1).unwrap();
     client.send(request, "", b"", 0).unwrap();
+    assert_eq!(client.receive(request), Ok(200));
+    server.join().unwrap();
+}
+
+/// WinHTTP defines no Bearer scheme: the application supplies the header.
+#[test]
+fn a_bearer_token_stays_with_the_origin_it_was_sent_to() {
+    const TOKEN: &str = "Authorization: Bearer token-1\r\n";
+    const ADD: u64 = 0x2000_0000;
+    let other = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    other.set_nonblocking(true).unwrap();
+    let other_port = other.local_addr().unwrap().port();
+    let (port, server) = serve(move |server| {
+        let mut peer = server.accept();
+        assert_eq!(peer.head().all("authorization"), ["Bearer token-1"]);
+        peer.respond("302 Found", "Location: /same\r\n", b"");
+        let mut peer = server.accept();
+        let head = peer.head();
+        assert_eq!(head.line, "GET /same HTTP/1.1");
+        assert_eq!(head.all("authorization"), ["Bearer token-1"]);
+        let elsewhere = format!("Location: http://127.0.0.1:{other_port}/other\r\n");
+        peer.respond("302 Found", &elsewhere, b"");
+        let other = Server(other);
+        let mut peer = other.accept();
+        let head = peer.head();
+        assert!(head.all("authorization").is_empty());
+        assert_eq!(head.all("x-custom"), ["once"]);
+        peer.respond(
+            "401 Unauthorized",
+            "WWW-Authenticate: Bearer realm=\"r\"\r\n",
+            b"",
+        );
+        // Sending again adds only what this call supplies.
+        let head = peer.head();
+        assert!(head.all("authorization").is_empty());
+        assert_eq!(head.all("x-custom"), ["twice"]);
+        peer.respond("200 OK", "", b"");
+    });
+    let mut client = Client::new(port);
+    let request = client.open("GET", "/start");
+    // The token is part of the request before it is sent.
+    client.wide(HEADERS, TOKEN);
+    assert_eq!(
+        client.guest.call(
+            "WinHttpAddRequestHeaders",
+            &[request, HEADERS, u32::MAX.into(), ADD]
+        ),
+        1
+    );
+    client.send(request, "X-Custom: once\r\n", b"", 0).unwrap();
+    assert_eq!(client.receive(request), Ok(401));
+    let query = [request, NUMBERS, NUMBERS + 4, NUMBERS + 8];
+    assert_eq!(client.guest.call("WinHttpQueryAuthSchemes", &query), 0);
+    assert_eq!(client.guest.error(), ERROR_INVALID_OPERATION);
+    client.send(request, "X-Custom: twice\r\n", b"", 0).unwrap();
     assert_eq!(client.receive(request), Ok(200));
     server.join().unwrap();
 }
