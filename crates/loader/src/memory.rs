@@ -782,6 +782,8 @@ pub(crate) struct DynamicStack {
     pub(crate) end: u64,
     pub(crate) guard: u64,
     pub(crate) teb: u64,
+    /// Bytes kept below ordinary growth for overflow exception handling.
+    pub(crate) guarantee: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2747,8 +2749,61 @@ impl GuestMemory {
             end: top,
             guard,
             teb,
+            guarantee: 0,
         });
         Ok((top, guard + PAGE))
+    }
+
+    /// Set the overflow-handling guarantee of the stack currently described
+    /// by a TEB. The active fiber is identified by `TEB.StackBase`, since one
+    /// thread can execute several fiber stacks over its lifetime.
+    pub(crate) fn set_thread_stack_guarantee(
+        &mut self,
+        teb: u64,
+        requested: u32,
+    ) -> Option<(u32, bool)> {
+        const PAGE: u64 = SPARSE_PAGE_SIZE as u64;
+        let stack_base = self.read_u64(teb + 0x08).ok()?;
+        let index = self
+            .dynamic_stacks
+            .iter()
+            .position(|stack| stack.end == stack_base)?;
+        let stack = &mut self.dynamic_stacks[index];
+        let old = u32::try_from(stack.guarantee.min(u64::from(u32::MAX))).ok()?;
+        if requested != 0
+            && u64::from(requested) >= u64::from(stack.guarantee)
+            && u64::from(requested).div_ceil(PAGE) * PAGE < stack.end - stack.base
+        {
+            stack.guarantee = u64::from(requested);
+        }
+        Some((old, u64::from(requested) <= stack.end - stack.base))
+    }
+
+    /// Re-arm the current dynamic stack guard after guest overflow recovery.
+    pub(crate) fn reset_dynamic_stack_guard(&mut self, teb: u64) -> bool {
+        const PAGE: u64 = SPARSE_PAGE_SIZE as u64;
+        let Ok(stack_base) = self.read_u64(teb + 0x08) else {
+            return false;
+        };
+        let Some(stack) = self
+            .dynamic_stacks
+            .iter()
+            .find(|stack| stack.end == stack_base)
+            .copied()
+        else {
+            return false;
+        };
+        let Some(index) = self
+            .regions
+            .iter()
+            .position(|region| region.base == stack.guard && region.data.len() as u64 == PAGE)
+        else {
+            return false;
+        };
+        self.mutation_epoch.bump();
+        self.regions[index].permissions = MemoryPermissions::READ_WRITE;
+        self.regions[index].guard = true;
+        true
     }
 
     /// Consume a faulting guard access if it belongs to a dynamic stack.
@@ -2767,7 +2822,9 @@ impl GuestMemory {
         };
         let stack = self.dynamic_stacks[index];
         self.consume_guard_page(fault_address);
-        if stack.guard == stack.base + PAGE {
+        let guaranteed_pages = stack.guarantee.div_ceil(PAGE);
+        let overflow_guard = stack.base + PAGE * (1 + guaranteed_pages);
+        if stack.guard <= overflow_guard {
             self.stack_overflow_fault = Some(fault_address);
             return StackGuardOutcome::Overflow;
         }

@@ -1417,6 +1417,36 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
     });
 
     let s = Arc::clone(state);
+    registry.register(
+        KERNEL32,
+        "SetThreadStackGuarantee",
+        move |args, cpu, memory| {
+            let pointer = args.rcx;
+            if pointer == 0 {
+                return s.fail(cpu.gs_base, ERROR_INVALID_PARAMETER, 0);
+            }
+            let requested = memory.read_u32(pointer).map_err(ExitReason::MemoryFault)?;
+            let Some((previous, valid)) = memory.set_thread_stack_guarantee(cpu.gs_base, requested)
+            else {
+                return s.fail(cpu.gs_base, ERROR_INVALID_PARAMETER, 0);
+            };
+            if !valid {
+                return s.fail(cpu.gs_base, ERROR_INVALID_PARAMETER, 0);
+            }
+            memory
+                .write_u32(pointer, previous)
+                .map_err(ExitReason::MemoryFault)?;
+            Ok(1)
+        },
+    );
+    registry.set_status(KERNEL32, "SetThreadStackGuarantee", ServiceStatus::Partial);
+
+    registry.register("ucrtbase.dll", "_resetstkoflw", move |_, cpu, memory| {
+        Ok(u64::from(memory.reset_dynamic_stack_guard(cpu.gs_base)))
+    });
+    registry.set_status("ucrtbase.dll", "_resetstkoflw", ServiceStatus::Partial);
+
+    let s = Arc::clone(state);
     registry.register_callback_task(
         KERNEL32,
         "ExitThread",
