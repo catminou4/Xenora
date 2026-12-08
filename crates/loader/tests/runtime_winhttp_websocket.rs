@@ -473,7 +473,8 @@ fn invalid_upgrade_is_rejected_and_plain_http_still_reads_body() {
 
     let (port, peer) = serve(|mut socket, port| {
         let headers = request_headers(&mut socket, port);
-        assert_eq!(headers["connection"], ["close"]);
+        // A plain request keeps its connection for reuse.
+        assert_eq!(headers["connection"], ["Keep-Alive"]);
         for name in ["upgrade", "sec-websocket-key", "sec-websocket-version"] {
             assert!(!headers.contains_key(name));
         }

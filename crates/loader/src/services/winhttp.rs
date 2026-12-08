@@ -3,16 +3,19 @@
 //! A bounded subset of the publicly documented WinHTTP API.
 //!
 //! The object layer models sessions, connections and requests. The transport
-//! layer performs one HTTP/1.1 request/response exchange per connection with
-//! `Connection: close`, limited to loopback addresses and `localhost`. Secure
-//! requests use TLS 1.2 with explicit session trust and the session clock.
-//! DNS resolution, cancellation of a transfer in progress, HTTP
-//! authentication, proxying and connection reuse remain unsupported.
+//! layer speaks HTTP/1.1, limited to loopback addresses and `localhost`, and
+//! keeps idle connections per session for reuse. Secure requests use TLS 1.3
+//! or TLS 1.2 with explicit session trust and the session clock, offer the
+//! `http/1.1` protocol name and resume from session tickets. Chunked bodies
+//! and trailers, `Expect: 100-continue`, gzip and deflate decoding, cookies
+//! and Basic server authentication are supported. HTTP/2, DNS resolution,
+//! cancellation of a transfer in progress, client certificates, proxies and
+//! the other authentication schemes remain unsupported.
 //! Requests can follow admitted HTTP(S) redirects or expose the original
 //! redirect response when automatic following is disabled. An explicit
 //! WebSocket upgrade consumes a validated HTTP 101 response and transfers
-//! the underlying transport to a WebSocket handle. Unfragmented text, binary
-//! and close messages are supported with bounded operations.
+//! the underlying transport to a WebSocket handle, with whole or fragmented
+//! text and binary messages and bounded operations.
 //!
 //! `WINHTTP_FLAG_ASYNC` sessions report results through the status callback.
 //! The transfer itself still runs on the calling guest thread, bounded by the
@@ -23,18 +26,24 @@ use crate::cpu::{CpuState, ExitReason};
 use crate::imports::{CallbackStart, ImportRegistry, ServiceStatus, Win64Args};
 use crate::memory::GuestMemory;
 use std::collections::{BTreeMap, VecDeque};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufReader, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+mod auth;
 mod completion;
+mod cookies;
+mod exchange;
 mod request_headers;
+mod session;
 mod tls;
 mod url;
 mod websocket;
 
 use completion::{Completion, Information, Operation, Success};
+use exchange::{Coding, DISABLE_COOKIES, DISABLE_KEEP_ALIVE, DISABLE_REDIRECTS};
+use session::SessionState;
 use tls::Stream;
 
 /// The caller-owned opaque value Windows stores on every WinHTTP handle
@@ -46,13 +55,16 @@ const WINHTTP_OPTION_SECURITY_CERTIFICATE_STRUCT: u32 = 32;
 const WINHTTP_OPTION_SECURITY_KEY_BITNESS: u32 = 36;
 const WINHTTP_OPTION_SECURE_PROTOCOLS: u32 = 84;
 const WINHTTP_OPTION_REDIRECT_POLICY: u32 = 88;
-const TLS_1_2: u32 = 0x0000_0800;
+const WINHTTP_OPTION_DECOMPRESSION: u32 = 118;
+const WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL: u32 = 133;
+const WINHTTP_OPTION_HTTP_PROTOCOL_USED: u32 = 134;
+// WINHTTP_PROTOCOL_FLAG_HTTP2 and WINHTTP_PROTOCOL_FLAG_HTTP3.
+const HTTP_PROTOCOL_FLAGS: u32 = 0x0000_0003;
 const SECURITY_FLAG_SECURE: u32 = 1;
 const SECURITY_FLAG_STRENGTH_STRONG: u32 = 0x2000_0000;
 const WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET: u32 = 114;
-// Request-only DWORD option and its supported flag (Windows SDK winhttp.h).
+// Request-only DWORD option (Windows SDK winhttp.h).
 const WINHTTP_OPTION_DISABLE_FEATURE: u32 = 63;
-const WINHTTP_DISABLE_REDIRECTS: u32 = 0x0000_0002;
 // Public WinHTTP status bits from winhttp.h.
 const HANDLE_CREATED: u32 = 0x0000_0400;
 const HANDLE_CLOSING: u32 = 0x0000_0800;
@@ -88,6 +100,7 @@ const WINHTTP_QUERY_RAW_HEADERS_CRLF: u32 = 22;
 const WINHTTP_QUERY_CUSTOM: u32 = 65535;
 const WINHTTP_QUERY_FLAG_SYSTEMTIME: u32 = 0x4000_0000;
 const WINHTTP_QUERY_FLAG_NUMBER: u32 = 0x2000_0000;
+const WINHTTP_QUERY_FLAG_TRAILERS: u32 = 0x0200_0000;
 const WINHTTP_OPTION_RESOLVE_TIMEOUT: u32 = 2;
 const WINHTTP_OPTION_CONNECT_TIMEOUT: u32 = 3;
 const WINHTTP_OPTION_SEND_TIMEOUT: u32 = 5;
@@ -148,12 +161,14 @@ enum HandleKind {
     Session {
         agent: Option<String>,
         timeouts: Arc<Mutex<TimeoutSettings>>,
+        shared: Arc<SessionState>,
     },
     Connection {
         agent: Option<String>,
         server: String,
         port: u32,
         session_timeouts: Arc<Mutex<TimeoutSettings>>,
+        shared: Arc<SessionState>,
     },
     Request {
         server: String,
@@ -192,8 +207,12 @@ enum TransportPhase {
 enum BodyKind {
     Empty,
     Fixed(u64),
-    UntilClose { eof: bool },
+    UntilClose {
+        eof: bool,
+    },
     Chunked,
+    /// A decoded content coding held in memory.
+    Decoded,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -210,6 +229,9 @@ struct ChunkedState {
     chunk_remaining: u64,
     queued: VecDeque<u8>,
     trailer_bytes: usize,
+    trailers: Vec<(String, String)>,
+    /// The trailer lines as received, each CRLF-terminated.
+    trailer_raw: String,
 }
 
 impl ChunkedState {
@@ -219,6 +241,8 @@ impl ChunkedState {
             chunk_remaining: 0,
             queued: VecDeque::new(),
             trailer_bytes: 0,
+            trailers: Vec::new(),
+            trailer_raw: String::new(),
         }
     }
 }
@@ -258,16 +282,39 @@ struct TransportState {
     replay_body: Vec<u8>,
     replay_overflow: bool,
     redirects: u32,
-    redirects_disabled: bool,
     upgrade_requested: bool,
     upgrade_key: Option<String>,
     secure_failure: Option<u32>,
     redirect_policy: u32,
-    peer_certificate: Option<xenora_tls::x509::Certificate>,
+    peer: Option<tls::Peer>,
+    /// State of the session this request belongs to.
+    session: Arc<SessionState>,
+    /// `WINHTTP_DECOMPRESSION_FLAG_*` bits.
+    decompression: u32,
+    /// `WINHTTP_DISABLE_*` bits.
+    disabled: u32,
+    /// Basic credentials for the next exchange.
+    credentials: Option<(String, String)>,
+    /// How many headers preceded those of `WinHttpSendRequest`.
+    base_headers: usize,
+    /// The connection came from the idle pool and has not answered yet.
+    reused: bool,
+    /// The response allows its connection to carry another request.
+    keep_alive: bool,
+    /// A final response that arrived in place of "100 Continue".
+    early: Option<(ResponseHead, BodyKind)>,
+    /// A content coding that has still to be removed from the body.
+    coding: Option<Coding>,
+    decoded: VecDeque<u8>,
 }
 
 impl TransportState {
-    fn new(agent: Option<String>, referrer: Option<String>, accept_types: Vec<String>) -> Self {
+    fn new(
+        agent: Option<String>,
+        referrer: Option<String>,
+        accept_types: Vec<String>,
+        session: Arc<SessionState>,
+    ) -> Self {
         let mut request_headers = Vec::new();
         if let Some(agent) = agent.filter(|agent| !agent.is_empty()) {
             request_headers.push(("User-Agent".to_owned(), agent));
@@ -297,12 +344,21 @@ impl TransportState {
             replay_body: Vec::new(),
             replay_overflow: false,
             redirects: 0,
-            redirects_disabled: false,
             upgrade_requested: false,
             upgrade_key: None,
             secure_failure: None,
             redirect_policy: 1,
-            peer_certificate: None,
+            peer: None,
+            decompression: session.decompression(),
+            session,
+            disabled: 0,
+            credentials: None,
+            base_headers: 0,
+            reused: false,
+            keep_alive: false,
+            early: None,
+            coding: None,
+            decoded: VecDeque::new(),
         }
     }
 }
@@ -698,10 +754,10 @@ fn effective_port(port: u32, secure: bool) -> u16 {
 
 fn build_request_wire(
     snapshot: &RequestSnapshot,
-    configured_headers: &[(String, String)],
-    additional_headers: &[(String, String)],
+    headers: &[(String, String)],
     total_length: u32,
     upgrade_key: Option<&str>,
+    keep_alive: bool,
 ) -> Result<Vec<u8>, u32> {
     let path = request_path(&snapshot.object_name)?;
     let port = effective_port(snapshot.port, snapshot.secure);
@@ -720,7 +776,7 @@ fn build_request_wire(
         "{} {} {}\r\nHost: {}\r\n",
         snapshot.verb, path, snapshot.version, host
     );
-    for (name, value) in configured_headers.iter().chain(additional_headers) {
+    for (name, value) in headers {
         if !valid_header_value(value) {
             return Err(ERROR_INVALID_PARAMETER);
         }
@@ -736,6 +792,8 @@ fn build_request_wire(
     }
     if let Some(key) = upgrade_key {
         request.push_str(&format!("Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"));
+    } else if keep_alive {
+        request.push_str("Connection: Keep-Alive\r\n\r\n");
     } else {
         request.push_str("Connection: close\r\n\r\n");
     }
@@ -821,15 +879,7 @@ fn connect_tcp(server: &str, port: u16, timeouts: TimeoutSettings) -> Result<Tcp
             None => TcpStream::connect(address),
         };
         match result {
-            Ok(stream) => {
-                stream
-                    .set_read_timeout(timeout_duration(timeouts.receive))
-                    .map_err(io_winhttp_error)?;
-                stream
-                    .set_write_timeout(timeout_duration(timeouts.send))
-                    .map_err(io_winhttp_error)?;
-                return Ok(stream);
-            }
+            Ok(stream) => return Ok(stream),
             Err(error) => {
                 saw_timeout |= matches!(
                     error.kind(),
@@ -842,19 +892,6 @@ fn connect_tcp(server: &str, port: u16, timeouts: TimeoutSettings) -> Result<Tcp
         Err(ERROR_WINHTTP_TIMEOUT)
     } else {
         Err(ERROR_WINHTTP_CANNOT_CONNECT)
-    }
-}
-
-fn connect_stream(
-    state: &ServicesState,
-    snapshot: &RequestSnapshot,
-) -> Result<Stream, tls::ConnectError> {
-    let port = effective_port(snapshot.port, snapshot.secure);
-    let socket = connect_tcp(&snapshot.server, port, snapshot.timeouts)?;
-    if snapshot.secure {
-        Stream::secure(socket, state, &snapshot.server)
-    } else {
-        Ok(Stream::plain(socket))
     }
 }
 
@@ -977,6 +1014,12 @@ fn parse_response(
             break head;
         }
     };
+    let body = body_framing(&head, verb)?;
+    Ok((head, body))
+}
+
+/// How the body of a response is delimited (RFC 9112 section 6.3).
+fn body_framing(head: &ResponseHead, verb: &str) -> Result<BodyKind, u32> {
     let no_body = verb.eq_ignore_ascii_case("HEAD")
         || (100..200).contains(&head.status)
         || head.status == 204
@@ -1023,7 +1066,7 @@ fn parse_response(
             BodyKind::UntilClose { eof: false }
         }
     };
-    Ok((head, body))
+    Ok(body)
 }
 
 fn fill_chunked_queue(
@@ -1101,6 +1144,9 @@ fn fill_chunked_queue(
                 if !valid_header_name(name) || !valid_header_value(value) {
                     return Err(ERROR_WINHTTP_INVALID_SERVER_RESPONSE);
                 }
+                state.trailers.push((name.to_owned(), value.to_owned()));
+                state.trailer_raw.push_str(&line);
+                state.trailer_raw.push_str("\r\n");
             },
         }
     }
@@ -1515,21 +1561,126 @@ fn write_http_date_string(
     Ok(())
 }
 
+/// Read the final response head. A reused connection that the server closed
+/// before answering is replaced once for an idempotent request.
+fn read_head(
+    state: &ServicesState,
+    request: &mut TransportState,
+    deadline: Option<Instant>,
+) -> Result<(ResponseHead, BodyKind), u32> {
+    if std::mem::take(&mut request.reused)
+        && exchange::idempotent(&request.verb)
+        && !request.chunked_upload
+        && !request.replay_overflow
+        && request.replay_body.len() == request.total_length as usize
+        && request
+            .stream
+            .as_mut()
+            .is_some_and(exchange::closed_before_response)
+    {
+        request.stream = None;
+        let snapshot = current_target(request);
+        resend(state, request, &snapshot).map_err(|error| {
+            request.secure_failure = error.failure;
+            error.code
+        })?;
+    }
+    let reader = request
+        .stream
+        .as_mut()
+        .ok_or(ERROR_WINHTTP_INCORRECT_HANDLE_STATE)?;
+    parse_response(reader, &request.verb, deadline)
+}
+
+/// The request target after any redirects.
+fn current_target(request: &TransportState) -> RequestSnapshot {
+    RequestSnapshot {
+        server: request.server.clone(),
+        port: request.port,
+        verb: request.verb.clone(),
+        object_name: request.object_name.clone(),
+        version: "HTTP/1.1".to_owned(),
+        secure: request.secure,
+        timeouts: request.timeouts,
+    }
+}
+
+/// Send the retained request again on a new connection.
+fn resend(
+    state: &ServicesState,
+    request: &mut TransportState,
+    snapshot: &RequestSnapshot,
+) -> Result<(), tls::ConnectError> {
+    let head = exchange::request_head(state, request, snapshot)?;
+    let (mut reader, _) = exchange::acquire(state, &request.session, snapshot, false)?;
+    request.early = exchange::transmit(
+        &mut reader,
+        &head,
+        &request.replay_body,
+        &snapshot.verb,
+        false,
+    )?;
+    request.peer = reader.get_ref().peer();
+    request.stream = Some(reader);
+    Ok(())
+}
+
+fn store_cookies(state: &ServicesState, request: &TransportState, head: &ResponseHead) {
+    if request.disabled & DISABLE_COOKIES != 0 {
+        return;
+    }
+    let path = request
+        .object_name
+        .split(['?', '#'])
+        .next()
+        .unwrap_or_default();
+    let mut jar = request.session.cookies.lock().expect("WinHTTP cookies");
+    for (_, value) in head
+        .headers
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("set-cookie"))
+    {
+        jar.store(&request.server, path, value, state.clock.now_filetime());
+    }
+}
+
+/// Return a request that was answered with 401 to its unsent state, keeping
+/// its configuration.
+fn reset_for_resend(request: &mut TransportState) {
+    exchange::drain(request);
+    request.phase = TransportPhase::New;
+    request.response = None;
+    request.body = BodyKind::Empty;
+    request.chunked = ChunkedState::new();
+    request.keep_alive = false;
+    request.coding = None;
+    request.decoded.clear();
+    request.peer = None;
+    request.request_headers.truncate(request.base_headers);
+}
+
 /// Reads the response head for a sent request, following supported redirects.
 fn receive_response(
     state: &ServicesState,
     transport_guard: &mut TransportState,
 ) -> Result<(), u32> {
     loop {
-        let verb = transport_guard.verb.clone();
         let deadline = transport_guard.upgrade_requested.then(|| {
             Instant::now() + websocket_guest::bounded_timeout(transport_guard.timeouts.receive)
         });
-        let result = match transport_guard.stream.as_mut() {
-            Some(reader) => parse_response(reader, &verb, deadline),
-            None => Err(ERROR_WINHTTP_INCORRECT_HANDLE_STATE),
+        // A response that replaced "100 Continue" leaves the request body
+        // unsent, so its connection cannot be used again.
+        let result = match transport_guard.early.take() {
+            Some(response) => {
+                transport_guard.reused = false;
+                Ok((response, false))
+            }
+            None => read_head(state, transport_guard, deadline).map(|(head, body)| {
+                let keep_alive = exchange::keeps_alive(&head, body);
+                ((head, body), keep_alive)
+            }),
         };
-        let (head, body) = match result {
+        let ((head, body), keep_alive) = match result {
             Ok(parts) => parts,
             Err(error) => {
                 transport_guard.phase = TransportPhase::Failed;
@@ -1540,13 +1691,19 @@ fn receive_response(
                 return Err(error);
             }
         };
-        if transport_guard.redirects_disabled
+        store_cookies(state, transport_guard, &head);
+        if transport_guard.disabled & DISABLE_REDIRECTS != 0
             || transport_guard.redirect_policy == 0
             || !matches!(head.status, 301 | 302 | 307 | 308)
         {
+            transport_guard.coding =
+                exchange::content_coding(&head, body, transport_guard.decompression);
             transport_guard.response = Some(head);
             transport_guard.body = body;
+            transport_guard.keep_alive = keep_alive;
+            transport_guard.credentials = None;
             transport_guard.phase = TransportPhase::Ready;
+            exchange::release_if_complete(transport_guard);
             return Ok(());
         }
         if transport_guard.upgrade_requested {
@@ -1555,7 +1712,7 @@ fn receive_response(
             transport_guard.upgrade_key = None;
             return Err(ERROR_WINHTTP_REDIRECT_FAILED);
         }
-        // Redirect: the connection closes anyway, so the old stream is
+        // Redirect: the target gets a new connection, so the old stream is
         // simply dropped and the target rewritten before resending.
         transport_guard.redirects += 1;
         if transport_guard.redirects > MAX_REDIRECTS {
@@ -1572,10 +1729,23 @@ fn receive_response(
         };
         let location = location.clone();
         transport_guard.stream = None;
-        transport_guard.peer_certificate = None;
+        transport_guard.peer = None;
+        let previous = current_target(transport_guard);
         if let Err(error) = resolve_redirect(transport_guard, &location) {
             transport_guard.phase = TransportPhase::Failed;
             return Err(error);
+        }
+        // Credentials belong to the origin they were supplied for.
+        if previous.secure != transport_guard.secure
+            || previous.port != transport_guard.port
+            || !previous
+                .server
+                .eq_ignore_ascii_case(&transport_guard.server)
+        {
+            transport_guard.credentials = None;
+            transport_guard.request_headers.retain(|(name, _)| {
+                !name.eq_ignore_ascii_case("authorization") && !name.eq_ignore_ascii_case("cookie")
+            });
         }
         // POST rewrites to GET and drops its body for the historical
         // statuses only; 307 and 308 preserve the verb and body.
@@ -1584,50 +1754,21 @@ fn receive_response(
             transport_guard.replay_body.clear();
             transport_guard.replay_overflow = false;
             transport_guard.total_length = 0;
+            transport_guard.chunked_upload = false;
+            transport_guard.request_headers.retain(|(name, _)| {
+                !name.eq_ignore_ascii_case("transfer-encoding")
+                    && !name.eq_ignore_ascii_case("expect")
+            });
         }
         if transport_guard.replay_overflow {
             transport_guard.phase = TransportPhase::Failed;
             return Err(ERROR_WINHTTP_REDIRECT_FAILED);
         }
-        let snapshot = RequestSnapshot {
-            server: transport_guard.server.clone(),
-            port: transport_guard.port,
-            verb: transport_guard.verb.clone(),
-            object_name: transport_guard.object_name.clone(),
-            version: "HTTP/1.1".to_owned(),
-            secure: transport_guard.secure,
-            timeouts: transport_guard.timeouts,
-        };
-        let wire = match build_request_wire(
-            &snapshot,
-            &[],
-            &transport_guard.request_headers,
-            transport_guard.total_length,
-            None,
-        ) {
-            Ok(wire) => wire,
-            Err(error) => {
-                transport_guard.phase = TransportPhase::Failed;
-                return Err(error);
-            }
-        };
-        let result = connect_stream(state, &snapshot).and_then(|mut stream| {
-            stream.write_all(&wire).map_err(io_winhttp_error)?;
-            stream
-                .write_all(&transport_guard.replay_body)
-                .map_err(io_winhttp_error)?;
-            Ok(stream)
-        });
-        match result {
-            Ok(stream) => {
-                transport_guard.peer_certificate = stream.peer_certificate().cloned();
-                transport_guard.stream = Some(BufReader::new(stream));
-            }
-            Err(error) => {
-                transport_guard.phase = TransportPhase::Failed;
-                transport_guard.secure_failure = error.failure;
-                return Err(error.code);
-            }
+        let snapshot = current_target(transport_guard);
+        if let Err(error) = resend(state, transport_guard, &snapshot) {
+            transport_guard.phase = TransportPhase::Failed;
+            transport_guard.secure_failure = error.failure;
+            return Err(error.code);
         }
     }
 }
@@ -1638,6 +1779,7 @@ fn receive_response(
 pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
     url::register(registry, state);
     websocket_guest::register(registry, state);
+    auth::register(registry, state);
 
     registry.register_with_status(
         MODULE,
@@ -1675,6 +1817,7 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
                 HandleKind::Session {
                     agent,
                     timeouts: Arc::new(Mutex::new(TimeoutSettings::default())),
+                    shared: Arc::default(),
                 },
             ) {
                 Ok(handle) => {
@@ -1746,10 +1889,12 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
             // sixteen bits of the register carry the argument.
             let port = u32::from(args.r8 as u16);
             let mut handles = connect.winhttp.lock().expect("WinHTTP handle table");
-            let (agent, session_timeouts) = match handles.kind(args.rcx) {
-                Some(HandleKind::Session { agent, timeouts }) => {
-                    (agent.clone(), Arc::clone(timeouts))
-                }
+            let (agent, session_timeouts, shared) = match handles.kind(args.rcx) {
+                Some(HandleKind::Session {
+                    agent,
+                    timeouts,
+                    shared,
+                }) => (agent.clone(), Arc::clone(timeouts), Arc::clone(shared)),
                 Some(_) => {
                     return fail_handle_call(&connect, teb, ERROR_WINHTTP_INCORRECT_HANDLE_TYPE);
                 }
@@ -1762,6 +1907,7 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
                     server,
                     port,
                     session_timeouts,
+                    shared,
                 },
             );
             drop(handles);
@@ -1840,17 +1986,19 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
                 return fail_handle_call(&request, teb, ERROR_NOT_SUPPORTED);
             }
             let mut handles = request.winhttp.lock().expect("WinHTTP handle table");
-            let (agent, server, port, session_timeouts) = match handles.kind(args.rcx) {
+            let (agent, server, port, session_timeouts, shared) = match handles.kind(args.rcx) {
                 Some(HandleKind::Connection {
                     agent,
                     server,
                     port,
                     session_timeouts,
+                    shared,
                 }) => (
                     agent.clone(),
                     server.clone(),
                     *port,
                     Arc::clone(session_timeouts),
+                    Arc::clone(shared),
                 ),
                 Some(_) => {
                     return fail_handle_call(&request, teb, ERROR_WINHTTP_INCORRECT_HANDLE_TYPE);
@@ -1873,6 +2021,7 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
                         agent,
                         referrer,
                         accept_types,
+                        shared,
                     ))),
                 },
             );
@@ -1978,17 +2127,53 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
                 WINHTTP_OPTION_SECURITY_FLAGS
                     | WINHTTP_OPTION_SECURE_PROTOCOLS
                     | WINHTTP_OPTION_REDIRECT_POLICY
+                    | WINHTTP_OPTION_DECOMPRESSION
+                    | WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL
             ) {
+                // Only HTTP/1.1 is spoken, which is the value zero; the
+                // decompression flags are WINHTTP_DECOMPRESSION_FLAG_*.
+                let invalid = match option {
+                    WINHTTP_OPTION_DECOMPRESSION => {
+                        value & !(exchange::DECOMPRESS_GZIP | exchange::DECOMPRESS_DEFLATE) != 0
+                    }
+                    WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL => value & !HTTP_PROTOCOL_FLAGS != 0,
+                    _ => false,
+                };
+                let protocol = if option == WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL && value != 0 {
+                    Err(ERROR_NOT_SUPPORTED)
+                } else {
+                    Ok(())
+                };
                 let entry = match handles.live_handle_mut(args.rcx) {
                     Ok(entry) => entry,
                     Err(error) => return set_option.fail(cpu.gs_base, error, 0),
                 };
                 let result = match (&entry.kind, option) {
-                    (HandleKind::Session { .. }, WINHTTP_OPTION_SECURE_PROTOCOLS) => {
-                        if value == TLS_1_2 {
+                    _ if invalid => Err(ERROR_INVALID_PARAMETER),
+                    (HandleKind::Session { shared, .. }, WINHTTP_OPTION_SECURE_PROTOCOLS) => {
+                        if shared.set_protocols(value) {
                             Ok(())
                         } else {
                             Err(ERROR_NOT_SUPPORTED)
+                        }
+                    }
+                    (HandleKind::Session { shared, .. }, WINHTTP_OPTION_DECOMPRESSION) => {
+                        shared.set_decompression(value);
+                        Ok(())
+                    }
+                    (HandleKind::Session { .. }, WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL) => protocol,
+                    (
+                        HandleKind::Request { transport, .. },
+                        WINHTTP_OPTION_DECOMPRESSION | WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL,
+                    ) => {
+                        let mut request = transport.lock().expect("WinHTTP transport");
+                        if request.phase != TransportPhase::New {
+                            Err(ERROR_WINHTTP_INCORRECT_HANDLE_STATE)
+                        } else if option == WINHTTP_OPTION_DECOMPRESSION {
+                            request.decompression = value;
+                            Ok(())
+                        } else {
+                            protocol
                         }
                     }
                     (HandleKind::Session { .. }, WINHTTP_OPTION_REDIRECT_POLICY) => {
@@ -2038,10 +2223,10 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
                 if value == 0 {
                     return set_option.fail(cpu.gs_base, ERROR_INVALID_PARAMETER, 0);
                 }
-                if value != WINHTTP_DISABLE_REDIRECTS {
+                if value & !exchange::DISABLE_ALL != 0 {
                     return set_option.fail(cpu.gs_base, ERROR_NOT_SUPPORTED, 0);
                 }
-                request.redirects_disabled = true;
+                request.disabled |= value;
                 return Ok(1);
             }
             match handles.configure_timeouts(args.rcx, |timeouts| {
@@ -2128,11 +2313,24 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
                     return refuse(send, teb, ERROR_INVALID_PARAMETER);
                 }
             }
-            let (mut snapshot, transport, mut wire, asynchronous) = {
+            // After a 401 the same handle sends again, typically with
+            // credentials. The rest of that response is read first.
+            {
+                let (transport, _) =
+                    match start_request_operation(send, args.rcx, Operation::SendRequest) {
+                        Ok(started) => started,
+                        Err(error) => return refuse(send, teb, error),
+                    };
+                let mut request = transport.lock().expect("WinHTTP transport");
+                if auth::challenged(&request) {
+                    reset_for_resend(&mut request);
+                }
+            }
+            let (mut snapshot, transport, head, expects, asynchronous) = {
                 // Hold the table across the timeout snapshot and phase change.
                 // Configuration changes either run first or see a started request.
                 let mut handles = send.winhttp.lock().expect("WinHTTP handle table");
-                let (snapshot, transport) = match request_parts(&handles, args.rcx) {
+                let (mut snapshot, transport) = match request_parts(&handles, args.rcx) {
                     Ok(parts) => parts,
                     Err(error) => return refuse(send, teb, error),
                 };
@@ -2140,10 +2338,19 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
                     return refuse(send, teb, ERROR_WINHTTP_INCORRECT_HANDLE_STATE);
                 }
                 let asynchronous = handles.is_asynchronous(args.rcx);
-                let wire = {
+                let (head, expects) = {
                     let mut request = transport.lock().expect("WinHTTP transport");
                     if request.phase != TransportPhase::New {
                         return refuse(send, teb, ERROR_WINHTTP_INCORRECT_HANDLE_STATE);
+                    }
+                    // A request that followed redirects is sent again to
+                    // where they led.
+                    if request.redirects != 0 {
+                        snapshot = RequestSnapshot {
+                            timeouts: snapshot.timeouts,
+                            ..current_target(&request)
+                        };
+                        request.redirects = 0;
                     }
                     let chunked_upload = additional
                         .iter()
@@ -2179,18 +2386,7 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
                     } else {
                         None
                     };
-                    let wire = match build_request_wire(
-                        &snapshot,
-                        &request.request_headers,
-                        &additional,
-                        total_length,
-                        upgrade_key.as_deref(),
-                    ) {
-                        Ok(wire) => wire,
-                        Err(error) => return refuse(send, teb, error),
-                    };
                     request.upgrade_key = upgrade_key;
-                    request.phase = TransportPhase::Busy;
                     request.chunked_upload = chunked_upload;
                     request.write_remaining = u64::from(total_length - optional_length);
                     request.server = snapshot.server.clone();
@@ -2204,9 +2400,21 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
                     request.verb = snapshot.verb.clone();
                     request.timeouts = snapshot.timeouts;
                     request.total_length = total_length;
+                    request.base_headers = request.request_headers.len();
                     request.request_headers.extend(additional.iter().cloned());
                     request.replay_body = body.clone();
-                    wire
+                    request.replay_overflow = false;
+                    let head = match exchange::request_head(send, &request, &snapshot) {
+                        Ok(head) => head,
+                        Err(error) => {
+                            let base = request.base_headers;
+                            request.request_headers.truncate(base);
+                            request.upgrade_key = None;
+                            return refuse(send, teb, error);
+                        }
+                    };
+                    request.phase = TransportPhase::Busy;
+                    (head, exchange::expects_continue(&request))
                 };
                 if context != 0 {
                     // The request was validated under the same handle-table lock.
@@ -2216,13 +2424,16 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
                         .expect("live WinHTTP request")
                         .context = context;
                 }
-                (snapshot, transport, wire, asynchronous)
+                (snapshot, transport, head, expects, asynchronous)
             };
-            wire.extend_from_slice(&body);
-            let upgrade = transport
-                .lock()
-                .expect("WinHTTP transport")
-                .upgrade_requested;
+            let (upgrade, session, reuse) = {
+                let request = transport.lock().expect("WinHTTP transport");
+                (
+                    request.upgrade_requested,
+                    Arc::clone(&request.session),
+                    !request.upgrade_requested && request.disabled & DISABLE_KEEP_ALIVE == 0,
+                )
+            };
             if upgrade {
                 snapshot.timeouts.connect =
                     websocket_guest::bounded_timeout(snapshot.timeouts.connect).as_millis() as u32;
@@ -2231,27 +2442,46 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
                 snapshot.timeouts.receive =
                     websocket_guest::bounded_timeout(snapshot.timeouts.receive).as_millis() as u32;
             }
-            let result = connect_stream(send, &snapshot).and_then(|mut stream| {
-                if upgrade {
-                    websocket_guest::write_upgrade(&mut stream, &wire, snapshot.timeouts.send)?;
+            let attempt = |reuse: bool| {
+                let (mut reader, reused) = exchange::acquire(send, &session, &snapshot, reuse)?;
+                let sent = if upgrade {
+                    websocket_guest::write_upgrade(
+                        reader.get_mut(),
+                        &[head.as_slice(), &body].concat(),
+                        snapshot.timeouts.send,
+                    )
+                    .map(|()| None)
                 } else {
-                    stream.write_all(&wire).map_err(io_winhttp_error)?;
+                    exchange::transmit(&mut reader, &head, &body, &snapshot.verb, expects)
+                };
+                match sent {
+                    Ok(early) => Ok(Some((reader, reused, early))),
+                    // A pooled connection may have died since it was checked.
+                    Err(_) if reused && exchange::idempotent(&snapshot.verb) => Ok(None),
+                    Err(error) => Err(tls::ConnectError::from(error)),
                 }
-                Ok(stream)
+            };
+            let result = match attempt(reuse) {
+                Ok(None) => attempt(false),
+                other => other,
+            }
+            .and_then(|sent| {
+                sent.ok_or_else(|| tls::ConnectError::from(ERROR_WINHTTP_CONNECTION_ERROR))
             });
             let result = match result {
-                Ok(stream) => {
+                Ok((reader, reused, early)) => {
                     let mut transport_guard = transport.lock().expect("WinHTTP transport");
-                    transport_guard.phase = if transport_guard.write_remaining == 0
-                        && !transport_guard.chunked_upload
+                    transport_guard.phase = if early.is_some()
+                        || (transport_guard.write_remaining == 0 && !transport_guard.chunked_upload)
                     {
                         TransportPhase::Sent
                     } else {
                         TransportPhase::Writing
                     };
-                    transport_guard.verb = snapshot.verb;
-                    transport_guard.peer_certificate = stream.peer_certificate().cloned();
-                    transport_guard.stream = Some(BufReader::new(stream));
+                    transport_guard.reused = reused;
+                    transport_guard.early = early;
+                    transport_guard.peer = reader.get_ref().peer();
+                    transport_guard.stream = Some(reader);
                     Ok(Success::Guest {
                         address: args.r9,
                         length: optional_length,
@@ -2428,37 +2658,7 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
             if transport_guard.phase != TransportPhase::Ready {
                 return refuse(query_available, teb, ERROR_WINHTTP_INCORRECT_HANDLE_STATE);
             }
-            let body = transport_guard.body;
-            let mut mark_eof = false;
-            let TransportState {
-                stream, chunked, ..
-            } = &mut *transport_guard;
-            let result = match stream.as_mut() {
-                Some(reader) => match body {
-                    BodyKind::Empty | BodyKind::Fixed(0) => Ok(0_usize),
-                    BodyKind::Fixed(remaining) => match reader.fill_buf() {
-                        Ok([]) => Err(ERROR_WINHTTP_CONNECTION_ERROR),
-                        Ok(buffer) => Ok(buffer.len().min(remaining as usize)),
-                        Err(error) => Err(io_winhttp_error(error)),
-                    },
-                    BodyKind::UntilClose { eof: true } => Ok(0_usize),
-                    BodyKind::UntilClose { eof: false } => match reader.fill_buf() {
-                        Ok(buffer) => {
-                            if buffer.is_empty() {
-                                mark_eof = true;
-                            }
-                            Ok(buffer.len())
-                        }
-                        Err(error) => Err(io_winhttp_error(error)),
-                    },
-                    BodyKind::Chunked => fill_chunked_queue(reader, chunked, MAX_READ_CHUNK_BYTES)
-                        .map(|()| chunked.queued.len()),
-                },
-                None => Err(ERROR_WINHTTP_INCORRECT_HANDLE_STATE),
-            };
-            if mark_eof {
-                transport_guard.body = BodyKind::UntilClose { eof: true };
-            }
+            let result = exchange::available(&mut transport_guard);
             let result = match result {
                 Ok(available) => {
                     if args.rdx != 0 {
@@ -2522,59 +2722,10 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
             if transport_guard.phase != TransportPhase::Ready {
                 return refuse(read_data, teb, ERROR_WINHTTP_INCORRECT_HANDLE_STATE);
             }
-            let body = transport_guard.body;
-            let limit = match body {
-                BodyKind::Empty | BodyKind::Fixed(0) => 0_usize,
-                BodyKind::Fixed(remaining) => (remaining as usize)
-                    .min(wanted as usize)
-                    .min(MAX_READ_CHUNK_BYTES),
-                BodyKind::UntilClose { eof: true } => 0_usize,
-                BodyKind::UntilClose { eof: false } => (wanted as usize).min(MAX_READ_CHUNK_BYTES),
-                BodyKind::Chunked => (wanted as usize).min(MAX_READ_CHUNK_BYTES),
-            };
-            let mut bytes = vec![0; limit];
-            let result = if limit == 0 {
-                Ok(0_usize)
-            } else {
-                let TransportState {
-                    stream, chunked, ..
-                } = &mut *transport_guard;
-                match stream.as_mut() {
-                    Some(reader) if matches!(body, BodyKind::Chunked) => {
-                        fill_chunked_queue(reader, chunked, limit).map(|()| {
-                            let mut count = 0;
-                            while count < limit {
-                                let Some(byte) = chunked.queued.pop_front() else {
-                                    break;
-                                };
-                                bytes[count] = byte;
-                                count += 1;
-                            }
-                            count
-                        })
-                    }
-                    Some(reader) => reader.read(&mut bytes).map_err(io_winhttp_error),
-                    None => Err(ERROR_WINHTTP_INCORRECT_HANDLE_STATE),
-                }
-            };
-            let result = result.and_then(|count| {
-                match body {
-                    BodyKind::Fixed(remaining) => {
-                        if count == 0 && remaining != 0 {
-                            return Err(ERROR_WINHTTP_CONNECTION_ERROR);
-                        }
-                        transport_guard.body = BodyKind::Fixed(remaining - count as u64);
-                    }
-                    BodyKind::UntilClose { eof: false } if count == 0 => {
-                        transport_guard.body = BodyKind::UntilClose { eof: true };
-                    }
-                    _ => {}
-                }
-                Ok(count)
-            });
+            let result = exchange::read(&mut transport_guard, wanted as usize);
             let result = match result {
-                Ok(count) => {
-                    bytes.truncate(count);
+                Ok(bytes) => {
+                    let count = bytes.len();
                     memory.write_bytes(args.rdx, &bytes).map_err(memory_fault)?;
                     if args.r9 != 0 {
                         memory
@@ -2612,7 +2763,8 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
         "WinHttpQueryHeaders",
         ServiceStatus::Partial,
         move |args, cpu, memory| {
-            let info_level = args.rdx as u32;
+            let trailers = args.rdx as u32 & WINHTTP_QUERY_FLAG_TRAILERS != 0;
+            let info_level = args.rdx as u32 & !WINHTTP_QUERY_FLAG_TRAILERS;
             let length_ptr = args.get(4, memory).map_err(memory_fault)?;
             let index_ptr = args.get(5, memory).map_err(memory_fault)?;
             if length_ptr == 0 || (args.r8 != 0) != (info_level == WINHTTP_QUERY_CUSTOM) {
@@ -2668,7 +2820,7 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
                 || raw_nul
                 || raw_crlf
                 || custom;
-            if !supported {
+            if !supported || (trailers && !(custom || raw_nul || raw_crlf)) {
                 return query_headers.fail(cpu.gs_base, ERROR_NOT_SUPPORTED, 0);
             }
             let transport = {
@@ -2688,6 +2840,18 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
             let Some(response) = &transport_guard.response else {
                 return query_headers.fail(cpu.gs_base, ERROR_WINHTTP_INCORRECT_HANDLE_STATE, 0);
             };
+            // Trailers are known only once the whole body has arrived.
+            if trailers && !exchange::body_complete(&transport_guard) {
+                return query_headers.fail(cpu.gs_base, ERROR_WINHTTP_INCORRECT_HANDLE_STATE, 0);
+            }
+            let (fields, raw_fields) = if trailers {
+                (
+                    &transport_guard.chunked.trailers,
+                    &transport_guard.chunked.trailer_raw,
+                )
+            } else {
+                (&response.headers, &response.raw)
+            };
             let named_header = if custom {
                 custom_name.as_deref()
             } else if systemtime_date || textual_date {
@@ -2706,8 +2870,7 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
             // counts matches down; an index past the last occurrence is the
             // same not-found error as a missing header.
             let header_value = named_header.map(|wanted| {
-                response
-                    .headers
+                fields
                     .iter()
                     .filter(|(name, _)| name.eq_ignore_ascii_case(wanted))
                     .nth(requested_index as usize)
@@ -2750,7 +2913,7 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
                 } else if textual_status_text {
                     response.status_text.clone()
                 } else if raw_crlf {
-                    response.raw.clone()
+                    raw_fields.clone()
                 } else if raw_nul {
                     // The NUL-separated form is the same head with every line
                     // ending transcribed to a terminator: the capture ends
@@ -2758,7 +2921,7 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
                     // header's terminator and the encoding path appends the
                     // empty string's own, exactly as the public implementation
                     // evidence lays the form out.
-                    response.raw.replace("\r\n", "\0")
+                    raw_fields.replace("\r\n", "\0")
                 } else {
                     header_value
                         .and_then(|value| value)
@@ -2831,13 +2994,31 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
                     | WINHTTP_OPTION_SECURITY_KEY_BITNESS
                     | WINHTTP_OPTION_SECURE_PROTOCOLS
                     | WINHTTP_OPTION_REDIRECT_POLICY
+                    | WINHTTP_OPTION_HTTP_PROTOCOL_USED
             ) {
                 let handles = query_option.winhttp.lock().expect("WinHTTP handle table");
                 let Some(entry) = handles.live_handle(args.rcx) else {
                     return query_option.fail(cpu.gs_base, ERROR_INVALID_HANDLE, 0);
                 };
                 let value = match (&entry.kind, option) {
-                    (HandleKind::Session { .. }, WINHTTP_OPTION_SECURE_PROTOCOLS) => TLS_1_2,
+                    (HandleKind::Session { shared, .. }, WINHTTP_OPTION_SECURE_PROTOCOLS) => {
+                        shared.protocols()
+                    }
+                    (HandleKind::Request { transport, .. }, WINHTTP_OPTION_HTTP_PROTOCOL_USED) => {
+                        let request = transport.lock().expect("WinHTTP transport");
+                        if !matches!(
+                            request.phase,
+                            TransportPhase::Ready | TransportPhase::Upgraded
+                        ) {
+                            return query_option.fail(
+                                cpu.gs_base,
+                                ERROR_WINHTTP_INCORRECT_HANDLE_STATE,
+                                0,
+                            );
+                        }
+                        // Neither HTTP/2 nor HTTP/3 is ever used.
+                        0
+                    }
                     (
                         HandleKind::Session { .. } | HandleKind::Request { .. },
                         WINHTTP_OPTION_REDIRECT_POLICY,
@@ -2849,15 +3030,15 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
                         | WINHTTP_OPTION_SECURITY_CERTIFICATE_STRUCT,
                     ) => {
                         let request = transport.lock().expect("WinHTTP transport");
-                        let cert = request.peer_certificate.as_ref();
+                        let peer = request.peer.as_ref();
                         if option == WINHTTP_OPTION_SECURITY_FLAGS {
-                            if cert.is_some() {
+                            if peer.is_some() {
                                 SECURITY_FLAG_SECURE | SECURITY_FLAG_STRENGTH_STRONG
                             } else {
                                 0
                             }
                         } else {
-                            let Some(cert) = cert else {
+                            let Some(peer) = peer else {
                                 return query_option.fail(
                                     cpu.gs_base,
                                     ERROR_WINHTTP_INCORRECT_HANDLE_STATE,
@@ -2875,12 +3056,12 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
                                         0,
                                     );
                                 }
-                                return match tls::write_certificate_info(memory, args.r8, cert) {
+                                return match tls::write_certificate_info(memory, args.r8, peer) {
                                     Ok(()) => Ok(1),
                                     Err(error) => query_option.fail(cpu.gs_base, error, 0),
                                 };
                             }
-                            128
+                            peer.key_bits
                         }
                     }
                     _ => {
@@ -4524,7 +4705,7 @@ mod tests {
              X-Trace: one, two\r\n\
              X-Once: transient\r\n\
              Content-Length: 3\r\n\
-             Connection: close\r\n\r\n"
+             Connection: Keep-Alive\r\n\r\n"
         )
         .into_bytes();
         expected.extend_from_slice(&body);
@@ -4719,7 +4900,7 @@ mod tests {
         assert!(wire.contains("User-Agent: XenoraTest/1.0\r\n"));
         assert!(wire.contains("Accept: text/plain\r\n"));
         assert!(wire.contains("X-Fixture: yes\r\n"));
-        assert!(wire.contains("Connection: close\r\n\r\n"));
+        assert!(wire.contains("Connection: Keep-Alive\r\n\r\n"));
     }
 
     #[test]
@@ -5164,7 +5345,8 @@ mod tests {
         }
         for (mask, error) in [
             (0, ERROR_INVALID_PARAMETER),
-            (DISABLE_REDIRECTS | 1, ERROR_NOT_SUPPORTED),
+            // 0x10 is not a documented feature bit.
+            (DISABLE_REDIRECTS | 0x10, ERROR_NOT_SUPPORTED),
         ] {
             fixture.memory.write_u32(0x2910, mask).unwrap();
             assert_eq!(
@@ -5391,7 +5573,7 @@ mod tests {
 
     #[test]
     fn redirect_references_reject_malformed_authorities_and_unsupported_schemes() {
-        let mut transport = TransportState::new(None, None, Vec::new());
+        let mut transport = TransportState::new(None, None, Vec::new(), Arc::default());
         transport.server = "localhost".to_owned();
         transport.port = 12345;
         transport.object_name = "/dir/page".to_owned();
@@ -5465,10 +5647,7 @@ mod tests {
         );
         let mut fixture = Fixture::new();
         let request = open_loopback_request(&mut fixture, port);
-        fixture
-            .memory
-            .write_u32(0x2910, WINHTTP_DISABLE_REDIRECTS)
-            .unwrap();
+        fixture.memory.write_u32(0x2910, DISABLE_REDIRECTS).unwrap();
         assert_eq!(
             fixture.call(
                 "WinHttpSetOption",
@@ -6226,7 +6405,8 @@ mod tests {
                 .unwrap();
             let mut header = [0; 5];
             socket.read_exact(&mut header).unwrap();
-            assert_eq!(&header[..3], &[22, 3, 3]);
+            // RFC 8446 section 5.1: a TLS 1.3 client's first record says 3.1.
+            assert_eq!(&header[..3], &[22, 3, 1]);
             let count = u16::from_be_bytes([header[3], header[4]]) as usize;
             let mut hello = vec![0; count];
             socket.read_exact(&mut hello).unwrap();

@@ -44,6 +44,22 @@ impl WireTransport for TcpStream {
     }
 }
 
+/// Whole messages, which most vectors send.
+trait SendWhole {
+    fn send_text(&mut self, text: &str) -> Result<(), Error>;
+    fn send_binary(&mut self, payload: &[u8]) -> Result<(), Error>;
+}
+
+impl SendWhole for WebSocket {
+    fn send_text(&mut self, text: &str) -> Result<(), Error> {
+        self.send_data(true, text.as_bytes(), true)
+    }
+
+    fn send_binary(&mut self, payload: &[u8]) -> Result<(), Error> {
+        self.send_data(false, payload, true)
+    }
+}
+
 const KEY: &str = "dGhlIHNhbXBsZSBub25jZQ==";
 const ACCEPT: &str = "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=";
 const HEADERS: &[(&str, &str)] = &[

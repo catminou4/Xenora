@@ -214,16 +214,6 @@ impl<S: WireTransport> WebSocket<S> {
         })
     }
 
-    #[cfg(test)]
-    pub(super) fn send_text(&mut self, text: &str) -> Result<(), Error> {
-        self.send_data(true, text.as_bytes(), true)
-    }
-
-    #[cfg(test)]
-    pub(super) fn send_binary(&mut self, payload: &[u8]) -> Result<(), Error> {
-        self.send_data(false, payload, true)
-    }
-
     /// Send a whole message, or with `last` false one fragment of it. The
     /// next sends of the same type continue the message until one is `last`.
     /// A refused payload sends nothing and leaves the connection usable.

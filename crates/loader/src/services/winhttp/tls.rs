@@ -1,17 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! TLS 1.2 record transport for the existing WinHTTP loopback connection.
-//! The TLS engine owns all authentication, key exchange and record protection.
+//! The TCP transport of the WinHTTP loopback connection, plain or TLS.
+//! `xenora_tls` owns authentication, key exchange and record protection.
+//! Send and receive timeouts are measured on the session clock.
 
+use super::session::{Origin, SessionState, TicketCache};
 use super::{
     ERROR_WINHTTP_CONNECTION_ERROR, ServicesState, io_winhttp_error, websocket::WireTransport,
 };
-use crate::services::{com::host_entropy, crypt32};
+use crate::services::{Clock, com::host_entropy, crypt32};
 
+use std::cell::Cell;
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
-use xenora_tls::tls12::{ClientConfig, MAX_PLAINTEXT, TlsConnection};
+use xenora_tls::negotiate::Connection;
+use xenora_tls::tls13::{self, ClientConfig, MAX_PLAINTEXT};
 use xenora_tls::{Error, x509::Certificate};
 
 pub(super) const ERROR_SECURE_FAILURE: u32 = 12175;
@@ -22,6 +27,12 @@ const CERT_CN_INVALID: u32 = 0x10;
 const CERT_DATE_INVALID: u32 = 0x20;
 const CERT_WRONG_USAGE: u32 = 0x40;
 const SECURITY_CHANNEL_ERROR: u32 = 0x8000_0000;
+/// The bound on a whole handshake, whatever the guest's timeouts are.
+const HANDSHAKE_CAP: Duration = Duration::from_secs(60);
+/// How long one host wait may last before the session clock is read again.
+const SLICE: Duration = Duration::from_millis(10);
+/// The only application protocol this transport speaks (RFC 7301).
+const ALPN_HTTP_1_1: &[u8] = b"http/1.1";
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct ConnectError {
@@ -55,9 +66,28 @@ impl From<Error> for ConnectError {
     }
 }
 
+/// What the guest may query about a secure connection.
+#[derive(Clone)]
+pub(super) struct Peer {
+    pub certificate: Certificate,
+    /// Symmetric key length of the negotiated cipher suite.
+    pub key_bits: u32,
+}
+
+struct Secure {
+    connection: Connection,
+    /// Where tickets received on this connection are kept.
+    tickets: Arc<TicketCache>,
+    origin: Origin,
+    anchors: Vec<Vec<u8>>,
+}
+
 pub(super) struct Stream {
     socket: TcpStream,
-    tls: Option<Box<TlsConnection>>,
+    clock: Arc<dyn Clock>,
+    read_timeout: Cell<Option<Duration>>,
+    write_timeout: Cell<Option<Duration>>,
+    tls: Option<Box<Secure>>,
     pending: io::Cursor<Vec<u8>>,
     closed: bool,
     failed: bool,
@@ -72,31 +102,94 @@ impl std::fmt::Debug for Stream {
     }
 }
 
-// A TLS read may need several TCP reads. Preserve the caller's deadline
-// across all fragments rather than restarting the timeout when bytes arrive.
-fn remaining(deadline: Option<Instant>) -> io::Result<Option<Duration>> {
-    deadline
-        .map(|until| {
-            until
-                .checked_duration_since(Instant::now())
-                .filter(|duration| !duration.is_zero())
-                .ok_or(io::ErrorKind::TimedOut.into())
-        })
-        .transpose()
+fn ticks(duration: Duration) -> u64 {
+    u64::try_from(duration.as_nanos() / 100).unwrap_or(u64::MAX)
+}
+
+/// The session clock's performance count at which `timeout` expires.
+fn deadline(clock: &dyn Clock, timeout: Option<Duration>) -> Option<u64> {
+    timeout.map(|timeout| clock.performance_count().saturating_add(ticks(timeout)))
+}
+
+/// Repeat a socket operation until it does something or the session clock
+/// passes `deadline`. The clock is advanced by the host time spent waiting, so
+/// a deterministic clock expires after the same duration.
+fn wait<T>(
+    socket: &mut TcpStream,
+    clock: &dyn Clock,
+    deadline: Option<u64>,
+    limit: fn(&TcpStream, Option<Duration>) -> io::Result<()>,
+    mut operation: impl FnMut(&mut TcpStream) -> io::Result<T>,
+) -> io::Result<T> {
+    loop {
+        let slice = match deadline {
+            Some(deadline) => {
+                let remaining = deadline.saturating_sub(clock.performance_count());
+                if remaining == 0 {
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
+                Some(SLICE.min(Duration::from_nanos(remaining.saturating_mul(100))))
+            }
+            None => None,
+        };
+        limit(socket, slice)?;
+        let started = Instant::now();
+        match operation(socket) {
+            Err(error)
+                if deadline.is_some()
+                    && matches!(
+                        error.kind(),
+                        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+                    ) =>
+            {
+                clock.advance_parallel(ticks(started.elapsed()));
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            other => return other,
+        }
+    }
+}
+
+fn read_some(
+    socket: &mut TcpStream,
+    clock: &dyn Clock,
+    deadline: Option<u64>,
+    output: &mut [u8],
+) -> io::Result<usize> {
+    wait(
+        socket,
+        clock,
+        deadline,
+        TcpStream::set_read_timeout,
+        |socket| socket.read(output),
+    )
+}
+
+fn write_some(
+    socket: &mut TcpStream,
+    clock: &dyn Clock,
+    deadline: Option<u64>,
+    input: &[u8],
+) -> io::Result<usize> {
+    wait(
+        socket,
+        clock,
+        deadline,
+        TcpStream::set_write_timeout,
+        |socket| socket.write(input),
+    )
 }
 
 fn read_exact_until(
     socket: &mut TcpStream,
+    clock: &dyn Clock,
+    deadline: Option<u64>,
     mut output: &mut [u8],
-    deadline: Option<Instant>,
 ) -> io::Result<()> {
     while !output.is_empty() {
-        socket.set_read_timeout(remaining(deadline)?)?;
-        match socket.read(output) {
-            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
-            Ok(count) => output = &mut output[count..],
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(error),
+        match read_some(socket, clock, deadline, output)? {
+            0 => return Err(io::ErrorKind::UnexpectedEof.into()),
+            count => output = &mut output[count..],
         }
     }
     Ok(())
@@ -104,43 +197,57 @@ fn read_exact_until(
 
 fn write_all_until(
     socket: &mut TcpStream,
+    clock: &dyn Clock,
+    deadline: Option<u64>,
     mut input: &[u8],
-    deadline: Option<Instant>,
 ) -> io::Result<()> {
     while !input.is_empty() {
-        socket.set_write_timeout(remaining(deadline)?)?;
-        match socket.write(input) {
-            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
-            Ok(count) => input = &input[count..],
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(error),
+        match write_some(socket, clock, deadline, input)? {
+            0 => return Err(io::ErrorKind::WriteZero.into()),
+            count => input = &input[count..],
         }
     }
     Ok(())
 }
 
-// TLS record header length and maximum ciphertext are from RFC 5246
-// and the admitted AES-128-GCM profile (RFC 5288).
-fn read_record(socket: &mut TcpStream, deadline: Option<Instant>) -> io::Result<Vec<u8>> {
+// RFC 8446 section 5.2 bounds a protected record; TLS 1.2 AES-GCM records of
+// the admitted profile are smaller.
+fn read_record(
+    socket: &mut TcpStream,
+    clock: &dyn Clock,
+    deadline: Option<u64>,
+) -> io::Result<Vec<u8>> {
     let mut header = [0; 5];
-    read_exact_until(socket, &mut header, deadline)?;
-    if header[1..3] != [3, 3] {
+    read_exact_until(socket, clock, deadline, &mut header)?;
+    if header[1] != 3 {
         return Err(io::ErrorKind::InvalidData.into());
     }
     let count = usize::from(u16::from_be_bytes([header[3], header[4]]));
-    if count > MAX_PLAINTEXT + 24 {
+    if count > MAX_PLAINTEXT + 256 {
         return Err(io::ErrorKind::InvalidData.into());
     }
     let mut wire = vec![0; 5 + count];
     wire[..5].copy_from_slice(&header);
-    read_exact_until(socket, &mut wire[5..], deadline)?;
+    read_exact_until(socket, clock, deadline, &mut wire[5..])?;
     Ok(wire)
 }
 
+fn fresh<const N: usize>() -> Result<[u8; N], ConnectError> {
+    let mut bytes = [0; N];
+    if host_entropy(&mut bytes) {
+        Ok(bytes)
+    } else {
+        Err(ERROR_WINHTTP_CONNECTION_ERROR.into())
+    }
+}
+
 impl Stream {
-    pub(super) fn plain(socket: TcpStream) -> Self {
+    pub(super) fn plain(socket: TcpStream, clock: Arc<dyn Clock>) -> Self {
         Self {
             socket,
+            clock,
+            read_timeout: Cell::new(None),
+            write_timeout: Cell::new(None),
             tls: None,
             pending: io::Cursor::new(Vec::new()),
             closed: false,
@@ -148,27 +255,23 @@ impl Stream {
         }
     }
 
+    /// Run the handshake over a plain stream whose timeouts are already set.
     pub(super) fn secure(
-        socket: TcpStream,
+        mut self,
         state: &ServicesState,
+        session: &SessionState,
+        origin: Origin,
         name: &str,
     ) -> Result<Self, ConnectError> {
-        let mut stream = Self::plain(socket);
         let roots = crypt32::trusted_roots(state, 0)?;
+        let anchors: Vec<_> = roots.iter().map(|root| root.der.clone()).collect();
         let now = crypt32::session_unix_time(state)?;
-        let mut random = [0; 32];
-        let mut ephemeral = [0; 32];
-        if !host_entropy(&mut random) {
-            return Err(ERROR_WINHTTP_CONNECTION_ERROR.into());
-        }
         // Reject invalid scalars using the existing engine's P-256 admission.
-        let mut client = None;
+        let mut p256 = None;
         for _ in 0..8 {
-            if !host_entropy(&mut ephemeral) {
-                return Err(ERROR_WINHTTP_CONNECTION_ERROR.into());
-            }
-            if xenora_tls::pk::p256_public(&ephemeral).is_ok() {
-                client = Some(ephemeral);
+            let scalar = fresh()?;
+            if xenora_tls::pk::p256_public(&scalar).is_ok() {
+                p256 = Some(scalar);
                 break;
             }
         }
@@ -177,29 +280,36 @@ impl Stream {
             .strip_prefix('[')
             .and_then(|name| name.strip_suffix(']'))
             .unwrap_or(name);
-        let (mut tls, hello) = TlsConnection::client(ClientConfig {
-            server_name: name.to_owned(),
+        let mut config = ClientConfig::new(
+            name,
             roots,
             now,
-            random,
-            ephemeral: client.ok_or(ERROR_WINHTTP_CONNECTION_ERROR)?,
-        })?;
-        let read_timeout = stream.socket.read_timeout().map_err(io_winhttp_error)?;
-        let write_timeout = stream.socket.write_timeout().map_err(io_winhttp_error)?;
-        // The whole handshake is bounded. Even an infinite guest timeout
-        // cannot leave a secure-channel negotiation running without a limit.
-        let cap = Duration::from_secs(60);
-        let deadline = Some(
-            Instant::now()
-                + read_timeout
-                    .unwrap_or(cap)
-                    .min(write_timeout.unwrap_or(cap))
-                    .min(cap),
+            fresh()?,
+            fresh()?,
+            p256.ok_or(ERROR_WINHTTP_CONNECTION_ERROR)?,
         );
-        write_all_until(&mut stream.socket, &hello, deadline).map_err(io_winhttp_error)?;
+        config.alpn = vec![ALPN_HTTP_1_1.to_vec()];
+        let versions = session.versions();
+        if versions.tls13 {
+            config.session = session.tickets.take(&origin, &anchors, now);
+        }
+        let (mut connection, hello) = Connection::client(versions, config)?;
+        let deadline = deadline(
+            &*self.clock,
+            Some(
+                self.read_timeout
+                    .get()
+                    .unwrap_or(HANDSHAKE_CAP)
+                    .min(self.write_timeout.get().unwrap_or(HANDSHAKE_CAP))
+                    .min(HANDSHAKE_CAP),
+            ),
+        );
+        write_all_until(&mut self.socket, &*self.clock, deadline, &hello)
+            .map_err(io_winhttp_error)?;
+        let mut input = Vec::new();
         // Bound even a peer that sends indefinitely fragmented handshake data.
         for _ in 0..4096 {
-            let wire = read_record(&mut stream.socket, deadline).map_err(|error| {
+            let wire = read_record(&mut self.socket, &*self.clock, deadline).map_err(|error| {
                 if matches!(
                     error.kind(),
                     io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
@@ -209,42 +319,84 @@ impl Stream {
                     ConnectError::from(io_winhttp_error(error))
                 }
             })?;
-            let result = tls.handshake(&wire)?;
-            if crypt32::is_distrusted(state, tls.verified_peer_chain()) {
-                tls.reject_verified_peer();
+            input.extend(wire);
+            let result = match connection.handshake(&input) {
+                Err(Error::IncompleteMessage) => continue,
+                Err(error) => {
+                    if let Some(alert) = connection.take_alert() {
+                        // Best effort: the failure is already being reported.
+                        let _ = write_all_until(&mut self.socket, &*self.clock, deadline, &alert);
+                    }
+                    return Err(error.into());
+                }
+                Ok(result) => result,
+            };
+            input.drain(..result.consumed);
+            if crypt32::is_distrusted(state, connection.verified_peer_chain()) {
+                connection.reject_verified_peer();
                 return Err(Error::InvalidCertificate.into());
             }
-            write_all_until(&mut stream.socket, &result.output, deadline)
+            write_all_until(&mut self.socket, &*self.clock, deadline, &result.output)
                 .map_err(io_winhttp_error)?;
             if result.complete {
-                stream
-                    .socket
-                    .set_read_timeout(read_timeout)
-                    .map_err(io_winhttp_error)?;
-                stream
-                    .socket
-                    .set_write_timeout(write_timeout)
-                    .map_err(io_winhttp_error)?;
-                stream.tls = Some(Box::new(tls));
-                return Ok(stream);
+                self.tls = Some(Box::new(Secure {
+                    connection,
+                    tickets: Arc::clone(&session.tickets),
+                    origin,
+                    anchors,
+                }));
+                return Ok(self);
             }
         }
         Err(Error::Limit.into())
     }
 
-    pub(super) fn peer_certificate(&self) -> Option<&Certificate> {
-        self.tls.as_ref()?.peer_certificate()
+    pub(super) fn peer(&self) -> Option<Peer> {
+        let connection = &self.tls.as_ref()?.connection;
+        let key_bits = match connection.cipher_suite()? {
+            tls13::TLS_AES_256_GCM_SHA384 | tls13::TLS_CHACHA20_POLY1305_SHA256 => 256,
+            // TLS_AES_128_GCM_SHA256 and the TLS 1.2 AES-128-GCM suites.
+            _ => 128,
+        };
+        Some(Peer {
+            certificate: connection.peer_certificate()?.clone(),
+            key_bits,
+        })
     }
 
     pub(super) fn set_read_timeout(&self, value: Option<Duration>) -> io::Result<()> {
-        self.socket.set_read_timeout(value)
+        self.read_timeout.set(value);
+        Ok(())
     }
 
     pub(super) fn set_write_timeout(&self, value: Option<Duration>) -> io::Result<()> {
-        self.socket.set_write_timeout(value)
+        self.write_timeout.set(value);
+        Ok(())
     }
 
-    /// RFC 5246 section 7.2.1 requires a close_notify before shutting down an
+    /// Whether an idle connection can carry another request: the peer has not
+    /// closed it and no unsolicited plaintext is waiting.
+    pub(super) fn reusable(&self) -> bool {
+        if self.failed
+            || self.closed
+            || self.pending()
+            || self.socket.set_nonblocking(true).is_err()
+        {
+            return false;
+        }
+        let peeked = self.socket.peek(&mut [0]);
+        if self.socket.set_nonblocking(false).is_err() {
+            return false;
+        }
+        match peeked {
+            Ok(0) => false,
+            // TLS may carry a NewSessionTicket or KeyUpdate between requests.
+            Ok(_) => self.tls.is_some(),
+            Err(error) => error.kind() == io::ErrorKind::WouldBlock,
+        }
+    }
+
+    /// RFC 8446 section 6.1 requires a close_notify before shutting down an
     /// authenticated connection's write side. Teardown cannot wait without
     /// limit for a peer to drain its receive buffer: attempt the short alert
     /// within the configured send timeout and a 100 ms maximum. The engine
@@ -254,17 +406,109 @@ impl Stream {
             return;
         }
         let Some(tls) = self.tls.as_mut() else { return };
-        let Ok(record) = tls.close() else { return };
+        let Ok(record) = tls.connection.close() else {
+            return;
+        };
         let cap = Duration::from_millis(100);
-        let timeout = self
-            .socket
-            .write_timeout()
-            .ok()
-            .flatten()
-            .unwrap_or(cap)
-            .min(cap);
-        let deadline = Some(Instant::now() + timeout);
-        let _ = write_all_until(&mut self.socket, &record, deadline);
+        let timeout = self.write_timeout.get().unwrap_or(cap).min(cap);
+        let deadline = deadline(&*self.clock, Some(timeout));
+        let _ = write_all_until(&mut self.socket, &*self.clock, deadline, &record);
+    }
+
+    /// Whether the trust that admitted this connection still holds.
+    pub(super) fn trusted(&self, state: &ServicesState) -> bool {
+        let Some(tls) = &self.tls else { return true };
+        crypt32::trusted_roots(state, 0)
+            .is_ok_and(|roots| roots.iter().map(|root| &root.der).eq(&tls.anchors))
+            && !crypt32::is_distrusted(state, tls.connection.verified_peer_chain())
+    }
+
+    fn pending(&self) -> bool {
+        self.pending.position() < self.pending.get_ref().len() as u64
+    }
+
+    /// Whether data or the end of the stream can be read within `limit`.
+    /// Waiting this way never leaves part of a TLS record behind.
+    pub(super) fn poll(&mut self, limit: Duration) -> io::Result<bool> {
+        let until = deadline(&*self.clock, Some(limit));
+        for _ in 0..64 {
+            if self.pending() || self.closed || self.failed {
+                return Ok(true);
+            }
+            match wait(
+                &mut self.socket,
+                &*self.clock,
+                until,
+                TcpStream::set_read_timeout,
+                |socket| socket.peek(&mut [0]),
+            ) {
+                Ok(_) => {}
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+                    ) =>
+                {
+                    return Ok(false);
+                }
+                Err(error) => return Err(error),
+            }
+            if self.tls.is_none() {
+                return Ok(true);
+            }
+            // The record may hold only a ticket or a KeyUpdate.
+            let record_deadline = deadline(&*self.clock, self.read_timeout.get());
+            self.receive_record(record_deadline)?;
+        }
+        Ok(false)
+    }
+
+    /// Process one TLS record: post-handshake messages are handled here and
+    /// application data becomes pending.
+    fn receive_record(&mut self, deadline: Option<u64>) -> io::Result<()> {
+        let result = (|| {
+            let wire = read_record(&mut self.socket, &*self.clock, deadline)?;
+            let tls = self.tls.as_mut().ok_or(io::ErrorKind::NotConnected)?;
+            let record = match tls.connection.decrypt(&wire) {
+                Ok(record) => record,
+                Err(error) => {
+                    if let Some(alert) = tls.connection.take_alert() {
+                        // Best effort: the failure is already being reported.
+                        let _ = write_all_until(&mut self.socket, &*self.clock, deadline, &alert);
+                    }
+                    return Err(io::Error::other(error));
+                }
+            };
+            if record.post_handshake {
+                // A requested KeyUpdate must precede any further data.
+                write_all_until(&mut self.socket, &*self.clock, deadline, &record.output)?;
+                if let Some(session) = tls.connection.take_session() {
+                    tls.tickets.put(&tls.origin, &tls.anchors, session);
+                }
+            }
+            Ok((record.plaintext, record.closed))
+        })();
+        match result {
+            Ok((_, true)) => {
+                // A verified peer close_notify is EOF. Respond with our own
+                // alert and close both TCP directions; bare TCP EOF is an
+                // error.
+                self.closed = true;
+                self.close_notify();
+                let _ = self.socket.shutdown(Shutdown::Both);
+                Ok(())
+            }
+            Ok((plaintext, false)) => {
+                if !plaintext.is_empty() {
+                    self.pending = io::Cursor::new(plaintext);
+                }
+                Ok(())
+            }
+            Err(error) => {
+                self.failed = true;
+                Err(error)
+            }
+        }
     }
 }
 
@@ -304,51 +548,36 @@ impl WireTransport for Stream {
 
 impl Read for Stream {
     fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
-        let Some(tls) = self.tls.as_mut() else {
-            return self.socket.read(output);
-        };
+        if self.tls.is_none() {
+            let deadline = deadline(&*self.clock, self.read_timeout.get());
+            return read_some(&mut self.socket, &*self.clock, deadline, output);
+        }
         if self.failed {
             return Err(io::ErrorKind::BrokenPipe.into());
         }
-        if output.is_empty() || self.closed {
+        if output.is_empty() {
             return Ok(0);
         }
-        let timeout = self.socket.read_timeout()?;
-        let deadline = timeout.map(|value| Instant::now() + value);
-        let result = (|| {
-            for _ in 0..4096 {
-                let count = self.pending.read(output)?;
-                if count != 0 {
-                    return Ok(count);
-                }
-                let wire = read_record(&mut self.socket, deadline)?;
-                let result = tls.decrypt(&wire).map_err(io::Error::other)?;
-                if result.closed {
-                    self.closed = true;
-                    return Ok(0);
-                }
-                self.pending = io::Cursor::new(result.plaintext);
+        let deadline = deadline(&*self.clock, self.read_timeout.get());
+        for _ in 0..4096 {
+            if self.pending() {
+                return self.pending.read(output);
             }
-            Err(io::ErrorKind::InvalidData.into())
-        })();
-        if result.is_err() {
-            self.failed = true;
+            if self.closed {
+                return Ok(0);
+            }
+            self.receive_record(deadline)?;
         }
-        self.socket.set_read_timeout(timeout)?;
-        if self.closed {
-            // A verified peer close_notify is EOF. Respond with our own alert
-            // and close both TCP directions; bare TCP EOF remains an error.
-            self.close_notify();
-            let _ = self.socket.shutdown(Shutdown::Both);
-        }
-        result
+        self.failed = true;
+        Err(io::ErrorKind::InvalidData.into())
     }
 }
 
 impl Write for Stream {
     fn write(&mut self, input: &[u8]) -> io::Result<usize> {
+        let deadline = deadline(&*self.clock, self.write_timeout.get());
         let Some(tls) = self.tls.as_mut() else {
-            return self.socket.write(input);
+            return write_some(&mut self.socket, &*self.clock, deadline, input);
         };
         if self.failed {
             return Err(io::ErrorKind::BrokenPipe.into());
@@ -357,17 +586,17 @@ impl Write for Stream {
             return Ok(0);
         }
         let count = input.len().min(MAX_PLAINTEXT);
-        let timeout = self.socket.write_timeout()?;
-        let deadline = timeout.map(|value| Instant::now() + value);
         let result = (|| {
-            let wire = tls.encrypt(&input[..count]).map_err(io::Error::other)?;
-            write_all_until(&mut self.socket, &wire, deadline)?;
+            let wire = tls
+                .connection
+                .encrypt(&input[..count])
+                .map_err(io::Error::other)?;
+            write_all_until(&mut self.socket, &*self.clock, deadline, &wire)?;
             Ok(count)
         })();
         if result.is_err() {
             self.failed = true;
         }
-        self.socket.set_write_timeout(timeout)?;
         result
     }
 
@@ -387,10 +616,11 @@ pub(super) const CERTIFICATE_INFO_SIZE: usize = 64;
 pub(super) fn write_certificate_info(
     memory: &mut crate::memory::GuestMemory,
     address: u64,
-    cert: &Certificate,
+    peer: &Peer,
 ) -> Result<(), u32> {
     use super::{ERROR_INVALID_PARAMETER, ERROR_OUTOFMEMORY};
     use crate::memory::PROCESS_HEAP;
+    let cert = &peer.certificate;
     let filetime = |time: i64| {
         u64::try_from(i128::from(time) * 10_000_000 + 116_444_736_000_000_000)
             .map_err(|_| ERROR_INVALID_PARAMETER)
@@ -405,7 +635,7 @@ pub(super) fn write_certificate_info(
     let mut record = [0u8; CERTIFICATE_INFO_SIZE];
     record[..8].copy_from_slice(&expiry.to_le_bytes());
     record[8..16].copy_from_slice(&start.to_le_bytes());
-    record[56..60].copy_from_slice(&16u32.to_le_bytes());
+    record[56..60].copy_from_slice(&(peer.key_bits / 8).to_le_bytes());
     let fields = [(16, cert.common_name.as_deref()), (24, issuer.as_deref())];
     let mut allocated = Vec::new();
     let result = (|| {
