@@ -175,7 +175,7 @@ pub(super) fn words(values: &[u8]) -> Result<Vec<u16>> {
 }
 
 /// RFC 7301 `ProtocolNameList`.
-pub(super) fn protocol_names(bytes: &[u8]) -> Result<Vec<Vec<u8>>> {
+pub(crate) fn protocol_names(bytes: &[u8]) -> Result<Vec<Vec<u8>>> {
     let mut outer = Reader(bytes);
     let mut list = Reader(outer.vec16()?);
     outer.end()?;
@@ -196,7 +196,7 @@ pub(super) fn protocol_names(bytes: &[u8]) -> Result<Vec<Vec<u8>>> {
     Ok(names)
 }
 
-pub(super) fn encode_protocol_names(names: &[Vec<u8>]) -> Result<Vec<u8>> {
+pub(crate) fn encode_protocol_names(names: &[Vec<u8>]) -> Result<Vec<u8>> {
     let mut list = Vec::new();
     for name in names {
         if name.is_empty() {

@@ -99,6 +99,48 @@ fn the_highest_common_version_is_used() {
     }
 }
 
+/// Handshake between a client offering both versions and a TLS 1.2 server,
+/// each with its own application protocol list.
+fn connect_alpn(offered: &[&[u8]], accepted: &[&[u8]]) -> Result<(Connection, Connection), Error> {
+    let names = |list: &[&[u8]]| list.iter().map(|name| name.to_vec()).collect::<Vec<_>>();
+    let (mut client_config, mut server_config) = configs();
+    client_config.alpn = names(offered);
+    server_config.alpn = names(accepted);
+    let (mut client, mut to_server) = Connection::client(BOTH, client_config)?;
+    let mut server = Connection::server(OLD, server_config)?;
+    for _ in 0..4 {
+        let flight = server.handshake(&to_server)?.output;
+        if server.is_complete() && client.is_complete() {
+            return Ok((client, server));
+        }
+        to_server = client.handshake(&flight)?.output;
+        if server.is_complete() && client.is_complete() {
+            return Ok((client, server));
+        }
+    }
+    panic!("handshake did not finish");
+}
+
+#[test]
+fn tls12_negotiates_application_protocols_in_server_order() {
+    let (client, server) = connect_alpn(&[b"http/1.1", b"h2"], &[b"h2", b"http/1.1"]).unwrap();
+    assert_eq!(client.version(), Some(TLS12));
+    assert_eq!(client.alpn(), Some(b"h2".as_slice()));
+    assert_eq!(server.alpn(), Some(b"h2".as_slice()));
+
+    // Either side may leave the extension out; then nothing is selected.
+    let one: &[&[u8]] = &[b"h2"];
+    for (offered, accepted) in [(&[][..], one), (one, &[][..])] {
+        let (client, server) = connect_alpn(offered, accepted).unwrap();
+        assert_eq!((client.alpn(), server.alpn()), (None, None));
+    }
+
+    assert_eq!(
+        connect_alpn(&[b"http/1.1"], &[b"h2"]).err(),
+        Some(Error::NoApplicationProtocol)
+    );
+}
+
 #[test]
 fn versions_without_overlap_fail() {
     assert!(connect(NEW, OLD, |_| {}).is_err());

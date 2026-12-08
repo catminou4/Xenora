@@ -12,7 +12,7 @@
 //! close_notify. Not implemented: 0-RTT, external PSKs, PSK-only key exchange,
 //! post-handshake authentication and the record size limit extension.
 mod client;
-mod codec;
+pub(crate) mod codec;
 mod record;
 #[cfg(test)]
 mod rfc8448;

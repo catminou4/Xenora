@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! TLS 1.2, restricted to P-256 ECDHE and AES-128-GCM.
 use crate::pk::{self, HashAlgorithm, PublicKey, SignatureAlgorithm, SigningKey};
+use crate::tls13::codec::{encode_protocol_names, protocol_names};
 use crate::x509::{self, Certificate, Purpose};
 use crate::{Error, Result};
 use aes_gcm::aead::{Aead, Payload};
@@ -113,6 +114,9 @@ pub struct TlsConnection {
     write_encrypted: bool,
     read_closed: bool,
     write_closed: bool,
+    /// ALPN identifiers: a server's preference list, or a client's offer.
+    protocols: Vec<Vec<u8>>,
+    selected: Option<Vec<u8>>,
 }
 
 struct Reader<'a>(&'a [u8]);
@@ -335,6 +339,8 @@ impl TlsConnection {
             write_encrypted: false,
             read_closed: false,
             write_closed: false,
+            protocols: Vec::new(),
+            selected: None,
         })
     }
 
@@ -383,7 +389,11 @@ impl TlsConnection {
     /// Continue a client whose ClientHello `message` was sent by the combined
     /// TLS 1.2 and 1.3 offer. `config.random` and `config.ephemeral` must be
     /// the values used for that message.
-    pub(crate) fn client_after_hello(config: ClientConfig, message: &[u8]) -> Result<Self> {
+    pub(crate) fn client_after_hello(
+        config: ClientConfig,
+        protocols: Vec<Vec<u8>>,
+        message: &[u8],
+    ) -> Result<Self> {
         let mut connection = Self::new(
             Role::Client {
                 roots: config.roots,
@@ -394,6 +404,7 @@ impl TlsConnection {
             config.ephemeral,
         )?;
         connection.append_transcript(message)?;
+        connection.protocols = protocols;
         Ok(connection)
     }
 
@@ -442,6 +453,17 @@ impl TlsConnection {
             config.random,
             config.ephemeral,
         )
+    }
+
+    /// Set the ALPN identifiers before the peer's hello arrives: a server
+    /// selects from them in this order.
+    pub(crate) fn set_protocols(&mut self, protocols: Vec<Vec<u8>>) {
+        self.protocols = protocols;
+    }
+
+    /// The negotiated ALPN identifier.
+    pub fn alpn(&self) -> Option<&[u8]> {
+        self.selected.as_deref()
     }
 
     pub fn is_complete(&self) -> bool {
@@ -684,6 +706,7 @@ impl TlsConnection {
         let mut signatures = false;
         let mut point_formats = true;
         let mut reneg = suites.as_chunks::<2>().0.contains(&[0, 0xff]);
+        let mut offered = None;
         if !r.0.is_empty() {
             let mut extensions = Reader(r.vec16()?);
             let mut seen = BTreeSet::new();
@@ -733,6 +756,7 @@ impl TlsConnection {
                         }
                         reneg = true;
                     }
+                    16 => offered = Some(protocol_names(data)?),
                     _ => {}
                 }
             }
@@ -740,6 +764,18 @@ impl TlsConnection {
         r.end()?;
         if !groups || !signatures || !point_formats || !reneg {
             return Err(Error::Unsupported);
+        }
+        // RFC 7301 section 3.2: pick in server preference order, and fail
+        // rather than continue without a common protocol.
+        if let Some(offered) = offered
+            && !self.protocols.is_empty()
+        {
+            let chosen = self
+                .protocols
+                .iter()
+                .find(|protocol| offered.contains(protocol))
+                .ok_or(Error::NoApplicationProtocol)?;
+            self.selected = Some(chosen.clone());
         }
         self.suite = Some(suite);
         Ok(())
@@ -780,6 +816,16 @@ impl TlsConnection {
                         ext.end()?;
                     }
                     0xff01 if data == [0] => reneg = true,
+                    16 if !self.protocols.is_empty() => {
+                        let names = protocol_names(data)?;
+                        let [name] = names.as_slice() else {
+                            return Err(Error::InvalidRecord);
+                        };
+                        if !self.protocols.iter().any(|offered| offered == name) {
+                            return Err(Error::IllegalParameter);
+                        }
+                        self.selected = Some(name.clone());
+                    }
                     _ => return Err(Error::Unsupported),
                 }
             }
@@ -819,6 +865,10 @@ impl TlsConnection {
         hello.push(0);
         let mut ext = Vec::new();
         extension(&mut ext, 0xff01, &[0])?;
+        if let Some(name) = &self.selected {
+            let list = encode_protocol_names(std::slice::from_ref(name))?;
+            extension(&mut ext, 16, &list)?;
+        }
         put16(&mut hello, &ext)?;
         let (algorithm, encoding) = self.signature_algorithm()?;
         let Role::Server { certificates, key } = &self.role else {

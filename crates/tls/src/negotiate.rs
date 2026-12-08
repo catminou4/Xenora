@@ -6,7 +6,7 @@
 //! from the ClientHello, and writes the RFC 8446 section 4.1.3 downgrade
 //! sentinel into its random when it could have spoken TLS 1.3.
 //!
-//! The TLS 1.2 engine has no ALPN, tickets, key updates or client certificates.
+//! The TLS 1.2 engine has no tickets, key updates or client certificates.
 use crate::tls12::{self, HandshakeResult, TlsConnection};
 use crate::tls13::{self, Decrypted, Session};
 use crate::x509::Certificate;
@@ -42,6 +42,7 @@ struct LegacyClient {
     now: i64,
     random: [u8; 32],
     ephemeral: [u8; 32],
+    protocols: Vec<Vec<u8>>,
     hello: Vec<u8>,
 }
 
@@ -61,12 +62,14 @@ fn legacy_server(mut config: tls13::ServerConfig, sentinel: bool) -> Result<TlsC
     if sentinel {
         config.random[24..].copy_from_slice(&tls13::DOWNGRADE_TLS12);
     }
-    TlsConnection::server(tls12::ServerConfig {
+    let mut server = TlsConnection::server(tls12::ServerConfig {
         certificates: config.identity.certificates,
         signing_key: config.identity.key,
         random: config.random,
         ephemeral: config.p256,
-    })
+    })?;
+    server.set_protocols(config.alpn);
+    Ok(server)
 }
 
 /// The body of the hello message of `kind` at the start of `input`,
@@ -162,6 +165,7 @@ impl Connection {
             now: config.now,
             random: config.random,
             ephemeral: config.p256,
+            protocols: config.alpn.clone(),
             hello: Vec::new(),
         });
         let (engine, output) = tls13::Connection::client(config)?;
@@ -213,6 +217,7 @@ impl Connection {
                             random: legacy.random,
                             ephemeral: legacy.ephemeral,
                         },
+                        legacy.protocols.clone(),
                         &legacy.hello,
                     )?))
                 } else {
@@ -333,6 +338,7 @@ impl Connection {
     pub fn alpn(&self) -> Option<&[u8]> {
         match &self.engine {
             Engine::Tls13(engine) => engine.alpn(),
+            Engine::Tls12(engine) => engine.alpn(),
             _ => None,
         }
     }
