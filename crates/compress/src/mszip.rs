@@ -140,6 +140,18 @@ impl Huffman {
         Ok(Self { counts, symbols })
     }
 
+    /// RFC 1951 section 3.2.7: a block without matches may declare no distance
+    /// code at all. Decoding from the empty table fails.
+    fn build_distance(lengths: &[u8]) -> Result<Self> {
+        if lengths.iter().all(|&length| length == 0) {
+            return Ok(Self {
+                counts: [0; 16],
+                symbols: Vec::new(),
+            });
+        }
+        Self::build(lengths)
+    }
+
     fn decode(&self, bits: &mut Bits<'_>) -> Result<u16> {
         let mut code = 0u32;
         let mut first = 0u32;
@@ -209,18 +221,19 @@ fn inflate_codes(
     expected: usize,
     dictionary: &[u8],
     out: &mut Vec<u8>,
+    exact: bool,
 ) -> Result<()> {
     loop {
         let symbol = lit.decode(bits)?;
         match symbol {
             0..=255 => {
                 if out.len() == expected {
-                    return Err(CompressError::Corrupt);
+                    return Err(overflow(exact));
                 }
                 out.push(symbol as u8);
             }
             256 => {
-                if out.len() == expected {
+                if !exact || out.len() == expected {
                     return Ok(());
                 }
                 return Err(CompressError::Corrupt);
@@ -234,7 +247,7 @@ fn inflate_codes(
                 }
                 let distance = DIST_BASE[dsym] + bits.bits(DIST_EXTRA[dsym])? as usize;
                 if length > expected - out.len() {
-                    return Err(CompressError::Corrupt);
+                    return Err(overflow(exact));
                 }
                 if distance <= out.len() {
                     copy_match(out, expected, distance, length)?;
@@ -265,13 +278,36 @@ fn inflate_codes(
 /// Returns the plaintext and the consumed byte count rounded up from the final
 /// bit position.
 pub fn inflate(input: &[u8], expected: usize, dictionary: &[u8]) -> Result<(Vec<u8>, usize)> {
+    inflate_blocks(input, expected, dictionary, true)
+}
+
+/// Inflate one raw DEFLATE stream through its final block, producing at most
+/// `max_output` bytes. Returns the plaintext and the consumed byte count.
+pub fn inflate_to_end(input: &[u8], max_output: usize) -> Result<(Vec<u8>, usize)> {
+    inflate_blocks(input, max_output.min(crate::MAX_OUTPUT), &[], false)
+}
+
+fn overflow(exact: bool) -> CompressError {
+    if exact {
+        CompressError::Corrupt
+    } else {
+        CompressError::OutputTooLarge
+    }
+}
+
+fn inflate_blocks(
+    input: &[u8],
+    expected: usize,
+    dictionary: &[u8],
+    exact: bool,
+) -> Result<(Vec<u8>, usize)> {
     if expected > crate::MAX_OUTPUT {
         return Err(CompressError::OutputTooLarge);
     }
     let mut bits = Bits::new(input);
-    let mut out = Vec::with_capacity(expected);
+    let mut out = Vec::with_capacity(if exact { expected } else { 0 });
     loop {
-        if out.len() == expected {
+        if exact && out.len() == expected {
             return Ok((out, bits.byte_pos()));
         }
         let final_block = bits.bit()?;
@@ -285,7 +321,7 @@ pub fn inflate(input: &[u8], expected: usize, dictionary: &[u8]) -> Result<(Vec<
                     return Err(CompressError::Corrupt);
                 }
                 if len > expected - out.len() {
-                    return Err(CompressError::Corrupt);
+                    return Err(overflow(exact));
                 }
                 let start = bits.byte;
                 let bytes = input
@@ -296,7 +332,9 @@ pub fn inflate(input: &[u8], expected: usize, dictionary: &[u8]) -> Result<(Vec<
             }
             1 => {
                 let (lit, dist) = fixed_tables()?;
-                inflate_codes(&mut bits, &lit, &dist, expected, dictionary, &mut out)?;
+                inflate_codes(
+                    &mut bits, &lit, &dist, expected, dictionary, &mut out, exact,
+                )?;
             }
             2 => {
                 let hlit = bits.bits(5)? as usize + 257;
@@ -351,13 +389,20 @@ pub fn inflate(input: &[u8], expected: usize, dictionary: &[u8]) -> Result<(Vec<
                     }
                 }
                 let lit = Huffman::build(&lengths[..hlit])?;
-                let dist = Huffman::build(&lengths[hlit..])?;
-                inflate_codes(&mut bits, &lit, &dist, expected, dictionary, &mut out)?;
+                let dist = Huffman::build_distance(&lengths[hlit..])?;
+                inflate_codes(
+                    &mut bits, &lit, &dist, expected, dictionary, &mut out, exact,
+                )?;
             }
             _ => return Err(CompressError::Corrupt),
         }
-        if final_block != 0 && out.len() != expected {
-            return Err(CompressError::Corrupt);
+        if final_block != 0 {
+            if !exact {
+                return Ok((out, bits.byte_pos()));
+            }
+            if out.len() != expected {
+                return Err(CompressError::Corrupt);
+            }
         }
     }
 }

@@ -9,6 +9,7 @@
 
 pub mod cab;
 pub mod crc32;
+pub mod http;
 pub mod lzms;
 mod match_compare;
 mod memory;
