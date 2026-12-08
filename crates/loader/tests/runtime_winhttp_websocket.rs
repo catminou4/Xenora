@@ -10,7 +10,7 @@
 //! https://learn.microsoft.com/en-us/windows/win32/api/winhttp/nf-winhttp-winhttpwebsocketclose
 //! https://learn.microsoft.com/en-us/windows/win32/api/winhttp/nf-winhttp-winhttpwebsocketqueryclosestatus
 //! https://learn.microsoft.com/en-us/windows/win32/api/winhttp/nf-winhttp-winhttpsetoption
-//! Only synchronous, unfragmented wire messages are covered.
+//! Only synchronous calls with unfragmented wire messages are covered here.
 
 #[path = "support/rfc6455.rs"]
 mod rfc6455;

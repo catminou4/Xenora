@@ -3,7 +3,8 @@
 //! Bounded synchronous RFC 6455 client framing over
 //! an upgraded loopback HTTP or TLS transport. The caller owns the HTTP upgrade request,
 //! fresh client nonce and bounded response-head parsing. This module validates
-//! the handoff and supports unfragmented messages only.
+//! the handoff, fragmented messages in both directions and interleaved control
+//! frames. Extensions and subprotocols are refused.
 
 use sha1::{Digest, Sha1};
 use std::io::{self, BufReader, Read, Write};
@@ -27,6 +28,8 @@ pub(super) enum Error {
     Protocol,
     Unsupported,
     InvalidUtf8,
+    /// A send that changes the type of the fragmented message in progress.
+    InvalidFragment,
     Timeout,
     Closed,
     Io(io::Error),
@@ -45,7 +48,58 @@ impl From<io::Error> for Error {
 pub(super) enum Message {
     Text(String),
     Binary(Vec<u8>),
-    Close { code: Option<u16>, reason: String },
+    /// One frame of a fragmented message. A UTF-8 sequence may be split
+    /// between frames; the message as a whole has been checked up to here.
+    Fragment {
+        text: bool,
+        bytes: Vec<u8>,
+        last: bool,
+    },
+    Close {
+        code: Option<u16>,
+        reason: String,
+    },
+}
+
+/// A fragmented message in progress, in either direction.
+#[derive(Clone, Debug)]
+struct Fragmented {
+    text: bool,
+    total: usize,
+    /// The start of a UTF-8 sequence that continues in the next frame.
+    tail: Vec<u8>,
+}
+
+impl Fragmented {
+    fn new(text: bool) -> Self {
+        Self {
+            text,
+            total: 0,
+            tail: Vec::new(),
+        }
+    }
+
+    /// Account for one more frame of the message.
+    fn admit(&mut self, part: &[u8], last: bool) -> Result<(), Error> {
+        self.total = self.total.saturating_add(part.len());
+        if self.total > MAX_MESSAGE_BYTES {
+            return Err(Error::MessageTooLarge);
+        }
+        if !self.text {
+            return Ok(());
+        }
+        let mut joined = std::mem::take(&mut self.tail);
+        joined.extend_from_slice(part);
+        match std::str::from_utf8(&joined) {
+            Ok(_) => Ok(()),
+            // RFC 6455 section 8.1: only a truncated sequence may continue.
+            Err(error) if error.error_len().is_none() && !last => {
+                self.tail = joined.split_off(error.valid_up_to());
+                Ok(())
+            }
+            Err(_) => Err(Error::InvalidUtf8),
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -74,6 +128,8 @@ pub(super) struct WebSocket<S> {
     pub(super) send_timeout: Duration,
     pub(super) state: State,
     pub(super) auto_reply_close: bool,
+    receiving: Option<Fragmented>,
+    sending: Option<Fragmented>,
 }
 
 impl<S: WireTransport> WebSocket<S> {
@@ -153,26 +209,43 @@ impl<S: WireTransport> WebSocket<S> {
             send_timeout: timeout,
             state: State::Open,
             auto_reply_close: true,
+            receiving: None,
+            sending: None,
         })
     }
 
+    #[cfg(test)]
     pub(super) fn send_text(&mut self, text: &str) -> Result<(), Error> {
-        self.send_data(1, text.as_bytes())
+        self.send_data(true, text.as_bytes(), true)
     }
 
+    #[cfg(test)]
     pub(super) fn send_binary(&mut self, payload: &[u8]) -> Result<(), Error> {
-        self.send_data(2, payload)
+        self.send_data(false, payload, true)
     }
 
-    fn send_data(&mut self, opcode: u8, payload: &[u8]) -> Result<(), Error> {
+    /// Send a whole message, or with `last` false one fragment of it. The
+    /// next sends of the same type continue the message until one is `last`.
+    /// A refused payload sends nothing and leaves the connection usable.
+    pub(super) fn send_data(
+        &mut self,
+        text: bool,
+        payload: &[u8],
+        last: bool,
+    ) -> Result<(), Error> {
         if self.state != State::Open {
             return Err(Error::Closed);
         }
-        if payload.len() > MAX_MESSAGE_BYTES {
-            return Err(Error::MessageTooLarge);
-        }
-        let result = self.write_frame(opcode, payload, Instant::now() + self.send_timeout);
-        self.finish(result)
+        let (opcode, mut message) = match &self.sending {
+            Some(message) if message.text != text => return Err(Error::InvalidFragment),
+            Some(message) => (0, message.clone()),
+            None => (if text { 1 } else { 2 }, Fragmented::new(text)),
+        };
+        message.admit(payload, last)?;
+        let result = self.write_frame(last, opcode, payload, Instant::now() + self.send_timeout);
+        self.finish(result)?;
+        self.sending = (!last).then_some(message);
+        Ok(())
     }
 
     pub(super) fn send_close(&mut self, code: Option<u16>, reason: &str) -> Result<(), Error> {
@@ -190,7 +263,7 @@ impl<S: WireTransport> WebSocket<S> {
             payload.extend_from_slice(&code.to_be_bytes());
             payload.extend_from_slice(reason.as_bytes());
         }
-        let result = self.write_frame(8, &payload, Instant::now() + self.send_timeout);
+        let result = self.write_frame(true, 8, &payload, Instant::now() + self.send_timeout);
         self.finish(result)?;
         if self.state == State::CloseReceived {
             self.close_transport();
@@ -209,7 +282,6 @@ impl<S: WireTransport> WebSocket<S> {
         if self.state == State::Open {
             let close_code: Option<u16> = match &result {
                 Err(Error::Protocol | Error::InvalidClose) => Some(1002),
-                Err(Error::Unsupported) => Some(1003),
                 Err(Error::InvalidUtf8) => Some(1007),
                 Err(Error::MessageTooLarge) => Some(1009),
                 _ => None,
@@ -218,7 +290,7 @@ impl<S: WireTransport> WebSocket<S> {
                 // RFC 6455 section 7.1.7: attempt a close frame on an established
                 // connection before failing, within the original operation deadline.
                 if remaining_time(deadline).is_ok() {
-                    let _ = self.write_frame(8, &code.to_be_bytes(), deadline);
+                    let _ = self.write_frame(true, 8, &code.to_be_bytes(), deadline);
                 }
             }
         }
@@ -227,50 +299,69 @@ impl<S: WireTransport> WebSocket<S> {
 
     pub(super) fn receive_until(&mut self, deadline: Instant) -> Result<Message, Error> {
         loop {
-            let (opcode, payload) = self.read_frame(deadline)?;
+            let (last, opcode, payload) = self.read_frame(deadline)?;
             match opcode {
-                1 => {
-                    return String::from_utf8(payload)
-                        .map(Message::Text)
-                        .map_err(|_| Error::InvalidUtf8);
+                0..=2 => {
+                    // RFC 6455 section 5.4: a message starts with its type and
+                    // continues with opcode 0; messages do not interleave.
+                    let mut message = match (opcode, self.receiving.take()) {
+                        (0, Some(message)) => message,
+                        (1 | 2, None) => Fragmented::new(opcode == 1),
+                        _ => return Err(Error::Protocol),
+                    };
+                    message.admit(&payload, last)?;
+                    if opcode != 0 && last {
+                        return if message.text {
+                            String::from_utf8(payload)
+                                .map(Message::Text)
+                                .map_err(|_| Error::InvalidUtf8)
+                        } else {
+                            Ok(Message::Binary(payload))
+                        };
+                    }
+                    let text = message.text;
+                    self.receiving = (!last).then_some(message);
+                    return Ok(Message::Fragment {
+                        text,
+                        bytes: payload,
+                        last,
+                    });
                 }
-                2 => return Ok(Message::Binary(payload)),
                 8 => {
                     let (code, reason) = decode_close(&payload)?;
                     if self.state == State::Open && !self.auto_reply_close {
                         self.state = State::CloseReceived;
                     } else {
                         if self.state == State::Open {
-                            self.write_frame(8, &payload, deadline)?;
+                            self.write_frame(true, 8, &payload, deadline)?;
                         }
                         self.close_transport();
                     }
                     return Ok(Message::Close { code, reason });
                 }
-                9 => self.write_frame(10, &payload, deadline)?,
+                9 => self.write_frame(true, 10, &payload, deadline)?,
                 10 => {}
                 _ => return Err(Error::Protocol),
             }
         }
     }
 
-    fn read_frame(&mut self, deadline: Instant) -> Result<(u8, Vec<u8>), Error> {
+    /// The FIN bit, opcode and payload of the next frame.
+    fn read_frame(&mut self, deadline: Instant) -> Result<(bool, u8, Vec<u8>), Error> {
         let mut header = [0; 2];
         self.read_exact(&mut header, deadline)?;
         let opcode = header[0] & 0x0f;
         if header[0] & 0x70 != 0 || header[1] & 0x80 != 0 {
             return Err(Error::Protocol);
         }
-        if !matches!(opcode, 1 | 2 | 8..=10) {
+        if !matches!(opcode, 0..=2 | 8..=10) {
             return Err(Error::Protocol);
         }
         let control = opcode >= 8;
+        let last = header[0] & 0x80 != 0;
         let length_marker = header[1] & 0x7f;
-        if control && (header[0] & 0x80 == 0 || length_marker > 125) {
+        if control && (!last || length_marker > 125) {
             return Err(Error::Protocol);
-        }
-        if header[0] & 0x80 == 0 {
-            return Err(Error::Unsupported);
         }
         let length = match length_marker {
             126 => {
@@ -298,14 +389,20 @@ impl<S: WireTransport> WebSocket<S> {
         }
         let mut payload = vec![0; length as usize];
         self.read_exact(&mut payload, deadline)?;
-        Ok((opcode, payload))
+        Ok((last, opcode, payload))
     }
 
-    fn write_frame(&mut self, opcode: u8, payload: &[u8], deadline: Instant) -> Result<(), Error> {
+    fn write_frame(
+        &mut self,
+        last: bool,
+        opcode: u8,
+        payload: &[u8],
+        deadline: Instant,
+    ) -> Result<(), Error> {
         let mut mask = [0; 4];
         S::fill_mask(&mut mask)?;
         let mut frame = Vec::with_capacity(payload.len() + 14);
-        frame.push(0x80 | opcode);
+        frame.push(u8::from(last) << 7 | opcode);
         match payload.len() {
             0..=125 => frame.push(0x80 | payload.len() as u8),
             126..=65535 => {

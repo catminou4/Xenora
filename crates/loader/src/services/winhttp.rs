@@ -3087,9 +3087,10 @@ mod websocket_guest {
         match error {
             Error::InvalidUpgrade | Error::Protocol => ERROR_WINHTTP_INVALID_SERVER_RESPONSE,
             Error::Unsupported => ERROR_NOT_SUPPORTED,
-            Error::InvalidTimeout | Error::InvalidClose | Error::InvalidUtf8 => {
-                ERROR_INVALID_PARAMETER
-            }
+            Error::InvalidTimeout
+            | Error::InvalidClose
+            | Error::InvalidUtf8
+            | Error::InvalidFragment => ERROR_INVALID_PARAMETER,
             Error::MessageTooLarge => ERROR_OUTOFMEMORY,
             Error::Timeout => ERROR_WINHTTP_TIMEOUT,
             Error::Closed => ERROR_INVALID_OPERATION,
@@ -3108,7 +3109,10 @@ mod websocket_guest {
     struct PendingMessage {
         bytes: Vec<u8>,
         offset: usize,
+        /// The complete-message buffer type of this data.
         kind: u32,
+        /// Whether `bytes` ends the message.
+        last: bool,
     }
 
     pub(super) struct GuestSocket {
@@ -3125,9 +3129,13 @@ mod websocket_guest {
             }
             if self.pending.is_none() {
                 let message = self.wire.receive().map_err(receive_error)?;
-                let (bytes, kind) = match message {
-                    Message::Binary(bytes) => (bytes, BINARY_MESSAGE),
-                    Message::Text(text) => (text.into_bytes(), UTF8_MESSAGE),
+                let (bytes, kind, last) = match message {
+                    Message::Binary(bytes) => (bytes, BINARY_MESSAGE, true),
+                    Message::Text(text) => (text.into_bytes(), UTF8_MESSAGE, true),
+                    Message::Fragment { text, bytes, last } => {
+                        let kind = if text { UTF8_MESSAGE } else { BINARY_MESSAGE };
+                        (bytes, kind, last)
+                    }
                     Message::Close { code, reason } => {
                         self.close = Some((code.unwrap_or(EMPTY_CLOSE_STATUS), reason));
                         return Ok((&[], CLOSE_BUFFER));
@@ -3137,12 +3145,14 @@ mod websocket_guest {
                     bytes,
                     offset: 0,
                     kind,
+                    last,
                 });
             }
             let pending = self.pending.as_mut().expect("pending message");
             let start = pending.offset;
             let end = (start + capacity).min(pending.bytes.len());
-            let kind = pending.kind + u32::from(end != pending.bytes.len());
+            // Each fragment type is numbered one above its message type.
+            let kind = pending.kind + u32::from(end != pending.bytes.len() || !pending.last);
             Ok((&pending.bytes[start..end], kind))
         }
 
@@ -3375,26 +3385,28 @@ mod websocket_guest {
                     let (socket, asynchronous) = start_operation(state, args.rcx, operation)?;
                     let mut socket = socket.lock().expect("WinHTTP websocket");
                     let kind = args.rdx as u32;
-                    match kind {
-                        BINARY_FRAGMENT | UTF8_FRAGMENT => return Err(ERROR_NOT_SUPPORTED),
-                        BINARY_MESSAGE | UTF8_MESSAGE => {}
+                    let (text, last) = match kind {
+                        BINARY_MESSAGE => (false, true),
+                        BINARY_FRAGMENT => (false, false),
+                        UTF8_MESSAGE => (true, true),
+                        UTF8_FRAGMENT => (true, false),
                         _ => return Err(ERROR_INVALID_PARAMETER),
-                    }
-                    let bytes = input_bytes(memory, args.r8, args.r9 as u32, MAX_MESSAGE_BYTES)?;
-                    let sent = if kind == BINARY_MESSAGE {
-                        socket.wire.send_binary(&bytes)
-                    } else {
-                        let text =
-                            std::str::from_utf8(&bytes).map_err(|_| ERROR_INVALID_PARAMETER)?;
-                        socket.wire.send_text(text)
                     };
+                    let bytes = input_bytes(memory, args.r8, args.r9 as u32, MAX_MESSAGE_BYTES)?;
+                    let sent = socket.wire.send_data(text, &bytes, last);
                     let result = match sent {
                         Ok(()) => Ok(Success::SocketStatus {
                             bytes: bytes.len() as u32,
                             kind,
                         }),
-                        // Nothing was transferred: the channel is already closed.
-                        Err(error @ Error::Closed) => return Err(api_error(error)),
+                        // Nothing was transferred: the channel is closed or the
+                        // payload cannot continue the message.
+                        Err(
+                            error @ (Error::Closed
+                            | Error::InvalidFragment
+                            | Error::InvalidUtf8
+                            | Error::MessageTooLarge),
+                        ) => return Err(api_error(error)),
                         Err(error) => Err(api_error(error)),
                     };
                     Ok((asynchronous, result))

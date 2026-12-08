@@ -6,7 +6,7 @@
 //! https://learn.microsoft.com/en-us/windows/win32/api/winhttp/nf-winhttp-winhttpwebsocketsend
 //! https://learn.microsoft.com/en-us/windows/win32/api/winhttp/nf-winhttp-winhttpwebsocketreceive
 //! https://learn.microsoft.com/en-us/windows/win32/api/winhttp/nf-winhttp-winhttpwebsocketclose
-//! Fragmentation rejection and the 1 MiB cap are Xenora's bounded subset.
+//! The 1 MiB message cap is Xenora's bounded subset.
 
 #[path = "../src/services/winhttp/websocket.rs"]
 mod websocket;
@@ -240,6 +240,120 @@ fn exchanges_text_binary_and_ping_pong_with_exact_payloads() {
     );
 }
 
+fn fragment(text: bool, bytes: &[u8], last: bool) -> Message {
+    Message::Fragment {
+        text,
+        bytes: bytes.to_vec(),
+        last,
+    }
+}
+
+#[test]
+fn receives_fragments_with_interleaved_control_frames() {
+    let (mut socket, mut server) = upgraded();
+    // "h\u{e9}llo" split inside the two-octet character, with a ping between.
+    server
+        .write_all(b"\x01\x02h\xc3\x89\x01p\x00\x00\x00\x02\xa9l\x8a\x00\x80\x02lo")
+        .unwrap();
+    assert_eq!(socket.receive().unwrap(), fragment(true, b"h\xc3", false));
+    assert_eq!(socket.receive().unwrap(), fragment(true, b"", false));
+    assert_client_frame(&mut server, 0x8a, b"p");
+    assert_eq!(socket.receive().unwrap(), fragment(true, b"\xa9l", false));
+    assert_eq!(socket.receive().unwrap(), fragment(true, b"lo", true));
+    // The next message starts afresh.
+    server.write_all(b"\x02\x01\xff\x80\x00\x81\x01z").unwrap();
+    assert_eq!(socket.receive().unwrap(), fragment(false, b"\xff", false));
+    assert_eq!(socket.receive().unwrap(), fragment(false, b"", true));
+    assert_eq!(socket.receive().unwrap(), Message::Text("z".into()));
+}
+
+#[test]
+fn sends_fragments_as_continuations() {
+    let (mut socket, mut server) = upgraded();
+    socket.send_data(true, b"h\xc3", false).unwrap();
+    assert_client_frame(&mut server, 0x01, b"h\xc3");
+    // A refused part sends nothing and keeps the message open.
+    assert!(matches!(
+        socket.send_data(false, b"x", true),
+        Err(Error::InvalidFragment)
+    ));
+    assert!(matches!(
+        socket.send_data(true, b"x", true),
+        Err(Error::InvalidUtf8)
+    ));
+    socket.send_data(true, b"\xa9", false).unwrap();
+    assert_client_frame(&mut server, 0x00, b"\xa9");
+    assert!(matches!(
+        socket.send_data(true, b"\xc3", true),
+        Err(Error::InvalidUtf8)
+    ));
+    socket.send_text("llo").unwrap();
+    assert_client_frame(&mut server, 0x80, b"llo");
+    socket.send_binary(b"new").unwrap();
+    assert_client_frame(&mut server, 0x82, b"new");
+    let part = vec![0; 1024 * 1024];
+    socket.send_data(false, &part, false).unwrap();
+    assert_client_frame(&mut server, 0x02, &part);
+    assert!(matches!(
+        socket.send_data(false, b"x", true),
+        Err(Error::MessageTooLarge)
+    ));
+    socket.send_data(false, b"", true).unwrap();
+    assert_client_frame(&mut server, 0x80, b"");
+}
+
+#[test]
+fn invalid_fragment_sequences_close_the_connection() {
+    let mut oversized = b"\x02\x7f\x00\x00\x00\x00\x00\x10\x00\x00".to_vec();
+    oversized.resize(10 + 1024 * 1024, 0);
+    oversized.extend_from_slice(b"\x80\x01x");
+    type Case = (&'static str, Vec<u8>, fn(&Error) -> bool, u16);
+    let cases: [Case; 4] = [
+        (
+            "new message inside a fragmented one",
+            b"\x01\x01a\x81\x01b".to_vec(),
+            |e| matches!(e, Error::Protocol),
+            1002,
+        ),
+        (
+            "invalid UTF-8 across frames",
+            b"\x01\x01\xc3\x80\x01x".to_vec(),
+            |e| matches!(e, Error::InvalidUtf8),
+            1007,
+        ),
+        (
+            "sequence truncated at the final frame",
+            b"\x01\x01a\x80\x01\xc3".to_vec(),
+            |e| matches!(e, Error::InvalidUtf8),
+            1007,
+        ),
+        (
+            "message above cap",
+            oversized,
+            |e| matches!(e, Error::MessageTooLarge),
+            1009,
+        ),
+    ];
+    for (description, bytes, expected, close_code) in cases {
+        let (mut socket, mut server) = upgraded();
+        // The writer cannot finish a large message before the client reads it.
+        let mut writer = server.try_clone().unwrap();
+        let writing = std::thread::spawn(move || writer.write_all(&bytes));
+        assert!(matches!(
+            socket.receive(),
+            Ok(Message::Fragment { last: false, .. })
+        ));
+        let error = socket.receive().unwrap_err();
+        assert!(expected(&error), "{description}: {error:?}");
+        assert_client_frame(&mut server, 0x88, &close_code.to_be_bytes());
+        assert!(
+            matches!(socket.receive(), Err(Error::Closed)),
+            "{description}"
+        );
+        let _ = writing.join().unwrap();
+    }
+}
+
 #[test]
 fn exchanges_canonical_extended_lengths() {
     let (mut socket, mut server) = upgraded();
@@ -347,12 +461,6 @@ fn invalid_frames_fail_explicitly_and_terminate_receive() {
             b"\x81\x02\xc0\x80",
             |e| matches!(e, Error::InvalidUtf8),
             1007,
-        ),
-        (
-            "fragmentation outside subset",
-            b"\x01\x01x",
-            |e| matches!(e, Error::Unsupported),
-            1003,
         ),
         (
             "orphan continuation",
