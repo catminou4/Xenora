@@ -128,6 +128,15 @@ pub(crate) fn dispatch_fault(
     cpu: &mut CpuState,
     memory: &mut GuestMemory,
 ) -> Result<(), ExitReason> {
+    if std::env::var_os("XENORA_FAULT_TRACE").is_some() {
+        eprintln!(
+            "[fault-dispatch] reason={reason:?} fetch={fetch} rip={:#x} tables={} dynamic={} veh={}",
+            cpu.rip,
+            memory.function_tables.len(),
+            memory.dynamic_function_tables.len(),
+            memory.vectored_exception_handlers.len()
+        );
+    }
     // A moving stack guard is kernel business, not a guest-visible exception:
     // commit the next page and re-execute the faulting instruction. This must
     // not depend on the image having SEH metadata or a vectored handler.

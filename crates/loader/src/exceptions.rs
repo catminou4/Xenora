@@ -1042,7 +1042,7 @@ impl Dispatch {
 }
 
 /// The caller's context at a service entry, and the scratch area below it.
-fn caller(cpu: &CpuState, memory: &GuestMemory) -> Result<(CpuState, u64), ExitReason> {
+fn caller(cpu: &CpuState, memory: &mut GuestMemory) -> Result<(CpuState, u64), ExitReason> {
     let rsp = cpu.get(Register::Rsp);
     let mut origin = cpu.clone();
     origin.rip = read_u64(memory, rsp)?;
@@ -1051,7 +1051,7 @@ fn caller(cpu: &CpuState, memory: &GuestMemory) -> Result<(CpuState, u64), ExitR
 }
 
 /// A writable dispatcher scratch area, and room for a handler call, below `rsp`.
-pub(crate) fn scratch_below(rsp: u64, memory: &GuestMemory) -> Result<u64, ExitReason> {
+pub(crate) fn scratch_below(rsp: u64, memory: &mut GuestMemory) -> Result<u64, ExitReason> {
     let scratch = rsp
         .checked_sub(SCRATCH)
         .ok_or(fault(MemoryError::Overflow))?
@@ -1059,10 +1059,27 @@ pub(crate) fn scratch_below(rsp: u64, memory: &GuestMemory) -> Result<u64, ExitR
     let call = scratch
         .checked_sub(40)
         .ok_or(fault(MemoryError::Overflow))?;
-    memory
-        .check_write(call, (SCRATCH + 40) as usize)
-        .map_err(fault)?;
-    Ok(scratch)
+    // Exception dispatch itself uses guest stack. Windows commits that stack
+    // through the moving guard just as `_chkstk` or a synchronous frame would;
+    // do the same here instead of surfacing the guard to the guest handler.
+    loop {
+        match memory.check_write(call, (SCRATCH + 40) as usize) {
+            Ok(()) => return Ok(scratch),
+            Err(
+                error @ MemoryError::PermissionViolation {
+                    address,
+                    required: "guard",
+                },
+            ) => {
+                if memory.consume_dynamic_stack_guard(address)
+                    != crate::memory::StackGuardOutcome::Grown
+                {
+                    return Err(fault(error));
+                }
+            }
+            Err(error) => return Err(fault(error)),
+        }
+    }
 }
 
 /// Whether `rip` is where a guest stack ends: the return address of the
