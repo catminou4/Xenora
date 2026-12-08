@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Bounded RSA and P-256 primitives for synthetic local protocol peers.
-//! Arithmetic is variable-time and must not be used with production secrets.
+//! Bounded RSA, P-256, P-384 and Ed25519 primitives for synthetic local protocol
+//! peers. Arithmetic is variable-time and must not be used with production
+//! secrets. P-384 and Ed25519 are provided by `xenora-cng`.
 use crate::{Error, Result, der};
 use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256, Sha384, Sha512};
 use std::cmp::Ordering;
+use xenora_cng::ecc::{signature_from_der, signature_to_der};
+use xenora_cng::{Curve, EcKey, Hash, ed25519};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HashAlgorithm {
@@ -20,7 +23,7 @@ impl HashAlgorithm {
             Self::Sha512 => Sha512::digest(bytes).to_vec(),
         }
     }
-    fn hmac(self, key: &[u8], parts: &[&[u8]]) -> Vec<u8> {
+    pub(crate) fn hmac(self, key: &[u8], parts: &[&[u8]]) -> Vec<u8> {
         macro_rules! mac {
             ($hash:ty) => {{
                 let mut mac =
@@ -58,12 +61,16 @@ impl HashAlgorithm {
 pub enum SignatureAlgorithm {
     RsaPkcs1(HashAlgorithm),
     RsaPss(HashAlgorithm),
-    EcdsaP256(HashAlgorithm),
+    /// ECDSA over the curve of the key (P-256 or P-384), DER encoded.
+    Ecdsa(HashAlgorithm),
+    Ed25519,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PublicKey {
     Rsa { modulus: Vec<u8>, exponent: Vec<u8> },
     P256([u8; 65]),
+    P384([u8; 97]),
+    Ed25519([u8; 32]),
 }
 #[derive(Clone)]
 pub enum SigningKey {
@@ -72,6 +79,9 @@ pub enum SigningKey {
         private_exponent: Vec<u8>,
     },
     P256([u8; 32]),
+    P384([u8; 48]),
+    /// The 32-byte RFC 8032 seed.
+    Ed25519([u8; 32]),
 }
 
 /// Little-endian base-2^32 integer, always the width of its modulus internally.
@@ -536,6 +546,71 @@ fn ecdsa_verify(public: &[u8], hash: HashAlgorithm, message: &[u8], sig: &[u8]) 
     }
     Ok(())
 }
+fn cng_hash(hash: HashAlgorithm) -> Hash {
+    match hash {
+        HashAlgorithm::Sha256 => Hash::Sha256,
+        HashAlgorithm::Sha384 => Hash::Sha384,
+        HashAlgorithm::Sha512 => Hash::Sha512,
+    }
+}
+
+fn p384_verify(public: &[u8], hash: HashAlgorithm, message: &[u8], sig: &[u8]) -> Result<()> {
+    let key = EcKey::from_public(Curve::P384, public).map_err(|_| Error::InvalidKey)?;
+    let fixed = signature_from_der(Curve::P384, sig).map_err(|_| Error::InvalidSignature)?;
+    match key.verify_digest(&hash.digest(message), &fixed) {
+        Ok(true) => Ok(()),
+        _ => Err(Error::InvalidSignature),
+    }
+}
+
+fn p384_sign(secret: &[u8; 48], hash: HashAlgorithm, message: &[u8]) -> Result<Vec<u8>> {
+    let key = EcKey::from_private(Curve::P384, secret).map_err(|_| Error::InvalidKey)?;
+    let fixed = key
+        .sign_digest(cng_hash(hash), &hash.digest(message))
+        .map_err(|_| Error::InvalidKey)?;
+    signature_to_der(Curve::P384, &fixed).map_err(|_| Error::InvalidKey)
+}
+
+/// EMSA-PSS with a digest-length salt (RFC 8017 section 9.1.1). The salt is
+/// derived from the private exponent and the message so that signing stays
+/// deterministic for these synthetic peers.
+fn pss_encoding(
+    hash: HashAlgorithm,
+    message: &[u8],
+    modulus: &[u8],
+    private_exponent: &[u8],
+) -> Result<Vec<u8>> {
+    let em_bits = modulus.len() * 8 - modulus[0].leading_zeros() as usize - 1;
+    let em_len = em_bits.div_ceil(8);
+    let m_hash = hash.digest(message);
+    let h_len = m_hash.len();
+    let db_len = em_len
+        .checked_sub(h_len + 1)
+        .filter(|&len| len > h_len)
+        .ok_or(Error::InvalidKey)?;
+    let salt = hash.hmac(private_exponent, &[b"Xenora PSS salt", &m_hash]);
+    let mut input = vec![0; 8];
+    input.extend_from_slice(&m_hash);
+    input.extend_from_slice(&salt);
+    let h = hash.digest(&input);
+    let mut db = vec![0; db_len];
+    db[db_len - h_len - 1] = 1;
+    db[db_len - h_len..].copy_from_slice(&salt);
+    for (i, chunk) in db.chunks_mut(h_len).enumerate() {
+        let mut seed = h.clone();
+        seed.extend_from_slice(&(i as u32).to_be_bytes());
+        for (byte, digit) in chunk.iter_mut().zip(hash.digest(&seed)) {
+            *byte ^= digit;
+        }
+    }
+    db[0] &= 255u8 >> (8 * em_len - em_bits);
+    let mut encoded = vec![0; modulus.len() - em_len];
+    encoded.extend(db);
+    encoded.extend(h);
+    encoded.push(0xbc);
+    Ok(encoded)
+}
+
 fn encode_integer(raw: &[u8]) -> Vec<u8> {
     let raw = &raw[raw.iter().position(|&x| x != 0).unwrap_or(raw.len() - 1)..];
     let pad = usize::from(raw[0] & 128 != 0);
@@ -607,8 +682,14 @@ pub fn verify(
                 check_pss(hash, message, modulus, &em, hash.digest(&[]).len())
             }
         }
-        (PublicKey::P256(public), SignatureAlgorithm::EcdsaP256(hash)) => {
+        (PublicKey::P256(public), SignatureAlgorithm::Ecdsa(hash)) => {
             ecdsa_verify(public, hash, message, signature).map_err(|_| Error::InvalidSignature)
+        }
+        (PublicKey::P384(public), SignatureAlgorithm::Ecdsa(hash)) => {
+            p384_verify(public, hash, message, signature)
+        }
+        (PublicKey::Ed25519(public), SignatureAlgorithm::Ed25519) => {
+            ed25519::verify(public, message, signature).map_err(|_| Error::InvalidSignature)
         }
         _ => Err(Error::Unsupported),
     }
@@ -630,10 +711,68 @@ pub fn sign(key: &SigningKey, alg: SignatureAlgorithm, message: &[u8]) -> Result
                 modulus.len(),
             )
         }
-        (SigningKey::P256(secret), SignatureAlgorithm::EcdsaP256(hash)) => {
+        (
+            SigningKey::Rsa {
+                modulus,
+                private_exponent,
+            },
+            SignatureAlgorithm::RsaPss(hash),
+        ) => {
+            let field = rsa_modulus(modulus)?;
+            rsa_apply(
+                &field,
+                &pss_encoding(hash, message, modulus, private_exponent)?,
+                private_exponent,
+                modulus.len(),
+            )
+        }
+        (SigningKey::P256(secret), SignatureAlgorithm::Ecdsa(hash)) => {
             ecdsa_sign(secret, hash, message)
         }
+        (SigningKey::P384(secret), SignatureAlgorithm::Ecdsa(hash)) => {
+            p384_sign(secret, hash, message)
+        }
+        (SigningKey::Ed25519(seed), SignatureAlgorithm::Ed25519) => ed25519::sign(seed, message)
+            .map(|signature| signature.to_vec())
+            .map_err(|_| Error::InvalidKey),
         _ => Err(Error::Unsupported),
+    }
+}
+
+/// The public key that belongs to an elliptic-curve or Ed25519 signing key.
+pub fn public_key_of(key: &SigningKey) -> Result<PublicKey> {
+    match key {
+        SigningKey::Rsa { .. } => Err(Error::Unsupported),
+        SigningKey::P256(secret) => p256_public(secret).map(PublicKey::P256),
+        SigningKey::P384(secret) => EcKey::from_private(Curve::P384, secret)
+            .ok()
+            .and_then(|key| key.public.try_into().ok())
+            .map(PublicKey::P384)
+            .ok_or(Error::InvalidKey),
+        SigningKey::Ed25519(seed) => ed25519::public_key(seed)
+            .map(PublicKey::Ed25519)
+            .map_err(|_| Error::InvalidKey),
+    }
+}
+
+/// Check that a signing key corresponds to a certificate public key.
+pub fn key_pair_matches(public: &PublicKey, key: &SigningKey) -> bool {
+    match (public, key) {
+        (
+            PublicKey::Rsa { modulus, .. },
+            SigningKey::Rsa {
+                modulus: private, ..
+            },
+        ) => {
+            let algorithm = SignatureAlgorithm::RsaPkcs1(HashAlgorithm::Sha256);
+            let challenge = b"Xenora TLS key consistency";
+            modulus == private
+                && sign(key, algorithm, challenge)
+                    .and_then(|signature| verify(public, algorithm, challenge, &signature))
+                    .is_ok()
+        }
+        (PublicKey::Rsa { .. }, _) | (_, SigningKey::Rsa { .. }) => false,
+        _ => public_key_of(key).is_ok_and(|derived| derived == *public),
     }
 }
 
@@ -675,6 +814,12 @@ pub fn validate_public_key(key: &PublicKey) -> Result<()> {
         PublicKey::P256(public) => {
             let field = Modulus::new(&hex(P))?;
             peer(&field, public)?;
+        }
+        PublicKey::P384(public) => {
+            EcKey::from_public(Curve::P384, public).map_err(|_| Error::InvalidKey)?;
+        }
+        PublicKey::Ed25519(public) => {
+            ed25519::validate_public_key(public).map_err(|_| Error::InvalidKey)?;
         }
     }
     Ok(())

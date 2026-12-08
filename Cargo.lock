@@ -831,6 +831,7 @@ dependencies = [
  "aes-gcm",
  "hmac",
  "sha2",
+ "xenora-cng",
 ]
 
 [[package]]

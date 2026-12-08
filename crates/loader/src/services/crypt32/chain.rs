@@ -1072,7 +1072,9 @@ pub(crate) fn crypt_verify_detached_message_signature(
 }
 
 /// Synthetic private-key attachment for original local test credentials.
-/// Kind 1 is a 32-byte P-256 scalar; kind 2 is a bounded PKCS#1 RSA key.
+/// Kind 1 is a 32-byte P-256 scalar; kind 2 is a bounded PKCS#1 RSA key; kind 3
+/// is a 48-byte P-384 scalar; kind 4 is a 32-byte Ed25519 seed. Ed25519
+/// credentials are a Xenora fixture facility and say nothing about Windows.
 pub(crate) fn xenora_attach_tls_private_key(
     context: &mut ServiceContext<'_>,
     cert: u64,
@@ -1092,6 +1094,12 @@ pub(crate) fn xenora_attach_tls_private_key(
             .ok()
             .map(SigningKey::P256),
         2 => parse_rsa_key(&bytes).ok(),
+        3 => <[u8; 48]>::try_from(bytes.as_slice())
+            .ok()
+            .map(SigningKey::P384),
+        4 => <[u8; 32]>::try_from(bytes.as_slice())
+            .ok()
+            .map(SigningKey::Ed25519),
         _ => None,
     };
     let Some(key) = key else {
@@ -1104,24 +1112,7 @@ pub(crate) fn xenora_attach_tls_private_key(
     let Ok(certificate) = Certificate::parse(&entry.der) else {
         return Ok(INVALID);
     };
-    let algorithm = match (&key, &certificate.public_key) {
-        (SigningKey::P256(secret), pk::PublicKey::P256(public))
-            if pk::p256_public(secret).is_ok_and(|p| p == *public) =>
-        {
-            pk::SignatureAlgorithm::EcdsaP256(pk::HashAlgorithm::Sha256)
-        }
-        (SigningKey::Rsa { modulus, .. }, pk::PublicKey::Rsa { modulus: n, .. })
-            if modulus == n =>
-        {
-            pk::SignatureAlgorithm::RsaPkcs1(pk::HashAlgorithm::Sha256)
-        }
-        _ => return Ok(INVALID),
-    };
-    let message = b"Xenora original synthetic TLS credential association";
-    if pk::sign(&key, algorithm, message)
-        .and_then(|sig| pk::verify(&certificate.public_key, algorithm, message, &sig))
-        .is_err()
-    {
+    if !pk::key_pair_matches(&certificate.public_key, &key) {
         return Ok(INVALID);
     }
     entry.signing_key = Some(key);

@@ -13,3 +13,4 @@ workspace = true
 sha2 = "0.10"
 hmac = "0.12.1"
 aes-gcm = "0.10"
+xenora-cng = { path = "../cng" }

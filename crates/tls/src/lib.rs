@@ -3,9 +3,11 @@
 #![forbid(unsafe_code)]
 
 pub mod der;
+pub mod negotiate;
 pub mod pk;
 pub mod pkcs7;
 pub mod tls12;
+pub mod tls13;
 pub mod x509;
 
 /// Explicit failures at protocol, certificate and cryptographic boundaries.
@@ -28,6 +30,14 @@ pub enum Error {
     InvalidState,
     Closed,
     NoSignature,
+    /// A handshake field has a value the peer was not allowed to send.
+    IllegalParameter,
+    /// The peer negotiated an older protocol than both sides support.
+    Downgrade,
+    NoApplicationProtocol,
+    CertificateRequired,
+    /// The peer ended the connection with this alert description.
+    PeerAlert(u8),
 }
 
 impl std::fmt::Display for Error {

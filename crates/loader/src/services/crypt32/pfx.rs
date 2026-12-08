@@ -85,6 +85,14 @@ impl Association {
                     .try_into()
                     .map_err(|_| NTE_BAD_KEYSET)?,
             )),
+            CngKey::Ec(key) if key.curve == Curve::P384 => Some(SigningKey::P384(
+                key.private
+                    .as_ref()
+                    .ok_or(NTE_BAD_KEYSET)?
+                    .as_slice()
+                    .try_into()
+                    .map_err(|_| NTE_BAD_KEYSET)?,
+            )),
             _ => None,
         };
         signing_key.ok_or(NTE_BAD_KEYSET)
@@ -153,6 +161,9 @@ fn certificate_key_matches(cert: &Certificate, key: &CngKey) -> bool {
         }
         (PublicKey::P256(public), CngKey::Ec(key)) => {
             key.curve == Curve::P256 && public.as_slice() == key.public && key.private.is_some()
+        }
+        (PublicKey::P384(public), CngKey::Ec(key)) => {
+            key.curve == Curve::P384 && public.as_slice() == key.public && key.private.is_some()
         }
         _ => false,
     }
@@ -626,11 +637,13 @@ fn signed_data(
             &[42, 134, 72, 134, 247, 13, 1, 1, 1][..],
             tlv(5, &[]),
         ),
-        SigningKey::P256(_) => (
-            SignatureAlgorithm::EcdsaP256(HashAlgorithm::Sha256),
+        SigningKey::P256(_) | SigningKey::P384(_) => (
+            SignatureAlgorithm::Ecdsa(HashAlgorithm::Sha256),
             &[42, 134, 72, 206, 61, 4, 3, 2][..],
             vec![],
         ),
+        // PKCS #7 signing in this profile is SHA-256 with RSA or ECDSA only.
+        SigningKey::Ed25519(_) => return Err(xenora_tls::Error::Unsupported),
     };
     let signature = pk::sign(signing_key, signature_algorithm, bytes)?;
     pk::verify(&cert.public_key, signature_algorithm, bytes, &signature)?;

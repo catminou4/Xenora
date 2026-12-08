@@ -60,6 +60,10 @@ impl TrustStore {
 const RSA_KEY: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 1, 1];
 const RSA_PSS: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 1, 10];
 const MGF1: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 1, 8];
+const P256_CURVE: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 3, 1, 7];
+const P384_CURVE: &[u8] = &[0x2b, 0x81, 4, 0, 0x22];
+// RFC 8410 id-Ed25519, used both as the key and the signature algorithm.
+const ED25519: &[u8] = &[0x2b, 0x65, 0x70];
 
 pub(crate) fn unsigned_integer(value: &[u8]) -> Result<&[u8]> {
     match value {
@@ -120,7 +124,11 @@ pub(crate) fn signature_algorithm(encoded: &[u8]) -> Result<SignatureAlgorithm> 
                 _ => HashAlgorithm::Sha512,
             };
             algorithm.finish()?;
-            SignatureAlgorithm::EcdsaP256(hash)
+            SignatureAlgorithm::Ecdsa(hash)
+        }
+        ED25519 => {
+            algorithm.finish()?;
+            SignatureAlgorithm::Ed25519
         }
         RSA_PSS => {
             let parameters = algorithm.expect(0x30)?;
@@ -186,11 +194,18 @@ fn parse_key(encoded: &[u8]) -> Result<PublicKey> {
             PublicKey::Rsa { modulus, exponent }
         }
         [0x2a, 0x86, 0x48, 0xce, 0x3d, 2, 1] => {
-            if algorithm.expect(6)?.value != [0x2a, 0x86, 0x48, 0xce, 0x3d, 3, 1, 7] {
-                return Err(Error::Unsupported);
-            }
+            let curve = algorithm.expect(6)?.value;
             algorithm.finish()?;
-            PublicKey::P256(
+            let point = bit_string(spki.expect(3)?.value)?;
+            match curve {
+                P256_CURVE => PublicKey::P256(point.try_into().map_err(|_| Error::InvalidKey)?),
+                P384_CURVE => PublicKey::P384(point.try_into().map_err(|_| Error::InvalidKey)?),
+                _ => return Err(Error::Unsupported),
+            }
+        }
+        ED25519 => {
+            algorithm.finish()?;
+            PublicKey::Ed25519(
                 bit_string(spki.expect(3)?.value)?
                     .try_into()
                     .map_err(|_| Error::InvalidKey)?,

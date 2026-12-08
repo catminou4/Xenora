@@ -33,7 +33,7 @@ fn rfc6979_p256_sha256_sample() {
         "022100",
         "F7CB1C942D657C41D436C7A1B6E29F65F3E900DBB9AFF4064DC4AB2F843ACDA8"
     ));
-    let algorithm = SignatureAlgorithm::EcdsaP256(HashAlgorithm::Sha256);
+    let algorithm = SignatureAlgorithm::Ecdsa(HashAlgorithm::Sha256);
     assert_eq!(pk::p256_public(&secret).unwrap(), public);
     assert_eq!(
         pk::sign(&SigningKey::P256(secret), algorithm, b"sample").unwrap(),

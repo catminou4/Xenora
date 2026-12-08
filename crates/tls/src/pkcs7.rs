@@ -175,7 +175,7 @@ fn parse_signature_algorithm(encoded: &[u8]) -> Result<SignatureAlgorithm> {
     match x509::signature_algorithm(encoded)? {
         alg @ (SignatureAlgorithm::RsaPkcs1(HashAlgorithm::Sha256)
         | SignatureAlgorithm::RsaPss(HashAlgorithm::Sha256)
-        | SignatureAlgorithm::EcdsaP256(HashAlgorithm::Sha256)) => Ok(alg),
+        | SignatureAlgorithm::Ecdsa(HashAlgorithm::Sha256)) => Ok(alg),
         _ => Err(Error::Unsupported),
     }
 }

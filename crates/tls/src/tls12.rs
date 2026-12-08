@@ -218,8 +218,14 @@ fn valid_dns_name(name: &str) -> bool {
 }
 
 fn record(input: &[u8]) -> Result<(u8, &[u8], usize)> {
+    versioned_record(input, false)
+}
+
+/// A server accepts any 3.x record version on the ClientHello (RFC 5246
+/// appendix E.1).
+fn versioned_record(input: &[u8], first_flight: bool) -> Result<(u8, &[u8], usize)> {
     let header = input.get(..5).ok_or(Error::IncompleteMessage)?;
-    if header[1..3] != [3, 3] {
+    if header[1] != 3 || (header[2] != 3 && !(first_flight && header[0] == HANDSHAKE)) {
         return Err(Error::InvalidRecord);
     }
     let len = usize::from(u16::from_be_bytes([header[3], header[4]]));
@@ -374,6 +380,23 @@ impl TlsConnection {
         Ok((connection, output))
     }
 
+    /// Continue a client whose ClientHello `message` was sent by the combined
+    /// TLS 1.2 and 1.3 offer. `config.random` and `config.ephemeral` must be
+    /// the values used for that message.
+    pub(crate) fn client_after_hello(config: ClientConfig, message: &[u8]) -> Result<Self> {
+        let mut connection = Self::new(
+            Role::Client {
+                roots: config.roots,
+                name: config.server_name,
+                now: config.now,
+            },
+            config.random,
+            config.ephemeral,
+        )?;
+        connection.append_transcript(message)?;
+        Ok(connection)
+    }
+
     pub fn server(config: ServerConfig) -> Result<Self> {
         if config.certificates.is_empty() || config.certificates.len() > MAX_CERTIFICATES {
             return Err(Error::InvalidCertificate);
@@ -508,7 +531,8 @@ impl TlsConnection {
         let mut consumed = 0;
         let mut output = Vec::new();
         while consumed < input.len() && !self.is_complete() {
-            let (kind, bytes, count) = match record(&input[consumed..]) {
+            let first_flight = self.state == State::ClientHello;
+            let (kind, bytes, count) = match versioned_record(&input[consumed..], first_flight) {
                 Err(Error::IncompleteMessage) if consumed > 0 => break,
                 other => other?,
             };
@@ -650,6 +674,8 @@ impl TlsConnection {
         let (suite, algorithm) = match key {
             SigningKey::P256(_) => (ECDHE_ECDSA_AES128_GCM, [4, 3]),
             SigningKey::Rsa { .. } => (ECDHE_RSA_AES128_GCM, [4, 1]),
+            // The TLS 1.2 profile has no P-384 or Ed25519 suites.
+            SigningKey::P384(_) | SigningKey::Ed25519(_) => return Err(Error::Unsupported),
         };
         if !suites.as_chunks::<2>().0.contains(&suite.to_be_bytes()) {
             return Err(Error::Unsupported);
@@ -769,7 +795,7 @@ impl TlsConnection {
     fn signature_algorithm(&self) -> Result<(SignatureAlgorithm, [u8; 2])> {
         match self.suite {
             Some(ECDHE_ECDSA_AES128_GCM) => {
-                Ok((SignatureAlgorithm::EcdsaP256(HashAlgorithm::Sha256), [4, 3]))
+                Ok((SignatureAlgorithm::Ecdsa(HashAlgorithm::Sha256), [4, 3]))
             }
             Some(ECDHE_RSA_AES128_GCM) => {
                 Ok((SignatureAlgorithm::RsaPkcs1(HashAlgorithm::Sha256), [4, 1]))
