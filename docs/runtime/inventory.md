@@ -12,12 +12,12 @@ independent acceptance or compatibility claims.
 
 | Measure | Count |
 | --- | --- |
-| Canonical services | 5543 |
+| Canonical services | 5562 |
 | Typed registry services | 2042 |
-| Manual code registrations | 3501 |
+| Manual code registrations | 3520 |
 | Canonical libraries | 113 |
-| Implemented | 546 |
-| Partial | 4915 |
+| Implemented | 548 |
+| Partial | 4932 |
 | Stub | 82 |
 | Data-import services | 24 |
 | Aliases of every kind | 1518 |
@@ -60,7 +60,7 @@ independent acceptance or compatibility claims.
 | <code>gdi32.dll</code> | <code>other</code> | 98 | 98 | 0 | 0 | 0 | 98 | 0 | 0 |
 | <code>hid.dll</code> | <code>other</code> | 27 | 27 | 0 | 0 | 0 | 27 | 0 | 0 |
 | <code>iphlpapi.dll</code> | <code>other</code> | 27 | 27 | 0 | 0 | 20 | 7 | 0 | 0 |
-| <code>kernel32.dll</code> | <code>windows-system</code> | 560 | 502 | 58 | 0 | 36 | 518 | 6 | 4 |
+| <code>kernel32.dll</code> | <code>windows-system</code> | 569 | 502 | 67 | 0 | 36 | 527 | 6 | 4 |
 | <code>libgcc_s_seh-1.dll</code> | <code>c++-support</code> | 1 | 0 | 1 | 0 | 1 | 0 | 0 | 0 |
 | <code>libhttpclient.gdk.dll</code> | <code>other</code> | 58 | 0 | 58 | 0 | 0 | 58 | 0 | 0 |
 | <code>libstdc++-6.dll</code> | <code>c++-support</code> | 18 | 3 | 15 | 0 | 15 | 3 | 0 | 0 |
@@ -75,7 +75,7 @@ independent acceptance or compatibility claims.
 | <code>msvcrt.dll</code> | <code>c-runtime</code> | 39 | 30 | 9 | 7 | 13 | 26 | 0 | 7 |
 | <code>ncrypt.dll</code> | <code>other</code> | 23 | 23 | 0 | 0 | 0 | 22 | 1 | 0 |
 | <code>normaliz.dll</code> | <code>other</code> | 5 | 5 | 0 | 0 | 0 | 5 | 0 | 0 |
-| <code>ntdll.dll</code> | <code>other</code> | 49 | 45 | 4 | 0 | 16 | 33 | 0 | 0 |
+| <code>ntdll.dll</code> | <code>other</code> | 58 | 45 | 13 | 0 | 18 | 40 | 0 | 0 |
 | <code>ole32.dll</code> | <code>other</code> | 15 | 15 | 0 | 0 | 0 | 15 | 0 | 0 |
 | <code>oleaut32.dll</code> | <code>other</code> | 45 | 45 | 0 | 0 | 30 | 15 | 0 | 0 |
 | <code>propsys.dll</code> | <code>other</code> | 16 | 16 | 0 | 0 | 0 | 16 | 0 | 0 |
@@ -85,7 +85,7 @@ independent acceptance or compatibility claims.
 | <code>setupapi.dll</code> | <code>other</code> | 9 | 9 | 0 | 0 | 0 | 9 | 0 | 0 |
 | <code>shell32.dll</code> | <code>other</code> | 6 | 6 | 0 | 0 | 1 | 5 | 0 | 0 |
 | <code>shlwapi.dll</code> | <code>other</code> | 51 | 51 | 0 | 0 | 34 | 17 | 0 | 0 |
-| <code>ucrtbase.dll</code> | <code>c-runtime</code> | 359 | 331 | 28 | 0 | 117 | 242 | 0 | 2 |
+| <code>ucrtbase.dll</code> | <code>c-runtime</code> | 360 | 331 | 29 | 0 | 117 | 243 | 0 | 2 |
 | <code>user32.dll</code> | <code>other</code> | 67 | 19 | 48 | 0 | 0 | 67 | 0 | 0 |
 | <code>vcruntime140.dll</code> | <code>other</code> | 17 | 1 | 16 | 0 | 0 | 17 | 0 | 0 |
 | <code>vcruntime140_1.dll</code> | <code>other</code> | 1 | 0 | 1 | 0 | 0 | 1 | 0 | 0 |

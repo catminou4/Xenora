@@ -396,12 +396,12 @@ uncertainty = "One original guest program with one worker thread, built with -fn
 [[claim]]
 id = "CLAIM-GUEST-VEH-PAGEGUARD-M1"
 class = "A"
-claim = "Original freestanding PE32+ vectored-exception and PAGE_GUARD witnesses ran to their expected outcomes through both the ARM64 dynamic binary translator and the x86-64 interpreter. The positive witness checked handler insertion order, bounded registration, removal including removal during dispatch, vectored continue ordering, nested exceptions inside a vectored handler, mutated RIP/RAX continuation, divide-by-zero, access-violation parameters, breakpoint, illegal instruction, one-shot read/write/execute guard faults, re-arming and VirtualQuery reporting; the negative witness refused a continuation at an unfetchable RIP."
-sources = ["crates/loader/tests/guest_veh_pageguard.rs", "fixtures/pe/veh-pageguard/veh_pageguard.c", "fixtures/pe/veh-pageguard/veh_invalid_rip.c", "docs/interfaces.md"]
+claim = "Original freestanding PE32+ vectored-exception and PAGE_GUARD witnesses ran to their expected outcomes through both the ARM64 dynamic binary translator and the x86-64 interpreter. The positive witness checked handler insertion order, bounded registration, removal including removal during dispatch, vectored continue ordering, nested exceptions inside a vectored handler, mutated RIP/RAX continuation, divide-by-zero, access-violation parameters, breakpoint, illegal instruction, one-shot read/write/execute guard faults, re-arming and VirtualQuery reporting; the negative witness refused a continuation at an unfetchable RIP. Related witnesses also checked moving stack guards, guaranteed stack-overflow recovery state and dynamic direct/callback unwind-table lookup through generated code."
+sources = ["crates/loader/tests/guest_veh_pageguard.rs", "crates/loader/tests/guest_stack_guard_growth.rs", "crates/loader/tests/guest_dynamic_jit_eh.rs", "fixtures/pe/veh-pageguard/veh_pageguard.c", "fixtures/pe/veh-pageguard/veh_invalid_rip.c", "fixtures/pe/stack-guard-growth/guest.cpp", "fixtures/pe/dynamic-jit-eh/guest.cpp", "docs/interfaces.md"]
 retrieved = "2026-12-05"
 architecture = "Apple M1 Max, macOS 27.2.1, native ARM64, Rust 1.100.0, Homebrew clang 23.1.6"
-test = "cargo test --locked -p xenora-loader --test guest_veh_pageguard"
-uncertainty = "Two original synthetic freestanding guests on one Apple host. No Windows or Xbox system was compared, no debugger or Windows Error Reporting behavior is claimed, and independent acceptance remains pending."
+test = "cargo test --locked -p xenora-loader --test guest_veh_pageguard --test guest_stack_guard_growth --test guest_dynamic_jit_eh"
+uncertainty = "Original synthetic freestanding guests on one Apple host. No Windows or Xbox system was compared, no debugger or Windows Error Reporting behavior is claimed, and independent acceptance remains pending."
 
 [[claim]]
 id = "CLAIM-AUDIO-M1-NATIVE-PULL"

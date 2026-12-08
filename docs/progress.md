@@ -29,7 +29,7 @@ reproducible tests, not by estimated game compatibility percentages.
 | guest-frame-pipeline | arm64 macOS | implemented | guest-scene-readback-passed | verified on Apple M1 Max | A | A synthetic ABI, not Direct3D 12, with three authored programs instead of translated console shaders; triangle lists, one colour target, a bounded stencil subset, D24S8 depth kept as float, targets up to 1920 by 1080, textures up to 2048 by 2048, 128 MiB per context and eight pending submissions. No game or Xbox execution. |
 | guest-raytracing | arm64 macOS, synthetic PE32+ x86-64 guest | implemented | synthetic-guest-parity-passed | verified on Apple M1 Max | A | 64 BLAS, 16 TLAS, 64 MiB live structure budget, 1,024 instances, 65,536 rays per batch, synchronous operations. Local unambiguous-scene evidence on one Apple M1 Max with Metal API/shader validation, maintainer acceptance pending. Game execution unsupported. DXR and Xbox compatibility unverified. |
 | guest-cpp-path | arm64 macOS | implemented | guest-cpp-program-passed | not-applicable | A | The hosted program uses the Itanium C++ ABI guard services for thread-safe function-local statics. That program itself is built with -fno-exceptions and -fno-rtti; Microsoft FH4 exception witnesses are covered separately and remain bounded. One worker thread, one guest at a time under the deterministic cooperative scheduler, and a bounded command-line and file environment. |
-| guest-exception-memory | arm64 macOS | implemented | guest-veh-pageguard-passed | not-applicable | A | Synthetic bounded vectored-handler chains and guard pages on one local host. No debugger, Windows Error Reporting, Windows comparison, Xbox execution or commercial-title compatibility; PAGE_EXECUTE_WRITECOPY remains unsupported. Independent acceptance remains pending. |
+| guest-exception-memory | arm64 macOS | implemented | local-dbt-and-interpreter-witness-passed | not-applicable | A | Synthetic bounded vectored-handler chains, guarded stacks and dynamic unwind tables on one local host. No debugger, Windows Error Reporting, Windows comparison, Xbox execution or commercial-title compatibility. Single-step traps remain unsupported. Independent acceptance remains pending. |
 | guest-dbghelp | arm64 macOS, original PE32+ x86-64 guest | implemented | local-dbt-and-interpreter-witness-passed | not-applicable | A | Current synthetic process and calling thread only; export tables, no PDB/DWARF or external symbol sources; flat AMD64 stack addresses, no custom unwind callbacks; up to 256 KiB captured stack and 1 MiB dump, only a writable synthetic C: file handle. Windows/Xbox comparison and commercial game execution unsupported; independent maintainer acceptance pending. |
 | guest-audio-path | arm64 macOS | implemented | native-guest-audio-suite-passed | verified on Apple M1 Max | A | Bounded Windows audio interfaces and codecs. Voice and send filters, a built-in volume meter and reverb, and WASAPI event-driven buffering, stream clock, render loopback and synthetic capture are covered by local CPU tests only, outside the native claims of this row, and were not compared with Windows or Xbox audio. No XAPOs implemented by a guest, host microphone capture, exclusive mode, XMA1 decoding, physical waveform measurement or Xbox execution. XMA2 headless evidence is recorded separately. Independent acceptance remains pending. |
 | guest-dsound-winmm | arm64 macOS, original PE32+ x86-64 guest | implemented | local-dsp-oracle-and-dual-engine-witness-passed | not-applicable | A | Separate 48 kHz stereo legacy mix, 10 ms DirectSound state boundaries, one synthetic waveform output and input device, synthetic loopback or silence capture, bounded RIFF streams and original DSP approximations. No physical audio, host microphone, Windows/Xbox comparison or commercial game execution. Independent maintainer acceptance remains pending. |
@@ -103,9 +103,20 @@ instruction continuation, nested exceptions inside a vectored handler, guard
 write/read/execute one-shot behavior, re-arming, negative
 `PAGE_NOACCESS | PAGE_GUARD`, and vectored-before-SEH ordering. Direct runtime
 tests cover vectored dispatch without a function table and refusal of an
-unfetchable mutated RIP. This remains synthetic local verification:
-`PAGE_EXECUTE_WRITECOPY`, debuggers, Windows Error Reporting and Windows/Xbox
-comparison are outside the claim.
+unfetchable mutated RIP. Guarded thread, entry-thread and fiber stacks now
+commit one page at a time underneath the moving guard, update the Win64 TEB
+stack limit, let dispatcher scratch grow with the stack and report the final
+guard as `STATUS_STACK_OVERFLOW`; `SetThreadStackGuarantee` and the CRT's
+`_resetstkoflw` state are modeled. Dynamically generated code can register
+sorted or growable unwind tables, or answer through the documented
+`RtlInstallFunctionTableCallback` callback during both direct lookup and a
+suspended exception-dispatch frame walk. An original PE32+ JIT witness checks
+direct and callback registration, lookup bases, callback control PCs,
+exception addresses and restoration of a nonvolatile register across the
+generated frame on the interpreter and the ARM64 DBT at scheduler quanta 1
+and 64. This remains synthetic local verification: single-step traps,
+debuggers, Windows Error Reporting and Windows/Xbox comparison are outside
+the claim.
 
 ## Guest threadpool callbacks and cleanup groups
 

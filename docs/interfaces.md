@@ -385,8 +385,10 @@ for the existing x64 exception lookup path, while an absent directory is an
 honest no-op. Registration writes no guest bytes; if a later image fails, the
 function-table list is truncated to its original length so earlier registrations
 do not remain visible. Language-specific variable-sized handler data is not fully bounded here. This
-does not execute module code, change unwind semantics, implement dynamic
-function-table APIs or provide unloading.
+does not execute module code or provide unloading. Dynamic function-table
+registration, deletion, growth and lookup callbacks are implemented separately
+for generated code, with validation that the callback answer covers the control
+PC that requested it.
 
 Batch TLS preparation uses the same exact-one reservation validation. For
 each image it reads PE data directory 9, rebases preferred-image virtual
