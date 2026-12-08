@@ -815,6 +815,9 @@ pub struct GuestMemory {
     module_reservations: Vec<(u64, u64)>,
     /// Dynamically registered unwind-function tables, in registration order.
     pub(crate) dynamic_function_tables: Vec<crate::exceptions::DynamicFunctionTable>,
+    /// Dynamic-table callback invocations waiting for their guest return.
+    pub(crate) function_table_frames:
+        std::collections::BTreeMap<(u64, u64), crate::exceptions::FunctionTableCallbackFrame>,
     /// Monotonic serial backing opaque growable-table references.
     pub(crate) dynamic_function_table_serial: u64,
     virtual_reservations: Vec<VirtualReservation>,

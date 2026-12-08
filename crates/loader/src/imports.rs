@@ -1235,6 +1235,7 @@ impl ImportRegistry {
             || rip == crate::exceptions::FILTER_RETURN
             || rip == crate::exceptions::VEH_RETURN
             || rip == crate::exceptions::VCH_RETURN
+            || rip == crate::exceptions::FUNCTION_TABLE_CALLBACK_RETURN
             || rip == crate::exceptions::EH3_RETURN
             || rip == crate::exceptions::EH3_CATCH
             || rip == crate::tls::TLS_CALLBACK_RETURN
@@ -1293,6 +1294,9 @@ impl ImportRegistry {
         }
         if rip == crate::exceptions::VEH_RETURN || rip == crate::exceptions::VCH_RETURN {
             return crate::exceptions::vectored_resume(cpu, memory);
+        }
+        if rip == crate::exceptions::FUNCTION_TABLE_CALLBACK_RETURN {
+            return crate::exceptions::function_table_callback_resume(cpu, memory);
         }
         if rip == crate::exceptions::EH3_RETURN {
             return crate::exceptions::eh3_resume(cpu, memory);

@@ -17,8 +17,11 @@
 //! behaviour those pages leave unknown. Nothing here was compared with Windows
 //! or with an Xbox console.
 
-use crate::cpu::{CpuState, ExitReason, Register};
-use crate::imports::{CALLBACK_RETURN, ENTRY_RETURN, ImportRegistry, ServiceStatus, Win64Args};
+use crate::cpu::{CpuState, ExitReason, Mxcsr, Register};
+use crate::imports::{
+    CALLBACK_RETURN, CallbackStart, CallbackStep, CallbackTask, ENTRY_RETURN, ImportRegistry,
+    ServiceStatus, Win64Args,
+};
 use crate::memory::{GuestMemory, MemoryError};
 use crate::pe::{MappedImageBacking, ParsedPe};
 
@@ -53,6 +56,14 @@ pub(crate) const VCH_RETURN: u64 = VEH_RETURN - crate::imports::IMPORT_TRAMPOLIN
 const _: () = assert!(VEH_RETURN & !0xFFF == crate::imports::RETURN_SENTINEL_PAGE);
 const _: () = assert!(VCH_RETURN & !0xFFF == crate::imports::RETURN_SENTINEL_PAGE);
 
+/// Return address under a dynamic function-table callback. The fiber sentinel
+/// occupies the slot immediately below VCH, so this chain leaves that slot to
+/// fibers and uses the next one.
+pub(crate) const FUNCTION_TABLE_CALLBACK_RETURN: u64 =
+    VCH_RETURN - 2 * crate::imports::IMPORT_TRAMPOLINE_STRIDE;
+const _: () =
+    assert!(FUNCTION_TABLE_CALLBACK_RETURN & !0xFFF == crate::imports::RETURN_SENTINEL_PAGE);
+
 /// `UnhandledExceptionFilter` results (`SetUnhandledExceptionFilter`).
 const FILTER_CONTINUE_EXECUTION: i32 = -1;
 const FILTER_CONTINUE_SEARCH: i32 = 0;
@@ -78,6 +89,7 @@ const PHASE_FLAGS: u32 = EXCEPTION_UNWINDING
     | EXCEPTION_TARGET_UNWIND
     | EXCEPTION_COLLIDED_UNWIND;
 const STATUS_UNWIND: u32 = 0xC000_0027;
+const STATUS_FAIL_FAST_EXCEPTION: u32 = 0xC000_0602;
 const EXCEPTION_MAXIMUM_PARAMETERS: u64 = 15;
 
 const DISPOSITION_CONTINUE_EXECUTION: u32 = 0;
@@ -324,6 +336,17 @@ pub(crate) enum DynamicFunctionTableKind {
     },
 }
 
+/// An unwind search suspended while the guest dynamic-table callback runs.
+/// The key is the callback's synthetic return slot, matching the other
+/// dispatcher-mediated guest calls.
+#[derive(Clone)]
+pub(crate) struct FunctionTableCallbackFrame {
+    dispatch: Dispatch,
+    control_pc: u64,
+    base: u64,
+    identifier: u64,
+}
+
 fn dynamic_ranges_overlap(memory: &GuestMemory, base: u64, end: u64) -> bool {
     memory
         .dynamic_function_tables
@@ -423,6 +446,22 @@ fn lookup_dynamic(memory: &GuestMemory, pc: u64) -> Result<Option<(u64, u64)>, E
         }
     }
     Ok(None)
+}
+
+fn callback_registration_for(memory: &GuestMemory, pc: u64) -> Option<(u64, u64, u64, u64)> {
+    memory
+        .dynamic_function_tables
+        .iter()
+        .rev()
+        .filter(|table| pc >= table.base && pc < table.end)
+        .find_map(|table| match table.kind {
+            DynamicFunctionTableKind::Callback {
+                identifier,
+                callback,
+                context,
+            } => Some((table.base, identifier, callback, context)),
+            _ => None,
+        })
 }
 
 /// `RtlLookupFunctionEntry`: the image base and the guest address of the
@@ -896,8 +935,29 @@ pub(crate) fn context_bytes(cpu: &CpuState) -> [u8; CONTEXT_SIZE as usize] {
     let mut bytes = [0; CONTEXT_SIZE as usize];
     bytes[0x30..0x34].copy_from_slice(&CONTEXT_FULL.to_le_bytes());
     bytes[0x34..0x38].copy_from_slice(&cpu.mxcsr.0.to_le_bytes());
-    bytes[0x118..0x11C].copy_from_slice(&cpu.mxcsr.0.to_le_bytes());
     bytes[0x44..0x48].copy_from_slice(&eflags(cpu).to_le_bytes());
+    // XMM_SAVE_AREA32 at 0x100. Its x87 tags are the FXSAVE abridged form:
+    // one bit per physical register, clear only when the full tag is empty.
+    bytes[0x100..0x102].copy_from_slice(&cpu.x87.control.to_le_bytes());
+    bytes[0x102..0x104].copy_from_slice(&cpu.x87.status.to_le_bytes());
+    let mut tags = 0u8;
+    for index in 0..8 {
+        if (cpu.x87.tag >> (2 * index)) & 3 != 3 {
+            tags |= 1 << index;
+        }
+    }
+    bytes[0x104] = tags;
+    bytes[0x106..0x108].copy_from_slice(&cpu.x87_fop.to_le_bytes());
+    bytes[0x108..0x10C].copy_from_slice(&(cpu.x87_fip as u32).to_le_bytes());
+    bytes[0x10C..0x10E].copy_from_slice(&cpu.x87_fcs.to_le_bytes());
+    bytes[0x110..0x114].copy_from_slice(&(cpu.x87_fdp as u32).to_le_bytes());
+    bytes[0x114..0x116].copy_from_slice(&cpu.x87_fds.to_le_bytes());
+    bytes[0x118..0x11C].copy_from_slice(&cpu.mxcsr.0.to_le_bytes());
+    bytes[0x11C..0x120].copy_from_slice(&Mxcsr::WRITABLE.to_le_bytes());
+    for (index, register) in cpu.x87_st.iter().enumerate() {
+        let offset = 0x120 + 16 * index;
+        bytes[offset..offset + 10].copy_from_slice(register);
+    }
     for (index, value) in cpu.gpr.iter().enumerate() {
         let offset = 0x78 + 8 * index;
         bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
@@ -951,6 +1011,30 @@ pub(crate) fn load_registers(
     cpu.flags.sf = bit(7);
     cpu.df = bit(10);
     cpu.flags.of = bit(11);
+    cpu.mxcsr = Mxcsr(memory.read_u32(address + 0x34).map_err(fault)?);
+    cpu.x87.control = memory.read_u16(address + 0x100).map_err(fault)?;
+    cpu.x87.status = memory.read_u16(address + 0x102).map_err(fault)?;
+    let abridged = memory.read_u8(address + 0x104).map_err(fault)?;
+    cpu.x87.tag = 0;
+    for index in 0..8 {
+        cpu.x87.tag |= if abridged & (1 << index) != 0 {
+            0
+        } else {
+            3 << (2 * index)
+        };
+    }
+    cpu.x87_fop = memory.read_u16(address + 0x106).map_err(fault)?;
+    cpu.x87_fip = u64::from(memory.read_u32(address + 0x108).map_err(fault)?);
+    cpu.x87_fcs = memory.read_u16(address + 0x10C).map_err(fault)?;
+    cpu.x87_fdp = u64::from(memory.read_u32(address + 0x110).map_err(fault)?);
+    cpu.x87_fds = memory.read_u16(address + 0x114).map_err(fault)?;
+    for (index, register) in cpu.x87_st.iter_mut().enumerate() {
+        let mut bytes = [0; 10];
+        memory
+            .read_bytes(address + 0x120 + 16 * index as u64, &mut bytes)
+            .map_err(fault)?;
+        *register = bytes;
+    }
     for (index, value) in cpu.gpr.iter_mut().enumerate() {
         *value = read_u64(memory, address + 0x78 + 8 * index as u64)?;
     }
@@ -1164,11 +1248,137 @@ fn eh3_parent_caller(
     Ok((parent, caller))
 }
 
+/// How a function-table callback answered for the frame that suspended the
+/// search. `Missing` is distinct from no resume state: invoking the callback
+/// again would loop forever.
+#[derive(Clone, Copy)]
+enum ResumedFunctionLookup {
+    Entry { base: u64, entry: u64 },
+    Missing,
+}
+
+fn leaf_frame(memory: &GuestMemory, next: &mut CpuState) -> Result<Frame, ExitReason> {
+    let establisher = next.get(Register::Rsp);
+    next.rip = pop(memory, next)?;
+    Ok(Frame {
+        handler: None,
+        establisher,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn enter_function_table_callback(
+    dispatch: Dispatch,
+    control_pc: u64,
+    base: u64,
+    identifier: u64,
+    callback: u64,
+    context: u64,
+    cpu: &mut CpuState,
+    memory: &mut GuestMemory,
+) -> Result<(), ExitReason> {
+    let call = dispatch
+        .scratch
+        .checked_sub(40)
+        .ok_or(ExitReason::InvalidUnwind)?;
+    memory
+        .write_u64(call, FUNCTION_TABLE_CALLBACK_RETURN)
+        .map_err(fault)?;
+    memory.fetch_instruction_byte(callback).map_err(fault)?;
+    let key = (cpu.gs_base, call + 8);
+    if memory.function_table_frames.contains_key(&key) {
+        return Err(ExitReason::InvalidUnwind);
+    }
+    memory.function_table_frames.insert(
+        key,
+        FunctionTableCallbackFrame {
+            dispatch,
+            control_pc,
+            base,
+            identifier,
+        },
+    );
+    cpu.set(Register::Rcx, control_pc);
+    cpu.set(Register::Rdx, context);
+    cpu.set(Register::Rsp, call);
+    cpu.rip = callback;
+    Ok(())
+}
+
+fn valid_callback_entry(
+    memory: &GuestMemory,
+    base: u64,
+    control_pc: u64,
+    entry: u64,
+) -> Result<bool, ExitReason> {
+    if entry == 0 {
+        return Ok(false);
+    }
+    if entry & 3 != 0 || control_pc < base {
+        return Err(ExitReason::InvalidUnwind);
+    }
+    let rva = control_pc - base;
+    if rva > u64::from(u32::MAX) {
+        return Err(ExitReason::InvalidUnwind);
+    }
+    let begin = u64::from(memory.read_u32(entry).map_err(fault)?);
+    let end = u64::from(memory.read_u32(entry + 4).map_err(fault)?);
+    if begin > rva || rva >= end {
+        return Err(ExitReason::InvalidUnwind);
+    }
+    Ok(true)
+}
+
+/// A dynamic-table callback returned to its sentinel with the candidate
+/// RUNTIME_FUNCTION pointer in RAX. Validate that answer, then resume the
+/// suspended frame walk exactly at the instruction that needed it.
+pub(crate) fn function_table_callback_resume(
+    cpu: &mut CpuState,
+    memory: &mut GuestMemory,
+) -> Result<(), ExitReason> {
+    let key = (cpu.gs_base, cpu.get(Register::Rsp));
+    let pending = memory
+        .function_table_frames
+        .remove(&key)
+        .ok_or(ExitReason::InvalidUnwind)?;
+    let still_registered = memory
+        .dynamic_function_tables
+        .iter()
+        .any(|table| match table.kind {
+            DynamicFunctionTableKind::Callback { identifier, .. } => {
+                identifier == pending.identifier && table.base == pending.base
+            }
+            _ => false,
+        });
+    if !still_registered {
+        return Err(ExitReason::InvalidUnwind);
+    }
+    let entry = cpu.get(Register::Rax);
+    let resumed = if valid_callback_entry(memory, pending.base, pending.control_pc, entry)? {
+        Some(ResumedFunctionLookup::Entry {
+            base: pending.base,
+            entry,
+        })
+    } else {
+        Some(ResumedFunctionLookup::Missing)
+    };
+    walk_inner(pending.dispatch, cpu, memory, resumed)
+}
+
 /// Walk frames from `dispatch.next` until a handler must run or the dispatch ends.
 fn walk(
+    dispatch: Dispatch,
+    cpu: &mut CpuState,
+    memory: &mut GuestMemory,
+) -> Result<(), ExitReason> {
+    walk_inner(dispatch, cpu, memory, None)
+}
+
+fn walk_inner(
     mut dispatch: Dispatch,
     cpu: &mut CpuState,
     memory: &mut GuestMemory,
+    mut resumed_lookup: Option<ResumedFunctionLookup>,
 ) -> Result<(), ExitReason> {
     let teb = cpu.gs_base;
     loop {
@@ -1244,6 +1454,7 @@ fn walk(
             }
             return unhandled(dispatch, cpu, memory);
         }
+        let before_lookup = dispatch.clone();
         dispatch.frames += 1;
         if dispatch.frames > MAX_FRAMES {
             return Err(ExitReason::InvalidUnwind);
@@ -1254,24 +1465,40 @@ fn walk(
         } else {
             UNW_FLAG_EHANDLER
         };
-        let (found, image) = match lookup(memory, frame.rip)? {
-            Some((base, entry)) => (
-                virtual_unwind(memory, base, entry, &mut next, handler_type)?,
-                Some((base, entry)),
-            ),
-            None if !dispatch.leaf && !in_image(memory, frame.rip) => {
-                return Err(ExitReason::InvalidUnwind);
+        let (found, image) = if let Some(resumed) = resumed_lookup.take() {
+            match resumed {
+                ResumedFunctionLookup::Entry { base, entry } => (
+                    virtual_unwind(memory, base, entry, &mut next, handler_type)?,
+                    Some((base, entry)),
+                ),
+                ResumedFunctionLookup::Missing => (leaf_frame(memory, &mut next)?, None),
             }
-            None => {
-                let establisher = next.get(Register::Rsp);
-                next.rip = pop(memory, &mut next)?;
-                (
-                    Frame {
-                        handler: None,
-                        establisher,
-                    },
-                    None,
-                )
+        } else {
+            match lookup(memory, frame.rip)? {
+                Some((base, entry)) => (
+                    virtual_unwind(memory, base, entry, &mut next, handler_type)?,
+                    Some((base, entry)),
+                ),
+                None => {
+                    if let Some((base, identifier, callback, context)) =
+                        callback_registration_for(memory, frame.rip)
+                    {
+                        return enter_function_table_callback(
+                            before_lookup,
+                            frame.rip,
+                            base,
+                            identifier,
+                            callback,
+                            context,
+                            cpu,
+                            memory,
+                        );
+                    }
+                    if !dispatch.leaf && !in_image(memory, frame.rip) {
+                        return Err(ExitReason::InvalidUnwind);
+                    }
+                    (leaf_frame(memory, &mut next)?, None)
+                }
             }
         };
         let mut phase = 0;
@@ -1413,6 +1640,9 @@ fn install(
         .retain(|&(t, key), _| t != teb || key >= rsp);
     memory
         .vectored_frames
+        .retain(|&(t, key), _| t != teb || key >= rsp);
+    memory
+        .function_table_frames
         .retain(|&(t, key), _| t != teb || key >= rsp);
     let mut retired_catches = Vec::new();
     memory.eh3_frames.retain(|&(t, key), pending| {
@@ -2225,6 +2455,33 @@ fn rtl_install_function_table_callback(
     1
 }
 
+/// Completion of the guest callback used by `RtlLookupFunctionEntry` for a
+/// callback-registered dynamic function table.
+struct LookupFunctionEntryCallback {
+    control_pc: u64,
+    base: u64,
+    image_base_out: u64,
+}
+
+impl CallbackTask for LookupFunctionEntryCallback {
+    fn resume(
+        &mut self,
+        result: u64,
+        _: u64,
+        memory: &mut GuestMemory,
+    ) -> Result<CallbackStep, ExitReason> {
+        if !valid_callback_entry(memory, self.base, self.control_pc, result)? {
+            return Ok(CallbackStep::Return(0));
+        }
+        if self.image_base_out != 0 {
+            memory
+                .write_u64(self.image_base_out, self.base)
+                .map_err(fault)?;
+        }
+        Ok(CallbackStep::Return(result))
+    }
+}
+
 pub(crate) fn register(registry: &mut ImportRegistry) {
     registry.register_context_service(
         KERNEL32,
@@ -2237,14 +2494,32 @@ pub(crate) fn register(registry: &mut ImportRegistry) {
     msvc_eh3::register(registry);
     msvc_class_throw::register(registry);
     msvc_eh4::register(registry);
-    registry.register_with_status(
+    for module in [KERNEL32, "ntdll.dll"] {
+        registry.register_with_status(
+            module,
+            "RtlCaptureContext",
+            ServiceStatus::Implemented,
+            |args, cpu, memory| {
+                let (origin, _) = caller(cpu, memory)?;
+                write_context(memory, args.rcx, &origin)?;
+                Ok(0)
+            },
+        );
+    }
+    registry.register_context_service(
         KERNEL32,
-        "RtlCaptureContext",
-        ServiceStatus::Implemented,
-        |args, cpu, memory| {
-            let (origin, _) = caller(cpu, memory)?;
-            write_context(memory, args.rcx, &origin)?;
-            Ok(0)
+        "RaiseFailFastException",
+        ServiceStatus::Partial,
+        |args, _, memory| {
+            let code = if args.rcx == 0 {
+                STATUS_FAIL_FAST_EXCEPTION
+            } else {
+                memory.read_u32(args.rcx).map_err(fault)?
+            };
+            // The documented contract bypasses every guest exception handler;
+            // Xenora has no host error-reporting queue, so the terminal action
+            // is the process exit carrying the exception code.
+            Err(ExitReason::ProcessExit(code))
         },
     );
     registry.register_with_status(
@@ -2316,20 +2591,36 @@ pub(crate) fn register(registry: &mut ImportRegistry) {
             },
         );
     }
-    registry.register_with_status(
-        KERNEL32,
-        "RtlLookupFunctionEntry",
-        ServiceStatus::Implemented,
-        |args, _, memory| {
-            let Some((base, entry)) = lookup(memory, args.rcx)? else {
-                return Ok(0);
-            };
-            if args.rdx != 0 {
-                memory.write_u64(args.rdx, base).map_err(fault)?;
-            }
-            Ok(entry)
-        },
-    );
+    for module in [KERNEL32, "ntdll.dll"] {
+        registry.register_callback_task(
+            module,
+            "RtlLookupFunctionEntry",
+            ServiceStatus::Implemented,
+            |args, _, memory, _| {
+                if let Some((base, entry)) = lookup(memory, args.rcx)? {
+                    if args.rdx != 0 {
+                        memory.write_u64(args.rdx, base).map_err(fault)?;
+                    }
+                    return Ok(CallbackStart::Return(entry));
+                }
+                let Some((base, _, callback, context)) =
+                    callback_registration_for(memory, args.rcx)
+                else {
+                    return Ok(CallbackStart::Return(0));
+                };
+                memory.fetch_instruction_byte(callback).map_err(fault)?;
+                Ok(CallbackStart::Call {
+                    task: Box::new(LookupFunctionEntryCallback {
+                        control_pc: args.rcx,
+                        base,
+                        image_base_out: args.rdx,
+                    }),
+                    entry: callback,
+                    args: [args.rcx, context, 0, 0],
+                })
+            },
+        );
+    }
     registry.register_with_status(
         KERNEL32,
         "RtlVirtualUnwind",
@@ -2376,83 +2667,85 @@ pub(crate) fn register(registry: &mut ImportRegistry) {
             Ok(handler)
         },
     );
-    registry.register_with_status(
-        KERNEL32,
-        "RtlAddFunctionTable",
-        ServiceStatus::Partial,
-        |args, _, memory| {
-            Ok(rtl_add_function_table(
-                memory,
-                args.rcx,
-                u64::from(args.rdx as u32),
-                args.r8,
-            ))
-        },
-    );
-    registry.register_with_status(
-        KERNEL32,
-        "RtlDeleteFunctionTable",
-        ServiceStatus::Partial,
-        |args, _, memory| Ok(rtl_delete_function_table(memory, args.rcx)),
-    );
-    registry.register_with_status(
-        "ntdll.dll",
-        "RtlAddGrowableFunctionTable",
-        ServiceStatus::Partial,
-        |args, _, memory| {
-            rtl_add_growable_function_table(
-                memory,
-                args.rcx,
-                args.rdx,
-                u64::from(args.r8 as u32),
-                u64::from(args.r9 as u32),
-                args.get(4, memory).map_err(fault)?,
-                args.get(5, memory).map_err(fault)?,
-            )
-        },
-    );
-    registry.register_with_status(
-        "ntdll.dll",
-        "RtlGrowFunctionTable",
-        ServiceStatus::Partial,
-        |args, _, memory| {
-            rtl_grow_function_table(memory, args.rcx, u64::from(args.rdx as u32));
-            Ok(0)
-        },
-    );
-    registry.register_with_status(
-        "ntdll.dll",
-        "RtlDeleteGrowableFunctionTable",
-        ServiceStatus::Partial,
-        |args, _, memory| {
-            rtl_delete_growable_function_table(memory, args.rcx);
-            Ok(0)
-        },
-    );
-    registry.register_with_status(
-        KERNEL32,
-        "RtlInstallFunctionTableCallback",
-        ServiceStatus::Partial,
-        |args, _, memory| {
-            Ok(rtl_install_function_table_callback(
-                memory,
-                args.rcx,
-                args.rdx,
-                u64::from(args.r8 as u32),
-                args.r9,
-                args.get(4, memory).map_err(fault)?,
-            ))
-        },
-    );
-    registry.register_context_service(
-        KERNEL32,
-        "RtlRestoreContext",
-        ServiceStatus::Partial,
-        |args, cpu, memory| {
-            load_registers(memory, args.rcx, cpu)?;
-            Ok(())
-        },
-    );
+    for module in [KERNEL32, "ntdll.dll"] {
+        registry.register_with_status(
+            module,
+            "RtlAddFunctionTable",
+            ServiceStatus::Partial,
+            |args, _, memory| {
+                Ok(rtl_add_function_table(
+                    memory,
+                    args.rcx,
+                    u64::from(args.rdx as u32),
+                    args.r8,
+                ))
+            },
+        );
+        registry.register_with_status(
+            module,
+            "RtlDeleteFunctionTable",
+            ServiceStatus::Partial,
+            |args, _, memory| Ok(rtl_delete_function_table(memory, args.rcx)),
+        );
+        registry.register_with_status(
+            module,
+            "RtlAddGrowableFunctionTable",
+            ServiceStatus::Partial,
+            |args, _, memory| {
+                rtl_add_growable_function_table(
+                    memory,
+                    args.rcx,
+                    args.rdx,
+                    u64::from(args.r8 as u32),
+                    u64::from(args.r9 as u32),
+                    args.get(4, memory).map_err(fault)?,
+                    args.get(5, memory).map_err(fault)?,
+                )
+            },
+        );
+        registry.register_with_status(
+            module,
+            "RtlGrowFunctionTable",
+            ServiceStatus::Partial,
+            |args, _, memory| {
+                rtl_grow_function_table(memory, args.rcx, u64::from(args.rdx as u32));
+                Ok(0)
+            },
+        );
+        registry.register_with_status(
+            module,
+            "RtlDeleteGrowableFunctionTable",
+            ServiceStatus::Partial,
+            |args, _, memory| {
+                rtl_delete_growable_function_table(memory, args.rcx);
+                Ok(0)
+            },
+        );
+        registry.register_with_status(
+            module,
+            "RtlInstallFunctionTableCallback",
+            ServiceStatus::Partial,
+            |args, _, memory| {
+                Ok(rtl_install_function_table_callback(
+                    memory,
+                    args.rcx,
+                    args.rdx,
+                    u64::from(args.r8 as u32),
+                    args.r9,
+                    args.get(4, memory).map_err(fault)?,
+                ))
+            },
+        );
+        registry.register_context_service(
+            module,
+            "RtlRestoreContext",
+            ServiceStatus::Partial,
+            |args, cpu, memory| {
+                load_registers(memory, args.rcx, cpu)?;
+                Ok(())
+            },
+        );
+    }
     for symbol in [
         "RtlCaptureContext",
         "RtlLookupFunctionEntry",
@@ -3023,6 +3316,56 @@ mod tests {
         assert_eq!(lookup(&memory, BASE + BEGIN + 0x100), Ok(None));
         assert_eq!(lookup(&memory, BASE + BEGIN - 1), Ok(None));
         assert_eq!(lookup(&memory, 0x1000), Ok(None));
+    }
+
+    #[test]
+    fn context_round_trips_integer_vector_control_and_mxcsr() {
+        let mut memory = GuestMemory::new();
+        memory
+            .map_region(STACK, 0x1000, MemoryPermissions::READ_WRITE)
+            .unwrap();
+        let mut source = CpuState::new(0x1122_3344, STACK + 0x700);
+        source.set(Register::Rax, 0x1122_3344_5566_7788);
+        source.set(Register::R15, 0xFFEEDDCC_BBAA_9988);
+        source.flags.cf = true;
+        source.flags.zf = true;
+        source.df = true;
+        source.mxcsr = Mxcsr(0x1FC0);
+        source.x87.control = 0x027F;
+        source.x87.status = 0x3820;
+        source.x87.tag = 0xFFF0;
+        source.x87_fip = 0x1234_5678;
+        source.x87_fdp = 0x9ABC_DEF0;
+        source.x87_fop = 0x0123;
+        source.x87_fcs = 0x0033;
+        source.x87_fds = 0x002B;
+        source.x87_st[0] = [0, 1, 2, 3, 4, 5, 6, 7, 0x3F, 0xBF];
+        source.x87_st[7] = [7, 6, 5, 4, 3, 2, 1, 0, 0x00, 0x40];
+        source.xmm[0] = 0x0123_4567_89AB_CDEF_1023_4567_89AB_CDEF;
+        source.xmm[15] = 0xFEDC_BA98_7654_3210_FEDC_BA98_7654_3210;
+        write_context(&mut memory, STACK, &source).unwrap();
+        let mut restored = CpuState::new(0, 0);
+        load_registers(&memory, STACK, &mut restored).unwrap();
+        assert_eq!(restored.rip, source.rip);
+        assert_eq!(restored.get(Register::Rsp), source.get(Register::Rsp));
+        assert_eq!(restored.get(Register::Rax), source.get(Register::Rax));
+        assert_eq!(restored.get(Register::R15), source.get(Register::R15));
+        assert!(restored.flags.cf && restored.flags.zf && restored.df);
+        assert_eq!(restored.mxcsr, source.mxcsr);
+        assert_eq!(restored.x87.control, source.x87.control);
+        assert_eq!(restored.x87.status, source.x87.status);
+        // FXSAVE compresses each nonempty pair to one bit, so restore knows
+        // valid versus empty but not the zero/special sub-states.
+        assert_eq!(restored.x87.tag, 0xFFF0);
+        assert_eq!(restored.x87_fip, source.x87_fip);
+        assert_eq!(restored.x87_fdp, source.x87_fdp);
+        assert_eq!(restored.x87_fop, source.x87_fop);
+        assert_eq!(restored.x87_fcs, source.x87_fcs);
+        assert_eq!(restored.x87_fds, source.x87_fds);
+        assert_eq!(restored.x87_st[0], source.x87_st[0]);
+        assert_eq!(restored.x87_st[7], source.x87_st[7]);
+        assert_eq!(restored.xmm[0], source.xmm[0]);
+        assert_eq!(restored.xmm[15], source.xmm[15]);
     }
 
     #[test]
