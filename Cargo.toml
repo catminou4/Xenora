@@ -17,3 +17,9 @@ unsafe_op_in_unsafe_fn = "deny"
 [profile.release]
 lto = "fat"
 codegen-units = 1
+
+# The original big-integer arithmetic is very slow without optimization: the 504
+# P-384 Wycheproof signatures take over a minute. Overflow checks and debug
+# assertions stay enabled.
+[profile.dev.package.xenora-cng]
+opt-level = 2

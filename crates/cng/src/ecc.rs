@@ -6,6 +6,7 @@ use crate::{
     bigint::{BigNat, Modulus},
     curve25519::x25519,
     hash::Hash,
+    pkcs8::der::{Reader, integer, seq},
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -366,6 +367,40 @@ impl EcKey {
         let (x, _) = p.coordinates(&point)?;
         Ok(x.rem(order.modulus()) == r)
     }
+}
+
+/// Convert a DER `ECDSA-Sig-Value` to the fixed-width `r || s` form, refusing
+/// every non-canonical length, tag or integer encoding and trailing data.
+pub fn signature_from_der(curve: Curve, signature: &[u8]) -> Result<Vec<u8>> {
+    if curve == Curve::X25519 {
+        return Err(Error::Unsupported);
+    }
+    let len = curve.coordinate_len();
+    let mut outer = Reader::new(signature);
+    let mut pair = Reader::new(outer.read(0x30)?);
+    outer.finish()?;
+    let mut fixed = Vec::with_capacity(2 * len);
+    for _ in 0..2 {
+        let value = pair.uint()?;
+        let padding = len
+            .checked_sub(value.len())
+            .ok_or(Error::InvalidSignature)?;
+        fixed.resize(fixed.len() + padding, 0);
+        fixed.extend_from_slice(value);
+    }
+    pair.finish()?;
+    Ok(fixed)
+}
+
+/// Encode a fixed-width `r || s` signature as DER.
+pub fn signature_to_der(curve: Curve, signature: &[u8]) -> Result<Vec<u8>> {
+    let len = curve.coordinate_len();
+    if curve == Curve::X25519 || signature.len() != 2 * len {
+        return Err(Error::InvalidSignature);
+    }
+    let mut pair = integer(&signature[..len]);
+    pair.extend(integer(&signature[len..]));
+    Ok(seq(&pair))
 }
 
 #[cfg(test)]

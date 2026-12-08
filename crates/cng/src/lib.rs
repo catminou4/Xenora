@@ -6,9 +6,11 @@
 pub mod aes;
 pub mod bigint;
 pub mod blobs;
+pub mod chacha;
 pub mod curve25519;
 mod des;
 pub mod ecc;
+pub mod ed25519;
 pub mod hash;
 pub mod kdf;
 pub mod pkcs12;
