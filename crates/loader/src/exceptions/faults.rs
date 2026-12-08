@@ -139,7 +139,10 @@ pub(crate) fn dispatch_fault(
     {
         return Ok(());
     }
-    if memory.function_tables.is_empty() && memory.vectored_exception_handlers.is_empty() {
+    if memory.function_tables.is_empty()
+        && memory.dynamic_function_tables.is_empty()
+        && memory.vectored_exception_handlers.is_empty()
+    {
         return Err(reason);
     }
     let Some((code, parameters)) = record_for(reason, fetch, cpu, memory) else {

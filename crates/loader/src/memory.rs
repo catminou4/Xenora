@@ -811,6 +811,10 @@ pub struct GuestMemory {
     /// spans; the records themselves cost no per-byte backing and exist so
     /// later allocations cannot reuse the uncommitted holes.
     module_reservations: Vec<(u64, u64)>,
+    /// Dynamically registered unwind-function tables, in registration order.
+    pub(crate) dynamic_function_tables: Vec<crate::exceptions::DynamicFunctionTable>,
+    /// Monotonic serial backing opaque growable-table references.
+    pub(crate) dynamic_function_table_serial: u64,
     virtual_reservations: Vec<VirtualReservation>,
     /// Dynamically growing stacks inside virtual reservations.
     pub(crate) dynamic_stacks: Vec<DynamicStack>,

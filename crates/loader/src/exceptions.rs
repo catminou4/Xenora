@@ -59,6 +59,10 @@ const FILTER_CONTINUE_SEARCH: i32 = 0;
 const FILTER_EXECUTE_HANDLER: i32 = 1;
 pub(crate) const MAX_VECTORED_HANDLERS: usize = 64;
 const VECTORED_HANDLE_BASE: u64 = 0x0000_00E4_C000_0000;
+const MAX_DYNAMIC_FUNCTION_TABLES: usize = 128;
+const MAX_DYNAMIC_FUNCTION_ENTRIES: u64 = 65_536;
+const DYNAMIC_TABLE_HANDLE_BASE: u64 = 0x0000_00DF_0000_0000;
+const STATUS_INVALID_PARAMETER: u64 = 0xC000_000D;
 
 const UNW_FLAG_EHANDLER: u8 = 0x1;
 const UNW_FLAG_UHANDLER: u8 = 0x2;
@@ -290,6 +294,137 @@ fn register_exception_directory_impl(
     Ok(count)
 }
 
+/// One dynamic unwind table registration. Sorted and growable tables point
+/// at guest RUNTIME_FUNCTION entries; callback tables name the guest routine
+/// that supplies an entry. `end` is the exclusive high address of the code
+/// range the registration describes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DynamicFunctionTable {
+    pub(crate) base: u64,
+    pub(crate) end: u64,
+    pub(crate) kind: DynamicFunctionTableKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DynamicFunctionTableKind {
+    Sorted {
+        table: u64,
+        count: u64,
+    },
+    Growable {
+        table: u64,
+        count: u64,
+        capacity: u64,
+        handle: u64,
+    },
+    Callback {
+        identifier: u64,
+        callback: u64,
+        context: u64,
+    },
+}
+
+fn dynamic_ranges_overlap(memory: &GuestMemory, base: u64, end: u64) -> bool {
+    memory
+        .dynamic_function_tables
+        .iter()
+        .any(|table| base < table.end && table.base < end)
+}
+
+fn read_runtime_entry(memory: &GuestMemory, entry: u64) -> Option<(u32, u32, u32)> {
+    Some((
+        memory.read_u32(entry).ok()?,
+        memory.read_u32(entry + 4).ok()?,
+        memory.read_u32(entry + 8).ok()?,
+    ))
+}
+
+/// Validate a guest RUNTIME_FUNCTION array at registration time and derive
+/// the exclusive end RVA it covers. Windows requires the entries used for
+/// lookup to be sorted by begin address; validating at insertion keeps later
+/// binary searches bounded and fail-closed.
+fn validate_sorted_table(memory: &GuestMemory, table: u64, count: u64) -> Option<u32> {
+    if count > MAX_DYNAMIC_FUNCTION_ENTRIES || (count != 0 && (table == 0 || table & 3 != 0)) {
+        return None;
+    }
+    let bytes = count.checked_mul(12)?;
+    table.checked_add(bytes)?;
+    let mut previous_end = 0u32;
+    let mut maximum_end = 0u32;
+    for index in 0..count {
+        let (begin, end, unwind) = read_runtime_entry(memory, table + index * 12)?;
+        if begin >= end || (index != 0 && begin < previous_end) || unwind & 3 != 0 {
+            return None;
+        }
+        previous_end = end;
+        maximum_end = maximum_end.max(end);
+    }
+    Some(maximum_end)
+}
+
+fn lookup_sorted_dynamic(
+    memory: &GuestMemory,
+    base: u64,
+    table: u64,
+    count: u64,
+    pc: u64,
+) -> Result<Option<u64>, ExitReason> {
+    if pc < base {
+        return Ok(None);
+    }
+    let rva = pc - base;
+    if rva > u64::from(u32::MAX) {
+        return Ok(None);
+    }
+    let (mut low, mut high) = (0, count);
+    while low < high {
+        let middle = (low + high) / 2;
+        let entry = table + middle * 12;
+        let begin = u64::from(memory.read_u32(entry).map_err(fault)?);
+        let end = u64::from(memory.read_u32(entry + 4).map_err(fault)?);
+        if rva < begin {
+            high = middle;
+        } else if rva >= end {
+            low = middle + 1;
+        } else {
+            return Ok(Some(entry));
+        }
+    }
+    Ok(None)
+}
+
+fn lookup_dynamic(memory: &GuestMemory, pc: u64) -> Result<Option<(u64, u64)>, ExitReason> {
+    // The most recently registered table is searched first. This mirrors the
+    // process dynamic-table list being insertion ordered and gives a JIT a
+    // deterministic way to replace a range after deleting its old table.
+    for table in memory.dynamic_function_tables.iter().rev() {
+        if pc < table.base || pc >= table.end {
+            continue;
+        }
+        match table.kind {
+            DynamicFunctionTableKind::Sorted {
+                table: entries,
+                count,
+            }
+            | DynamicFunctionTableKind::Growable {
+                table: entries,
+                count,
+                ..
+            } => {
+                if let Some(entry) = lookup_sorted_dynamic(memory, table.base, entries, count, pc)?
+                {
+                    return Ok(Some((table.base, entry)));
+                }
+            }
+            // A callback table cannot be answered synchronously inside the
+            // unwinder yet; registration is retained so deletion and range
+            // validation are correct while callback dispatch is implemented.
+            DynamicFunctionTableKind::Callback { .. } => {}
+        }
+    }
+    Ok(None)
+}
+
 /// `RtlLookupFunctionEntry`: the image base and the guest address of the
 /// entry covering `pc`, or `None` for leaf code and addresses in no image.
 pub(crate) fn lookup(memory: &GuestMemory, pc: u64) -> Result<Option<(u64, u64)>, ExitReason> {
@@ -298,7 +433,7 @@ pub(crate) fn lookup(memory: &GuestMemory, pc: u64) -> Result<Option<(u64, u64)>
         .iter()
         .find(|t| pc >= t.base && pc - t.base < t.size)
     else {
-        return Ok(None);
+        return lookup_dynamic(memory, pc);
     };
     let rva = pc - table.base;
     let (mut low, mut high) = (0, table.count);
@@ -323,6 +458,10 @@ fn in_image(memory: &GuestMemory, pc: u64) -> bool {
         .function_tables
         .iter()
         .any(|t| pc >= t.base && pc - t.base < t.size)
+        || memory
+            .dynamic_function_tables
+            .iter()
+            .any(|t| pc >= t.base && pc < t.end)
 }
 
 /// What unwinding one frame found.
@@ -1937,6 +2076,138 @@ fn remove_vectored_handler(memory: &mut GuestMemory, handle: u64, continue_chain
     true
 }
 
+fn rtl_add_function_table(memory: &mut GuestMemory, table: u64, count: u64, base: u64) -> u64 {
+    if memory.dynamic_function_tables.len() >= MAX_DYNAMIC_FUNCTION_TABLES || base == 0 {
+        return 0;
+    }
+    let Some(end_rva) = validate_sorted_table(memory, table, count) else {
+        return 0;
+    };
+    let Some(end) = base.checked_add(u64::from(end_rva).max(1)) else {
+        return 0;
+    };
+    if dynamic_ranges_overlap(memory, base, end) {
+        return 0;
+    }
+    memory.dynamic_function_tables.push(DynamicFunctionTable {
+        base,
+        end,
+        kind: DynamicFunctionTableKind::Sorted { table, count },
+    });
+    1
+}
+
+fn rtl_delete_function_table(memory: &mut GuestMemory, key: u64) -> u64 {
+    let Some(index) = memory
+        .dynamic_function_tables
+        .iter()
+        .position(|table| match table.kind {
+            DynamicFunctionTableKind::Sorted { table, .. }
+            | DynamicFunctionTableKind::Growable { table, .. } => table == key,
+            DynamicFunctionTableKind::Callback { identifier, .. } => identifier == key,
+        })
+    else {
+        return 0;
+    };
+    memory.dynamic_function_tables.remove(index);
+    1
+}
+
+fn rtl_add_growable_function_table(
+    memory: &mut GuestMemory,
+    out: u64,
+    table: u64,
+    count: u64,
+    capacity: u64,
+    base: u64,
+    end: u64,
+) -> Result<u64, ExitReason> {
+    let invalid = |memory: &mut GuestMemory| -> Result<u64, ExitReason> {
+        if out != 0 {
+            memory.write_u64(out, 0).map_err(fault)?;
+        }
+        Ok(STATUS_INVALID_PARAMETER)
+    };
+    if out == 0
+        || capacity < count
+        || capacity > MAX_DYNAMIC_FUNCTION_ENTRIES
+        || base == 0
+        || end <= base
+        || memory.dynamic_function_tables.len() >= MAX_DYNAMIC_FUNCTION_TABLES
+        || validate_sorted_table(memory, table, count).is_none()
+        || dynamic_ranges_overlap(memory, base, end)
+    {
+        return invalid(memory);
+    }
+    memory.dynamic_function_table_serial += 1;
+    let handle = DYNAMIC_TABLE_HANDLE_BASE + memory.dynamic_function_table_serial * 8;
+    memory.dynamic_function_tables.push(DynamicFunctionTable {
+        base,
+        end,
+        kind: DynamicFunctionTableKind::Growable {
+            table,
+            count,
+            capacity,
+            handle,
+        },
+    });
+    memory.write_u64(out, handle).map_err(fault)?;
+    Ok(0)
+}
+
+fn rtl_grow_function_table(memory: &mut GuestMemory, handle: u64, new_count: u64) {
+    if let Some(table) = memory.dynamic_function_tables.iter_mut().find(|table| {
+        matches!(table.kind, DynamicFunctionTableKind::Growable { handle: h, .. } if h == handle)
+    }) && let DynamicFunctionTableKind::Growable {
+        count,
+        capacity,
+        ..
+    } = &mut table.kind
+        && new_count > *count
+        && new_count <= *capacity
+    {
+        *count = new_count;
+    }
+}
+
+fn rtl_delete_growable_function_table(memory: &mut GuestMemory, handle: u64) {
+    memory.dynamic_function_tables.retain(|table| {
+        !matches!(table.kind, DynamicFunctionTableKind::Growable { handle: h, .. } if h == handle)
+    });
+}
+
+fn rtl_install_function_table_callback(
+    memory: &mut GuestMemory,
+    identifier: u64,
+    base: u64,
+    length: u64,
+    callback: u64,
+    context: u64,
+) -> u64 {
+    let Some(end) = base.checked_add(length) else {
+        return 0;
+    };
+    if identifier & 3 != 3
+        || base == 0
+        || length == 0
+        || callback == 0
+        || memory.dynamic_function_tables.len() >= MAX_DYNAMIC_FUNCTION_TABLES
+        || dynamic_ranges_overlap(memory, base, end)
+    {
+        return 0;
+    }
+    memory.dynamic_function_tables.push(DynamicFunctionTable {
+        base,
+        end,
+        kind: DynamicFunctionTableKind::Callback {
+            identifier,
+            callback,
+            context,
+        },
+    });
+    1
+}
+
 pub(crate) fn register(registry: &mut ImportRegistry) {
     registry.register_context_service(
         KERNEL32,
@@ -2086,6 +2357,83 @@ pub(crate) fn register(registry: &mut ImportRegistry) {
             };
             memory.write_u64(handler_data, data).map_err(fault)?;
             Ok(handler)
+        },
+    );
+    registry.register_with_status(
+        KERNEL32,
+        "RtlAddFunctionTable",
+        ServiceStatus::Partial,
+        |args, _, memory| {
+            Ok(rtl_add_function_table(
+                memory,
+                args.rcx,
+                u64::from(args.rdx as u32),
+                args.r8,
+            ))
+        },
+    );
+    registry.register_with_status(
+        KERNEL32,
+        "RtlDeleteFunctionTable",
+        ServiceStatus::Partial,
+        |args, _, memory| Ok(rtl_delete_function_table(memory, args.rcx)),
+    );
+    registry.register_with_status(
+        "ntdll.dll",
+        "RtlAddGrowableFunctionTable",
+        ServiceStatus::Partial,
+        |args, _, memory| {
+            rtl_add_growable_function_table(
+                memory,
+                args.rcx,
+                args.rdx,
+                u64::from(args.r8 as u32),
+                u64::from(args.r9 as u32),
+                args.get(4, memory).map_err(fault)?,
+                args.get(5, memory).map_err(fault)?,
+            )
+        },
+    );
+    registry.register_with_status(
+        "ntdll.dll",
+        "RtlGrowFunctionTable",
+        ServiceStatus::Partial,
+        |args, _, memory| {
+            rtl_grow_function_table(memory, args.rcx, u64::from(args.rdx as u32));
+            Ok(0)
+        },
+    );
+    registry.register_with_status(
+        "ntdll.dll",
+        "RtlDeleteGrowableFunctionTable",
+        ServiceStatus::Partial,
+        |args, _, memory| {
+            rtl_delete_growable_function_table(memory, args.rcx);
+            Ok(0)
+        },
+    );
+    registry.register_with_status(
+        KERNEL32,
+        "RtlInstallFunctionTableCallback",
+        ServiceStatus::Partial,
+        |args, _, memory| {
+            Ok(rtl_install_function_table_callback(
+                memory,
+                args.rcx,
+                args.rdx,
+                u64::from(args.r8 as u32),
+                args.r9,
+                args.get(4, memory).map_err(fault)?,
+            ))
+        },
+    );
+    registry.register_context_service(
+        KERNEL32,
+        "RtlRestoreContext",
+        ServiceStatus::Partial,
+        |args, cpu, memory| {
+            load_registers(memory, args.rcx, cpu)?;
+            Ok(())
         },
     );
     for symbol in [
@@ -2600,6 +2948,56 @@ mod tests {
                 ExitReason::InvalidUnwind
             );
         }
+    }
+
+    #[test]
+    fn dynamic_sorted_tables_are_registered_found_and_deleted() {
+        let mut memory = GuestMemory::new();
+        let jit = 0x30_0000u64;
+        memory
+            .map_region(jit, 0x2000, MemoryPermissions::READ_WRITE_EXECUTE)
+            .unwrap();
+        let table = jit + 0x800;
+        for (offset, value) in [(0, 0x20), (4, 0x40), (8, 0x900)] {
+            memory.write_u32(table + offset, value).unwrap();
+        }
+        assert_eq!(rtl_add_function_table(&mut memory, table, 1, jit), 1);
+        assert_eq!(lookup(&memory, jit + 0x30).unwrap(), Some((jit, table)));
+        assert_eq!(lookup(&memory, jit + 0x40).unwrap(), None);
+        assert_eq!(rtl_delete_function_table(&mut memory, table), 1);
+        assert_eq!(lookup(&memory, jit + 0x30).unwrap(), None);
+        assert_eq!(rtl_delete_function_table(&mut memory, table), 0);
+    }
+
+    #[test]
+    fn growable_tables_grow_within_their_capacity() {
+        let mut memory = GuestMemory::new();
+        let jit = 0x31_0000u64;
+        memory
+            .map_region(jit, 0x2000, MemoryPermissions::READ_WRITE_EXECUTE)
+            .unwrap();
+        let table = jit + 0x800;
+        let out = jit + 0x1000;
+        for (entry, begin) in [(0, 0x20), (12, 0x60)] {
+            memory.write_u32(table + entry, begin).unwrap();
+            memory.write_u32(table + entry + 4, begin + 0x10).unwrap();
+            memory.write_u32(table + entry + 8, 0x900).unwrap();
+        }
+        assert_eq!(
+            rtl_add_growable_function_table(&mut memory, out, table, 1, 2, jit, jit + 0x100)
+                .unwrap(),
+            0
+        );
+        let handle = memory.read_u64(out).unwrap();
+        assert_ne!(handle, 0);
+        assert_eq!(lookup(&memory, jit + 0x65).unwrap(), None);
+        rtl_grow_function_table(&mut memory, handle, 2);
+        assert_eq!(
+            lookup(&memory, jit + 0x65).unwrap(),
+            Some((jit, table + 12))
+        );
+        rtl_delete_growable_function_table(&mut memory, handle);
+        assert_eq!(lookup(&memory, jit + 0x30).unwrap(), None);
     }
 
     #[test]
