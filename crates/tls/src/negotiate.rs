@@ -144,13 +144,16 @@ impl Connection {
             if !versions.tls12 {
                 return Err(Error::Unsupported);
             }
-            let (engine, output) = TlsConnection::client(tls12::ClientConfig {
-                server_name: config.server_name,
-                roots: config.roots,
-                now: config.now,
-                random: config.random,
-                ephemeral: config.p256,
-            })?;
+            let (engine, output) = TlsConnection::client_offering(
+                tls12::ClientConfig {
+                    server_name: config.server_name,
+                    roots: config.roots,
+                    now: config.now,
+                    random: config.random,
+                    ephemeral: config.p256,
+                },
+                config.alpn,
+            )?;
             return Ok((
                 Self {
                     engine: Engine::Tls12(Box::new(engine)),

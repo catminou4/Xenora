@@ -345,6 +345,14 @@ impl TlsConnection {
     }
 
     pub fn client(config: ClientConfig) -> Result<(Self, Vec<u8>)> {
+        Self::client_offering(config, Vec::new())
+    }
+
+    /// A client whose ClientHello offers `protocols` (RFC 7301).
+    pub(crate) fn client_offering(
+        config: ClientConfig,
+        protocols: Vec<Vec<u8>>,
+    ) -> Result<(Self, Vec<u8>)> {
         let ip_name = config.server_name.parse::<std::net::IpAddr>().is_ok();
         if !ip_name && !valid_dns_name(&config.server_name) {
             return Err(Error::InvalidInput);
@@ -380,6 +388,10 @@ impl TlsConnection {
         extension(&mut ext, 10, &[0, 2, 0, 23])?;
         extension(&mut ext, 11, &[1, 0])?;
         extension(&mut ext, 13, &[0, 4, 4, 3, 4, 1])?;
+        if !protocols.is_empty() {
+            extension(&mut ext, 16, &encode_protocol_names(&protocols)?)?;
+        }
+        connection.protocols = protocols;
         put16(&mut hello, &ext)?;
         let mut output = Vec::new();
         connection.send_handshake(1, &hello, &mut output)?;
