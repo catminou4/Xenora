@@ -10589,14 +10589,15 @@ pub(crate) mod handlers {
 
     pub(super) fn decode_virtual_protect(
         protect: u32,
-        exec_error: u32,
-    ) -> Result<(MemoryPermissions, bool), u32> {
+        _exec_error: u32,
+    ) -> Result<(MemoryPermissions, bool, bool), u32> {
         let guard = protect & PAGE_GUARD != 0;
         let base = protect & !PAGE_GUARD;
         match base {
-            0x01 if !guard => Ok((MemoryPermissions::NO_ACCESS, false)),
-            0x02 => Ok((MemoryPermissions::READ_ONLY, guard)),
-            0x04 => Ok((MemoryPermissions::READ_WRITE, guard)),
+            0x01 if !guard => Ok((MemoryPermissions::NO_ACCESS, false, false)),
+            0x02 => Ok((MemoryPermissions::READ_ONLY, guard, false)),
+            0x04 => Ok((MemoryPermissions::READ_WRITE, guard, false)),
+            0x08 => Ok((MemoryPermissions::READ_ONLY, guard, true)),
             0x10 => Ok((
                 MemoryPermissions {
                     read: false,
@@ -10604,10 +10605,11 @@ pub(crate) mod handlers {
                     execute: true,
                 },
                 guard,
+                false,
             )),
-            0x20 => Ok((MemoryPermissions::READ_EXECUTE, guard)),
-            0x40 => Ok((MemoryPermissions::READ_WRITE_EXECUTE, guard)),
-            0x80 => Err(exec_error),
+            0x20 => Ok((MemoryPermissions::READ_EXECUTE, guard, false)),
+            0x40 => Ok((MemoryPermissions::READ_WRITE_EXECUTE, guard, false)),
+            0x80 => Ok((MemoryPermissions::READ_EXECUTE, guard, true)),
             _ => Err(ERROR_INVALID_PARAMETER),
         }
     }
@@ -10624,10 +10626,11 @@ pub(crate) mod handlers {
         if size == 0 {
             return state.fail(context.teb, ERROR_INVALID_PARAMETER, 0);
         }
-        let (permissions, guard) = match decode_virtual_protect(protect, ERROR_INVALID_PARAMETER) {
-            Ok(decoded) => decoded,
-            Err(error) => return state.fail(context.teb, error, 0),
-        };
+        let (permissions, guard, write_copy) =
+            match decode_virtual_protect(protect, ERROR_INVALID_PARAMETER) {
+                Ok(decoded) => decoded,
+                Err(error) => return state.fail(context.teb, error, 0),
+            };
         let result = match kind {
             MEM_RESERVE => {
                 if requested != 0 && requested < USER_MIN_ADDRESS {
@@ -10644,7 +10647,7 @@ pub(crate) mod handlers {
                 } else {
                     context
                         .memory
-                        .virtual_commit(requested, size, permissions, guard)
+                        .virtual_commit(requested, size, permissions, guard, write_copy)
                 }
             }
             MEM_COMMIT_RESERVE => context.memory.virtual_reserve_and_commit(
@@ -10653,6 +10656,7 @@ pub(crate) mod handlers {
                 protect,
                 permissions,
                 guard,
+                write_copy,
                 requirements,
             ),
             _ => return state.fail(context.teb, ERROR_INVALID_PARAMETER, 0),
@@ -10798,7 +10802,10 @@ pub(crate) mod handlers {
         }
     }
 
-    pub(super) fn protect_value(permissions: MemoryPermissions) -> u32 {
+    pub(super) fn protect_value(permissions: MemoryPermissions, write_copy: bool) -> u32 {
+        if write_copy {
+            return if permissions.execute { 0x80 } else { 0x08 };
+        }
         match (permissions.read, permissions.write, permissions.execute) {
             (false, false, false) => 0x01,
             (true, false, false) => 0x02,
@@ -10838,10 +10845,11 @@ pub(crate) mod handlers {
         if size == 0 || old.0 == 0 {
             return state.fail(context.teb, ERROR_INVALID_PARAMETER, false);
         }
-        let (permissions, guard) = match decode_virtual_protect(protect, ERROR_NOT_SUPPORTED) {
-            Ok(decoded) => decoded,
-            Err(error) => return state.fail(context.teb, error, false),
-        };
+        let (permissions, guard, write_copy) =
+            match decode_virtual_protect(protect, ERROR_NOT_SUPPORTED) {
+                Ok(decoded) => decoded,
+                Err(error) => return state.fail(context.teb, error, false),
+            };
         let Some(last) = address.checked_add(size - 1) else {
             return state.fail(context.teb, ERROR_INVALID_PARAMETER, false);
         };
@@ -10852,7 +10860,7 @@ pub(crate) mod handlers {
         else {
             return state.fail(context.teb, ERROR_INVALID_PARAMETER, false);
         };
-        let (previous, previous_guard) = match context
+        let (previous, previous_guard, previous_write_copy) = match context
             .memory
             .validate_committed_protection_range_with_guard(start, end)
         {
@@ -10862,7 +10870,8 @@ pub(crate) mod handlers {
         if !context.memory.can_write(old.0, 4) {
             return state.fail(context.teb, ERROR_INVALID_ADDRESS, false);
         }
-        let previous_bits = protect_value(previous) | if previous_guard { PAGE_GUARD } else { 0 };
+        let previous_bits = protect_value(previous, previous_write_copy)
+            | if previous_guard { PAGE_GUARD } else { 0 };
         // The old protection must be written before changing the pages: the
         // output variable is allowed to lie inside the range being made
         // inaccessible. Validation cannot become stale while this call owns
@@ -10874,10 +10883,13 @@ pub(crate) mod handlers {
         {
             return state.fail(context.teb, ERROR_INVALID_ADDRESS, false);
         }
-        match context
-            .memory
-            .protect_committed_range_with_guard(start, end, permissions, guard)
-        {
+        match context.memory.protect_committed_range_with_guard(
+            start,
+            end,
+            permissions,
+            guard,
+            write_copy,
+        ) {
             Ok(_) => {}
             Err(error) => return protection_failure(context, error, false),
         }

@@ -387,22 +387,14 @@ impl ServicesState {
         else {
             return self.fail(teb, ERROR_NOT_ENOUGH_MEMORY, 0);
         };
-        let total = stack.saturating_add(2 * PAGE_SIZE);
-        let Ok(reservation) = memory.virtual_reserve(0, total, 0x04, None) else {
+        let total = stack;
+        let Ok((reservation, top, stack_limit)) = memory.map_dynamic_stack(stack, commit, teb)
+        else {
             return self.fail(teb, ERROR_NOT_ENOUGH_MEMORY, 0);
         };
-        let low = reservation + PAGE_SIZE;
-        if memory
-            .virtual_commit(low, stack, MemoryPermissions::READ_WRITE, false)
-            .is_err()
-        {
-            let _ = memory.virtual_release(reservation, total);
-            return self.fail(teb, ERROR_NOT_ENOUGH_MEMORY, 0);
-        }
-        let top = low + stack;
         let rsp = top - 40;
         if memory.write_u64(rsp, FIBER_RETURN).is_err() {
-            let _ = memory.virtual_release(reservation, total);
+            let _ = memory.virtual_release(reservation, 0);
             return self.fail(teb, ERROR_NOT_ENOUGH_MEMORY, 0);
         }
         let mut cpu = CpuState::new(start, rsp);
@@ -411,19 +403,19 @@ impl ServicesState {
         let mut fibers = self.fibers.lock().expect("guest fiber state");
         if fibers.active(teb).is_none() {
             drop(fibers);
-            let _ = memory.virtual_release(reservation, total);
+            let _ = memory.virtual_release(reservation, 0);
             return self.fail(teb, ERROR_NOT_FIBER, 0);
         }
         if fibers.fibers.len() >= MAX_FIBERS {
             drop(fibers);
-            let _ = memory.virtual_release(reservation, total);
+            let _ = memory.virtual_release(reservation, 0);
             return self.fail(teb, ERROR_NOT_ENOUGH_MEMORY, 0);
         }
         let handle = match fibers.allocate_handle(memory, parameter) {
             Ok(handle) => handle,
             Err(_) => {
                 drop(fibers);
-                let _ = memory.virtual_release(reservation, total);
+                let _ = memory.virtual_release(reservation, 0);
                 return self.fail(teb, ERROR_NOT_ENOUGH_MEMORY, 0);
             }
         };
@@ -431,7 +423,7 @@ impl ServicesState {
             handle,
             flags,
             stack_base: top,
-            stack_limit: low,
+            stack_limit,
             reservation: Some((reservation, total)),
             converted_thread: false,
             active_teb: None,
@@ -442,7 +434,7 @@ impl ServicesState {
         }
         fibers.release_handle(handle);
         drop(fibers);
-        let _ = memory.virtual_release(reservation, total);
+        let _ = memory.virtual_release(reservation, 0);
         self.fail(teb, ERROR_NOT_ENOUGH_MEMORY, 0)
     }
 
@@ -484,8 +476,8 @@ impl ServicesState {
             }
             Delete::Inactive(fiber) => {
                 let fiber = *fiber;
-                if let Some((base, size)) = fiber.reservation {
-                    let _ = memory.virtual_release(base, size);
+                if let Some((base, _size)) = fiber.reservation {
+                    let _ = memory.virtual_release(base, 0);
                 }
                 let callbacks = self
                     .synch
@@ -532,7 +524,11 @@ impl ServicesState {
             .get(&source_handle)
             .expect("active fiber")
             .flags;
+        let current_stack_limit = memory
+            .read_u64(teb + TEB_STACK_LIMIT)
+            .map_err(ExitReason::MemoryFault)?;
         if let Some(source) = fibers.get_mut(source_handle) {
+            source.stack_limit = current_stack_limit;
             let mut captured = suspended;
             if source_flags & FIBER_FLAG_FLOAT_SWITCH == 0 {
                 captured.xmm = source.cpu.xmm;

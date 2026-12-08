@@ -641,10 +641,11 @@ pub(crate) fn nt_allocate_virtual_memory(
         Ok(range) => range,
         Err(status) => return Ok(status),
     };
-    let (permissions, guard) = match decode_virtual_protect(protect, INVALID_PAGE_PROTECTION) {
-        Ok(decoded) => decoded,
-        Err(_) => return Ok(INVALID_PAGE_PROTECTION),
-    };
+    let (permissions, guard, write_copy) =
+        match decode_virtual_protect(protect, INVALID_PAGE_PROTECTION) {
+            Ok(decoded) => decoded,
+            Err(_) => return Ok(INVALID_PAGE_PROTECTION),
+        };
     let alignment = if kind & MEM_RESERVE != 0 {
         ALLOCATION_GRANULARITY
     } else {
@@ -666,15 +667,18 @@ pub(crate) fn nt_allocate_virtual_memory(
         MEM_RESERVE => context
             .memory
             .virtual_reserve(address, length, protect, None),
-        MEM_COMMIT => context
-            .memory
-            .virtual_commit(address, length, permissions, guard),
+        MEM_COMMIT => {
+            context
+                .memory
+                .virtual_commit(address, length, permissions, guard, write_copy)
+        }
         MEM_COMMIT_RESERVE => context.memory.virtual_reserve_and_commit(
             address,
             length,
             protect,
             permissions,
             guard,
+            write_copy,
             None,
         ),
         _ => return Ok(INVALID_PARAMETER),
@@ -752,11 +756,12 @@ pub(crate) fn nt_protect_virtual_memory(
     if old == 0 || !context.memory.can_write(old, 4) {
         return Ok(ACCESS_VIOLATION);
     }
-    let (permissions, guard) = match decode_virtual_protect(protect, INVALID_PAGE_PROTECTION) {
-        Ok(decoded) => decoded,
-        Err(_) => return Ok(INVALID_PAGE_PROTECTION),
-    };
-    let (previous, previous_guard) = match context
+    let (permissions, guard, write_copy) =
+        match decode_virtual_protect(protect, INVALID_PAGE_PROTECTION) {
+            Ok(decoded) => decoded,
+            Err(_) => return Ok(INVALID_PAGE_PROTECTION),
+        };
+    let (previous, previous_guard, previous_write_copy) = match context
         .memory
         .validate_committed_protection_range_with_guard(start, start + rounded)
     {
@@ -772,7 +777,8 @@ pub(crate) fn nt_protect_virtual_memory(
             .memory
             .write_u32(
                 old,
-                protect_value(previous) | if previous_guard { PAGE_GUARD } else { 0 },
+                protect_value(previous, previous_write_copy)
+                    | if previous_guard { PAGE_GUARD } else { 0 },
             )
             .is_err()
     {
@@ -783,6 +789,7 @@ pub(crate) fn nt_protect_virtual_memory(
         start + rounded,
         permissions,
         guard,
+        write_copy,
     ) {
         Ok(_) => Ok(SUCCESS),
         Err(_) => Ok(INVALID_PARAMETER),

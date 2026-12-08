@@ -780,9 +780,9 @@ fn run_package_startup_impl(
     // Reserve the harness regions before TLS preparation allocates module
     // storage, so the dynamic allocator cannot choose an address that the
     // stack, TEB, TLS array or return-sentinel page already owns.
-    memory
-        .map_region(stack_base, STACK_SIZE, MemoryPermissions::READ_WRITE)
-        .map_err(PackageStartupError::Memory)?;
+    let (memory_stack_top, stack_limit) = memory
+        .map_dynamic_stack_at(stack_base, STACK_SIZE as u64, 0x1000, teb_base)
+        .map_err(|_| PackageStartupError::Memory(MemoryError::AllocationFailed))?;
     memory
         .map_region(
             crate::imports::RETURN_SENTINEL_PAGE,
@@ -793,8 +793,9 @@ fn run_package_startup_impl(
     map_teb(
         &mut memory,
         teb_base,
-        layout.stack_top,
+        memory_stack_top,
         layout.thread_tls_base,
+        stack_limit,
         stack_base,
     )
     .map_err(PackageStartupError::Memory)?;

@@ -283,6 +283,7 @@ fn allocate_guest(memory: &mut GuestMemory, bytes: usize) -> Option<u64> {
             PAGE_READWRITE,
             MemoryPermissions::READ_WRITE,
             false,
+            false,
             None,
         )
         .ok()

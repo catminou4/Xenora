@@ -702,6 +702,9 @@ struct MappedRegion {
     data: RegionData,
     permissions: MemoryPermissions,
     guard: bool,
+    /// Whether writes first convert this page from a write-copy protection
+    /// into its corresponding writable protection.
+    write_copy: bool,
     allocation: AllocationKind,
     /// Base of the initial allocation this region came from. Splitting a
     /// region for `VirtualProtect` preserves it, so adjacent but independent
@@ -770,6 +773,24 @@ pub(crate) struct DebugImage {
     pub(crate) exports: Option<Arc<crate::export_table::ExportTable>>,
 }
 
+/// One dynamically growing thread or fiber stack. `base` is the ultimate
+/// reserved floor page, which never becomes committed; `guard` is the one
+/// currently guarded 4 KiB page above it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DynamicStack {
+    pub(crate) base: u64,
+    pub(crate) end: u64,
+    pub(crate) guard: u64,
+    pub(crate) teb: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StackGuardOutcome {
+    NotStack,
+    Grown,
+    Overflow,
+}
+
 /// Guest virtual memory address space.
 #[derive(Default, Clone)]
 pub struct GuestMemory {
@@ -791,6 +812,8 @@ pub struct GuestMemory {
     /// later allocations cannot reuse the uncommitted holes.
     module_reservations: Vec<(u64, u64)>,
     virtual_reservations: Vec<VirtualReservation>,
+    /// Dynamically growing stacks inside virtual reservations.
+    pub(crate) dynamic_stacks: Vec<DynamicStack>,
     wave48_sparse: Vec<(u64, u64)>,
     wave48_gpu_count: Option<u32>,
     wave50_limits: Option<Wave50Budget>,
@@ -831,6 +854,8 @@ pub struct GuestMemory {
     /// fault at this address was a write, which an access-violation record
     /// reports; [`MemoryError::UnmappedAddress`] does not say.
     pub(crate) write_fault: Option<u64>,
+    /// The guard-page access that consumed the final convertible stack page.
+    pub(crate) stack_overflow_fault: Option<u64>,
     /// The filter `SetUnhandledExceptionFilter` stored, or 0 for none. One
     /// filter serves every guest thread of the process.
     pub(crate) unhandled_filter: u64,
@@ -988,6 +1013,7 @@ impl GuestMemory {
                 data,
                 permissions,
                 guard: false,
+                write_copy: false,
                 allocation,
                 allocation_base: base,
                 allocation_protect: 0,
@@ -1781,14 +1807,14 @@ impl GuestMemory {
         end: u64,
     ) -> Result<MemoryPermissions, ProtectionError> {
         self.validate_committed_protection_range_with_guard(start, end)
-            .map(|(permissions, _)| permissions)
+            .map(|(permissions, _, _)| permissions)
     }
 
     pub(crate) fn validate_committed_protection_range_with_guard(
         &self,
         start: u64,
         end: u64,
-    ) -> Result<(MemoryPermissions, bool), ProtectionError> {
+    ) -> Result<(MemoryPermissions, bool, bool), ProtectionError> {
         if end <= start {
             return Err(ProtectionError::Overflow);
         }
@@ -1803,7 +1829,7 @@ impl GuestMemory {
             .first()
             .and_then(|&(index, _, _)| self.regions.get(index))
             .ok_or(ProtectionError::Unmapped(start))?;
-        let old = (first.permissions, first.guard);
+        let old = (first.permissions, first.guard, first.write_copy);
         if !matches!(
             first.allocation,
             AllocationKind::ImageOrStatic | AllocationKind::Virtual
@@ -1830,8 +1856,8 @@ impl GuestMemory {
         end: u64,
         permissions: MemoryPermissions,
     ) -> Result<MemoryPermissions, ProtectionError> {
-        self.protect_committed_range_with_guard(start, end, permissions, false)
-            .map(|(old, _)| old)
+        self.protect_committed_range_with_guard(start, end, permissions, false, false)
+            .map(|(old, _, _)| old)
     }
 
     pub(crate) fn protect_committed_range_with_guard(
@@ -1840,7 +1866,8 @@ impl GuestMemory {
         end: u64,
         permissions: MemoryPermissions,
         guard: bool,
-    ) -> Result<(MemoryPermissions, bool), ProtectionError> {
+        write_copy: bool,
+    ) -> Result<(MemoryPermissions, bool, bool), ProtectionError> {
         // Structure mutations invalidate every translated-code chain in
         // every worker of this address space within one link transfer.
         self.mutation_epoch.bump();
@@ -1864,6 +1891,7 @@ impl GuestMemory {
             if start <= region.base && region_end <= end {
                 region.permissions = permissions;
                 region.guard = guard;
+                region.write_copy = write_copy;
                 rebuilt.push(region);
                 continue;
             }
@@ -1876,28 +1904,48 @@ impl GuestMemory {
             let allocation_protect = region.allocation_protect;
             let old_permissions = region.permissions;
             let old_guard = region.guard;
+            let old_write_copy = region.write_copy;
             let RegionData::Dense(data) = region.data else {
                 unreachable!("protection validation refuses non-dense allocations");
             };
-            let mut push_piece =
-                |piece_base: u64, offset: usize, len: usize, piece_permissions, piece_guard| {
-                    if len != 0 {
-                        rebuilt.push(MappedRegion {
-                            base: piece_base,
-                            data: RegionData::Dense(data[offset..offset + len].to_vec()),
-                            permissions: piece_permissions,
-                            guard: piece_guard,
-                            allocation,
-                            allocation_base,
-                            allocation_protect,
-                        });
-                    }
-                };
+            let mut push_piece = |piece_base: u64,
+                                  offset: usize,
+                                  len: usize,
+                                  piece_permissions,
+                                  piece_guard,
+                                  piece_write_copy| {
+                if len != 0 {
+                    rebuilt.push(MappedRegion {
+                        base: piece_base,
+                        data: RegionData::Dense(data[offset..offset + len].to_vec()),
+                        permissions: piece_permissions,
+                        guard: piece_guard,
+                        write_copy: piece_write_copy,
+                        allocation,
+                        allocation_base,
+                        allocation_protect,
+                    });
+                }
+            };
             let prefix_len = (middle_start - base) as usize;
-            push_piece(base, 0, prefix_len, old_permissions, old_guard);
+            push_piece(
+                base,
+                0,
+                prefix_len,
+                old_permissions,
+                old_guard,
+                old_write_copy,
+            );
             let middle_offset = prefix_len;
             let middle_len = (middle_end - middle_start) as usize;
-            push_piece(middle_start, middle_offset, middle_len, permissions, guard);
+            push_piece(
+                middle_start,
+                middle_offset,
+                middle_len,
+                permissions,
+                guard,
+                write_copy,
+            );
             let suffix_offset = middle_offset + middle_len;
             let suffix_len = (region_end - middle_end) as usize;
             push_piece(
@@ -1906,6 +1954,7 @@ impl GuestMemory {
                 suffix_len,
                 old_permissions,
                 old_guard,
+                old_write_copy,
             );
         }
         self.regions = rebuilt;
@@ -2224,16 +2273,26 @@ impl GuestMemory {
             }
             return Ok(());
         }
-        let result = self.write_checked(address, src, Some("write"));
-        match result {
-            Err(MemoryError::UnmappedAddress(at))
-            | Err(MemoryError::PermissionViolation {
+        loop {
+            let result = self.write_checked(address, src, Some("write"));
+            if let Err(MemoryError::PermissionViolation {
                 address: at,
-                required: "guard",
-            }) => self.write_fault = Some(at),
-            _ => {}
+                required: "write",
+            }) = result
+                && self.convert_write_copy_page(at)
+            {
+                continue;
+            }
+            match result {
+                Err(MemoryError::UnmappedAddress(at))
+                | Err(MemoryError::PermissionViolation {
+                    address: at,
+                    required: "guard",
+                }) => self.write_fault = Some(at),
+                _ => {}
+            }
+            return result;
         }
-        result
     }
 
     /// Return whether the complete span is writable without mutating it.
@@ -2380,19 +2439,7 @@ impl GuestMemory {
         address: u64,
         dst: &mut [u8],
     ) -> Result<(), MemoryError> {
-        match self.read_bytes(address, dst) {
-            Err(MemoryError::PermissionViolation {
-                address: fault,
-                required: "guard",
-            }) => {
-                self.consume_guard_page(fault);
-                Err(MemoryError::PermissionViolation {
-                    address: fault,
-                    required: "guard",
-                })
-            }
-            other => other,
-        }
+        self.read_bytes(address, dst)
     }
 
     pub(crate) fn guest_write_bytes(
@@ -2400,19 +2447,7 @@ impl GuestMemory {
         address: u64,
         src: &[u8],
     ) -> Result<(), MemoryError> {
-        match self.write_bytes(address, src) {
-            Err(MemoryError::PermissionViolation {
-                address: fault,
-                required: "guard",
-            }) => {
-                self.consume_guard_page(fault);
-                Err(MemoryError::PermissionViolation {
-                    address: fault,
-                    required: "guard",
-                })
-            }
-            other => other,
-        }
+        self.write_bytes(address, src)
     }
 
     pub(crate) fn guest_read_u8(&mut self, address: u64) -> Result<u8, MemoryError> {
@@ -2455,6 +2490,80 @@ impl GuestMemory {
         self.guest_write_bytes(address, &value.to_le_bytes())
     }
 
+    /// Convert the 4 KiB write-copy page containing `fault_address` to its
+    /// writable protection, splitting a multi-page region if necessary. The
+    /// backing store is already private for virtual allocations, so the copy
+    /// itself is a protection transition; file-mapping copy-on-write uses its
+    /// own shared-backing implementation.
+    fn convert_write_copy_page(&mut self, fault_address: u64) -> bool {
+        let page_start = fault_address & !(SPARSE_PAGE_SIZE as u64 - 1);
+        let page_end = page_start + SPARSE_PAGE_SIZE as u64;
+        let Some(index) = self.regions.iter().position(|region| {
+            region.write_copy
+                && region.base <= fault_address
+                && fault_address < region.base + region.data.len() as u64
+        }) else {
+            return false;
+        };
+        // This is a protection-structure mutation, so invalidate translated
+        // chains exactly as VirtualProtect does.
+        self.mutation_epoch.bump();
+        let region_end = self.regions[index].base + self.regions[index].data.len() as u64;
+        if self.regions[index].base >= page_start && region_end <= page_end {
+            self.regions[index].permissions.write = true;
+            self.regions[index].write_copy = false;
+            return true;
+        }
+        let region = self.regions.remove(index);
+        let base = region.base;
+        let allocation = region.allocation;
+        let allocation_base = region.allocation_base;
+        let allocation_protect = region.allocation_protect;
+        let old_permissions = region.permissions;
+        let guard = region.guard;
+        let mut permissions = old_permissions;
+        permissions.write = true;
+        let RegionData::Dense(data) = region.data else {
+            self.regions.insert(index, region);
+            return false;
+        };
+        let middle_start = page_start.max(base);
+        let middle_end = page_end.min(region_end);
+        let mut pieces = Vec::with_capacity(3);
+        let mut push_piece = |piece_base: u64,
+                              offset: usize,
+                              len: usize,
+                              piece_permissions: MemoryPermissions,
+                              piece_write_copy: bool| {
+            if len != 0 {
+                pieces.push(MappedRegion {
+                    base: piece_base,
+                    data: RegionData::Dense(data[offset..offset + len].to_vec()),
+                    permissions: piece_permissions,
+                    guard,
+                    write_copy: piece_write_copy,
+                    allocation,
+                    allocation_base,
+                    allocation_protect,
+                });
+            }
+        };
+        let prefix_len = (middle_start - base) as usize;
+        push_piece(base, 0, prefix_len, old_permissions, true);
+        let middle_len = (middle_end - middle_start) as usize;
+        push_piece(middle_start, prefix_len, middle_len, permissions, false);
+        let suffix_len = (region_end - middle_end) as usize;
+        push_piece(
+            middle_end,
+            prefix_len + middle_len,
+            suffix_len,
+            old_permissions,
+            true,
+        );
+        self.regions.splice(index..index, pieces);
+        true
+    }
+
     /// Clear the one-shot `PAGE_GUARD` marker on the 4 KiB page containing
     /// `fault_address`, splitting a multi-page guarded region if necessary.
     pub(crate) fn consume_guard_page(&mut self, fault_address: u64) -> bool {
@@ -2478,6 +2587,7 @@ impl GuestMemory {
         let allocation_base = region.allocation_base;
         let allocation_protect = region.allocation_protect;
         let permissions = region.permissions;
+        let write_copy = region.write_copy;
         let RegionData::Dense(data) = region.data else {
             self.regions.insert(index, region);
             return false;
@@ -2492,6 +2602,7 @@ impl GuestMemory {
                     data: RegionData::Dense(data[offset..offset + len].to_vec()),
                     permissions,
                     guard: piece_guard,
+                    write_copy,
                     allocation,
                     allocation_base,
                     allocation_protect,
@@ -2506,6 +2617,184 @@ impl GuestMemory {
         push_piece(middle_end, prefix_len + middle_len, suffix_len, true);
         self.regions.splice(index..index, pieces);
         true
+    }
+
+    /// Insert an exact page-aligned virtual reservation for runtime-owned
+    /// memory. Win32 allocation requests remain subject to the public 64 KiB
+    /// allocation granularity; thread and fiber stack slots are already fixed
+    /// by the loader's thread layout and are only page aligned.
+    fn virtual_reserve_at(
+        &mut self,
+        base: u64,
+        size: u64,
+        allocation_protect: u32,
+    ) -> Result<(), VirtualError> {
+        const PAGE: u64 = SPARSE_PAGE_SIZE as u64;
+        self.mutation_epoch.bump();
+        if size == 0
+            || !base.is_multiple_of(PAGE)
+            || !size.is_multiple_of(PAGE)
+            || base < USER_MIN_ADDRESS
+            || self.virtual_reservations.len() >= MAX_VIRTUAL_RESERVATIONS
+        {
+            return Err(VirtualError::InvalidParameter);
+        }
+        let end = base
+            .checked_add(size)
+            .ok_or(VirtualError::InvalidParameter)?;
+        if end > USER_MAX_END
+            || self.first_region_overlap(base, end).is_some()
+            || self.reservation_overlaps(base, end)
+        {
+            return Err(VirtualError::InvalidAddress);
+        }
+        let pos = self
+            .virtual_reservations
+            .partition_point(|entry| entry.base < base);
+        self.virtual_reservations.insert(
+            pos,
+            VirtualReservation {
+                base,
+                end,
+                allocation_protect,
+            },
+        );
+        Ok(())
+    }
+
+    /// Reserve and initially commit one dynamic stack in the ordinary private
+    /// allocation arena. Returns `(reservation_base, stack_top, initial_limit)`.
+    pub(crate) fn map_dynamic_stack(
+        &mut self,
+        reserve_size: u64,
+        commit_size: u64,
+        teb: u64,
+    ) -> Result<(u64, u64, u64), VirtualError> {
+        const PAGE: u64 = SPARSE_PAGE_SIZE as u64;
+        let span = reserve_size
+            .checked_next_multiple_of(PAGE)
+            .ok_or(VirtualError::InvalidParameter)?;
+        let base = self
+            .find_free_span(
+                span,
+                0x0000_0003_0000_0000,
+                USER_MAX_END,
+                ALLOCATION_GRANULARITY,
+            )
+            .map_err(|_| VirtualError::OutOfMemory)?;
+        let (top, limit) = self.map_dynamic_stack_at(base, span, commit_size, teb)?;
+        Ok((base, top, limit))
+    }
+
+    /// Reserve and initially commit one dynamic stack at an exact address.
+    /// The layout is the Windows guard contract: reserved floor page, reserved
+    /// uncommitted pages, one guarded page, then the initially committed pages
+    /// up to `base + size`. Returns `(stack_top, initial_stack_limit)`.
+    pub(crate) fn map_dynamic_stack_at(
+        &mut self,
+        base: u64,
+        reserve_size: u64,
+        commit_size: u64,
+        teb: u64,
+    ) -> Result<(u64, u64), VirtualError> {
+        const PAGE: u64 = SPARSE_PAGE_SIZE as u64;
+        let reserve_size = reserve_size
+            .checked_next_multiple_of(PAGE)
+            .ok_or(VirtualError::InvalidParameter)?;
+        let commit_size = commit_size
+            .max(PAGE)
+            .checked_next_multiple_of(PAGE)
+            .ok_or(VirtualError::InvalidParameter)?;
+        // In addition to the committed bytes the layout needs one convertible
+        // guard page and the ultimate non-convertible floor page.
+        if commit_size
+            .checked_add(2 * PAGE)
+            .is_none_or(|needed| needed > reserve_size)
+        {
+            return Err(VirtualError::InvalidParameter);
+        }
+        let top = base
+            .checked_add(reserve_size)
+            .ok_or(VirtualError::InvalidParameter)?;
+        let guard = top
+            .checked_sub(commit_size + PAGE)
+            .ok_or(VirtualError::InvalidParameter)?;
+        if guard < base + PAGE {
+            return Err(VirtualError::InvalidParameter);
+        }
+        self.virtual_reserve_at(base, reserve_size, 0x04)?;
+        let committed = self
+            .virtual_commit(
+                guard + PAGE,
+                commit_size,
+                MemoryPermissions::READ_WRITE,
+                false,
+                false,
+            )
+            .and_then(|_| {
+                self.virtual_commit(guard, PAGE, MemoryPermissions::READ_WRITE, true, false)
+            });
+        if let Err(error) = committed {
+            let _ = self.virtual_release(base, 0);
+            return Err(error);
+        }
+        self.dynamic_stacks.push(DynamicStack {
+            base,
+            end: top,
+            guard,
+            teb,
+        });
+        Ok((top, guard + PAGE))
+    }
+
+    /// Consume a faulting guard access if it belongs to a dynamic stack.
+    /// Growth is transparent to the faulting instruction; touching the final
+    /// convertible guard page consumes it and records a stack overflow for
+    /// exception dispatch.
+    pub(crate) fn consume_dynamic_stack_guard(&mut self, fault_address: u64) -> StackGuardOutcome {
+        const PAGE: u64 = SPARSE_PAGE_SIZE as u64;
+        let fault_page = fault_address & !(PAGE - 1);
+        let Some(index) = self
+            .dynamic_stacks
+            .iter()
+            .position(|stack| stack.guard == fault_page)
+        else {
+            return StackGuardOutcome::NotStack;
+        };
+        let stack = self.dynamic_stacks[index];
+        self.consume_guard_page(fault_address);
+        if stack.guard == stack.base + PAGE {
+            self.stack_overflow_fault = Some(fault_address);
+            return StackGuardOutcome::Overflow;
+        }
+        let next_guard = stack.guard - PAGE;
+        if self
+            .virtual_commit(next_guard, PAGE, MemoryPermissions::READ_WRITE, true, false)
+            .is_err()
+        {
+            self.stack_overflow_fault = Some(fault_address);
+            return StackGuardOutcome::Overflow;
+        }
+        self.dynamic_stacks[index].guard = next_guard;
+        let limit = next_guard + PAGE;
+        // The TEB is ordinary writable thread state. Bypassing permission
+        // checks here only avoids making stack growth depend on a guest that
+        // maliciously protected its own TEB; Windows owns this update.
+        let _ = self.write_u64_bypass(stack.teb + 0x10, limit);
+        StackGuardOutcome::Grown
+    }
+
+    /// Release the dynamic stack reservation at `base`, if one exists.
+    pub(crate) fn release_dynamic_stack_at(&mut self, base: u64) -> bool {
+        let Some(index) = self
+            .dynamic_stacks
+            .iter()
+            .position(|stack| stack.base == base)
+        else {
+            return false;
+        };
+        let stack = self.dynamic_stacks.remove(index);
+        self.virtual_release(stack.base, 0).is_ok()
     }
 
     pub(crate) fn virtual_reserve(
@@ -2603,6 +2892,7 @@ impl GuestMemory {
         size: u64,
         permissions: MemoryPermissions,
         guard: bool,
+        write_copy: bool,
     ) -> Result<u64, VirtualError> {
         // Structure mutations invalidate every translated-code chain in
         // every worker of this address space within one link transfer.
@@ -2691,6 +2981,7 @@ impl GuestMemory {
                 if start <= region.base && region_end <= end {
                     region.permissions = permissions;
                     region.guard = guard;
+                    region.write_copy = write_copy;
                     rebuilt.push(region);
                     continue;
                 }
@@ -2699,27 +2990,47 @@ impl GuestMemory {
                 let base = region.base;
                 let old_permissions = region.permissions;
                 let old_guard = region.guard;
+                let old_write_copy = region.write_copy;
                 let RegionData::Dense(data) = region.data else {
                     unreachable!("virtual allocations are dense");
                 };
-                let mut push_piece =
-                    |piece_base: u64, offset: usize, len: usize, p: MemoryPermissions, g: bool| {
-                        if len != 0 {
-                            rebuilt.push(MappedRegion {
-                                base: piece_base,
-                                data: RegionData::Dense(data[offset..offset + len].to_vec()),
-                                permissions: p,
-                                guard: g,
-                                allocation: AllocationKind::Virtual,
-                                allocation_base: reservation.base,
-                                allocation_protect: reservation.allocation_protect,
-                            });
-                        }
-                    };
+                let mut push_piece = |piece_base: u64,
+                                      offset: usize,
+                                      len: usize,
+                                      p: MemoryPermissions,
+                                      g: bool,
+                                      wc: bool| {
+                    if len != 0 {
+                        rebuilt.push(MappedRegion {
+                            base: piece_base,
+                            data: RegionData::Dense(data[offset..offset + len].to_vec()),
+                            permissions: p,
+                            guard: g,
+                            write_copy: wc,
+                            allocation: AllocationKind::Virtual,
+                            allocation_base: reservation.base,
+                            allocation_protect: reservation.allocation_protect,
+                        });
+                    }
+                };
                 let prefix_len = (middle_start - base) as usize;
-                push_piece(base, 0, prefix_len, old_permissions, old_guard);
+                push_piece(
+                    base,
+                    0,
+                    prefix_len,
+                    old_permissions,
+                    old_guard,
+                    old_write_copy,
+                );
                 let middle_len = (middle_end - middle_start) as usize;
-                push_piece(middle_start, prefix_len, middle_len, permissions, guard);
+                push_piece(
+                    middle_start,
+                    prefix_len,
+                    middle_len,
+                    permissions,
+                    guard,
+                    write_copy,
+                );
                 let suffix_len = (region_end - middle_end) as usize;
                 push_piece(
                     middle_end,
@@ -2727,6 +3038,7 @@ impl GuestMemory {
                     suffix_len,
                     old_permissions,
                     old_guard,
+                    old_write_copy,
                 );
             }
             self.regions = rebuilt;
@@ -2741,6 +3053,7 @@ impl GuestMemory {
                     data: RegionData::Dense(bytes),
                     permissions,
                     guard,
+                    write_copy,
                     allocation: AllocationKind::Virtual,
                     allocation_base: reservation.base,
                     allocation_protect: reservation.allocation_protect,
@@ -2758,6 +3071,7 @@ impl GuestMemory {
         allocation_protect: u32,
         permissions: MemoryPermissions,
         guard: bool,
+        write_copy: bool,
         requirements: Option<(u64, u64, u64)>,
     ) -> Result<u64, VirtualError> {
         // Structure mutations invalidate every translated-code chain in
@@ -2789,7 +3103,7 @@ impl GuestMemory {
             .find(|r| r.base == base)
             .expect("inserted reservation")
             .end;
-        if let Err(err) = self.virtual_commit(base, end - base, permissions, guard) {
+        if let Err(err) = self.virtual_commit(base, end - base, permissions, guard, write_copy) {
             self.virtual_reservations.retain(|r| r.base != base);
             return Err(err);
         }
@@ -2847,6 +3161,7 @@ impl GuestMemory {
             let base = region.base;
             let permissions = region.permissions;
             let guard = region.guard;
+            let write_copy = region.write_copy;
             let allocation_protect = region.allocation_protect;
             let RegionData::Dense(data) = region.data else {
                 unreachable!("virtual allocations are dense");
@@ -2858,6 +3173,7 @@ impl GuestMemory {
                     data: RegionData::Dense(data[..len].to_vec()),
                     permissions,
                     guard,
+                    write_copy,
                     allocation: AllocationKind::Virtual,
                     allocation_base: reservation_base,
                     allocation_protect,
@@ -2870,6 +3186,7 @@ impl GuestMemory {
                     data: RegionData::Dense(data[offset..].to_vec()),
                     permissions,
                     guard,
+                    write_copy,
                     allocation: AllocationKind::Virtual,
                     allocation_base: reservation_base,
                     allocation_protect,
@@ -2923,7 +3240,7 @@ impl GuestMemory {
         if page >= USER_MAX_END {
             return None;
         }
-        let protect_bits = |permissions: MemoryPermissions, guard: bool| -> u32 {
+        let protect_bits = |permissions: MemoryPermissions, guard: bool, write_copy: bool| -> u32 {
             let base = match (permissions.read, permissions.write, permissions.execute) {
                 (false, false, false) => 0x01,
                 (true, false, false) => 0x02,
@@ -2932,6 +3249,11 @@ impl GuestMemory {
                 (true, false, true) => 0x20,
                 (true, true, true) => 0x40,
                 _ => 0,
+            };
+            let base = if write_copy {
+                if permissions.execute { 0x80 } else { 0x08 }
+            } else {
+                base
             };
             if guard { base | 0x100 } else { base }
         };
@@ -2956,7 +3278,7 @@ impl GuestMemory {
                 }
                 end += next.data.len() as u64;
             }
-            let protect = protect_bits(first.permissions, first.guard);
+            let protect = protect_bits(first.permissions, first.guard, first.write_copy);
             let is_image = self.image_allocation_base(first).is_some();
             let kind = if is_image {
                 MEM_IMAGE
@@ -3123,6 +3445,7 @@ impl GuestMemory {
                 },
                 permissions,
                 guard: false,
+                write_copy: false,
                 allocation: AllocationKind::MappedView,
                 allocation_base: base,
                 allocation_protect,
@@ -3162,6 +3485,239 @@ impl GuestMemory {
 
 #[cfg(test)]
 mod tests {
+    const PAGE: u64 = SPARSE_PAGE_SIZE as u64;
+
+    fn query(memory: &GuestMemory, address: u64) -> MemoryQueryInfo {
+        memory.query_memory(address).expect("queryable address")
+    }
+
+    #[test]
+    fn virtual_protection_splits_and_merges_virtual_query_runs() {
+        let mut memory = GuestMemory::new();
+        let base = memory
+            .virtual_reserve_and_commit(
+                0,
+                4 * PAGE,
+                0x04,
+                MemoryPermissions::READ_WRITE,
+                false,
+                false,
+                None,
+            )
+            .unwrap();
+        memory
+            .protect_committed_range_with_guard(
+                base + PAGE,
+                base + 2 * PAGE,
+                MemoryPermissions::READ_ONLY,
+                false,
+                false,
+            )
+            .unwrap();
+        assert_eq!(query(&memory, base).protect, 0x04);
+        assert_eq!(query(&memory, base).region_size, PAGE);
+        assert_eq!(query(&memory, base + PAGE).protect, 0x02);
+        assert_eq!(query(&memory, base + PAGE).region_size, PAGE);
+        assert_eq!(query(&memory, base + 2 * PAGE).protect, 0x04);
+        assert_eq!(query(&memory, base + 2 * PAGE).region_size, 2 * PAGE);
+        memory
+            .protect_committed_range_with_guard(
+                base + PAGE,
+                base + 2 * PAGE,
+                MemoryPermissions::READ_WRITE,
+                false,
+                false,
+            )
+            .unwrap();
+        assert_eq!(query(&memory, base).region_size, 4 * PAGE);
+    }
+
+    #[test]
+    fn virtual_partial_commit_and_decommit_are_page_granular() {
+        let mut memory = GuestMemory::new();
+        let base = memory.virtual_reserve(0, 4 * PAGE, 0x04, None).unwrap();
+        memory
+            .virtual_commit(
+                base + PAGE,
+                2 * PAGE,
+                MemoryPermissions::READ_WRITE,
+                false,
+                false,
+            )
+            .unwrap();
+        assert_eq!(query(&memory, base).state, 0x2000);
+        assert_eq!(query(&memory, base + PAGE).state, 0x1000);
+        assert_eq!(query(&memory, base + PAGE).region_size, 2 * PAGE);
+        memory.virtual_decommit(base + PAGE, PAGE).unwrap();
+        assert_eq!(query(&memory, base + PAGE).state, 0x2000);
+        assert_eq!(query(&memory, base + 2 * PAGE).state, 0x1000);
+        assert_eq!(query(&memory, base + 2 * PAGE).region_size, PAGE);
+        assert!(memory.read_u8(base + PAGE).is_err());
+        assert_eq!(memory.read_u8(base + 2 * PAGE), Ok(0));
+    }
+
+    #[test]
+    fn virtual_write_copy_becomes_writable_one_page_at_a_time() {
+        let mut memory = GuestMemory::new();
+        let base = memory
+            .virtual_reserve_and_commit(
+                0,
+                2 * PAGE,
+                0x08,
+                MemoryPermissions::READ_ONLY,
+                false,
+                true,
+                None,
+            )
+            .unwrap();
+        assert_eq!(query(&memory, base).protect, 0x08);
+        assert!(!memory.can_write(base, 1));
+        memory.write_u8(base + PAGE, 0x5a).unwrap();
+        assert_eq!(memory.read_u8(base + PAGE), Ok(0x5a));
+        assert_eq!(query(&memory, base).protect, 0x08);
+        assert_eq!(query(&memory, base + PAGE).protect, 0x04);
+        memory.write_u8(base, 0x6b).unwrap();
+        assert_eq!(query(&memory, base).region_size, 2 * PAGE);
+        assert_eq!(query(&memory, base).protect, 0x04);
+    }
+
+    #[test]
+    fn virtual_execute_write_copy_becomes_execute_readwrite() {
+        let mut memory = GuestMemory::new();
+        let base = memory
+            .virtual_reserve_and_commit(
+                0,
+                PAGE,
+                0x80,
+                MemoryPermissions::READ_EXECUTE,
+                false,
+                true,
+                None,
+            )
+            .unwrap();
+        assert_eq!(query(&memory, base).protect, 0x80);
+        memory.write_u8(base, 0x90).unwrap();
+        assert_eq!(memory.fetch_instruction_byte(base), Ok(0x90));
+        assert_eq!(query(&memory, base).protect, 0x40);
+    }
+
+    #[test]
+    fn guard_consumption_is_one_shot_per_page() {
+        let mut memory = GuestMemory::new();
+        let base = memory
+            .virtual_reserve_and_commit(
+                0,
+                2 * PAGE,
+                0x04,
+                MemoryPermissions::READ_WRITE,
+                true,
+                false,
+                None,
+            )
+            .unwrap();
+        assert_eq!(query(&memory, base).protect, 0x104);
+        assert!(memory.guest_read_u8(base).is_err());
+        assert_eq!(query(&memory, base).protect, 0x04);
+        assert_eq!(query(&memory, base + PAGE).protect, 0x104);
+        assert_eq!(memory.guest_read_u8(base), Ok(0));
+        assert!(memory.guest_read_u8(base + PAGE).is_err());
+        assert_eq!(memory.guest_read_u8(base + PAGE), Ok(0));
+    }
+
+    #[test]
+    fn dynamic_stack_guard_grows_one_page_and_updates_stack_limit() {
+        let mut memory = GuestMemory::new();
+        let teb = 0x70_0000;
+        memory
+            .map_region(teb, 0x2000, MemoryPermissions::READ_WRITE)
+            .unwrap();
+        let base = 0x0000_0003_0000_0000;
+        let (top, limit) = memory
+            .map_dynamic_stack_at(base, 5 * PAGE, PAGE, teb)
+            .unwrap();
+        let guard = base + 3 * PAGE;
+        assert_eq!(top, base + 5 * PAGE);
+        assert_eq!(limit, guard + PAGE);
+        assert_eq!(query(&memory, base).state, 0x2000);
+        assert_eq!(query(&memory, base).region_size, 3 * PAGE);
+        assert_eq!(query(&memory, guard).protect, 0x104);
+        assert_eq!(query(&memory, guard + PAGE).protect, 0x04);
+
+        assert!(memory.guest_write_u8(guard, 0x41).is_err());
+        assert_eq!(
+            memory.consume_dynamic_stack_guard(guard),
+            StackGuardOutcome::Grown
+        );
+        memory.guest_write_u8(guard, 0x41).unwrap();
+        assert_eq!(memory.read_u8(guard), Ok(0x41));
+        assert_eq!(query(&memory, guard).protect, 0x04);
+        assert_eq!(query(&memory, guard - PAGE).protect, 0x104);
+        assert_eq!(query(&memory, base).state, 0x2000);
+        assert_eq!(query(&memory, base).region_size, 2 * PAGE);
+        assert_eq!(memory.read_u64(teb + 0x10), Ok(guard));
+    }
+
+    #[test]
+    fn dynamic_stack_final_guard_page_raises_overflow_once() {
+        let mut memory = GuestMemory::new();
+        let teb = 0x70_0000;
+        memory
+            .map_region(teb, 0x2000, MemoryPermissions::READ_WRITE)
+            .unwrap();
+        let base = 0x0000_0003_0000_0000;
+        memory
+            .map_dynamic_stack_at(base, 3 * PAGE, PAGE, teb)
+            .unwrap();
+        let guard = base + PAGE;
+        assert!(memory.guest_write_u8(guard, 1).is_err());
+        assert_eq!(
+            memory.consume_dynamic_stack_guard(guard),
+            StackGuardOutcome::Overflow
+        );
+        assert_eq!(memory.stack_overflow_fault, Some(guard));
+        assert_eq!(query(&memory, guard).protect, 0x04);
+        assert_eq!(query(&memory, base).state, 0x2000);
+        assert_eq!(memory.dynamic_stacks[0].guard, guard);
+    }
+
+    #[test]
+    fn protection_cannot_span_two_virtual_reservations() {
+        let mut memory = GuestMemory::new();
+        let first = memory
+            .virtual_reserve_and_commit(
+                0x0000_0003_0000_0000,
+                0x10000,
+                0x04,
+                MemoryPermissions::READ_WRITE,
+                false,
+                false,
+                None,
+            )
+            .unwrap();
+        let second = memory
+            .virtual_reserve_and_commit(
+                first + 0x10000,
+                PAGE,
+                0x04,
+                MemoryPermissions::READ_WRITE,
+                false,
+                false,
+                None,
+            )
+            .unwrap();
+        assert_eq!(second, first + 0x10000);
+        assert_eq!(
+            memory.protect_committed_range_with_guard(
+                first + 0xF000,
+                second + PAGE,
+                MemoryPermissions::READ_ONLY,
+                false,
+                false,
+            ),
+            Err(ProtectionError::CrossesAllocations)
+        );
+    }
+
     #[test]
     fn occupied_intervals_coalesce_committed_regions_inside_reservations() {
         use crate::memory::MemoryPermissions;

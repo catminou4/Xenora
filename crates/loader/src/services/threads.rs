@@ -16,7 +16,9 @@ use super::{
 };
 use crate::cpu::{CpuState, ExitReason, Register};
 use crate::imports::{CallbackStart, CallbackStep, CallbackTask, ImportRegistry, ServiceStatus};
-use crate::memory::{ALLOCATION_GRANULARITY, GuestMemory, MemoryError, MemoryPermissions};
+use crate::memory::{
+    ALLOCATION_GRANULARITY, GuestMemory, MemoryError, MemoryPermissions, VirtualError,
+};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -51,6 +53,7 @@ const TEB_SIZE: u64 = 0x2000;
 const TEB_STACK_BASE: u64 = 0x08;
 const TEB_STACK_LIMIT: u64 = 0x10;
 const TEB_SELF: u64 = 0x30;
+const TEB_DEALLOCATION_STACK: u64 = 0x1478;
 
 /// Return address of a thread's start routine. It is on the reserved
 /// sentinel page, so the import dispatcher stops there before any fetch: a
@@ -156,6 +159,7 @@ pub(crate) struct GuestThread {
     object: Arc<Mutex<Waitable>>,
     slot: Option<u64>,
     allocations: Vec<u64>,
+    dynamic_stack: Option<u64>,
     /// Set by ExitThread and TerminateThread.
     pub(crate) exit: Option<u32>,
     pub(crate) clean_exit: bool,
@@ -452,26 +456,53 @@ pub(super) struct ThreadRequest {
 fn map_thread(
     memory: &mut GuestMemory,
     base: u64,
-    stack: u64,
+    reserve: u64,
+    commit: u64,
     allocations: &mut Vec<u64>,
 ) -> Result<(), MemoryError> {
     let low = base + PAGE_SIZE;
-    let top = low + stack;
+    let top = low + reserve;
     let teb = base + TEB_OFFSET;
-    for (address, size, permissions) in [
-        (base, PAGE_SIZE, MemoryPermissions::NO_ACCESS),
-        (low, stack, MemoryPermissions::READ_WRITE),
-        (top, PAGE_SIZE, MemoryPermissions::NO_ACCESS),
-        (teb, TEB_SIZE, MemoryPermissions::READ_WRITE),
-    ] {
-        allocations.push(memory.map_thread_region(address, size as usize, permissions)?);
+    let virtual_error = |error: VirtualError| match error {
+        VirtualError::InvalidAddress => MemoryError::OverlappingRegion {
+            base: low,
+            size: reserve,
+        },
+        VirtualError::InvalidParameter => MemoryError::Overflow,
+        VirtualError::OutOfMemory => MemoryError::AllocationFailed,
+    };
+    let result = (|| {
+        allocations.push(memory.map_thread_region(
+            base,
+            PAGE_SIZE as usize,
+            MemoryPermissions::NO_ACCESS,
+        )?);
+        let (stack_top, stack_limit) = memory
+            .map_dynamic_stack_at(low, reserve, commit, teb)
+            .map_err(virtual_error)?;
+        debug_assert_eq!(stack_top, top);
+        allocations.push(memory.map_thread_region(
+            top,
+            PAGE_SIZE as usize,
+            MemoryPermissions::NO_ACCESS,
+        )?);
+        allocations.push(memory.map_thread_region(
+            teb,
+            TEB_SIZE as usize,
+            MemoryPermissions::READ_WRITE,
+        )?);
+        // A recycled TEB address must not inherit the previous thread's errno.
+        let errno = memory.crt_errno_address(teb)?;
+        memory.write_u32_bypass(errno, 0)?;
+        memory.write_u64_bypass(teb + TEB_STACK_BASE, stack_top)?;
+        memory.write_u64_bypass(teb + TEB_STACK_LIMIT, stack_limit)?;
+        memory.write_u64_bypass(teb + TEB_DEALLOCATION_STACK, low)?;
+        memory.write_u64_bypass(teb + TEB_SELF, teb)
+    })();
+    if result.is_err() {
+        memory.release_dynamic_stack_at(low);
     }
-    // A recycled TEB address must not inherit the previous thread's errno.
-    let errno = memory.crt_errno_address(teb)?;
-    memory.write_u32_bypass(errno, 0)?;
-    memory.write_u64_bypass(teb + TEB_STACK_BASE, top)?;
-    memory.write_u64_bypass(teb + TEB_STACK_LIMIT, low)?;
-    memory.write_u64_bypass(teb + TEB_SELF, teb)
+    result
 }
 
 /// Populate a created worker's static TLS: the array lives in the free tail
@@ -600,6 +631,7 @@ impl ServicesState {
                 })),
                 slot: None,
                 allocations: Vec::new(),
+                dynamic_stack: None,
                 exit: None,
                 clean_exit: false,
                 attach_cutoff: None,
@@ -802,8 +834,8 @@ impl ServicesState {
             }
             synch.retire_thread(thread.teb);
         }
-        for (base, size) in fiber_reservations {
-            let _ = memory.virtual_release(base, size);
+        for (base, _size) in fiber_reservations {
+            let _ = memory.virtual_release(base, 0);
         }
         memory
             .callback_frames
@@ -815,6 +847,9 @@ impl ServicesState {
             && let Some(array) = thread.static_tls_array
         {
             memory.release_runtime_tls_array(array);
+        }
+        if let Some(stack) = thread.dynamic_stack {
+            memory.release_dynamic_stack_at(stack);
         }
         for base in thread.allocations {
             memory.release_thread_region(base);
@@ -960,14 +995,21 @@ impl ServicesState {
         if request.id_output != 0 && memory.check_write(request.id_output, 4).is_err() {
             return self.fail(teb, ERROR_NOACCESS, 0);
         }
-        // Without the reservation flag the size is an initial commitment, and
-        // the reservation is at least the default.
-        let stack = if request.stack == 0 || !request.reservation {
-            request.stack.max(DEFAULT_STACK)
-        } else {
+        // Without the reservation flag the size is an initial commitment,
+        // and the reservation is at least the default. With the flag it is
+        // the reservation itself and the kernel commits one initial page.
+        let reserve = if request.reservation && request.stack != 0 {
             request.stack
+        } else {
+            request.stack.max(DEFAULT_STACK)
         };
-        let Some(stack) = stack
+        let commit = if request.reservation {
+            PAGE_SIZE
+        } else {
+            request.stack.max(PAGE_SIZE)
+        };
+        let Some(reserve) = reserve
+            .max(commit)
             .checked_next_multiple_of(ALLOCATION_GRANULARITY)
             .filter(|&size| size <= MAX_STACK)
         else {
@@ -988,8 +1030,8 @@ impl ServicesState {
             let mut allocations = Vec::new();
             // The start routine is entered as if called: RSP is 8 modulo 16,
             // and above it are the return address and a 32-byte home area.
-            let rsp = base + PAGE_SIZE + stack - 40;
-            let mapped = map_thread(memory, base, stack, &mut allocations)
+            let rsp = base + PAGE_SIZE + reserve - 40;
+            let mapped = map_thread(memory, base, reserve, commit, &mut allocations)
                 .and_then(|()| memory.write_u64(rsp, THREAD_RETURN))
                 .and_then(|()| {
                     prepare_worker_static_tls(memory, base, &tls_templates, &mut allocations)
@@ -1055,6 +1097,7 @@ impl ServicesState {
                 object,
                 slot: Some(slot),
                 allocations,
+                dynamic_stack: Some(base + PAGE_SIZE),
                 exit: None,
                 clean_exit: false,
                 attach_cutoff,

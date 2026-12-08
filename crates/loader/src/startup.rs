@@ -45,7 +45,7 @@ impl StartupLayout {
         let stack_size = if let Some(bytes) = executable {
             let (_, stack_sizes) = ParsedPe::parse_with_stack_sizes(bytes)
                 .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
-            hosted_stack_size(stack_sizes)?
+            hosted_stack_sizes(stack_sizes)?.0
         } else {
             STACK_SIZE
         };
@@ -391,7 +391,7 @@ fn run_startup_with(
         sections: pe.sections.len(),
         entry_rva: pe.entry_point_rva,
     });
-    let stack_size = hosted_stack_size(stack_sizes)?;
+    let (stack_size, stack_commit) = hosted_stack_sizes(stack_sizes)?;
     let (stack_base, teb_base) =
         layout_regions_with_stack_size(layout.stack_top, layout.tls_base, stack_size)?;
     let mut image = pe.load_at_base(bytes, layout.image_base, mapped_image_budget)?;
@@ -433,9 +433,18 @@ fn run_startup_with(
     .map_err(|why| std::io::Error::new(std::io::ErrorKind::InvalidData, why))?;
     #[cfg(test)]
     stage_finished(StartupStage::RegisterExceptions);
-    // This runtime commits the bounded stack up front. Claim it before TLS
-    // and import binding so their allocations cannot overlap its reserve.
-    memory.map_region(stack_base, stack_size, MemoryPermissions::READ_WRITE)?;
+    // Reserve the full stack but commit only the PE-declared initial pages.
+    // The one moving guard page is created by the memory runtime; claiming the
+    // reservation before TLS and import binding keeps their allocations out of
+    // the growth range.
+    let (memory_stack_top, stack_limit) = memory
+        .map_dynamic_stack_at(stack_base, stack_size as u64, stack_commit, teb_base)
+        .map_err(|error| {
+            std::io::Error::new(
+                std::io::ErrorKind::OutOfMemory,
+                format!("the initial thread stack cannot be reserved: {error:?}"),
+            )
+        })?;
     // The thread's TLS array, data block and environment block belong to
     // thread initialization, which Windows performs before the process heap
     // serves its first allocation. Binding imports allocates from the guest
@@ -464,8 +473,9 @@ fn run_startup_with(
     map_teb(
         memory,
         teb_base,
-        layout.stack_top,
+        memory_stack_top,
         layout.tls_base,
+        stack_limit,
         stack_base,
     )?;
     let name = imports
@@ -587,7 +597,7 @@ fn run_startup_with(
 
 /// Validate the harness layout and return `(stack_base, teb_base)`.
 ///
-fn hosted_stack_size(sizes: crate::pe::PeStackSizes) -> std::io::Result<usize> {
+fn hosted_stack_sizes(sizes: crate::pe::PeStackSizes) -> std::io::Result<(usize, u64)> {
     use std::io::{Error, ErrorKind};
 
     if sizes.reserve != 0 && sizes.commit > sizes.reserve {
@@ -610,7 +620,9 @@ fn hosted_stack_size(sizes: crate::pe::PeStackSizes) -> std::io::Result<usize> {
             ),
         ));
     }
-    Ok((reserve.div_ceil(STACK_ALLOCATION_GRANULARITY) * STACK_ALLOCATION_GRANULARITY) as usize)
+    let reserve =
+        (reserve.div_ceil(STACK_ALLOCATION_GRANULARITY) * STACK_ALLOCATION_GRANULARITY) as usize;
+    Ok((reserve, sizes.commit))
 }
 
 /// Calculate the fixed minimum stack and TEB layout used by packages.
@@ -650,13 +662,15 @@ pub(crate) fn map_teb(
     teb_base: u64,
     stack_top: u64,
     tls_base: u64,
-    stack_base: u64,
+    stack_limit: u64,
+    deallocation_stack: u64,
 ) -> Result<(), MemoryError> {
     memory.map_region(teb_base, TEB_SIZE, MemoryPermissions::READ_WRITE)?;
     memory.write_u64_bypass(teb_base + TEB_STACK_BASE, stack_top)?;
-    memory.write_u64_bypass(teb_base + TEB_STACK_LIMIT, stack_base)?;
+    memory.write_u64_bypass(teb_base + TEB_STACK_LIMIT, stack_limit)?;
     memory.write_u64_bypass(teb_base + TEB_SELF, teb_base)?;
-    memory.write_u64_bypass(teb_base + TEB_TLS_POINTER, tls_base)
+    memory.write_u64_bypass(teb_base + TEB_TLS_POINTER, tls_base)?;
+    memory.write_u64_bypass(teb_base + 0x1478, deallocation_stack)
 }
 
 #[cfg(test)]
@@ -735,11 +749,20 @@ mod tests {
         let l = layout(0x2_0001_0000, 0x3_0000_0000);
         let (stack_base, teb) = layout_regions(l.stack_top, l.tls_base).unwrap();
         let mut memory = GuestMemory::new();
-        map_teb(&mut memory, teb, l.stack_top, l.tls_base, stack_base).unwrap();
+        map_teb(
+            &mut memory,
+            teb,
+            l.stack_top,
+            l.tls_base,
+            stack_base,
+            stack_base,
+        )
+        .unwrap();
         assert_eq!(memory.read_u64(teb + 0x08), Ok(0x2_0001_0000));
         assert_eq!(memory.read_u64(teb + 0x10), Ok(0x2_0000_0000));
         assert_eq!(memory.read_u64(teb + 0x30), Ok(teb));
         assert_eq!(memory.read_u64(teb + 0x58), Ok(0x3_0000_0000));
+        assert_eq!(memory.read_u64(teb + 0x1478), Ok(stack_base));
         assert!(memory.read_u8(teb + TEB_SIZE as u64).is_err());
     }
 

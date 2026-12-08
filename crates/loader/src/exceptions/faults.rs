@@ -35,13 +35,14 @@ use super::{
     Dispatch, EXCEPTION_CONTEXT_AT, RECORD_AT, RECORD_SIZE, fault, scratch_below, write_context,
 };
 use crate::cpu::{CpuState, ExitReason, Register};
-use crate::memory::{GuestMemory, MemoryError};
+use crate::memory::{GuestMemory, MemoryError, StackGuardOutcome};
 
 const STATUS_BREAKPOINT: u32 = 0x8000_0003;
 const STATUS_ACCESS_VIOLATION: u32 = 0xC000_0005;
 const STATUS_ILLEGAL_INSTRUCTION: u32 = 0xC000_001D;
 const STATUS_INTEGER_DIVIDE_BY_ZERO: u32 = 0xC000_0094;
 const STATUS_GUARD_PAGE_VIOLATION: u32 = 0x8000_0001;
+const STATUS_STACK_OVERFLOW: u32 = 0xC000_00FD;
 
 const READ: u64 = 0;
 const WRITE: u64 = 1;
@@ -80,6 +81,9 @@ fn record_for(
                 // instruction. Instruction fetches do not have that mutation
                 // point, so consume here too; the second call is harmless.
                 memory.consume_guard_page(address);
+                if memory.stack_overflow_fault.take() == Some(address) {
+                    return Some((STATUS_STACK_OVERFLOW, Vec::new()));
+                }
                 let kind = if fetch {
                     EXECUTE
                 } else if write_fault == Some(address) {
@@ -124,6 +128,17 @@ pub(crate) fn dispatch_fault(
     cpu: &mut CpuState,
     memory: &mut GuestMemory,
 ) -> Result<(), ExitReason> {
+    // A moving stack guard is kernel business, not a guest-visible exception:
+    // commit the next page and re-execute the faulting instruction. This must
+    // not depend on the image having SEH metadata or a vectored handler.
+    if let ExitReason::MemoryFault(MemoryError::PermissionViolation {
+        address,
+        required: "guard",
+    }) = reason
+        && memory.consume_dynamic_stack_guard(address) == StackGuardOutcome::Grown
+    {
+        return Ok(());
+    }
     if memory.function_tables.is_empty() && memory.vectored_exception_handlers.is_empty() {
         return Err(reason);
     }
