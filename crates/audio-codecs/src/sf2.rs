@@ -18,8 +18,10 @@
 //!   zone range and the instrument zone range.
 //!
 //! Modulators (`pmod`, `imod`) are read but not applied: the synthesiser has
-//! no modulation matrix. Sample data is 16-bit little-endian as the
-//! specification requires.
+//! no modulation matrix. The `smpl` chunk holds 16-bit little-endian samples.
+//! An optional `sm24` chunk holds the low eight bits of 24-bit samples, so one
+//! pool sample is `smpl + sm24 / 256` in 16-bit units; a `sm24` chunk whose
+//! length differs from the sample count is refused.
 
 use crate::CodecError;
 
@@ -116,6 +118,9 @@ pub struct SoundFont {
     pub samples: Vec<SampleHeader>,
     /// The `sdta` sample pool as 16-bit values.
     pub sample_data: Vec<i16>,
+    /// The low eight bits of each pool sample from `sm24`, one byte per
+    /// sample; empty when the bank has no `sm24` chunk.
+    pub sample_low: Vec<u8>,
 }
 
 fn le16(data: &[u8], at: usize) -> u16 {
@@ -209,12 +214,24 @@ impl SoundFont {
         let sdta = list(body, b"sdta");
 
         let mut sample_data = Vec::new();
-        if let Some(sdta) = sdta
-            && let Some(smpl) = chunk(sdta, b"smpl", false)
-        {
-            sample_data.reserve(smpl.len() / 2);
-            for pair in smpl.as_chunks::<2>().0 {
-                sample_data.push(i16::from_le_bytes(*pair));
+        let mut sample_low = Vec::new();
+        if let Some(sdta) = sdta {
+            let smpl = chunk(sdta, b"smpl", false);
+            let sm24 = chunk(sdta, b"sm24", false);
+            if sm24.is_some() && smpl.is_none() {
+                return Err(CodecError::Format("sm24 without smpl"));
+            }
+            if let Some(smpl) = smpl {
+                sample_data.reserve(smpl.len() / 2);
+                for pair in smpl.as_chunks::<2>().0 {
+                    sample_data.push(i16::from_le_bytes(*pair));
+                }
+                if let Some(sm24) = sm24 {
+                    if sm24.len() != sample_data.len() {
+                        return Err(CodecError::Format("sm24 sample count"));
+                    }
+                    sample_low.extend_from_slice(sm24);
+                }
             }
         }
 
@@ -417,7 +434,20 @@ impl SoundFont {
             presets,
             samples,
             sample_data,
+            sample_low,
         })
+    }
+
+    /// The pool sample at `index`, in 16-bit units.
+    ///
+    /// A 16-bit bank returns the `smpl` value. When `sm24` is present the
+    /// sample is 24 bits wide: `smpl` holds the high sixteen and the result is
+    /// `smpl + sm24 / 256`, so the 16-bit part keeps its old value and the low
+    /// byte adds less than one unit.
+    pub fn sample_value(&self, index: usize) -> f32 {
+        let high = f32::from(self.sample_data.get(index).copied().unwrap_or(0));
+        let low = f32::from(self.sample_low.get(index).copied().unwrap_or(0));
+        high + low / 256.0
     }
 
     /// The first preset with this bank and program.
@@ -445,6 +475,20 @@ mod tests {
         assert_eq!(offset(10, -5, 0, 100), 5);
         assert_eq!(offset(10, 500, 0, 100), 100);
         assert_eq!(offset(0, -5, 0, 100), 0);
+    }
+
+    #[test]
+    fn sample_value_reads_the_low_byte() {
+        let font = SoundFont {
+            presets: Vec::new(),
+            samples: Vec::new(),
+            sample_data: vec![1000, -1000, 0],
+            sample_low: vec![128, 64],
+        };
+        assert!((font.sample_value(0) - 1000.5).abs() < 1e-6);
+        assert!((font.sample_value(1) + 999.75).abs() < 1e-6);
+        assert!((font.sample_value(2) - 0.0).abs() < 1e-6);
+        assert!((font.sample_value(9) - 0.0).abs() < 1e-6);
     }
 
     #[test]

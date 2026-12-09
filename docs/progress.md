@@ -23,6 +23,17 @@ reproducible tests, not by estimated game compatibility percentages.
 | xbox-execution | Xbox Series X\|S | unsupported | untested | unverified | U | Game execution, proprietary guest containers and full guest execution-mask divergence are unsupported. The console launch ABI is unknown. |
 <!-- status:features:end -->
 
+## Audio codecs
+
+The `xenora-audio-codecs` crate decodes linear PCM, ITU-T G.711, IMA and
+Microsoft ADPCM, FLAC (RFC 9639) and Ogg Vorbis, and reads Standard MIDI Files
+and SoundFont 2.01 banks with 16- and 24-bit sample pools for its reference
+synthesiser. Each codec is checked against an independent Python oracle in the
+crate's `tests` directory. The loader calls the codecs for `msacm32`, `winmm`
+and the wave resource path; it does not call the FLAC, Vorbis or SoundFont
+synthesis code yet. This is local Apple Silicon evidence, not Windows or Xbox
+comparison.
+
 ## Reproduce
 
 Run on native Apple Silicon with Rust 1.100.0, Xcode 27.2, Python 3.11 or later and LLVM 23.1.6. The verified host was Apple M5 with macOS 27.3. Metal's safe and precise compile options must be available. Use up to four Cargo jobs total across at most two builds, one GPU workload and one fuzz or mutation campaign at a time. The final checkpoint used two Cargo jobs.

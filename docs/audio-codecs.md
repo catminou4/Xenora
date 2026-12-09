@@ -212,15 +212,18 @@ release before a start on the same tick. A header with the SMPTE time division
 is refused with `Unsupported`.
 
 `sf2::SoundFont::parse` reads a SoundFont 2.01 bank: the `RIFF`/`sfbk` form,
-the `INFO` text, the `sdta` sample pool as 16-bit values, and the `pdta` hydra
-`phdr`, `pbag`, `pgen`, `pmod`, `inst`, `ibag`, `igen`, `imod` and `shdr`
-records. It flattens the preset tree into playable regions and applies the
+the `INFO` text, the `sdta` sample pool as 16-bit values with the optional
+`sm24` low bytes of 24-bit samples, and the `pdta` hydra `phdr`, `pbag`, `pgen`,
+`pmod`, `inst`, `ibag`, `igen`, `imod` and `shdr` records. It flattens the preset tree into playable regions and applies the
 documented rules: instrument generator values are the base, preset values add
 to the attenuation and pan and to the coarse and fine tune, preset values
 replace the envelope times, the sustain level and the scale tuning, and a
 region needs the key and the velocity to fall inside both the preset range and
-the instrument range. Modulators are read but not applied. `SoundFont::find`
-returns a preset by bank and program.
+the instrument range. A pool sample is `smpl + sm24/256` in 16-bit units, so a
+16-bit bank keeps its values and a 24-bit bank keeps its low eight bits; a
+`sm24` chunk whose length differs from the sample count, or one without a
+`smpl` chunk, is refused. Modulators are read but not applied.
+`SoundFont::find` returns a preset by bank and program.
 
 `synth::Synth` renders a bank with MIDI events. Its own documented design uses
 nearest-sample playback, a linear amplitude envelope with attack, hold, decay,
@@ -230,9 +233,8 @@ of two semitones, bank 128 on channel 9, and a 16-bit interleaved stereo
 output. `render_smf` applies every event at its tick.
 
 Limits: no modulator or filter is applied, no reverb or chorus send, no
-interpolation, no 24-bit sample pool, no compressed `sm24` records and no
-sample-rate conversion beyond the pitch step. The synthesiser is a reference
-for correctness, not a production instrument.
+interpolation and no sample-rate conversion beyond the pitch step. The
+synthesiser is a reference for correctness, not a production instrument.
 
 
 ## The loader `msacm32` service
@@ -372,7 +374,11 @@ Local run on Apple Silicon (macOS, `aarch64-apple-darwin`) on 2026-12-08:
   `tests/vectors/synth.txt`. The Rust test `tests/synth.rs` reads the same two
   files with this crate and compares the two renderings: same length, peak
   difference at or below 2 LSB and RMS difference below 0.5 LSB over 3000
-  stereo frames at 4000 Hz. The Rust unit tests also cover the running status,
+  stereo frames at 4000 Hz. A second bank carries an `sm24` chunk with
+  non-zero low bytes, and the script writes its expected PCM to
+  `tests/vectors/synth24.txt` from `smpl + sm24/256`; the same test compares
+  both banks and the two renderings differ in 500 samples. The Rust unit tests
+  also cover the running status,
   the tempo map, the release ordering, the SMPTE refusal, the RIFF walk, the
   generator ranges and offsets, and the envelope and gain formulas.
 - `cargo clippy -p xenora-audio-codecs --all-targets -- -D warnings` and

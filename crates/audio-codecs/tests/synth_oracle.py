@@ -61,13 +61,20 @@ def riff_list(form, body):
     return chunk(b"LIST", form + body)
 
 
-def sample_values():
-    return [int(round(20000 * math.sin(2 * math.pi * 4 * index / SAMPLE_COUNT))) for index in range(SAMPLE_COUNT)]
+def sample_values(with_low_bits):
+    """24-bit pool values: a 16-bit sine scaled by 256 plus a low-byte pattern."""
+    values = []
+    for index in range(SAMPLE_COUNT):
+        high = int(round(20000 * math.sin(2 * math.pi * 4 * index / SAMPLE_COUNT)))
+        low = (index * 37 + 11) % 256 if with_low_bits else 0
+        values.append(high * 256 + low)
+    return values
 
 
-def build_sound_font():
-    values = sample_values()
-    smpl = b"".join(struct.pack("<h", value) for value in values)
+def build_sound_font(with_low_bits):
+    values = sample_values(with_low_bits)
+    smpl = b"".join(struct.pack("<h", value >> 8) for value in values)
+    sm24 = bytes(value & 0xFF for value in values)
 
     phdr = (
         name20("oracle piano")
@@ -128,7 +135,10 @@ def build_sound_font():
         + chunk(b"isng", b"EMU8000\0")
         + chunk(b"INAM", b"oracle bank\0"),
     )
-    sdta = riff_list(b"sdta", chunk(b"smpl", smpl))
+    sdta_chunks = chunk(b"smpl", smpl)
+    if with_low_bits:
+        sdta_chunks += chunk(b"sm24", sm24)
+    sdta = riff_list(b"sdta", sdta_chunks)
     pdta = riff_list(
         b"pdta",
         chunk(b"phdr", phdr)
@@ -199,10 +209,18 @@ def parse_sound_font(data):
     sdta = read_list(body, b"sdta")
     pdta = read_list(body, b"pdta")
     smpl = None
+    sm24 = None
     for identifier, payload in read_chunks(sdta):
         if identifier == b"smpl":
             smpl = list(struct.unpack("<%dh" % (len(payload) // 2), payload))
+        elif identifier == b"sm24":
+            sm24 = list(payload)
     assert smpl is not None, "missing smpl"
+    if sm24 is None:
+        pool = [float(value) for value in smpl]
+    else:
+        assert len(sm24) == len(smpl), "sm24 sample count"
+        pool = [float(high) + low / 256.0 for high, low in zip(smpl, sm24)]
     shdr = read_records(pdta, b"shdr", 46)
     samples = []
     for record in shdr[:-1]:
@@ -287,7 +305,7 @@ def parse_sound_font(data):
                 )
         if regions:
             presets.append({"bank": bank, "program": program, "regions": regions})
-    return {"presets": presets, "samples": samples, "pool": smpl}
+    return {"presets": presets, "samples": samples, "pool": pool}
 
 
 def read_variable(data, at):
@@ -531,13 +549,7 @@ def render(sound_font, midi, rate):
     return out
 
 
-def main():
-    VECTORS.mkdir(parents=True, exist_ok=True)
-    sound_font = build_sound_font()
-    midi = build_midi()
-    (VECTORS / "synth.sf2").write_bytes(sound_font)
-    (VECTORS / "synth.mid").write_bytes(midi)
-    pcm = render(parse_sound_font(sound_font), parse_midi(midi), RATE)
+def write_pcm(path, pcm):
     peak = max(abs(value) for value in pcm)
     rms = math.sqrt(sum(value * value for value in pcm) / len(pcm))
     lines = [
@@ -550,8 +562,29 @@ def main():
         "pcm",
         ",".join(str(value) for value in pcm),
     ]
-    (VECTORS / "synth.txt").write_text("\n".join(lines) + "\n")
-    print(f"wrote synth.sf2, synth.mid and synth.txt: {len(pcm)} samples, peak {peak}, rms {rms:.1f}")
+    path.write_text("\n".join(lines) + "\n")
+    return peak, rms
+
+
+def main():
+    VECTORS.mkdir(parents=True, exist_ok=True)
+    sound_font = build_sound_font(False)
+    sound_font_24 = build_sound_font(True)
+    midi = build_midi()
+    (VECTORS / "synth.sf2").write_bytes(sound_font)
+    (VECTORS / "synth24.sf2").write_bytes(sound_font_24)
+    (VECTORS / "synth.mid").write_bytes(midi)
+    parsed_midi = parse_midi(midi)
+    pcm = render(parse_sound_font(sound_font), parsed_midi, RATE)
+    peak, rms = write_pcm(VECTORS / "synth.txt", pcm)
+    pcm_24 = render(parse_sound_font(sound_font_24), parsed_midi, RATE)
+    peak_24, rms_24 = write_pcm(VECTORS / "synth24.txt", pcm_24)
+    differing = sum(1 for a, b in zip(pcm, pcm_24) if a != b)
+    print(
+        f"wrote synth.sf2, synth24.sf2, synth.mid and two PCM files: "
+        f"16-bit peak {peak}, rms {rms:.1f}; 24-bit peak {peak_24}, rms {rms_24:.1f}; "
+        f"{differing} samples differ"
+    )
 
 
 if __name__ == "__main__":

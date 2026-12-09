@@ -8,7 +8,8 @@
 //! - a voice plays the region sample at its recorded rate, shifted by
 //!   `scale` cents per key from the root key plus the region tune, all
 //!   relative to the output rate;
-//! - samples are read at the nearest pool index, without interpolation;
+//! - samples are read at the nearest pool index, without interpolation, and a
+//!   pool sample is the bank's `smpl` value plus its `sm24` byte over 256;
 //! - a looping region wraps from the loop end back to the loop start, so the
 //!   loop is `loop_end - loop_start` pool samples long;
 //! - the volume envelope is linear in amplitude: attack from zero to one, hold
@@ -243,8 +244,7 @@ impl Synth {
             let mut right = 0f32;
             kept.clear();
             for mut voice in self.voices.drain(..) {
-                let Some((sample, level)) = step_voice(&mut voice, &self.sound_font.sample_data)
-                else {
+                let Some((sample, level)) = step_voice(&mut voice, &self.sound_font) else {
                     continue;
                 };
                 let amplitude = sample * voice.gain * level;
@@ -317,7 +317,7 @@ impl Voice {
 }
 
 /// Move the envelope stages, read the next sample and advance the position.
-fn step_voice(voice: &mut Voice, pool: &[i16]) -> Option<(f32, f32)> {
+fn step_voice(voice: &mut Voice, font: &SoundFont) -> Option<(f32, f32)> {
     if !voice.released {
         let age = voice.age as f64;
         let attack = voice.attack.max(0.0);
@@ -345,7 +345,7 @@ fn step_voice(voice: &mut Voice, pool: &[i16]) -> Option<(f32, f32)> {
     if index < voice.region.start as f64 || index >= voice.region.end as f64 {
         return None;
     }
-    let sample = pool.get(index as usize).copied().unwrap_or(0) as f32 / 32_768.0;
+    let sample = font.sample_value(index as usize) / 32_768.0;
     voice.position += voice.step;
     let looping = voice.region.loop_mode == 1 || (voice.region.loop_mode == 3 && !voice.released);
     if looping && voice.region.loop_end > voice.region.loop_start + 1 {
@@ -419,6 +419,7 @@ mod tests {
                 sample_type: 1,
             }],
             sample_data: vec![value; 64],
+            sample_low: vec![0; 64],
         }
     }
 
