@@ -117,15 +117,15 @@ pub(super) fn render(windows: &mut WindowState, hwnd: u64) -> bool {
                 );
             }
             WindowKind::System(SystemClass::ListBox) => {
-                let items: Vec<&[u8]> = child.items.iter().map(Vec::as_slice).collect();
-                draw_list_box(&mut surface, rect, &items, child.selected, child.enabled);
+                draw_list_box(&mut surface, rect, &child.list, child.enabled, child.style);
             }
             WindowKind::System(SystemClass::ComboBox) => {
-                let text = if child.selected >= 0 {
+                let index = child.list.cursor();
+                let text = if index >= 0 {
                     child
-                        .items
-                        .get(child.selected as usize)
-                        .map_or(child.text.as_slice(), Vec::as_slice)
+                        .list
+                        .item(index as usize)
+                        .unwrap_or(child.text.as_slice())
                 } else {
                     child.text.as_slice()
                 };

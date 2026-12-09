@@ -18,6 +18,9 @@
 //! [`SetSysColors`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setsyscolors)
 //! and the static, button and edit control references.
 
+use crate::listbox::{
+    ITEM_HEIGHT, LBS_DISABLENOSCROLL, LBS_NOINTEGRALHEIGHT, ListBox, SCROLLBAR_WIDTH, WS_VSCROLL,
+};
 use crate::scroll::{Orientation, ScrollBar, TrackRect};
 
 /// Width of one character cell in pixels, including the one-pixel gap.
@@ -66,8 +69,6 @@ pub const HIGHLIGHT: Color = Color::rgb(0, 120, 215);
 pub const HIGHLIGHT_TEXT: Color = Color::rgb(255, 255, 255);
 /// `COLOR_3DLIGHT`, used as the scrollbar track.
 pub const SCROLL_TRACK: Color = Color::rgb(227, 227, 227);
-/// Height of one list-box row: the glyph, one pixel above and two below.
-pub const LIST_ITEM_HEIGHT: i32 = 8;
 /// Width of a combo box's drop-down arrow field.
 pub const COMBO_ARROW_WIDTH: i32 = 16;
 
@@ -419,63 +420,91 @@ pub fn scrollbar_track(rect: Rect) -> TrackRect {
     }
 }
 
-/// Draw a list box: white client, one-pixel shadow border and one eight-pixel
-/// row per item starting two pixels inside the border. A selected row gets a
-/// highlight band with one pixel above and below its glyphs. Text is clipped
-/// to the client, and a disabled box uses `COLOR_GRAYTEXT` and draws no
-/// highlight.
+/// Draw a list box from its model: white client, one-pixel shadow border and
+/// one eight-pixel row per visible item, starting at the model's top index.
 ///
-/// The window model keeps one selected index, so the extended and multiple
-/// selection styles paint like the single selection style.
-pub fn draw_list_box(
-    surface: &mut Surface,
-    rect: Rect,
-    items: &[&[u8]],
-    selected: i32,
-    enabled: bool,
-) {
+/// A selected row gets a highlight band above the bottom border and never over
+/// the side borders or the scrollbar. Text is clipped to the text area and is
+/// skipped on a partial last row that cannot hold a glyph. A disabled box uses
+/// `COLOR_GRAYTEXT` and draws no band.
+///
+/// A vertical scrollbar is painted only with `WS_VSCROLL`; it appears when the
+/// items overflow, or disabled when `LBS_DISABLENOSCROLL` is set and they fit.
+/// The bar uses the same thumb arithmetic as the scrollbar control.
+pub fn draw_list_box(surface: &mut Surface, rect: Rect, list: &ListBox, enabled: bool, style: u32) {
     surface.fill_rect(rect, WINDOW);
     surface.stroke_rect(rect, BUTTON_SHADOW);
     if rect.width <= 2 || rect.height <= 2 {
         return;
     }
-    let left = rect.x.saturating_add(2);
-    let right = rect.x.saturating_add(rect.width).saturating_sub(1);
-    let columns = usize::try_from((right.saturating_sub(left)).max(0) / CELL_WIDTH).unwrap_or(0);
-    let bottom = rect.y.saturating_add(rect.height).saturating_sub(1);
-    for (index, item) in items.iter().enumerate() {
-        let Ok(index) = i32::try_from(index) else {
-            break;
-        };
-        let top = rect
-            .y
-            .saturating_add(2)
-            .saturating_add(index.saturating_mul(LIST_ITEM_HEIGHT));
-        // A row shows nothing unless its highlight band stays above the bottom
-        // border: the band has one pixel above the glyphs and one below.
-        if top.saturating_add(LIST_ITEM_HEIGHT - 2) > bottom {
+    let inner_width = rect.width - 2;
+    let inner_height = rect.height - 2;
+    let no_integral_height = style & LBS_NOINTEGRALHEIGHT != 0;
+    let visible = ListBox::visible_count(inner_height, no_integral_height);
+    let overflow = list.len() > visible;
+    let show_scrollbar = style & WS_VSCROLL != 0 && (overflow || style & LBS_DISABLENOSCROLL != 0);
+    let bar_width = if show_scrollbar {
+        SCROLLBAR_WIDTH.min(inner_width)
+    } else {
+        0
+    };
+    let text_width = inner_width - bar_width;
+    let text_left = rect.x.saturating_add(2);
+    let columns = usize::try_from((text_width.saturating_sub(1)).max(0) / CELL_WIDTH).unwrap_or(0);
+    let inner_bottom = rect.y.saturating_add(rect.height).saturating_sub(1);
+    let top = list.top_for(visible);
+    for row in 0..visible {
+        let index = top as usize + row;
+        if index >= list.len() {
             break;
         }
-        let chosen = enabled && selected >= 0 && index == selected;
-        if chosen {
+        let row_top = rect
+            .y
+            .saturating_add(1)
+            .saturating_add((row as i32).saturating_mul(ITEM_HEIGHT));
+        // The band stops before the bottom border, including a partial row.
+        let band_height = (inner_bottom - row_top).clamp(0, ITEM_HEIGHT - 1);
+        if band_height <= 0 {
+            break;
+        }
+        let selected = list.is_selected(index);
+        if enabled && selected {
             surface.fill_rect(
                 Rect::new(
                     rect.x.saturating_add(1),
-                    top.saturating_sub(1),
-                    rect.width.saturating_sub(2),
-                    LIST_ITEM_HEIGHT.saturating_sub(1),
+                    row_top,
+                    text_width.max(0),
+                    band_height,
                 ),
                 HIGHLIGHT,
             );
         }
+        let text_top = row_top.saturating_add(1);
+        if text_top.saturating_add(GLYPH_HEIGHT) > inner_bottom {
+            continue;
+        }
         let ink = if !enabled {
             GRAY_TEXT
-        } else if chosen {
+        } else if selected {
             HIGHLIGHT_TEXT
         } else {
             WINDOW_TEXT
         };
-        surface.draw_text(left, top, &item[..item.len().min(columns)], ink);
+        let item = list.item(index).unwrap_or(&[]);
+        surface.draw_text(text_left, text_top, &item[..item.len().min(columns)], ink);
+    }
+    if show_scrollbar {
+        let bar_rect = Rect::new(
+            rect.x
+                .saturating_add(rect.width)
+                .saturating_sub(1)
+                .saturating_sub(bar_width),
+            rect.y.saturating_add(1),
+            bar_width,
+            inner_height,
+        );
+        let bar = list.scrollbar(inner_height, no_integral_height);
+        draw_scrollbar(surface, bar_rect, &bar, enabled && overflow);
     }
 }
 

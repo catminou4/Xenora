@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use xenora_ui_controls::listbox::{
+    LBS_DISABLENOSCROLL, LBS_MULTIPLESEL, LBS_NOINTEGRALHEIGHT, ListBox, SelectionMode, WS_VSCROLL,
+};
 use xenora_ui_controls::paint::{
     BUTTON_FACE, BUTTON_SHADOW, CELL_WIDTH, DARK_SHADOW, GRAY_TEXT, HIGHLIGHT, HIGHLIGHT_TEXT,
     Rect, SCROLL_TRACK, Surface, WINDOW, WINDOW_TEXT, draw_button, draw_combo_box, draw_edit,
@@ -128,53 +131,146 @@ fn a_scrollbar_thumb_follows_the_position_and_page() {
     assert_eq!(surface.pixel(8, 50), Some(SCROLL_TRACK.rgba()));
 }
 
+fn make_list(items: &[&[u8]], mode: SelectionMode) -> ListBox {
+    let mut list = ListBox::new(mode);
+    for item in items {
+        assert!(list.add(item.to_vec()) >= 0);
+    }
+    list
+}
+
 #[test]
 fn a_list_box_highlights_one_row_and_stops_at_the_bottom_border() {
-    let mut canvas = surface(70, 40);
+    let mut list = make_list(&[b"ONE", b"TWO", b"THREE"], SelectionMode::Single);
+    assert!(list.set_cursor(1) >= 0);
     let rect = Rect::new(2, 2, 60, 36);
-    draw_list_box(&mut canvas, rect, &[b"ONE", b"TWO", b"THREE"], 1, true);
+    let mut canvas = surface(70, 40);
+    draw_list_box(&mut canvas, rect, &list, true, 0);
     assert_eq!(canvas.pixel(2, 2), Some(BUTTON_SHADOW.rgba()));
-    // Row zero starts at (4, 4); O's left column is empty on the top row.
+    // Row zero text starts at (4, 4); O's left column is empty on top and
+    // starts on its second row.
+    assert_eq!(canvas.pixel(4, 4), Some(WINDOW.rgba()));
     assert_eq!(canvas.pixel(4, 5), Some(WINDOW_TEXT.rgba()));
-    // Row one is selected: the band starts one pixel above its glyphs and the
-    // gap after "TWO" stays highlighted.
+    // Row one is selected: the band starts at its row top and the gap after
+    // "TWO" stays highlighted.
     assert_eq!(canvas.pixel(3, 11), Some(HIGHLIGHT.rgba()));
     assert_eq!(canvas.pixel(16, 12), Some(HIGHLIGHT.rgba()));
     // T's left column is a full bar, drawn in highlight text.
     assert_eq!(canvas.pixel(4, 12), Some(HIGHLIGHT_TEXT.rgba()));
-    // Row two is unselected black text again.
+    // Row two is unselected black text again, and the bottom border holds.
     assert_eq!(canvas.pixel(4, 20), Some(WINDOW_TEXT.rgba()));
+    assert_eq!(canvas.pixel(3, 37), Some(BUTTON_SHADOW.rgba()));
 
-    // A disabled box keeps the selection index but paints no band and grey text.
+    // A disabled box keeps the selection but paints no band and grey text.
     let mut disabled = surface(70, 40);
-    draw_list_box(&mut disabled, rect, &[b"ONE", b"TWO", b"THREE"], 1, false);
+    draw_list_box(&mut disabled, rect, &list, false, 0);
     assert_eq!(disabled.pixel(3, 11), Some(WINDOW.rgba()));
     assert_eq!(disabled.pixel(4, 12), Some(GRAY_TEXT.rgba()));
 
-    // A row that would need pixels past the bottom border is not drawn at all.
+    // Eleven inner pixels hold one whole row; the next row is not drawn.
+    let mut one = make_list(&[b"ONE", b"TWO"], SelectionMode::Single);
+    assert!(one.set_cursor(0) >= 0);
     let mut clipped = surface(70, 20);
-    draw_list_box(
-        &mut clipped,
-        Rect::new(2, 2, 60, 13),
-        &[b"ONE", b"TWO"],
-        0,
-        true,
-    );
+    draw_list_box(&mut clipped, Rect::new(2, 2, 60, 13), &one, true, 0);
     assert_eq!(clipped.pixel(3, 3), Some(HIGHLIGHT.rgba()));
     assert_eq!(clipped.pixel(4, 5), Some(HIGHLIGHT_TEXT.rgba()));
     assert_eq!(clipped.pixel(4, 12), Some(WINDOW.rgba()));
 
-    // Nine pixels leave room for the seven-pixel band above the border; the
-    // border row stays shadow colour.
+    // Exactly eight inner pixels hold one row whose band stops before the
+    // border; seven inner pixels hold no whole row.
+    let mut single = make_list(&[b"ONE"], SelectionMode::Single);
+    assert!(single.set_cursor(0) >= 0);
     let mut exact = surface(70, 20);
-    draw_list_box(&mut exact, Rect::new(2, 2, 60, 9), &[b"ONE"], 0, true);
+    draw_list_box(&mut exact, Rect::new(2, 2, 60, 10), &single, true, 0);
+    assert_eq!(exact.pixel(3, 3), Some(HIGHLIGHT.rgba()));
     assert_eq!(exact.pixel(3, 9), Some(HIGHLIGHT.rgba()));
-    assert_eq!(exact.pixel(3, 10), Some(BUTTON_SHADOW.rgba()));
-    // At eight pixels the band would cover the border, so no row is drawn.
+    assert_eq!(exact.pixel(3, 10), Some(WINDOW.rgba()));
+    assert_eq!(exact.pixel(3, 11), Some(BUTTON_SHADOW.rgba()));
     let mut tight = surface(70, 20);
-    draw_list_box(&mut tight, Rect::new(2, 2, 60, 8), &[b"ONE"], 0, true);
-    assert_eq!(tight.pixel(3, 9), Some(BUTTON_SHADOW.rgba()));
-    assert_eq!(tight.pixel(4, 5), Some(WINDOW.rgba()));
+    draw_list_box(&mut tight, Rect::new(2, 2, 60, 9), &single, true, 0);
+    assert_eq!(tight.pixel(3, 3), Some(WINDOW.rgba()));
+    assert_eq!(tight.pixel(3, 9), Some(WINDOW.rgba()));
+    assert_eq!(tight.pixel(3, 10), Some(BUTTON_SHADOW.rgba()));
+
+    // ``LBS_NOINTEGRALHEIGHT`` shows the partly visible row, and its band still
+    // stops one pixel before the bottom border.
+    let mut partial = surface(70, 20);
+    draw_list_box(
+        &mut partial,
+        Rect::new(2, 2, 60, 9),
+        &single,
+        true,
+        LBS_NOINTEGRALHEIGHT,
+    );
+    assert_eq!(partial.pixel(3, 3), Some(HIGHLIGHT.rgba()));
+    assert_eq!(partial.pixel(3, 9), Some(HIGHLIGHT.rgba()));
+    assert_eq!(partial.pixel(3, 10), Some(BUTTON_SHADOW.rgba()));
+    let mut shortest = surface(70, 20);
+    draw_list_box(
+        &mut shortest,
+        Rect::new(2, 2, 60, 8),
+        &single,
+        false,
+        LBS_NOINTEGRALHEIGHT,
+    );
+    assert_eq!(shortest.pixel(3, 3), Some(WINDOW.rgba()));
+    assert_eq!(shortest.pixel(3, 8), Some(WINDOW.rgba()));
+    assert_eq!(shortest.pixel(3, 9), Some(BUTTON_SHADOW.rgba()));
+}
+
+#[test]
+fn a_multiple_list_box_bands_each_selected_row_before_the_scrollbar() {
+    let mut list = make_list(
+        &[
+            b"ITEM0", b"ITEM1", b"ITEM2", b"ITEM3", b"ITEM4", b"ITEM5", b"ITEM6", b"ITEM7",
+            b"ITEM8", b"ITEM9",
+        ],
+        SelectionMode::Multiple,
+    );
+    assert!(list.set_selected(1, true) >= 0);
+    assert!(list.set_selected(3, true) >= 0);
+    assert!(list.set_selected(5, true) >= 0);
+    let rect = Rect::new(2, 2, 60, 52);
+    let mut canvas = surface(70, 60);
+    draw_list_box(&mut canvas, rect, &list, true, LBS_MULTIPLESEL | WS_VSCROLL);
+    assert_eq!(canvas.pixel(2, 2), Some(BUTTON_SHADOW.rgba()));
+    // Three rows carry bands, each 42 pixels wide and stopping before the bar.
+    assert_eq!(canvas.pixel(3, 11), Some(HIGHLIGHT.rgba()));
+    assert_eq!(canvas.pixel(44, 11), Some(HIGHLIGHT.rgba()));
+    assert_eq!(canvas.pixel(45, 11), Some(BUTTON_SHADOW.rgba()));
+    assert_eq!(canvas.pixel(3, 27), Some(HIGHLIGHT.rgba()));
+    // The last band stops before the bottom border.
+    assert_eq!(canvas.pixel(3, 49), Some(HIGHLIGHT.rgba()));
+    assert_eq!(canvas.pixel(3, 50), Some(WINDOW.rgba()));
+    assert_eq!(canvas.pixel(3, 53), Some(BUTTON_SHADOW.rgba()));
+    // The bar uses the scrollbar chrome; its thumb sits at the track top.
+    assert_eq!(canvas.pixel(45, 3), Some(BUTTON_SHADOW.rgba()));
+    assert_eq!(canvas.pixel(46, 20), Some(DARK_SHADOW.rgba()));
+    assert_eq!(canvas.pixel(50, 24), Some(BUTTON_FACE.rgba()));
+    // Below the thumb, the track is still the scrollbar track colour.
+    assert_eq!(canvas.pixel(46, 31), Some(SCROLL_TRACK.rgba()));
+
+    // Without ``WS_VSCROLL`` the bands run to the inner edge but never cover
+    // the right border.
+    let mut plain = surface(70, 60);
+    draw_list_box(&mut plain, rect, &list, true, LBS_MULTIPLESEL);
+    assert_eq!(plain.pixel(60, 11), Some(HIGHLIGHT.rgba()));
+    assert_eq!(plain.pixel(61, 11), Some(BUTTON_SHADOW.rgba()));
+
+    // With ``LBS_DISABLENOSCROLL`` a box whose items fit draws a disabled bar:
+    // the track and arrows, but no thumb.
+    let short = make_list(&[b"ONE", b"TWO", b"THREE"], SelectionMode::Single);
+    let mut disabled = surface(70, 60);
+    draw_list_box(
+        &mut disabled,
+        rect,
+        &short,
+        true,
+        LBS_DISABLENOSCROLL | WS_VSCROLL,
+    );
+    assert_eq!(disabled.pixel(45, 3), Some(BUTTON_SHADOW.rgba()));
+    assert_eq!(disabled.pixel(46, 31), Some(SCROLL_TRACK.rgba()));
+    assert_eq!(disabled.pixel(46, 20), Some(SCROLL_TRACK.rgba()));
 }
 
 #[test]

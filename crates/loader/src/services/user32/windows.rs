@@ -22,6 +22,7 @@ use crate::services::{
 };
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+use xenora_ui_controls::listbox::{ITEM_HEIGHT, LBS_NOINTEGRALHEIGHT, ListBox, SelectionMode};
 use xenora_ui_controls::paint::Surface;
 use xenora_ui_controls::scroll::ScrollBar;
 
@@ -83,10 +84,26 @@ const WS_GROUP: u32 = 0x0002_0000;
 const EM_GETSEL: u64 = 0x00b0;
 const EM_SETSEL: u64 = 0x00b1;
 const LB_ADDSTRING: u64 = 0x0180;
+const LB_INSERTSTRING: u64 = 0x0181;
+const LB_DELETESTRING: u64 = 0x0182;
+const LB_RESETCONTENT: u64 = 0x0184;
+const LB_SETSEL: u64 = 0x0185;
 const LB_SETCURSEL: u64 = 0x0186;
+const LB_GETSEL: u64 = 0x0187;
 const LB_GETCURSEL: u64 = 0x0188;
 const LB_GETTEXT: u64 = 0x0189;
+const LB_GETTEXTLEN: u64 = 0x018a;
 const LB_GETCOUNT: u64 = 0x018b;
+const LB_GETTOPINDEX: u64 = 0x018e;
+const LB_FINDSTRING: u64 = 0x018f;
+const LB_GETSELCOUNT: u64 = 0x0190;
+const LB_GETSELITEMS: u64 = 0x0191;
+const LB_SETTOPINDEX: u64 = 0x0197;
+const LB_SETCARETINDEX: u64 = 0x019e;
+const LB_GETCARETINDEX: u64 = 0x019f;
+const LB_GETITEMHEIGHT: u64 = 0x01a1;
+const LB_FINDSTRINGEXACT: u64 = 0x01a2;
+const LB_ERR: u64 = u64::MAX;
 const CB_ADDSTRING: u64 = 0x0143;
 const CB_GETCOUNT: u64 = 0x0146;
 const CB_GETCURSEL: u64 = 0x0147;
@@ -187,8 +204,8 @@ pub(super) struct Window {
     pub showing: bool,
     pub destroying: bool,
     pub check: u32,
-    pub items: Vec<Vec<u8>>,
-    pub selected: i32,
+    /// List-box or combo-box items and selection state.
+    pub list: ListBox,
     /// `EM_SETSEL` state: anchor first, then caret.
     pub selection: (u32, u32),
     /// The vertical scrollbar of a `SCROLLBAR` control.
@@ -222,8 +239,7 @@ impl Window {
             showing: false,
             destroying: false,
             check: 0,
-            items: Vec::new(),
-            selected: -1,
+            list: ListBox::new(SelectionMode::Single),
             selection: (0, 0),
             scroll: ScrollBar::new(),
             paint: None,
@@ -236,6 +252,14 @@ impl Window {
             WindowKind::Guest(atom) => state.classes.get(&atom).map(|class| class.entry),
             WindowKind::System(_) => None,
         }
+    }
+
+    /// Whole rows a list box can show, from its inner height and style.
+    pub(super) fn list_visible_count(&self) -> usize {
+        ListBox::visible_count(
+            (self.rect.height - 2).max(0),
+            self.style & LBS_NOINTEGRALHEIGHT != 0,
+        )
     }
 }
 
@@ -1351,6 +1375,13 @@ pub(super) fn dispatch_system_message(
     let mut repaint = false;
     let is_list_box = matches!(window.kind, WindowKind::System(SystemClass::ListBox));
     let is_combo_box = matches!(window.kind, WindowKind::System(SystemClass::ComboBox));
+    if is_list_box {
+        // The selection rule is fixed by the creation styles. Re-read them so
+        // a list box always answers its current mode without extra state.
+        window
+            .list
+            .set_mode(SelectionMode::from_style(window.style));
+    }
     let result = match message {
         WM_SETTEXT => {
             let text = read_ansi_text(memory, lparam, MAX_WINDOW_TEXT_BYTES).ok()?;
@@ -1427,58 +1458,199 @@ pub(super) fn dispatch_system_message(
             Some(u64::from(start) | (u64::from(end) << 16))
         }
         // A list box answers LB_* only; a combo box answers CB_*. The same
-        // item vector backs both, so an item message sent to the other class
+        // ListBox state backs both, so an item message sent to the other class
         // must not change it. Both controls repaint their parent when an item
         // or the current selection changes.
         LB_ADDSTRING if is_list_box => {
-            let text = read_ansi_text(memory, lparam, MAX_WINDOW_TEXT_BYTES).ok()?;
-            window.items.push(text);
+            let text = match read_ansi_text(memory, lparam, MAX_WINDOW_TEXT_BYTES) {
+                Ok(text) => text,
+                Err(_) => return Some(LB_ERR),
+            };
+            let index = window.list.add(text);
+            repaint = index >= 0;
+            Some(list_answer(index))
+        }
+        LB_INSERTSTRING if is_list_box => {
+            let text = match read_ansi_text(memory, lparam, MAX_WINDOW_TEXT_BYTES) {
+                Ok(text) => text,
+                Err(_) => return Some(LB_ERR),
+            };
+            let index = window.list.insert(wparam as i32, text);
+            repaint = index >= 0;
+            Some(list_answer(index))
+        }
+        LB_DELETESTRING if is_list_box => {
+            let remaining = window.list.delete(wparam as i32);
+            repaint = remaining >= 0;
+            Some(list_answer(remaining))
+        }
+        LB_RESETCONTENT if is_list_box => {
+            window.list.reset();
             repaint = true;
-            Some((window.items.len() - 1) as u64)
+            Some(0)
         }
         CB_ADDSTRING if is_combo_box => {
-            let text = read_ansi_text(memory, lparam, MAX_WINDOW_TEXT_BYTES).ok()?;
+            let text = match read_ansi_text(memory, lparam, MAX_WINDOW_TEXT_BYTES) {
+                Ok(text) => text,
+                Err(_) => return Some(LB_ERR),
+            };
             // CBS_SORT is not modelled, so items keep insertion order.
-            window.items.push(text);
-            repaint = true;
-            Some((window.items.len() - 1) as u64)
+            let index = window.list.add(text);
+            repaint = index >= 0;
+            Some(list_answer(index))
         }
-        LB_GETCOUNT if is_list_box => Some(window.items.len() as u64),
-        CB_GETCOUNT if is_combo_box => Some(window.items.len() as u64),
-        LB_GETTEXT if is_list_box => {
-            let index = wparam as usize;
-            let item = window.items.get(index)?.clone();
-            let copied = write_ansi_text(memory, lparam, u32::MAX, &item).ok()?;
-            Some(u64::from(copied))
-        }
-        CB_GETLBTEXT if is_combo_box => {
-            let index = wparam as usize;
-            let item = window.items.get(index)?.clone();
-            let copied = write_ansi_text(memory, lparam, u32::MAX, &item).ok()?;
-            Some(u64::from(copied))
-        }
-        LB_GETCURSEL if is_list_box => Some(window.selected as i64 as u64),
-        CB_GETCURSEL if is_combo_box => Some(window.selected as i64 as u64),
-        LB_SETCURSEL if is_list_box => {
-            let index = wparam as i32;
-            if index >= window.items.len() as i32 {
-                return Some(u64::MAX);
+        LB_GETCOUNT if is_list_box => Some(window.list.len() as u64),
+        CB_GETCOUNT if is_combo_box => Some(window.list.len() as u64),
+        LB_GETTEXT if is_list_box => match window.list.item(wparam as usize) {
+            Some(item) => {
+                let item = item.to_vec();
+                match write_ansi_text(memory, lparam, u32::MAX, &item) {
+                    Ok(copied) => Some(u64::from(copied)),
+                    Err(_) => Some(LB_ERR),
+                }
             }
-            let previous = window.selected;
-            window.selected = index;
-            repaint = true;
-            Some(previous as i64 as u64)
+            None => Some(LB_ERR),
+        },
+        CB_GETLBTEXT if is_combo_box => match window.list.item(wparam as usize) {
+            Some(item) => {
+                let item = item.to_vec();
+                match write_ansi_text(memory, lparam, u32::MAX, &item) {
+                    Ok(copied) => Some(u64::from(copied)),
+                    Err(_) => Some(LB_ERR),
+                }
+            }
+            None => Some(LB_ERR),
+        },
+        LB_GETTEXTLEN if is_list_box => match window.list.item(wparam as usize) {
+            Some(item) => Some(item.len() as u64),
+            None => Some(LB_ERR),
+        },
+        LB_FINDSTRING | LB_FINDSTRINGEXACT if is_list_box => {
+            let needle = match read_ansi_text(memory, lparam, MAX_WINDOW_TEXT_BYTES) {
+                Ok(text) => text,
+                Err(_) => return Some(LB_ERR),
+            };
+            Some(list_answer(window.list.find(
+                wparam as i32,
+                &needle,
+                message == LB_FINDSTRINGEXACT,
+            )))
         }
+        LB_GETTOPINDEX if is_list_box => Some(window.list.top() as u64),
+        LB_SETTOPINDEX if is_list_box => {
+            let visible = window.list_visible_count();
+            let result = window.list.set_top(wparam as i32, visible);
+            repaint = result >= 0;
+            Some(list_answer(result))
+        }
+        LB_GETSELCOUNT if is_list_box => {
+            if window.list.mode() == SelectionMode::Multiple {
+                Some(window.list.selected_count() as u64)
+            } else {
+                Some(LB_ERR)
+            }
+        }
+        LB_GETSELITEMS if is_list_box => {
+            if window.list.mode() != SelectionMode::Multiple {
+                return Some(LB_ERR);
+            }
+            let indices = window.list.selected_indices(wparam as usize);
+            if indices.is_empty() {
+                return Some(0);
+            }
+            let Some(bytes) = indices.len().checked_mul(4) else {
+                return Some(LB_ERR);
+            };
+            if lparam == 0 || !memory.can_write(lparam, bytes) {
+                return Some(LB_ERR);
+            }
+            for (slot, index) in indices.iter().enumerate() {
+                if memory
+                    .write_u32(lparam + (slot as u64) * 4, *index as u32)
+                    .is_err()
+                {
+                    return Some(LB_ERR);
+                }
+            }
+            Some(indices.len() as u64)
+        }
+        LB_GETSEL if is_list_box => {
+            let index = wparam as usize;
+            if index >= window.list.len() {
+                Some(LB_ERR)
+            } else {
+                Some(u64::from(window.list.is_selected(index)))
+            }
+        }
+        LB_SETSEL if is_list_box => {
+            if window.list.mode() != SelectionMode::Multiple {
+                return Some(LB_ERR);
+            }
+            let index = lparam as i32;
+            let result = window.list.set_selected(index, wparam != 0);
+            if result >= 0 {
+                if index >= 0 {
+                    let visible = window.list_visible_count();
+                    window.list.scroll_into_view(index, visible);
+                }
+                repaint = true;
+            }
+            Some(list_answer(result))
+        }
+        LB_SETCURSEL if is_list_box => {
+            if window.list.mode() != SelectionMode::Single {
+                return Some(LB_ERR);
+            }
+            let index = wparam as i32;
+            let result = window.list.set_cursor(index);
+            if index >= 0 {
+                let visible = window.list_visible_count();
+                window.list.scroll_into_view(index, visible);
+            }
+            repaint = result >= 0 || index == -1;
+            Some(list_answer(result))
+        }
+        LB_GETCURSEL if is_list_box => {
+            if window.list.mode() == SelectionMode::Single {
+                Some(list_answer(window.list.cursor()))
+            } else {
+                // Documented: in a multiple-selection box this is the focus
+                // item, and zero when no item has the focus.
+                Some(window.list.caret().max(0) as u64)
+            }
+        }
+        CB_GETCURSEL if is_combo_box => Some(list_answer(window.list.cursor())),
         CB_SETCURSEL if is_combo_box => {
             let index = wparam as i32;
-            if index >= window.items.len() as i32 {
-                return Some(u64::MAX);
+            let previous = window.list.cursor();
+            let result = window.list.set_cursor(index);
+            if index == -1 {
+                return Some(LB_ERR);
             }
-            let previous = window.selected;
-            window.selected = index;
+            if result < 0 {
+                return Some(LB_ERR);
+            }
             repaint = true;
-            Some(previous as i64 as u64)
+            Some(list_answer(previous))
         }
+        LB_SETCARETINDEX if is_list_box => {
+            let index = wparam as i32;
+            if index < 0 || index as usize >= window.list.len() {
+                return Some(LB_ERR);
+            }
+            if window.list.mode() == SelectionMode::Single && window.list.cursor() >= 0 {
+                return Some(LB_ERR);
+            }
+            let result = window.list.set_caret(index);
+            if result >= 0 {
+                let visible = window.list_visible_count();
+                window.list.scroll_into_view(index, visible);
+                repaint = true;
+            }
+            Some(list_answer(result))
+        }
+        LB_GETCARETINDEX if is_list_box => Some(window.list.caret().max(0) as u64),
+        LB_GETITEMHEIGHT if is_list_box => Some(ITEM_HEIGHT as u64),
         SBM_SETPOS => {
             let position = wparam as i32;
             let previous = window.scroll.position();
@@ -1519,6 +1691,10 @@ pub(super) fn dispatch_system_message(
         super::paint::render(&mut windows, if parent != 0 { parent } else { hwnd });
     }
     result
+}
+
+fn list_answer(value: i32) -> u64 {
+    value as i64 as u64
 }
 
 fn ordered_selection(selection: (u32, u32)) -> (u32, u32) {

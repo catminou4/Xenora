@@ -73,12 +73,26 @@ regenerated for this change.
   enabled/visible flags, check state, list-box or combo-box items and
   selection, `EM_SETSEL` selection, and a `ScrollBar` with range, page and
   position.
-- Item messages: a list box answers `LB_ADDSTRING`, `LB_GETCOUNT`,
-  `LB_GETTEXT`, `LB_GETCURSEL` and `LB_SETCURSEL`; a combo box answers
+- Item messages: a list box answers `LB_ADDSTRING`, `LB_INSERTSTRING`,
+  `LB_DELETESTRING`, `LB_RESETCONTENT`, `LB_GETCOUNT`, `LB_GETTEXT`,
+  `LB_GETTEXTLEN`, `LB_FINDSTRING`, `LB_FINDSTRINGEXACT`, `LB_GETTOPINDEX`,
+  `LB_SETTOPINDEX`, `LB_GETSELCOUNT`, `LB_GETSELITEMS`, `LB_GETSEL`,
+  `LB_SETSEL`, `LB_GETCURSEL`, `LB_SETCURSEL`, `LB_SETCARETINDEX`,
+  `LB_GETCARETINDEX` and `LB_GETITEMHEIGHT`; a combo box answers
   `CB_ADDSTRING`, `CB_GETCOUNT`, `CB_GETLBTEXT`, `CB_GETCURSEL` and
   `CB_SETCURSEL`. Each message is refused by the other class, an item or
   selection change repaints the parent, and both keep insertion order.
-  `CBS_SORT`, multiple selection and list-box scrolling are not modelled.
+  `LB_ERR` (-1) and `LB_ERRSPACE` (-2) mark failure and a full box (10,000
+  items); `LB_SETCURSEL` answers zero on success but `LB_ERR` when it clears
+  the selection with -1. A single-selection box refuses `LB_SETSEL`,
+  `LB_GETSELCOUNT` and `LB_GETSELITEMS`; a multiple-selection box refuses
+  `LB_SETCURSEL`. `LBS_MULTIPLESEL` and `LBS_EXTENDEDSEL` select a set
+  (extended selection has no anchor or range extension);
+  `LBS_NOINTEGRALHEIGHT` counts a partial last row, and `LBS_DISABLENOSCROLL`
+  keeps a disabled bar when the items fit. Rows are eight pixels; sorting,
+  owner drawing, item data, tab stops, columns, horizontal scrolling and
+  variable item heights are not modelled. `CBS_SORT`, the drop-down list and
+  the editable field are not modelled either.
 
 ## Messages
 
@@ -140,12 +154,15 @@ Client rendering per class:
   selected cells fill with the highlight colour and draw white glyphs. The
   buffer clamps `EM_SETSEL` offsets, so a wrong selection shows wrong pixels.
 - **ListBox**: white fill, one-pixel shadow border and one eight-pixel row per
-  item starting two pixels inside the border. The selected index gets a
-  seven-pixel highlight band with white glyphs; text is clipped to the client,
-  and a row is not drawn when its band would touch or cross the bottom border.
-  A disabled box draws no band and uses `COLOR_GRAYTEXT`. The model stores one
-  selected index, so the extended and multiple selection styles paint like the
-  single selection style, and the box has no top index or scroll position.
+  visible item, from the clamped top index, with the band starting one pixel
+  inside the border. Every selected row gets a seven-pixel highlight band with
+  white glyphs; band and text stop before the bottom and right borders and
+  before the sixteen-pixel scrollbar when one is shown, and a partial row that
+  cannot hold a glyph shows only its band under `LBS_NOINTEGRALHEIGHT`. A
+  disabled box draws no band and uses `COLOR_GRAYTEXT`. With `WS_VSCROLL`, a
+  vertical bar appears when the items overflow, or disabled with
+  `LBS_DISABLENOSCROLL`; it reuses the scrollbar chrome and its thumb answers
+  range 0..count-1, page = visible rows and position = top index.
 - **ComboBox**: face fill, one-pixel shadow border, a sixteen-pixel arrow field
   at the right with a shadow divider and a 3x3 dark mark, and the selected
   item's text vertically centred in the inner height at `x + 3`. Text is
@@ -347,8 +364,10 @@ procedure with `WM_COMMAND` and bit 16 of `wParam` set; it does not post.
   brush or pen or font object exists, there is no clip region, and only Static,
   Button, Edit, ListBox, ComboBox and ScrollBar paint. Chrome is a simplified
   one-pixel border, not the native control drawing, and the 3x5 bitmap font
-  covers only the characters listed above. The combo box never opens and a list
-  box has no scrolling or multiple selection.
+  covers only the characters listed above. The combo box never opens. List
+  boxes have fixed eight-pixel rows: no sorting, owner drawing, item data, tab
+  stops, columns, horizontal scrolling or variable item heights, and
+  `LBS_EXTENDEDSEL` degrades to multiple selection without a shift anchor.
 - No host input: the pointer never moves, no key is down and the clipboard is
   process-local. A posted message is the only way to continue a modal dialog or
   to feed `IsDialogMessage`.
@@ -389,16 +408,19 @@ procedure with `WM_COMMAND` and bit 16 of `wParam` set; it does not post.
 
 ## Evidence
 
-- `cargo test -p xenora-ui-controls`: 36 tests (21 unit, 10 paint and 5 template
+- `cargo test -p xenora-ui-controls`: 42 tests (26 unit, 11 paint and 5 template
   fixture tests).
 - `cargo clippy -p xenora-ui-controls --all-targets -- -D warnings`: clean.
-- `python3 scripts/audit/ui_paint_oracle.py --check`: passes against
-  `crates/ui-controls/tests/fixtures/paint-scene.rgba`, `paint-scene.json`,
-  `controls-scene.rgba`, `controls-scene.json` and `font-chart.txt`. The second
-  scene is a 120x64 white window with a list box and a combo box.
+- `python3 scripts/audit/ui_paint_oracle.py --check`: passes against nine
+  fixtures: `paint-scene.rgba` and `.json`, `controls-scene.rgba` and `.json`,
+  `list-scroll-scene.rgba` and `.json`, `list-multi-scene.rgba` and `.json`,
+  and `font-chart.txt`. The second scene is a 120x64 white window with a list
+  box and a combo box. The third is a scrolled list box: `WS_VSCROLL`, ten
+  items, top index 3, item 5 selected and six visible rows. The fourth is a
+  multiple-selection list box with items 1 and 3 selected and no scrollbar.
 - `python3 scripts/audit/ui_template_oracle.py --check`: passes.
 - `cargo build -p xenora-loader`: clean, no warnings.
-- `cargo test -p xenora-loader --lib`: 651 passed, 0 failed, 7 ignored. The new
+- `cargo test -p xenora-loader --lib`: 655 passed, 0 failed, 7 ignored. The new
   `a_real_wm_paint_renders_the_oracle_scene` test sends `WM_PAINT` to a 160x96
   window, checks literal pixels for the static glyph, the checked button, the
   edit selection and the scrollbar thumb, compares all 61,440 bytes with the
@@ -424,7 +446,14 @@ procedure with `WM_COMMAND` and bit 16 of `wParam` set; it does not post.
   selection band,
   the white selected glyph, an unselected row, the combo border and text, its
   arrow divider and its mark, then compares all 30,720 surface bytes with
-  `controls-scene.rgba`.
+  `controls-scene.rgba`. Four more tests create list boxes through the private
+  `start_creation` body behind `CreateWindowExA`, populate, scroll and select
+  them through `dispatch_system_message`; one checks the documented sentinel
+  and mode rules, and the scrolled and multiple-selection scenes send
+  `WM_PAINT`, compare the whole 30,720-byte surfaces with
+  `list-scroll-scene.rgba` and `list-multi-scene.rgba`, and re-read every
+  `key_pixels` entry of the two JSON artifacts to assert those pixels against
+  the rendered surface.
 - The tests ran locally on Apple Silicon with the sibling
   `xenora-shader` dev-dependency temporarily disabled because that crate does
   not build at this revision and is outside this change; the manifest was

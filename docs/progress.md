@@ -62,16 +62,23 @@ without the flag selected, and duplicate mnemonics resolved by tab order in
 both directions, at scheduler quanta 1, 64 and 1024.
 
 The painted system classes now include `ListBox` and `ComboBox`. A list box
-paints one eight-pixel row per item, clips text to its client and marks the
-selected index with a seven-pixel band; a combo box paints its sixteen-pixel
-arrow field and the selected item text. A combo box is populated and selected
-through `CB_ADDSTRING`, `CB_GETCOUNT`, `CB_GETCURSEL`, `CB_GETLBTEXT` and
-`CB_SETCURSEL`, and list-box messages are limited to a list box. A second
-independent Python paint scene rebuilds both controls pixel by pixel, and a
-loader test fills, selects and paints them through the control message
-dispatcher before it compares the whole surface. The combo box never opens, a
-list box has no scrolling or multiple selection, and both still need a Windows
-comparison.
+supports insert, delete, clear, read, find, top index, caret, single and
+multiple selection through the class-gated dispatcher, with `LB_ERR` and
+`LB_ERRSPACE` sentinels; it paints only the top-index window, bands every
+selected row, clips text and reuses the scrollbar chrome for a vertical bar
+whose thumb tracks top index, visible rows and item count. `LBS_MULTIPLESEL`
+and `LBS_EXTENDEDSEL` select a set, `LBS_NOINTEGRALHEIGHT` counts a partial last
+row and `LBS_DISABLENOSCROLL` keeps a disabled bar when the items fit;
+extended selection has no anchor or range extension. A combo box paints its
+sixteen-pixel arrow field and the selected item text and is populated and
+selected through `CB_ADDSTRING`, `CB_GETCOUNT`, `CB_GETCURSEL`, `CB_GETLBTEXT`
+and `CB_SETCURSEL`. Three independent Python paint scenes rebuild both
+controls, a scrolled list and a multiple-selection list pixel by pixel; loader
+tests create the children through the real creation path, populate, scroll and
+select them through the control message dispatcher, compare whole surfaces and
+re-read the JSON key pixels. The combo box never opens and list boxes have no
+sorting, owner drawing, item data, tab stops, columns, horizontal scrolling or
+variable row heights; both still need a Windows comparison.
 
 The desktop still has no host window or input, no IME, no compositor and no
 common-control classes; `comctl32`, `uxtheme`, `dwmapi` and `imm32` are bounded

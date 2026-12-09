@@ -11,6 +11,8 @@
 //! - [`menu`] reads classic and extended menu templates and holds a menu tree.
 //! - [`accel`] reads `ACCEL` tables and matches an accelerator message.
 //! - [`edit`] is a bounded single-line edit buffer with a caret and selection.
+//! - [`listbox`] is list-box state: items, single or multiple selection and
+//!   the top index.
 //! - [`scroll`] is a vertical or horizontal scrollbar with track geometry.
 //! - [`paint`] is a deterministic RGBA surface with a 3x5 bitmap font and the
 //!   chrome of the static, button, edit, list box, combo box and scrollbar
@@ -26,6 +28,7 @@ pub mod accel;
 pub mod clipboard;
 pub mod dialog;
 pub mod edit;
+pub mod listbox;
 pub mod menu;
 pub mod paint;
 pub mod scroll;

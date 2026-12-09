@@ -9,6 +9,7 @@ use crate::imports::Win64Args;
 use crate::memory::{GuestMemory, MemoryPermissions};
 use crate::services::MockClock;
 use xenora_ui_controls::dialog::{BaseUnits, parse_template};
+use xenora_ui_controls::listbox::{LBS_MULTIPLESEL, WS_VSCROLL};
 
 fn setup() -> (
     ImportRegistry,
@@ -844,10 +845,11 @@ fn a_list_box_and_combo_box_paint_the_controls_oracle_scene() {
             Some(index as u64)
         );
     }
-    // LB_SETCURSEL answers the previous index, -1 when none was selected.
+    // LB_SETCURSEL answers zero on success. Removing the selection with -1
+    // succeeds but still answers LB_ERR, as the documented message does.
     assert_eq!(
         dispatch_system_message(&windows, list, 0x0186, 1, 0, &mut memory),
-        Some(u64::MAX)
+        Some(0)
     );
     assert_eq!(
         dispatch_system_message(&windows, combo, 0x0143, 0, 0x1000, &mut memory),
@@ -904,4 +906,516 @@ fn a_list_box_and_combo_box_paint_the_controls_oracle_scene() {
         surface.pixels(),
         include_bytes!("../../../../ui-controls/tests/fixtures/controls-scene.rgba")
     );
+    check_json_key_pixels(
+        include_str!("../../../../ui-controls/tests/fixtures/controls-scene.json"),
+        surface,
+    );
+}
+
+/// Start one system child through the same private creation path that
+/// `CreateWindowExA` calls, with the child's stack arguments in place.
+fn create_system_child(
+    state: &Arc<ServicesState>,
+    windows: &Arc<Mutex<WindowState>>,
+    memory: &mut GuestMemory,
+    class: &[u8],
+    style: u32,
+    parent: u64,
+    rect: (i32, i32, i32, i32),
+) -> u64 {
+    let desktop = Desktop {
+        windows: Arc::clone(windows),
+        queues: Arc::new(Mutex::new(MessageQueues::new())),
+        state: Arc::clone(state),
+        shared: Arc::new(Mutex::new(super::super::desktop::DesktopState::default())),
+    };
+    // A class name pointer must be outside the atom range (1..=0xffff).
+    memory
+        .map_region(0x10000, 0x1000, MemoryPermissions::READ_WRITE)
+        .unwrap();
+    memory.write_bytes(0x10000, class).unwrap();
+    let mut cpu = CpuState::default();
+    cpu.set(Register::Rcx, 0);
+    cpu.set(Register::Rdx, 0x10000);
+    cpu.set(Register::R8, 0);
+    cpu.set(Register::R9, u64::from(style));
+    cpu.set(Register::Rsp, 0x1900);
+    let stack = [
+        rect.0 as u64,
+        rect.1 as u64,
+        rect.2 as u64,
+        rect.3 as u64,
+        parent,
+        0,
+        0,
+        0,
+    ];
+    for (index, value) in stack.iter().enumerate() {
+        memory
+            .write_u64(0x1900 + 40 + 8 * index as u64, *value)
+            .unwrap();
+    }
+    let hwnd = match start_creation(&desktop, state, &Win64Args::new(&cpu), 0, memory).unwrap() {
+        CallbackStart::Return(hwnd) => hwnd,
+        CallbackStart::Call { .. } => panic!("a system control runs no guest entry"),
+    };
+    assert_ne!(hwnd, 0, "creation refused with {}", state.last_error(0));
+    hwnd
+}
+
+/// One 120x64 parent with one list box created by the real path.
+fn list_scene(
+    style: u32,
+    rect: (i32, i32, i32, i32),
+) -> (Arc<Mutex<WindowState>>, GuestMemory, u64, u64) {
+    let (_, state, windows, mut memory) = setup();
+    let parent = insert_window(&windows, &state, 0);
+    {
+        let mut table = windows.lock().expect("guest windows");
+        let window = table.windows.get_mut(&parent).unwrap();
+        window.rect = WindowRect {
+            x: 0,
+            y: 0,
+            width: 120,
+            height: 64,
+        };
+        window.visible = true;
+    }
+    let list = create_system_child(
+        &state,
+        &windows,
+        &mut memory,
+        b"ListBox\0",
+        style,
+        parent,
+        rect,
+    );
+    (windows, memory, parent, list)
+}
+
+fn add_list_items(
+    windows: &Arc<Mutex<WindowState>>,
+    memory: &mut GuestMemory,
+    list: u64,
+    items: &[&[u8]],
+) {
+    for (index, item) in items.iter().enumerate() {
+        memory.write_bytes(0x1000, item).unwrap();
+        assert_eq!(
+            dispatch_system_message(windows, list, 0x0180, 0, 0x1000, memory),
+            Some(index as u64)
+        );
+    }
+}
+
+#[test]
+fn list_box_standard_messages_answer_through_the_dispatcher() {
+    let (_, state, windows, mut memory) = setup();
+    let parent = insert_window(&windows, &state, 0);
+    let list = create_system_child(
+        &state,
+        &windows,
+        &mut memory,
+        b"ListBox\0",
+        WS_CHILD | WS_VISIBLE | WS_VSCROLL | LBS_MULTIPLESEL,
+        parent,
+        (4, 4, 92, 52),
+    );
+    assert!(list >= FIRST_WINDOW);
+    let items: Vec<Vec<u8>> = (0..10)
+        .map(|index| format!("ITEM{index}\0").into())
+        .collect();
+    let borrowed: Vec<&[u8]> = items.iter().map(Vec::as_slice).collect();
+    add_list_items(&windows, &mut memory, list, &borrowed);
+    assert_eq!(
+        dispatch_system_message(&windows, list, 0x018b, 0, 0, &mut memory),
+        Some(10)
+    );
+
+    // LB_INSERTSTRING inserts before an index and appends for -1.
+    memory.write_bytes(0x1100, b"NEW\0").unwrap();
+    assert_eq!(
+        dispatch_system_message(&windows, list, 0x0181, 2, 0x1100, &mut memory),
+        Some(2)
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, list, 0x018b, 0, 0, &mut memory),
+        Some(11)
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, list, 0x018a, 2, 0, &mut memory),
+        Some(3)
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, list, 0x0189, 2, 0x1200, &mut memory),
+        Some(3)
+    );
+    let mut text = [0; 4];
+    memory.read_bytes(0x1200, &mut text).unwrap();
+    assert_eq!(&text, b"NEW\0");
+    assert_eq!(
+        dispatch_system_message(&windows, list, 0x018a, 99, 0, &mut memory),
+        Some(u64::MAX)
+    );
+
+    // LB_FINDSTRING matches a prefix and wraps; the exact form matches the
+    // whole string. Both compare case-insensitively.
+    memory.write_bytes(0x1110, b"item9\0").unwrap();
+    assert_eq!(
+        dispatch_system_message(&windows, list, 0x018f, u64::MAX, 0x1110, &mut memory),
+        Some(10)
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, list, 0x01a2, u64::MAX, 0x1110, &mut memory),
+        Some(10)
+    );
+    memory.write_bytes(0x1110, b"item\0").unwrap();
+    assert_eq!(
+        dispatch_system_message(&windows, list, 0x01a2, u64::MAX, 0x1110, &mut memory),
+        Some(u64::MAX)
+    );
+
+    // LB_DELETESTRING answers the remaining count, or LB_ERR.
+    assert_eq!(
+        dispatch_system_message(&windows, list, 0x0182, 2, 0, &mut memory),
+        Some(10)
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, list, 0x0182, 99, 0, &mut memory),
+        Some(u64::MAX)
+    );
+
+    // LB_SETTOPINDEX accepts a valid index, clamps it to the last page, and
+    // refuses an index outside the items.
+    assert_eq!(
+        dispatch_system_message(&windows, list, 0x0197, 3, 0, &mut memory),
+        Some(0)
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, list, 0x018e, 0, 0, &mut memory),
+        Some(3)
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, list, 0x0197, 9, 0, &mut memory),
+        Some(0)
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, list, 0x018e, 0, 0, &mut memory),
+        Some(4)
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, list, 0x0197, 10, 0, &mut memory),
+        Some(u64::MAX)
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, list, 0x018e, 0, 0, &mut memory),
+        Some(4)
+    );
+
+    // LB_SETSEL and LB_GETSELITEMS follow the multiple-selection rules.
+    assert_eq!(
+        dispatch_system_message(&windows, list, 0x0190, 0, 0, &mut memory),
+        Some(0)
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, list, 0x0185, 1, 1, &mut memory),
+        Some(0)
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, list, 0x0185, 1, 3, &mut memory),
+        Some(0)
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, list, 0x0190, 0, 0, &mut memory),
+        Some(2)
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, list, 0x0191, 4, 0x1300, &mut memory),
+        Some(2)
+    );
+    assert_eq!(memory.read_u32(0x1300).unwrap(), 1);
+    assert_eq!(memory.read_u32(0x1304).unwrap(), 3);
+    assert_eq!(
+        dispatch_system_message(&windows, list, 0x0187, 1, 0, &mut memory),
+        Some(1)
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, list, 0x0187, 0, 0, &mut memory),
+        Some(0)
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, list, 0x0187, 10, 0, &mut memory),
+        Some(u64::MAX)
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, list, 0x0185, 1, u64::MAX, &mut memory),
+        Some(0)
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, list, 0x0190, 0, 0, &mut memory),
+        Some(10)
+    );
+
+    // The caret is independent of the selection in a multiple list.
+    assert_eq!(
+        dispatch_system_message(&windows, list, 0x019e, 5, 0, &mut memory),
+        Some(0)
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, list, 0x019f, 0, 0, &mut memory),
+        Some(5)
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, list, 0x019e, 99, 0, &mut memory),
+        Some(u64::MAX)
+    );
+    // In a multiple box LB_GETCURSEL answers the focus item.
+    assert_eq!(
+        dispatch_system_message(&windows, list, 0x0188, 0, 0, &mut memory),
+        Some(5)
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, list, 0x0186, 1, 0, &mut memory),
+        Some(u64::MAX)
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, list, 0x01a1, 0, 0, &mut memory),
+        Some(8)
+    );
+
+    // An empty box keeps every query inside its documented sentinel.
+    assert_eq!(
+        dispatch_system_message(&windows, list, 0x0184, 0, 0, &mut memory),
+        Some(0)
+    );
+    for (message, wparam, lparam) in [(0x018b, 0, 0), (0x0190, 0, 0), (0x018e, 0, 0)] {
+        assert_eq!(
+            dispatch_system_message(&windows, list, message, wparam, lparam, &mut memory),
+            Some(0)
+        );
+    }
+    for (message, wparam, lparam) in [
+        (0x0189, 0, 0x1200),
+        (0x018a, 0, 0),
+        (0x0182, 0, 0),
+        (0x018f, u64::MAX, 0x1110),
+        (0x0185, 1, 0),
+        (0x019e, 0, 0),
+        (0x0197, 0, 0),
+    ] {
+        assert_eq!(
+            dispatch_system_message(&windows, list, message, wparam, lparam, &mut memory),
+            Some(u64::MAX),
+            "message {message:#x}"
+        );
+    }
+    // LB_* messages do not answer for another class.
+    assert_eq!(
+        dispatch_system_message(&windows, parent, 0x018b, 0, 0, &mut memory),
+        None
+    );
+}
+
+#[test]
+fn a_single_selection_list_box_uses_the_cursor_and_refuses_multiple_messages() {
+    let (_, state, windows, mut memory) = setup();
+    let parent = insert_window(&windows, &state, 0);
+    let list = create_system_child(
+        &state,
+        &windows,
+        &mut memory,
+        b"ListBox\0",
+        WS_CHILD | WS_VISIBLE,
+        parent,
+        (4, 4, 60, 52),
+    );
+    add_list_items(
+        &windows,
+        &mut memory,
+        list,
+        &[b"ONE\0", b"TWO\0", b"THREE\0"],
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, list, 0x0186, 1, 0, &mut memory),
+        Some(0)
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, list, 0x0188, 0, 0, &mut memory),
+        Some(1)
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, list, 0x0187, 2, 0, &mut memory),
+        Some(0)
+    );
+    // LB_SETSEL, LB_GETSELCOUNT and LB_GETSELITEMS are multiple-only.
+    assert_eq!(
+        dispatch_system_message(&windows, list, 0x0185, 1, 0, &mut memory),
+        Some(u64::MAX)
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, list, 0x0190, 0, 0, &mut memory),
+        Some(u64::MAX)
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, list, 0x0191, 1, 0x1300, &mut memory),
+        Some(u64::MAX)
+    );
+    // LB_SETCARETINDEX is refused when the single selection owns the focus...
+    assert_eq!(
+        dispatch_system_message(&windows, list, 0x019e, 0, 0, &mut memory),
+        Some(u64::MAX)
+    );
+    // ...and accepted when no item is selected. It also scrolls.
+    assert_eq!(
+        dispatch_system_message(&windows, list, 0x0186, u64::MAX, 0, &mut memory),
+        Some(u64::MAX)
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, list, 0x0188, 0, 0, &mut memory),
+        Some(u64::MAX)
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, list, 0x019e, 2, 0, &mut memory),
+        Some(0)
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, list, 0x019f, 0, 0, &mut memory),
+        Some(2)
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, list, 0x0197, 3, 0, &mut memory),
+        Some(u64::MAX)
+    );
+}
+
+#[test]
+fn a_scrolled_list_box_paints_the_independent_oracle_scene() {
+    let (windows, mut memory, parent, list) =
+        list_scene(WS_CHILD | WS_VISIBLE | WS_VSCROLL, (4, 4, 92, 52));
+    let items: Vec<Vec<u8>> = (0..10)
+        .map(|index| format!("ITEM{index}\0").into())
+        .collect();
+    let borrowed: Vec<&[u8]> = items.iter().map(Vec::as_slice).collect();
+    add_list_items(&windows, &mut memory, list, &borrowed);
+    assert_eq!(
+        dispatch_system_message(&windows, list, 0x0197, 3, 0, &mut memory),
+        Some(0)
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, list, 0x0186, 5, 0, &mut memory),
+        Some(0)
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, parent, WM_PAINT, 0, 0, &mut memory),
+        Some(0)
+    );
+    let table = windows.lock().expect("guest windows");
+    let surface = table.windows[&parent].paint.as_ref().unwrap();
+    assert_eq!(
+        surface.pixels(),
+        include_bytes!("../../../../ui-controls/tests/fixtures/list-scroll-scene.rgba")
+    );
+    check_json_key_pixels(
+        include_str!("../../../../ui-controls/tests/fixtures/list-scroll-scene.json"),
+        surface,
+    );
+}
+
+#[test]
+fn a_multiple_selection_list_box_paints_the_independent_oracle_scene() {
+    let (windows, mut memory, parent, list) =
+        list_scene(WS_CHILD | WS_VISIBLE | LBS_MULTIPLESEL, (4, 4, 80, 52));
+    add_list_items(
+        &windows,
+        &mut memory,
+        list,
+        &[b"ALPHA\0", b"BRAVO\0", b"CHARLIE\0", b"DELTA\0", b"ECHO\0"],
+    );
+    for index in [1u64, 3] {
+        assert_eq!(
+            dispatch_system_message(&windows, list, 0x0185, 1, index, &mut memory),
+            Some(0)
+        );
+    }
+    assert_eq!(
+        dispatch_system_message(&windows, list, 0x0190, 0, 0, &mut memory),
+        Some(2)
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, parent, WM_PAINT, 0, 0, &mut memory),
+        Some(0)
+    );
+    let table = windows.lock().expect("guest windows");
+    let surface = table.windows[&parent].paint.as_ref().unwrap();
+    assert_eq!(
+        surface.pixels(),
+        include_bytes!("../../../../ui-controls/tests/fixtures/list-multi-scene.rgba")
+    );
+    check_json_key_pixels(
+        include_str!("../../../../ui-controls/tests/fixtures/list-multi-scene.json"),
+        surface,
+    );
+}
+
+/// Read the numbers of the first JSON array at or after `start`.
+fn json_numbers(text: &str, start: usize, count: usize) -> (Vec<i64>, usize) {
+    let bytes = text.as_bytes();
+    let mut cursor = start;
+    while cursor < bytes.len() && bytes[cursor] != b'[' {
+        cursor += 1;
+    }
+    cursor += 1;
+    let mut values = Vec::with_capacity(count);
+    while values.len() < count {
+        while cursor < bytes.len() && !bytes[cursor].is_ascii_digit() && bytes[cursor] != b'-' {
+            cursor += 1;
+        }
+        assert!(cursor < bytes.len(), "a JSON array ended early");
+        let begin = cursor;
+        if bytes[cursor] == b'-' {
+            cursor += 1;
+        }
+        while cursor < bytes.len() && bytes[cursor].is_ascii_digit() {
+            cursor += 1;
+        }
+        values.push(text[begin..cursor].parse().expect("a JSON number"));
+    }
+    (values, cursor)
+}
+
+/// Check every ``key_pixels`` entry of the oracle JSON against a surface, so
+/// the artifact is not only checked by its own generator.
+fn check_json_key_pixels(json: &str, surface: &xenora_ui_controls::paint::Surface) {
+    let start = json.find("\"key_pixels\"").expect("key_pixels");
+    let tail = &json[start..];
+    let end = tail.find("\"rect\"").expect("key_pixels end");
+    let section = &tail[..end];
+    let mut cursor = 0;
+    let mut checked = 0;
+    while let Some(offset) = section[cursor..].find("\"color\"") {
+        let color_at = cursor + offset + "\"color\"".len();
+        let (color, after_color) = json_numbers(section, color_at, 4);
+        let point_at = after_color
+            + section[after_color..]
+                .find("\"point\"")
+                .expect("key pixel point")
+            + "\"point\"".len();
+        let (point, after_point) = json_numbers(section, point_at, 2);
+        let rgba = [
+            color[0] as u8,
+            color[1] as u8,
+            color[2] as u8,
+            color[3] as u8,
+        ];
+        assert_eq!(
+            surface.pixel(point[0] as i32, point[1] as i32),
+            Some(rgba),
+            "JSON key pixel ({}, {})",
+            point[0],
+            point[1]
+        );
+        cursor = after_point;
+        checked += 1;
+    }
+    assert!(checked >= 4, "the JSON lists key pixels");
 }

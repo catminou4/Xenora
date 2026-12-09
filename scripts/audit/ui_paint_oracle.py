@@ -26,6 +26,13 @@ children:
   and index 1 selected;
 * a combo box at (72, 4, 44, 16) with the selected text ``TWO``.
 
+The third scene is one 120x64 window with a list box at (4, 4, 92, 52),
+``WS_VSCROLL``, ten items ``ITEM0`` to ``ITEM9``, top index 3 and item 5
+selected. Six rows fit, so the bar shows a thumb for page 6 of range 0..9.
+
+The fourth scene is one 120x64 window with a multiple-selection list box at
+(4, 4, 80, 52), five items and items 1 and 3 selected. It has no scrollbar.
+
 Usage:
     python3 scripts/audit/ui_paint_oracle.py --write  # rebuild the fixtures
     python3 scripts/audit/ui_paint_oracle.py --check  # fail on any drift
@@ -44,6 +51,10 @@ SURFACE_NAME = "paint-scene.rgba"
 GEOMETRY_NAME = "paint-scene.json"
 CONTROLS_SURFACE_NAME = "controls-scene.rgba"
 CONTROLS_GEOMETRY_NAME = "controls-scene.json"
+LIST_SCROLL_SURFACE_NAME = "list-scroll-scene.rgba"
+LIST_SCROLL_GEOMETRY_NAME = "list-scroll-scene.json"
+LIST_MULTI_SURFACE_NAME = "list-multi-scene.rgba"
+LIST_MULTI_GEOMETRY_NAME = "list-multi-scene.json"
 FONT_NAME = "font-chart.txt"
 
 WIDTH = 160
@@ -65,6 +76,10 @@ CELL_WIDTH = 4
 GLYPH_HEIGHT = 5
 LIST_ITEM_HEIGHT = 8
 COMBO_ARROW_WIDTH = 16
+WS_VSCROLL = 0x0020_0000
+LBS_NOINTEGRALHEIGHT = 0x0100
+LBS_DISABLENOSCROLL = 0x1000
+LBS_MULTIPLESEL = 0x0008
 
 # The 3x5 font chart from docs/runtime/desktop-ui.md: three columns per
 # glyph, bit 0 is the top row. Lower-case letters use the upper-case shape.
@@ -285,36 +300,104 @@ def build_surface():
     return bytes(canvas.pixels), geometry
 
 
-def draw_list_box(canvas, x, y, width, height, items, selected, enabled=True):
-    """White client, shadow border, one eight-pixel row per item.
+def draw_scrollbar_widget(
+    canvas, x, y, width, height, minimum, maximum, page, position, enabled=True
+):
+    """The existing scrollbar chrome: track, two arrow boxes and a thumb."""
+    canvas.fill(x, y, width, height, TRACK)
+    canvas.stroke(x, y, width, height, SHADOW)
+    if width - 2 < 3 or height - 2 < 32:
+        return None
+    ix, iy, iw, ih = x + 1, y + 1, width - 2, height - 2
+    for box_top in (iy, iy + ih - 16):
+        canvas.fill(ix, box_top, iw, 16, FACE)
+        canvas.fill(ix + iw // 2 - 1, box_top + 16 // 2 - 1, 3, 3, DARK)
+    travel = (ix, iy + 16, iw, ih - 32)
+    thumb = thumb_rect(minimum, maximum, page, position, travel) if enabled else None
+    if thumb:
+        tx, ty, tw, th = thumb
+        canvas.fill(tx, ty, tw, th, FACE)
+        canvas.stroke(tx, ty, tw, th, DARK)
+    return travel, thumb
 
-    The selected row gets a seven-pixel highlight band starting one pixel
-    above its text. Text is clipped to the client, a row that does not fit is
-    not drawn at all, and a disabled box uses gray text and no band.
+
+def draw_list_box(
+    canvas, x, y, width, height, items, selected, enabled=True, top=0, style=0
+):
+    """White client, shadow border and one eight-pixel row per visible item.
+
+    Rows start at the top index. A selected row gets a highlight band that
+    stops before the bottom border and never covers the side borders or the
+    scrollbar. Text is clipped to the text area and is skipped on a partial
+    last row. A disabled box uses gray text and no band.
+
+    ``LBS_NOINTEGRALHEIGHT`` counts a partly visible last row. ``WS_VSCROLL``
+    shows a vertical scrub bar when the items overflow, or disabled with
+    ``LBS_DISABLENOSCROLL`` when they fit.
     """
     canvas.fill(x, y, width, height, WHITE)
     canvas.stroke(x, y, width, height, SHADOW)
     if width <= 2 or height <= 2:
-        return
+        return {"visible": 0, "top": 0, "bar": None}
+    inner_width = width - 2
+    inner_height = height - 2
+    if inner_height <= 0:
+        visible = 0
+    elif style & LBS_NOINTEGRALHEIGHT:
+        visible = (inner_height + LIST_ITEM_HEIGHT - 1) // LIST_ITEM_HEIGHT
+    else:
+        visible = inner_height // LIST_ITEM_HEIGHT
+    overflow = len(items) > visible
+    show_bar = bool(style & WS_VSCROLL) and (
+        overflow or bool(style & LBS_DISABLENOSCROLL)
+    )
+    bar_width = min(16, inner_width) if show_bar else 0
+    text_width = inner_width - bar_width
     left = x + 2
-    right = x + width - 1
-    columns = max(right - left, 0) // CELL_WIDTH
+    columns = max(text_width - 1, 0) // CELL_WIDTH
     bottom = y + height - 1
-    for index, item in enumerate(items):
-        top = y + 2 + index * LIST_ITEM_HEIGHT
-        # The seven-pixel band stays above the bottom border.
-        if top + LIST_ITEM_HEIGHT - 2 > bottom:
+    top = max(0, min(top, max(0, len(items) - max(visible, 1))))
+    if isinstance(selected, int):
+        chosen = {selected} if selected >= 0 else set()
+    else:
+        chosen = set(selected)
+    for row in range(visible):
+        index = top + row
+        if index >= len(items):
             break
-        chosen = enabled and selected >= 0 and index == selected
-        if chosen:
-            canvas.fill(x + 1, top - 1, width - 2, LIST_ITEM_HEIGHT - 1, HIGHLIGHT)
+        row_top = y + 1 + row * LIST_ITEM_HEIGHT
+        band = max(0, min(LIST_ITEM_HEIGHT - 1, bottom - row_top))
+        if band <= 0:
+            break
+        chosen_row = enabled and index in chosen
+        if chosen_row:
+            canvas.fill(x + 1, row_top, text_width, band, HIGHLIGHT)
+        text_top = row_top + 1
+        if text_top + GLYPH_HEIGHT > bottom:
+            continue
         if not enabled:
             ink = GRAY
-        elif chosen:
+        elif chosen_row:
             ink = HIGHLIGHT_TEXT
         else:
             ink = BLACK
-        canvas.text(left, top, item[:columns], ink)
+        canvas.text(left, text_top, items[index][:columns], ink)
+    bar = None
+    if show_bar:
+        bar_x = x + width - 1 - bar_width
+        bar = draw_scrollbar_widget(
+            canvas,
+            bar_x,
+            y + 1,
+            bar_width,
+            inner_height,
+            0,
+            max(len(items) - 1, 0),
+            max(visible, 1),
+            top,
+            enabled and overflow,
+        )
+    return {"visible": visible, "top": top, "bar": bar}
 
 
 def draw_combo_box(canvas, x, y, width, height, text, enabled=True):
@@ -394,6 +477,87 @@ def build_controls_scene():
     return bytes(canvas.pixels), geometry
 
 
+def build_list_scroll_scene():
+    width, height = 120, 64
+    canvas = Canvas(width, height)
+    canvas.fill(0, 0, width, height, WHITE)
+    lx, ly, lw, lh = 4, 4, 92, 52
+    items = [f"ITEM{index}" for index in range(10)]
+    selected = 5
+    top = 3
+    draw_list_box(
+        canvas, lx, ly, lw, lh, items, {selected}, top=top, style=WS_VSCROLL
+    )
+    bar_x = lx + lw - 1 - 16
+    travel = (bar_x + 1, ly + 1 + 16, 14, lh - 2 - 32)
+    thumb = thumb_rect(0, 9, 6, top, travel)
+    geometry = {
+        "surface": {"width": width, "height": height},
+        "window": {"background": list(WHITE) + [255]},
+        "list_box": {
+            "rect": [lx, ly, lw, lh],
+            "items": items,
+            "selection_mode": "single",
+            "selected": [selected],
+            "top": top,
+            "visible": 6,
+            "text_area": [lx + 1, ly + 1, lw - 2 - 16, lh - 2],
+            "scrollbar": {
+                "rect": [bar_x, ly + 1, 16, lh - 2],
+                "range": [0, 9],
+                "page": 6,
+                "position": top,
+                "thumb": list(thumb) if thumb else None,
+            },
+            "key_pixels": [
+                {"point": [lx, ly], "color": list(SHADOW) + [255]},
+                {"point": [lx + 2, ly + 2], "color": list(BLACK) + [255]},
+                {"point": [lx + 1, ly + 17], "color": list(HIGHLIGHT) + [255]},
+                {"point": [lx + 2, ly + 18], "color": list(HIGHLIGHT_TEXT) + [255]},
+                {"point": [lx + 2 + 5 * CELL_WIDTH, ly + 18], "color": list(HIGHLIGHT) + [255]},
+                {"point": [bar_x, ly + 1], "color": list(SHADOW) + [255]},
+                {"point": [bar_x + 5, ly + 18], "color": list(TRACK) + [255]},
+                {"point": [thumb[0], thumb[1]], "color": list(DARK) + [255]} if thumb else {"point": [bar_x + 1, ly + 20], "color": list(TRACK) + [255]},
+            ],
+        },
+    }
+    return bytes(canvas.pixels), geometry
+
+
+def build_list_multi_scene():
+    width, height = 120, 64
+    canvas = Canvas(width, height)
+    canvas.fill(0, 0, width, height, WHITE)
+    lx, ly, lw, lh = 4, 4, 80, 52
+    items = ["ALPHA", "BRAVO", "CHARLIE", "DELTA", "ECHO"]
+    selected = {1, 3}
+    draw_list_box(canvas, lx, ly, lw, lh, items, selected, style=LBS_MULTIPLESEL)
+    geometry = {
+        "surface": {"width": width, "height": height},
+        "window": {"background": list(WHITE) + [255]},
+        "list_box": {
+            "rect": [lx, ly, lw, lh],
+            "items": items,
+            "selection_mode": "multiple",
+            "selected": sorted(selected),
+            "top": 0,
+            "visible": 6,
+            "scrollbar": None,
+            "key_pixels": [
+                {"point": [lx, ly], "color": list(SHADOW) + [255]},
+                {"point": [lx + 2, ly + 4], "color": list(BLACK) + [255]},
+                {"point": [lx + 1, ly + 9], "color": list(HIGHLIGHT) + [255]},
+                {"point": [lx + 2, ly + 10], "color": list(HIGHLIGHT_TEXT) + [255]},
+                {"point": [lx + 1, ly + 25], "color": list(HIGHLIGHT) + [255]},
+                {"point": [lx + 2, ly + 26], "color": list(HIGHLIGHT_TEXT) + [255]},
+                {"point": [lx + lw - 1, ly + 10], "color": list(SHADOW) + [255]},
+                {"point": [lx + 1, ly + lh - 1], "color": list(SHADOW) + [255]},
+            ],
+        },
+    }
+    return bytes(canvas.pixels), geometry
+
+
 def font_chart() -> bytes:
     """One line per documented glyph: code point and three column bytes."""
     lines = [
@@ -406,12 +570,22 @@ def font_chart() -> bytes:
 def expected_files():
     pixels, geometry = build_surface()
     controls, controls_geometry = build_controls_scene()
+    scroll, scroll_geometry = build_list_scroll_scene()
+    multi, multi_geometry = build_list_multi_scene()
     return {
         SURFACE_NAME: pixels,
         GEOMETRY_NAME: (json.dumps(geometry, indent=2, sort_keys=True) + "\n").encode(),
         CONTROLS_SURFACE_NAME: controls,
         CONTROLS_GEOMETRY_NAME: (
             json.dumps(controls_geometry, indent=2, sort_keys=True) + "\n"
+        ).encode(),
+        LIST_SCROLL_SURFACE_NAME: scroll,
+        LIST_SCROLL_GEOMETRY_NAME: (
+            json.dumps(scroll_geometry, indent=2, sort_keys=True) + "\n"
+        ).encode(),
+        LIST_MULTI_SURFACE_NAME: multi,
+        LIST_MULTI_GEOMETRY_NAME: (
+            json.dumps(multi_geometry, indent=2, sort_keys=True) + "\n"
         ).encode(),
         FONT_NAME: font_chart(),
     }
@@ -431,6 +605,8 @@ def main() -> int:
             (FIXTURES / name).write_bytes(data)
         print(json.dumps(build_surface()[1], indent=2, sort_keys=True))
         print(json.dumps(build_controls_scene()[1], indent=2, sort_keys=True))
+        print(json.dumps(build_list_scroll_scene()[1], indent=2, sort_keys=True))
+        print(json.dumps(build_list_multi_scene()[1], indent=2, sort_keys=True))
         return 0
 
     errors = []
