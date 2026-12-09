@@ -59,6 +59,8 @@ const WM_ENABLE: u64 = 0x000a;
 const WM_CHAR: u64 = 0x0102;
 const BM_GETCHECK: u64 = 0x00f0;
 const BM_SETCHECK: u64 = 0x00f1;
+pub(super) const BM_CLICK: u64 = 0x00f5;
+const WM_COMMAND: u64 = 0x0111;
 const WM_GETDLGCODE: u64 = 0x0087;
 const DM_GETDEFID: u64 = 0x0400;
 const DM_SETDEFID: u64 = 0x0401;
@@ -72,6 +74,11 @@ const DLGC_WANTCHARS: u64 = 0x0080;
 const DLGC_STATIC: u64 = 0x0100;
 const DLGC_BUTTON: u64 = 0x2000;
 const BS_DEFPUSHBUTTON: u32 = 0x0000_0001;
+const BS_TYPEMASK: u32 = 0x0000_000f;
+const BS_AUTOCHECKBOX: u32 = 0x0000_0003;
+const BS_AUTO3STATE: u32 = 0x0000_0006;
+const BS_AUTORADIOBUTTON: u32 = 0x0000_0009;
+const WS_GROUP: u32 = 0x0002_0000;
 const EM_GETSEL: u64 = 0x00b0;
 const EM_SETSEL: u64 = 0x00b1;
 const LB_ADDSTRING: u64 = 0x0180;
@@ -1088,6 +1095,19 @@ pub(super) fn dispatch_to_window(
     if window_owner != owner {
         return Ok(refuse(state, teb, ERROR_WINDOW_OF_OTHER_THREAD));
     }
+    // A direct `BM_CLICK` changes the automatic state here and then delivers
+    // the parent `BN_CLICKED` command through the normal dispatch path, so a
+    // guest dialog procedure sees it before `SendMessage` returns.
+    if matches!(kind, WindowKind::System(SystemClass::Button)) && message == BM_CLICK {
+        let clicked = {
+            let mut windows = desktop.windows.lock().expect("guest windows");
+            click_system_button(&mut windows, hwnd)
+        };
+        let Some((id, parent)) = clicked else {
+            return Ok(CallbackStart::Return(0));
+        };
+        return dispatch_to_window(desktop, state, teb, parent, WM_COMMAND, id, hwnd, memory);
+    }
     let procedure = if dialog_proc != 0 {
         Some(dialog_proc)
     } else if matches!(kind, WindowKind::Guest(_)) {
@@ -1142,6 +1162,93 @@ impl CallbackTask for ShowTask {
         }
         Ok(CallbackStep::Return(u64::from(self.previous)))
     }
+}
+
+fn is_auto_radiobutton(window: &Window) -> bool {
+    matches!(window.kind, WindowKind::System(SystemClass::Button))
+        && window.style & BS_TYPEMASK == BS_AUTORADIOBUTTON
+}
+
+/// The `WS_GROUP`-delimited group that contains `index`. The first control of
+/// a group carries `WS_GROUP`; the group ends before the next such control.
+pub(super) fn group_bounds(
+    windows: &WindowState,
+    children: &[u64],
+    index: usize,
+) -> (usize, usize) {
+    let mut start = 0;
+    for position in (0..=index).rev() {
+        if windows
+            .windows
+            .get(&children[position])
+            .is_some_and(|window| window.style & WS_GROUP != 0)
+        {
+            start = position;
+            break;
+        }
+    }
+    let mut end = children.len();
+    for (position, child) in children.iter().enumerate().skip(index + 1) {
+        if windows
+            .windows
+            .get(child)
+            .is_some_and(|window| window.style & WS_GROUP != 0)
+        {
+            end = position;
+            break;
+        }
+    }
+    (start, end)
+}
+
+/// Apply the documented automatic state change of a system button and return
+/// the identifier and parent for its `BN_CLICKED` notification. A disabled,
+/// invisible or parentless button does nothing.
+pub(super) fn click_system_button(windows: &mut WindowState, control: u64) -> Option<(u64, u64)> {
+    let (kind, style, id, parent, enabled, visible) = {
+        let window = windows.windows.get(&control)?;
+        (
+            window.kind,
+            window.style,
+            window.id,
+            window.parent,
+            window.enabled,
+            window.visible,
+        )
+    };
+    if kind != WindowKind::System(SystemClass::Button) || !enabled || !visible || parent == 0 {
+        return None;
+    }
+    match style & BS_TYPEMASK {
+        BS_AUTOCHECKBOX => {
+            if let Some(window) = windows.windows.get_mut(&control) {
+                window.check = u32::from(window.check == 0);
+            }
+        }
+        BS_AUTO3STATE => {
+            if let Some(window) = windows.windows.get_mut(&control) {
+                window.check = (window.check + 1) % 3;
+            }
+        }
+        BS_AUTORADIOBUTTON => {
+            let children = windows.windows.get(&parent)?.children.clone();
+            let index = children.iter().position(|child| *child == control)?;
+            let (start, end) = group_bounds(windows, &children, index);
+            for child in &children[start..end] {
+                if *child != control
+                    && windows.windows.get(child).is_some_and(is_auto_radiobutton)
+                    && let Some(window) = windows.windows.get_mut(child)
+                {
+                    window.check = 0;
+                }
+            }
+            if let Some(window) = windows.windows.get_mut(&control) {
+                window.check = 1;
+            }
+        }
+        _ => {}
+    }
+    Some((u64::from(id), parent))
 }
 
 /// The documented default `WM_GETDLGCODE` answer of a predefined control.

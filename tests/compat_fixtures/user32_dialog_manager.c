@@ -72,6 +72,7 @@ IMPORT __declspec(noreturn) void __stdcall ExitProcess(u32);
 #define WM_GETDLGCODE 0x0087u
 #define WM_INITDIALOG 0x0110u
 #define BM_GETCHECK 0x00f0u
+#define BM_CLICK 0x00f5u
 
 #define DM_GETDEFID 0x0400u
 #define DM_SETDEFID 0x0401u
@@ -131,6 +132,8 @@ static handle control_green;
 static handle control_blue;
 static handle control_check;
 static handle control_apply;
+static handle control_disabled;
+static handle control_hidden;
 static handle filter1;
 static handle filter2;
 static handle filter3;
@@ -208,7 +211,7 @@ static void build_template(void)
     template_length = 0;
     put32(WS_POPUP | WS_CAPTION | DS_MODALFRAME);
     put32(0);
-    put16(13);
+    put16(14);
     put16(0);
     put16(0);
     put16(140);
@@ -384,14 +387,19 @@ static void run_phase(int wide)
     control_blue = GetDlgItem(dialog, ID_BLUE);
     control_check = GetDlgItem(dialog, ID_CHECK);
     control_apply = GetDlgItem(dialog, ID_APPLY);
+    control_disabled = GetDlgItem(dialog, ID_DISABLED);
+    control_hidden = GetDlgItem(dialog, ID_HIDDEN);
     filter1 = GetDlgItem(dialog, ID_FILTER1);
     filter2 = GetDlgItem(dialog, ID_FILTER2);
     filter3 = GetDlgItem(dialog, ID_FILTER3);
     CHECK(control_edit != 0 && control_ok != 0 && control_cancel != 0 &&
               control_red != 0 && control_green != 0 && control_blue != 0 &&
               control_check != 0 && control_apply != 0 &&
-              filter1 != 0 && filter2 != 0 && filter3 != 0,
+              filter1 != 0 && filter2 != 0,
           101);
+    CHECK(control_disabled != 0, 501);
+    CHECK(control_hidden != 0, 502);
+    CHECK(filter3 != 0, 503);
 
     // Plain Tab with the focus outside starts at the first tab stop.
     SetFocus(0);
@@ -581,6 +589,38 @@ static void run_phase(int wide)
     check_focus(control_ok, 269);
     expect_command(0, IDOK, control_ok, 270);
     CHECK(command_count == 1, 273);
+
+    // A direct BM_CLICK follows the same automatic button rules and notifies.
+    SetFocus(control_edit);
+    reset_records();
+    SendMessageA(control_ok, BM_CLICK, 0, 0);
+    expect_command(0, IDOK, control_ok, 285);
+    CHECK(command_count == 1, 288);
+    check_focus(control_edit, 289);
+
+    reset_records();
+    CHECK(check_state(control_check, 0) == 0, 290);
+    SendMessageA(control_check, BM_CLICK, 0, 0);
+    expect_command(0, ID_CHECK, control_check, 291);
+    CHECK(command_count == 1, 294);
+    CHECK(check_state(control_check, 0) == 1, 295);
+    reset_records();
+    SendMessageA(control_check, BM_CLICK, 0, 0);
+    CHECK(command_count == 1, 296);
+    CHECK(check_state(control_check, 0) == 0, 297);
+
+    reset_records();
+    SendMessageA(control_red, BM_CLICK, 0, 0);
+    expect_command(0, ID_RED, control_red, 298);
+    CHECK(check_state(control_red, 0) == 1, 301);
+    CHECK(check_state(control_green, 0) == 0, 302);
+    CHECK(check_state(control_blue, 0) == 0, 303);
+
+    // Disabled and invisible buttons do not answer a click.
+    reset_records();
+    SendMessageA(control_disabled, BM_CLICK, 0, 0);
+    SendMessageA(control_hidden, BM_CLICK, 0, 0);
+    CHECK(command_count == 0, 304);
 
     // Disabled and invisible labels do not match.
     SetFocus(control_ok);

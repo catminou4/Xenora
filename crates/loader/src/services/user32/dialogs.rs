@@ -22,7 +22,8 @@ use super::desktop::DesktopState;
 use super::dialog_creation::{PreparedChild, prepare};
 use super::windows::{
     Desktop, ERROR_INVALID_WINDOW_HANDLE, ERROR_WINDOW_OF_OTHER_THREAD, SystemClass, Window,
-    WindowKind, WindowState, create_dialog, dispatch_to_window, read_ansi_text,
+    WindowKind, WindowState, click_system_button, create_dialog, dispatch_to_window, group_bounds,
+    read_ansi_text,
 };
 use super::{MODULE, MSG_SIZE, MessageQueues, WM_QUIT, prune_message_queues};
 use crate::cpu::ExitReason;
@@ -55,12 +56,9 @@ const VK_UP: u32 = 0x26;
 const VK_RIGHT: u32 = 0x27;
 const VK_DOWN: u32 = 0x28;
 const WS_TABSTOP: u32 = 0x0001_0000;
-const WS_GROUP: u32 = 0x0002_0000;
 const SS_NOPREFIX: u32 = 0x0000_0080;
 const BS_TYPEMASK: u32 = 0x0000_000f;
-const BS_AUTOCHECKBOX: u32 = 0x0000_0003;
 const BS_RADIOBUTTON: u32 = 0x0000_0004;
-const BS_AUTO3STATE: u32 = 0x0000_0006;
 const BS_AUTORADIOBUTTON: u32 = 0x0000_0009;
 const DLGC_WANTARROWS: u32 = 0x0000_0001;
 const DLGC_WANTTAB: u32 = 0x0000_0002;
@@ -862,17 +860,10 @@ impl DialogKeyTask {
     }
 
     fn click_button(&self, control: u64) -> Option<DialogAction> {
-        let (kind, style, id, parent, enabled, visible) = {
+        let (kind, parent, enabled, visible) = {
             let windows = self.desktop.windows.lock().expect("guest windows");
             let window = windows.windows.get(&control)?;
-            (
-                window.kind,
-                window.style,
-                window.id,
-                window.parent,
-                window.enabled,
-                window.visible,
-            )
+            (window.kind, window.parent, window.enabled, window.visible)
         };
         if !enabled || !visible || parent != self.hwnd {
             return None;
@@ -886,46 +877,12 @@ impl DialogKeyTask {
             }),
             WindowKind::System(SystemClass::Button) => {
                 let mut windows = self.desktop.windows.lock().expect("guest windows");
-                match style & BS_TYPEMASK {
-                    BS_AUTOCHECKBOX => {
-                        if let Some(window) = windows.windows.get_mut(&control) {
-                            window.check = u32::from(window.check == 0);
-                        }
-                    }
-                    BS_AUTO3STATE => {
-                        if let Some(window) = windows.windows.get_mut(&control) {
-                            window.check = (window.check + 1) % 3;
-                        }
-                    }
-                    BS_AUTORADIOBUTTON => {
-                        let children = windows
-                            .windows
-                            .get(&self.hwnd)
-                            .map(|dialog| dialog.children.clone())?;
-                        let index = children.iter().position(|child| *child == control)?;
-                        let (start, end) = {
-                            let dialog = windows.windows.get(&self.hwnd)?;
-                            group_bounds(&windows, &dialog.children, index)
-                        };
-                        for child in &children[start..end] {
-                            if *child != control
-                                && windows.windows.get(child).is_some_and(is_auto_radiobutton)
-                                && let Some(window) = windows.windows.get_mut(child)
-                            {
-                                window.check = 0;
-                            }
-                        }
-                        if let Some(window) = windows.windows.get_mut(&control) {
-                            window.check = 1;
-                        }
-                    }
-                    _ => {}
-                }
+                let (id, _) = click_system_button(&mut windows, control)?;
                 drop(windows);
                 Some(DialogAction::Send {
                     target: self.hwnd,
                     message: WM_COMMAND,
-                    wparam: u64::from(id),
+                    wparam: id,
                     lparam: control,
                 })
             }
@@ -981,11 +938,6 @@ fn is_radiobutton(window: &Window) -> bool {
             window.style & BS_TYPEMASK,
             BS_RADIOBUTTON | BS_AUTORADIOBUTTON
         )
-}
-
-fn is_auto_radiobutton(window: &Window) -> bool {
-    matches!(window.kind, WindowKind::System(SystemClass::Button))
-        && window.style & BS_TYPEMASK == BS_AUTORADIOBUTTON
 }
 
 fn is_group_member(windows: &WindowState, child: u64) -> bool {
@@ -1046,34 +998,6 @@ fn tab_after(windows: &WindowState, dialog: u64, index: usize) -> Option<u64> {
         }
     }
     None
-}
-
-/// The `WS_GROUP`-delimited group that contains `index`. The first control of
-/// a group carries `WS_GROUP`; the group ends before the next such control.
-fn group_bounds(windows: &WindowState, children: &[u64], index: usize) -> (usize, usize) {
-    let mut start = 0;
-    for position in (0..=index).rev() {
-        if windows
-            .windows
-            .get(&children[position])
-            .is_some_and(|window| window.style & WS_GROUP != 0)
-        {
-            start = position;
-            break;
-        }
-    }
-    let mut end = children.len();
-    for (position, child) in children.iter().enumerate().skip(index + 1) {
-        if windows
-            .windows
-            .get(child)
-            .is_some_and(|window| window.style & WS_GROUP != 0)
-        {
-            end = position;
-            break;
-        }
-    }
-    (start, end)
 }
 
 fn group_target(windows: &WindowState, dialog: u64, focus: u64, previous: bool) -> Option<u64> {

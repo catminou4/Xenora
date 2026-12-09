@@ -251,7 +251,9 @@ procedure with `WM_COMMAND` and bit 16 of `wParam` set; it does not post.
   same rules and sends the parent `WM_COMMAND` with the control identifier and
   `BN_CLICKED` (zero) in the high word and the control handle in `lParam`.
   A guest-class control receives `BM_CLICK` instead and is responsible for
-  its own notification.
+  its own notification. A guest `SendMessage` with `BM_CLICK` to a system
+  button performs the same automatic check and option-button changes and
+  sends the parent `BN_CLICKED`; a disabled or invisible button does nothing.
 - A `WM_SYSCHAR` mnemonic search scans enabled, visible child labels in
   creation order. It reads the first unescaped `&` (`&&` is a literal
   ampersand), ignores `SS_NOPREFIX` statics, and compares case-insensitively.
@@ -316,9 +318,7 @@ procedure with `WM_COMMAND` and bit 16 of `wParam` set; it does not post.
 - `DM_SETDEFID` changes the identifier but does not repaint a default-button
   border; Windows itself documents that the old border can remain. A mouse
   double-click, default-button animation and IME interaction are absent
-  because there is no host input or IME. A guest `SendMessage(button,
-  BM_CLICK)` to a system button is not handled; the manager's own Space,
-  arrow and mnemonic paths implement the click rules internally.
+  because there is no host input or IME.
 - No resource lookup for menu or title ordinals: such a control starts with
   empty text.
 - No themed drawing, no compositor and no IME.
@@ -436,8 +436,11 @@ procedure with `WM_COMMAND` and bit 16 of `wParam` set; it does not post.
   the arrows move and click the option buttons in both directions and wrap
   inside the group; `WS_TABSTOP` follows the reached option button; Space
   toggles the checkbox and clicks the option button; Space on the edit is
-  refused by `DLGC_WANTCHARS`; the `&Apply` mnemonic focuses and clicks the
-  button; the `&OK` default mnemonic focuses and commands the default button;
+  refused by `DLGC_WANTCHARS`; direct `BM_CLICK` clicks the push button,
+  toggles the checkbox and checks the option button with a notification, and
+  disabled or invisible buttons do not notify; the `&Apply` mnemonic focuses
+  and clicks the button; the `&OK` default mnemonic focuses and commands the
+  default button;
   the `&Name` static mnemonic focuses the edit; `&Disabled` and `&Hidden` do
   not match; `DM_GETDEFID` returns `0x534B0001`; `DM_SETDEFID` switches Enter
   to Cancel and to an identifier with no control; a cleared default makes
