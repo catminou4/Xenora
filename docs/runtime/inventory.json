@@ -12578,6 +12578,26 @@
       "family": "windows-system",
       "kind": "name",
       "library": "kernel32.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "ActivateActCtx"
+    },
+    {
+      "data_import": false,
+      "family": "windows-system",
+      "kind": "name",
+      "library": "kernel32.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "AddRefActCtx"
+    },
+    {
+      "data_import": false,
+      "family": "windows-system",
+      "kind": "name",
+      "library": "kernel32.dll",
       "source": "typed",
       "status": "partial",
       "status_explicit": true,
@@ -12662,6 +12682,26 @@
       "status": "partial",
       "status_explicit": true,
       "symbol": "CopyFileW"
+    },
+    {
+      "data_import": false,
+      "family": "windows-system",
+      "kind": "name",
+      "library": "kernel32.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "CreateActCtxA"
+    },
+    {
+      "data_import": false,
+      "family": "windows-system",
+      "kind": "name",
+      "library": "kernel32.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "CreateActCtxW"
     },
     {
       "data_import": false,
@@ -13011,6 +13051,16 @@
       "source": "manual",
       "status": "partial",
       "status_explicit": true,
+      "symbol": "DeactivateActCtx"
+    },
+    {
+      "data_import": false,
+      "family": "windows-system",
+      "kind": "name",
+      "library": "kernel32.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
       "symbol": "DebugBreak"
     },
     {
@@ -13082,6 +13132,66 @@
       "status": "partial",
       "status_explicit": true,
       "symbol": "EnterCriticalSection"
+    },
+    {
+      "data_import": false,
+      "family": "windows-system",
+      "kind": "name",
+      "library": "kernel32.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "EnumResourceLanguagesA"
+    },
+    {
+      "data_import": false,
+      "family": "windows-system",
+      "kind": "name",
+      "library": "kernel32.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "EnumResourceLanguagesW"
+    },
+    {
+      "data_import": false,
+      "family": "windows-system",
+      "kind": "name",
+      "library": "kernel32.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "EnumResourceNamesA"
+    },
+    {
+      "data_import": false,
+      "family": "windows-system",
+      "kind": "name",
+      "library": "kernel32.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "EnumResourceNamesW"
+    },
+    {
+      "data_import": false,
+      "family": "windows-system",
+      "kind": "name",
+      "library": "kernel32.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "EnumResourceTypesA"
+    },
+    {
+      "data_import": false,
+      "family": "windows-system",
+      "kind": "name",
+      "library": "kernel32.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "EnumResourceTypesW"
     },
     {
       "data_import": false,
@@ -13282,6 +13392,46 @@
       "status": "partial",
       "status_explicit": true,
       "symbol": "FindNextVolumeW"
+    },
+    {
+      "data_import": false,
+      "family": "windows-system",
+      "kind": "name",
+      "library": "kernel32.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "FindResourceA"
+    },
+    {
+      "data_import": false,
+      "family": "windows-system",
+      "kind": "name",
+      "library": "kernel32.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "FindResourceExA"
+    },
+    {
+      "data_import": false,
+      "family": "windows-system",
+      "kind": "name",
+      "library": "kernel32.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "FindResourceExW"
+    },
+    {
+      "data_import": false,
+      "family": "windows-system",
+      "kind": "name",
+      "library": "kernel32.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "FindResourceW"
     },
     {
       "data_import": false,
@@ -13572,6 +13722,16 @@
       "status": "implemented",
       "status_explicit": true,
       "symbol": "GetConsoleWindow"
+    },
+    {
+      "data_import": false,
+      "family": "windows-system",
+      "kind": "name",
+      "library": "kernel32.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "GetCurrentActCtx"
     },
     {
       "data_import": false,
@@ -14811,6 +14971,16 @@
       "source": "manual",
       "status": "partial",
       "status_explicit": true,
+      "symbol": "LoadResource"
+    },
+    {
+      "data_import": false,
+      "family": "windows-system",
+      "kind": "name",
+      "library": "kernel32.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
       "symbol": "LocalAlloc"
     },
     {
@@ -14922,6 +15092,16 @@
       "status": "partial",
       "status_explicit": true,
       "symbol": "LockFileEx"
+    },
+    {
+      "data_import": false,
+      "family": "windows-system",
+      "kind": "name",
+      "library": "kernel32.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "LockResource"
     },
     {
       "data_import": false,
@@ -15262,6 +15442,16 @@
       "status": "partial",
       "status_explicit": true,
       "symbol": "ReadProcessMemory"
+    },
+    {
+      "data_import": false,
+      "family": "windows-system",
+      "kind": "name",
+      "library": "kernel32.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "ReleaseActCtx"
     },
     {
       "data_import": false,
@@ -15752,6 +15942,16 @@
       "status": "partial",
       "status_explicit": true,
       "symbol": "SignalObjectAndWait"
+    },
+    {
+      "data_import": false,
+      "family": "windows-system",
+      "kind": "name",
+      "library": "kernel32.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "SizeofResource"
     },
     {
       "data_import": false,
@@ -24191,6 +24391,26 @@
       "source": "manual",
       "status": "partial",
       "status_explicit": true,
+      "symbol": "LoadStringA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "user32.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "LoadStringW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "user32.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
       "symbol": "MapDialogRect"
     },
     {
@@ -24842,6 +25062,66 @@
       "status": "partial",
       "status_explicit": true,
       "symbol": "wcsrchr"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "version.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "GetFileVersionInfoA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "version.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "GetFileVersionInfoSizeA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "version.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "GetFileVersionInfoSizeW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "version.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "GetFileVersionInfoW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "version.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "VerQueryValueA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "version.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "VerQueryValueW"
     },
     {
       "data_import": false,
@@ -28107,15 +28387,15 @@
   "summary": {
     "aliases": 1139,
     "api_set_aliases": 922,
-    "canonical_services": 1652,
+    "canonical_services": 1680,
     "data_import_services": 20,
     "duplicate_registrations": 0,
     "implemented": 309,
     "implicit_status_services": 19,
-    "libraries": 39,
-    "manual_services": 588,
+    "libraries": 40,
+    "manual_services": 616,
     "ordinal_aliases": 35,
-    "partial": 1328,
+    "partial": 1356,
     "structural_consistency_findings": 6,
     "stub": 15,
     "typed_registry_entries": 1064,

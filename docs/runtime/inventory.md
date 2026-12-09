@@ -12,12 +12,12 @@ independent acceptance or compatibility claims.
 
 | Measure | Count |
 | --- | --- |
-| Canonical services | 1652 |
+| Canonical services | 1680 |
 | Typed registry services | 1064 |
-| Manual code registrations | 588 |
-| Canonical libraries | 39 |
+| Manual code registrations | 616 |
+| Canonical libraries | 40 |
 | Implemented | 309 |
-| Partial | 1328 |
+| Partial | 1356 |
 | Stub | 15 |
 | Data-import services | 20 |
 | Aliases of every kind | 1139 |
@@ -40,7 +40,7 @@ independent acceptance or compatibility claims.
 | <code>comctl32.dll</code> | <code>other</code> | 7 | 0 | 7 | 0 | 0 | 7 | 0 | 0 |
 | <code>dwmapi.dll</code> | <code>other</code> | 8 | 0 | 8 | 0 | 0 | 8 | 0 | 0 |
 | <code>imm32.dll</code> | <code>other</code> | 35 | 0 | 35 | 0 | 0 | 35 | 0 | 0 |
-| <code>kernel32.dll</code> | <code>windows-system</code> | 372 | 319 | 53 | 0 | 20 | 345 | 7 | 4 |
+| <code>kernel32.dll</code> | <code>windows-system</code> | 392 | 319 | 73 | 0 | 20 | 365 | 7 | 4 |
 | <code>libgcc_s_seh-1.dll</code> | <code>c++-support</code> | 1 | 0 | 1 | 0 | 1 | 0 | 0 | 0 |
 | <code>libstdc++-6.dll</code> | <code>c++-support</code> | 18 | 3 | 15 | 0 | 15 | 3 | 0 | 0 |
 | <code>libwinpthread-1.dll</code> | <code>c++-support</code> | 8 | 7 | 1 | 0 | 4 | 4 | 0 | 0 |
@@ -52,9 +52,10 @@ independent acceptance or compatibility claims.
 | <code>msvcrt.dll</code> | <code>c-runtime</code> | 39 | 30 | 9 | 7 | 13 | 26 | 0 | 7 |
 | <code>psapi.dll</code> | <code>windows-system</code> | 1 | 1 | 0 | 0 | 0 | 1 | 0 | 0 |
 | <code>ucrtbase.dll</code> | <code>c-runtime</code> | 351 | 326 | 25 | 0 | 116 | 235 | 0 | 2 |
-| <code>user32.dll</code> | <code>other</code> | 112 | 0 | 112 | 0 | 0 | 112 | 0 | 0 |
+| <code>user32.dll</code> | <code>other</code> | 114 | 0 | 114 | 0 | 0 | 114 | 0 | 0 |
 | <code>uxtheme.dll</code> | <code>other</code> | 21 | 0 | 21 | 0 | 0 | 21 | 0 | 0 |
 | <code>vcruntime140.dll</code> | <code>other</code> | 5 | 1 | 4 | 0 | 0 | 5 | 0 | 0 |
+| <code>version.dll</code> | <code>other</code> | 6 | 0 | 6 | 0 | 0 | 6 | 0 | 0 |
 | <code>winhttp.dll</code> | <code>other</code> | 19 | 0 | 19 | 0 | 0 | 19 | 0 | 0 |
 | <code>winmm.dll</code> | <code>other</code> | 35 | 35 | 0 | 0 | 3 | 32 | 0 | 0 |
 | <code>ws2_32.dll</code> | <code>windows-networking</code> | 65 | 0 | 65 | 0 | 6 | 59 | 0 | 6 |
