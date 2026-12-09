@@ -437,8 +437,6 @@ struct ObjectState {
     last_process_id: u32,
     pipe_owners: BTreeMap<(u64, u32), u32>,
     /// Pending launches and open handles own the process objects.
-    child_processes: BTreeMap<u32, Weak<ChildProcess>>,
-    files: BTreeMap<String, Arc<Mutex<SparsePageStorage>>>,
     object_security: advapi::object_security::ObjectSecurity,
     power_requests200: BTreeMap<u64, (u32, [u32; 4])>,
     named_events200: BTreeMap<(u32, String), Weak<Mutex<events::Waitable>>>,
