@@ -2,15 +2,16 @@
 
 //! `PlaySound` and `sndPlaySound` (`playsoundapi.h`).
 //!
-//! A sound is a RIFF image in guest memory, named by `SND_MEMORY`, or a file on
-//! the synthetic drive. It decodes through [`super::wav`] and joins the device
-//! queue, so the guest hears it through the same mixer volume as every other
-//! sound of the process.
+//! A sound is a RIFF image in guest memory, named by `SND_MEMORY`, a file on
+//! the synthetic drive, or a `WAVE` resource of an admitted guest image, named
+//! by `SND_RESOURCE` together with its module handle. It decodes through
+//! [`super::wav`] and joins the device queue, so the guest hears it through the
+//! same mixer volume as every other sound of the process.
 //!
-//! The flags this service does not model are refused, not ignored: a resource
-//! (`SND_RESOURCE`) needs an image resource finder, and a sound name that is
-//! not a file (`SND_ALIAS`) needs the system sound table. `SND_LOOP` repeats
-//! until the ten-second device queue is full, and `SND_PURGE` empties it.
+//! The flags this service does not model are refused, not ignored: a sound
+//! name that is not a file (`SND_ALIAS`) needs the system sound table.
+//! `SND_LOOP` repeats until the ten-second device queue is full, and
+//! `SND_PURGE` empties it.
 
 use super::{MMSYSERR_INVALPARAM, Winmm};
 use crate::memory::{GuestMemory, MemoryError};
@@ -87,13 +88,15 @@ pub(crate) fn play_sound(
         winmm.purge();
         return true;
     }
-    // An image resource needs the resource directory of a module, which this
-    // service does not read.
-    if flags & SND_RESOURCE == SND_RESOURCE || module != 0 {
+    // A module handle belongs to a resource request; without one the call
+    // names a file, an image or an alias.
+    if flags & SND_RESOURCE != SND_RESOURCE && module != 0 {
         return false;
     }
-    // A name that is not a file needs the system sound table.
-    if flags & SND_FILENAME == 0 && flags & SND_MEMORY == 0 {
+    // A name that is not a file, an image or a resource needs the system
+    // sound table, which this service does not have.
+    if flags & SND_FILENAME == 0 && flags & SND_MEMORY == 0 && flags & SND_RESOURCE != SND_RESOURCE
+    {
         return false;
     }
     // Looping needs an asynchronous request, as documented.
@@ -103,11 +106,20 @@ pub(crate) fn play_sound(
     if flags & SND_NOSTOP != 0 && winmm.is_playing() {
         return false;
     }
-    let bytes = match load(services, memory, sound, flags, wide) {
-        Ok(bytes) => bytes,
-        // Without SND_NODEFAULT Windows would play its default sound. This
-        // device has none, so the call reports the failure either way.
-        Err(_) => return false,
+    let bytes = if flags & SND_RESOURCE == SND_RESOURCE {
+        // The resource is the `WAVE` type of the module's admitted image; a
+        // missing resource is the documented failed call.
+        match services.wave_resource(module, sound, wide, memory) {
+            Some(bytes) => bytes,
+            None => return false,
+        }
+    } else {
+        match load(services, memory, sound, flags, wide) {
+            Ok(bytes) => bytes,
+            // Without SND_NODEFAULT Windows would play its default sound. This
+            // device has none, so the call reports the failure either way.
+            Err(_) => return false,
+        }
     };
     let pcm = match super::wav::decode(&bytes) {
         Ok(pcm) => pcm,

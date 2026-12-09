@@ -55,6 +55,7 @@ const SND_LOOP: u64 = 0x0008;
 const SND_NOSTOP: u64 = 0x0010;
 const SND_PURGE: u64 = 0x0040;
 const SND_FILENAME: u64 = 0x0002_0000;
+const SND_RESOURCE: u64 = 0x0004_0004;
 
 const MMSYSERR_NOERROR: u64 = 0;
 const MMSYSERR_INVALHANDLE: u64 = 5;
@@ -299,6 +300,44 @@ fn play_sound_refuses_what_it_cannot_play() {
     );
     let queued = guest.state.drain_winmm_pcm(1024);
     assert!(!queued.is_empty());
+}
+
+#[test]
+fn play_sound_resource_reads_the_guest_image() {
+    let image = wave("pcm16");
+    let broken = b"RIFF\x10\x00\x00\x00WAVEjunk";
+    let mut guest =
+        Guest::with_resources(IMPORTS, &[(2, image.as_slice()), (3, broken.as_slice())]);
+
+    // SND_RESOURCE names the WAVE resource of the module's admitted image.
+    assert_eq!(
+        guest.call("PlaySoundW", &[2, BASE, SND_RESOURCE]),
+        1,
+        "a WAVE resource by identifier"
+    );
+    check_queue(&mut guest, "pcm16");
+
+    // A missing identifier is the documented failed call, with no sound.
+    assert_eq!(guest.call("PlaySoundW", &[99, BASE, SND_RESOURCE]), 0);
+    assert!(guest.state.drain_winmm_pcm(16).is_empty());
+
+    // A payload that is not a wave file is refused, not guessed.
+    assert_eq!(guest.call("PlaySoundW", &[3, BASE, SND_RESOURCE]), 0);
+    assert!(guest.state.drain_winmm_pcm(16).is_empty());
+
+    // A handle that names no admitted image is refused.
+    assert_eq!(
+        guest.call("PlaySoundW", &[2, BASE + 0x1000, SND_RESOURCE]),
+        0
+    );
+
+    // The narrow entry point resolves the same identifier.
+    assert_eq!(guest.call("PlaySoundA", &[2, BASE, SND_RESOURCE]), 1);
+    check_queue(&mut guest, "pcm16");
+
+    // A null module handle names the main image, as it does on Windows.
+    assert_eq!(guest.call("PlaySoundW", &[2, 0, SND_RESOURCE]), 1);
+    check_queue(&mut guest, "pcm16");
 }
 
 #[test]

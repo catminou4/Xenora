@@ -79,12 +79,16 @@ The device has no clock that advances while the guest does nothing, so
 ## `PlaySound` and `sndPlaySound`
 
 `PlaySoundW/A` and `sndPlaySoundW/A` play a RIFF/WAVE image from guest memory
-(`SND_MEMORY`) or a file on the synthetic drive (`SND_FILENAME`). `SND_ASYNC`,
-`SND_LOOP`, `SND_NOSTOP` and `SND_PURGE` follow the documented rules: a loop
-needs an asynchronous request, `SND_NOSTOP` refuses a sound while the device is
-busy, and `SND_PURGE` drops the queued sound. A module resource is refused
-because this service does not read the resource directory, and a system alias
-is refused because no system sound set exists.
+(`SND_MEMORY`), a file on the synthetic drive (`SND_FILENAME`) or a `WAVE`
+resource of a guest image (`SND_RESOURCE` with its module handle). The resource
+is resolved by the same `ResourceRuntime` that serves `FindResource`, which the
+standard service startup now registers for every process. A null module handle
+names the main image. `SND_ASYNC`, `SND_LOOP`, `SND_NOSTOP` and `SND_PURGE`
+follow the documented rules: a loop needs an asynchronous request,
+`SND_NOSTOP` refuses a sound while the device is busy, and `SND_PURGE` drops the
+queued sound. A missing identifier, a handle that names no admitted image and a
+payload that is not a wave file all return `FALSE`. A system alias is refused
+because no system sound set exists.
 
 ## Verification
 
@@ -92,10 +96,11 @@ is refused because no system sound set exists.
 sample levels, the Standard MIDI File and the MIDI note states from the public
 RIFF, WAVEFORMATEX, ITU-T G.711, MIDI 1.0 and Standard MIDI File rules. It does
 not import the Rust code. `crates/loader/tests/runtime_winmm.rs` imports
-`winmm.dll` into a guest PE and checks nine cases through the guest dispatch
+`winmm.dll` into a guest PE and checks ten cases through the guest dispatch
 path: three wave encodings, file playback and purge, refusals, `waveaudio`
 playback and error codes, the parser errors, the sequencer length, the MIDI
-wire format and the mixer gain and mute.
+wire format, the mixer gain and mute, and a `WAVE` resource played through
+`SND_RESOURCE` by identifier and module handle.
 
 ## Limits
 
@@ -105,6 +110,6 @@ wire format and the mixer gain and mute.
 - A `sequencer` device never renders audio; only its length is modelled.
 - No notification callback is posted for MIDI, MCI or mixer objects.
 - MCI models milliseconds only; other time formats are refused.
-- `PlaySound` cannot load a module resource or a system alias.
+- `PlaySound` cannot play a system alias; no system sound set exists.
 - No Windows execution comparison was made, and this is not a statement of
   compatibility with a specific Windows version.

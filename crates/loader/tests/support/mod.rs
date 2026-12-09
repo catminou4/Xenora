@@ -154,6 +154,101 @@ fn build_image_symbols(
     (pe, slots)
 }
 
+/// Build the standard image with one `.rsrc` section that holds a `WAVE`
+/// resource per `(id, payload)` pair, each in en-US.
+pub fn build_image_with_resources(
+    imports: &[(&str, &str)],
+    resources: &[(u32, &[u8])],
+) -> (Vec<u8>, Vec<u32>) {
+    /// RVA of the `.rsrc` section, after the `.idat` section.
+    const RVA: u32 = 0x15000;
+    /// File offset of the section, after the two sections of the base image.
+    const RAW: usize = IDATA_RAW + IDATA_LEN;
+    let (mut pe, slots) = build_image(imports, &[]);
+    if resources.is_empty() {
+        return (pe, slots);
+    }
+    let tree = resource_tree(RVA, resources);
+    assert!(tree.len() <= 0x1000, "the resource section fits one page");
+    pe[0x86..0x88].copy_from_slice(&3u16.to_le_bytes());
+    pe[0x98 + 56..0x98 + 60].copy_from_slice(&(RVA + 0x1000).to_le_bytes());
+    let directory = 0x98 + 128;
+    pe[directory..directory + 4].copy_from_slice(&RVA.to_le_bytes());
+    pe[directory + 4..directory + 8].copy_from_slice(&(tree.len() as u32).to_le_bytes());
+    let section = 0x188 + 80;
+    pe[section..section + 8].copy_from_slice(b".rsrc\0\0\0");
+    pe[section + 8..section + 12].copy_from_slice(&(tree.len() as u32).to_le_bytes());
+    pe[section + 12..section + 16].copy_from_slice(&RVA.to_le_bytes());
+    pe[section + 16..section + 20].copy_from_slice(&0x200u32.to_le_bytes());
+    pe[section + 20..section + 24].copy_from_slice(&(RAW as u32).to_le_bytes());
+    pe[section + 36..section + 40].copy_from_slice(&0x4000_0040u32.to_le_bytes());
+    pe.resize(RAW + 0x200, 0);
+    pe[RAW..RAW + tree.len()].copy_from_slice(&tree);
+    (pe, slots)
+}
+
+/// A resource directory with one `WAVE` type and the listed identifiers.
+fn resource_tree(rva: u32, resources: &[(u32, &[u8])]) -> Vec<u8> {
+    fn put16(data: &mut [u8], at: usize, value: u16) {
+        data[at..at + 2].copy_from_slice(&value.to_le_bytes());
+    }
+    fn put32(data: &mut [u8], at: usize, value: u32) {
+        data[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    let mut data = vec![0u8; 0];
+    let root = data.len();
+    data.resize(root + 16 + 8, 0);
+    let types = data.len();
+    data.resize(types + 16 + 8 * resources.len(), 0);
+    let names: Vec<usize> = resources
+        .iter()
+        .map(|_| {
+            let at = data.len();
+            data.resize(at + 24, 0);
+            at
+        })
+        .collect();
+    let entries = data.len();
+    data.resize(entries + 16 * resources.len(), 0);
+    let type_name = data.len();
+    data.extend_from_slice(&4u16.to_le_bytes());
+    for unit in "WAVE".encode_utf16() {
+        data.extend_from_slice(&unit.to_le_bytes());
+    }
+    while !data.len().is_multiple_of(4) {
+        data.push(0);
+    }
+    put16(&mut data, root + 12, 1);
+    put32(&mut data, root + 16, 0x8000_0000 | type_name as u32);
+    put32(&mut data, root + 20, 0x8000_0000 | types as u32);
+    put16(&mut data, types + 12, 0);
+    put16(&mut data, types + 14, resources.len() as u16);
+    for (index, (id, _)) in resources.iter().enumerate() {
+        put32(&mut data, types + 16 + 8 * index, *id);
+        put32(
+            &mut data,
+            types + 20 + 8 * index,
+            0x8000_0000 | names[index] as u32,
+        );
+        let name = names[index];
+        put16(&mut data, name + 12, 0);
+        put16(&mut data, name + 14, 1);
+        put32(&mut data, name + 16, 0x0409);
+        put32(&mut data, name + 20, (entries + 16 * index) as u32);
+    }
+    for (index, (_, payload)) in resources.iter().enumerate() {
+        while !data.len().is_multiple_of(4) {
+            data.push(0);
+        }
+        let offset = data.len();
+        data.extend_from_slice(payload);
+        put32(&mut data, entries + 16 * index, rva + offset as u32);
+        put32(&mut data, entries + 16 * index + 4, payload.len() as u32);
+        put32(&mut data, entries + 16 * index + 8, 0);
+    }
+    data
+}
+
 pub struct Guest {
     engine: DbtEngine,
     pub memory: GuestMemory,
@@ -185,6 +280,43 @@ impl Guest {
         let state = Arc::new(state);
         let mut registry = ImportRegistry::new();
         register_standard_services(&mut registry, Arc::clone(&state));
+        let bound = registry
+            .bind_imports(&pe, &bytes, BASE, &mut memory)
+            .unwrap();
+        assert_eq!(bound, imports.len());
+        let mut engine = DbtEngine::new(256 * 1024).unwrap();
+        engine.set_import_registry(registry);
+        Self {
+            engine,
+            memory,
+            state,
+            imports,
+            teb: THREAD_A,
+        }
+    }
+
+    /// Build the standard image with `WAVE` resources, map it as the main
+    /// image of a process whose registry also serves its resources.
+    pub fn with_resources(
+        imports: &'static [(&'static str, &'static str)],
+        resources: &[(u32, &[u8])],
+    ) -> Self {
+        let (bytes, _) = build_image_with_resources(imports, resources);
+        let pe = ParsedPe::parse(&bytes).unwrap();
+        let mut memory = pe.load_into_memory(&bytes).unwrap().memory;
+        memory
+            .map_region(SCRATCH, SCRATCH_LEN as usize, MemoryPermissions::READ_WRITE)
+            .unwrap();
+        memory
+            .map_region(STACK, 0x1000, MemoryPermissions::READ_WRITE)
+            .unwrap();
+        let state = Arc::new(ServicesState::new(Arc::new(MockClock::new(0))));
+        let mut registry = ImportRegistry::new();
+        register_standard_services(&mut registry, Arc::clone(&state));
+        let runtime = state.resource_runtime().expect("resources are registered");
+        runtime
+            .mount_image(BASE, "guest.exe", Arc::from(bytes.as_slice()), true)
+            .unwrap();
         let bound = registry
             .bind_imports(&pe, &bytes, BASE, &mut memory)
             .unwrap();

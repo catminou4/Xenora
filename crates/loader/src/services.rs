@@ -601,6 +601,10 @@ pub struct ServicesState {
     /// The `winmm` device: MIDI streams, mixers, MCI devices and the queue of
     /// rendered 48 kHz stereo frames.
     winmm: Mutex<winmm::Winmm>,
+    /// The admitted guest images' resource runtime, when the standard
+    /// registry serves `FindResource`-style lookups. `PlaySound` reads a
+    /// `WAVE` resource through it.
+    resources: Mutex<Option<Arc<crate::pe::resources::guest::ResourceRuntime>>>,
     /// The XAudio2 objects of the guest process.
     xaudio2: Mutex<xaudio2::XAudio2>,
     /// Static TLS templates of the initial package images, captured once the
@@ -785,6 +789,7 @@ impl ServicesState {
             graphics: Arc::new(Mutex::new(crate::graphics::GraphicsContext::new())),
             wasapi: Mutex::default(),
             winmm: Mutex::default(),
+            resources: Mutex::default(),
             xaudio2: Mutex::default(),
             static_tls_templates: std::sync::Arc::new(Mutex::default()),
         }
@@ -810,6 +815,42 @@ impl ServicesState {
     /// The `winmm` device of the process.
     pub(crate) fn winmm(&self) -> std::sync::MutexGuard<'_, winmm::Winmm> {
         self.winmm.lock().expect("winmm device state")
+    }
+
+    /// Attach the resource runtime that resolves a guest image's resources.
+    /// `ResourceRuntime::register` calls this once per process registry.
+    pub fn attach_resources(&self, runtime: Arc<crate::pe::resources::guest::ResourceRuntime>) {
+        *self.resources.lock().expect("resource runtime") = Some(runtime);
+    }
+
+    /// The attached resource runtime, when this process serves resources.
+    pub fn resource_runtime(&self) -> Option<Arc<crate::pe::resources::guest::ResourceRuntime>> {
+        self.resources.lock().expect("resource runtime").clone()
+    }
+
+    /// Read the bytes of a `WAVE` resource of an admitted image. `sound` is
+    /// the integer identifier the call passes, or the address of its name in
+    /// the encoding the caller selected.
+    pub fn wave_resource(
+        &self,
+        module: u64,
+        sound: u64,
+        wide: bool,
+        memory: &GuestMemory,
+    ) -> Option<Vec<u8>> {
+        use crate::pe::resources::ResourceIdentifier;
+        let name = if sound <= u64::from(u16::MAX) {
+            ResourceIdentifier::Id(sound as u32)
+        } else {
+            let text = if wide {
+                winmm::read_wide(memory, sound, 1024)
+            } else {
+                winmm::read_ascii(memory, sound, 1024)
+            }
+            .ok()?;
+            ResourceIdentifier::Name(text.encode_utf16().collect())
+        };
+        self.resource_runtime()?.wave_bytes(module, &name).ok()
     }
 
     /// Take at most `frames` stereo frames of the sound `PlaySound` and MCI
@@ -1359,6 +1400,11 @@ pub fn register_standard_services(registry: &mut ImportRegistry, state: Arc<Serv
     msvc_condition::register(registry, &state);
     msvc_thread_create::register(registry, &state);
     msvc_xnotify::register(registry, &state);
+    // Resource lookups belong to the standard process: `PlaySound` reads a
+    // `WAVE` resource through the same runtime that serves `FindResource`.
+    let resources = Arc::new(crate::pe::resources::guest::ResourceRuntime::new());
+    resources.register(registry, &state);
+
     let locale_state = Arc::clone(&state.msvc_locale_shared);
     let ios_storage = Arc::clone(&state.msvc_ios_storage);
     msvc_ios_lifecycle::register_vftables(registry, &ios_storage);
