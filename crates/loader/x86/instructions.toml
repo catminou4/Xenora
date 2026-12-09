@@ -156,7 +156,7 @@ cmc = { reads = "cf", writes = "cf", ref = "sdm CMC" }
 # that prefix explicitly rather than executing it as an unimplemented 16-bit
 # form.
 pushfq = { reads = "cf zf sf of pf af", ref = "sdm PUSHF/PUSHFD/PUSHFQ" }
-popfq = { writes = "cf zf sf of pf af", ref = "sdm POPF/POPFD/POPFQ" }
+popfq = { writes = "cf zf sf of pf af", terminator = true, ref = "sdm POPF/POPFD/POPFQ" }
 # AH holds SF, ZF, AF, PF and CF; valid in 64-bit mode when CPUID
 # 8000_0001h ECX bit 0 is set.
 lahf = { reads = "cf zf sf pf af", ref = "sdm LAHF" }

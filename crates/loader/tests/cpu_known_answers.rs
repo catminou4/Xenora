@@ -941,7 +941,7 @@ div64_quotient_max: rdx=fffffffffffffffe rax=ffffffffffffffff rbx=ffffffffffffff
 @ div rbx
   !48f7f3
   SDM 2A DIV; 3A 7.15 Interrupt 0
-div64_quotient_overflow: rdx=2 rax=0 rbx=2 => ! DE
+div64_quotient_overflow: rdx=2 rax=0 rbx=2 => ! IO
 @ mov r8d, 7; div rbx; mov r9d, 8
   41b807000000 !48f7f3 41b908000000
   SDM 2A DIV; 3A 7.15 Interrupt 0
@@ -949,7 +949,7 @@ div64_by_zero: rdx=0 rax=1 rbx=0 => r8=7 ! DE
 @ div bl
   !f6f3
   SDM 2A DIV; 3A 7.15 Interrupt 0
-div8_quotient_overflow: rax=1000 rbx=10 => ! DE
+div8_quotient_overflow: rax=1000 rbx=10 => ! IO
 @ div dword ptr [rsi]
   !f736
   SDM 2A DIV; 3A 7.15 Interrupt 0
@@ -961,7 +961,7 @@ idiv8_minus128_fits: rax=0080 rbx=ff => rax=80
 @ idiv bl
   !f6fb
   SDM 2A IDIV Table 3-53
-idiv8_plus128_overflows: rax=ff80 rbx=ff => ! DE
+idiv8_plus128_overflows: rax=ff80 rbx=ff => ! IO
 @ idiv ebx
   f7fb
   SDM 2A IDIV; 2B SAR (-9 / 4 example)
@@ -973,7 +973,7 @@ idiv64_positive_by_negative: rdx=0 rax=7 rbx=fffffffffffffffe => rax=fffffffffff
 @ idiv rbx
   !48f7fb
   SDM 2A IDIV; 3A 7.15 Interrupt 0
-idiv64_min_by_minus_one_overflows: rdx=ffffffffffffffff rax=8000000000000000 rbx=ffffffffffffffff => ! DE
+idiv64_min_by_minus_one_overflows: rdx=ffffffffffffffff rax=8000000000000000 rbx=ffffffffffffffff => ! IO
 @ idiv bx
   66f7fb
   SDM 2A IDIV Table 3-53
@@ -3541,6 +3541,7 @@ fn fault_matches(expected: &str, exit: &ExitReason) -> bool {
     let address = words.next().map(value);
     match (kind, exit) {
         ("DE", ExitReason::DivideError)
+        | ("IO", ExitReason::IntegerOverflow)
         | ("GP", ExitReason::GeneralProtection)
         | ("UD", ExitReason::IllegalInstruction(_))
         | ("XM", ExitReason::SimdException) => true,
@@ -4969,7 +4970,13 @@ fn check_multiply_divide(bench: &mut Bench, op: &str, cpu: &CpuState, inputs: [u
             Some((quotient, remainder)) => {
                 write_pair(&mut wanted, quotient, remainder, bits);
             }
-            None => exit_wanted = ExitReason::DivideError,
+            None => {
+                exit_wanted = if source == 0 {
+                    ExitReason::DivideError
+                } else {
+                    ExitReason::IntegerOverflow
+                };
+            }
         },
     }
     for engine in [Engine::Interpreter, Engine::Dbt] {

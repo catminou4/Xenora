@@ -133,6 +133,9 @@ pub struct CpuState {
     pub mxcsr: Mxcsr,
     /// Direction flag: string instructions step RSI and RDI down when set.
     pub df: bool,
+    /// Trap flag: when set at the start of an instruction, a single-step
+    /// exception is reported after that instruction.
+    pub tf: bool,
     /// Starts as FNINIT leaves it. The value an operating system gives a new
     /// thread is not modelled.
     pub x87: X87State,
@@ -166,6 +169,7 @@ impl CpuState {
             xmm: [0; 16],
             mxcsr: Mxcsr::default(),
             df: false,
+            tf: false,
             x87: X87State::INIT,
             ymm_high: [0; 16],
             repeat_flags: None,
@@ -264,8 +268,12 @@ pub enum ExitReason {
     MemoryFault(MemoryError),
     IllegalInstruction(u8),
     StackUnderflow,
-    /// Division by zero or a quotient too large for its destination (#DE).
+    /// Division by zero (#DE).
     DivideError,
+    /// A quotient too large for its destination (#DE).
+    IntegerOverflow,
+    /// TF was set at the start of the instruction that just completed (#DB).
+    SingleStep,
     /// A non-canonical data address, misaligned 16-byte operand or reserved MXCSR bit (#GP).
     GeneralProtection,
     /// An unmasked SSE floating-point exception (#XM); MXCSR holds its flags.
@@ -305,6 +313,8 @@ impl fmt::Display for ExitReason {
             Self::IllegalInstruction(op) => write!(f, "illegal or unsupported opcode: 0x{op:02x}"),
             Self::StackUnderflow => write!(f, "stack underflow"),
             Self::DivideError => write!(f, "guest divide error"),
+            Self::IntegerOverflow => write!(f, "guest integer overflow"),
+            Self::SingleStep => write!(f, "guest single-step trap"),
             Self::GeneralProtection => write!(f, "guest general-protection fault"),
             Self::SimdException => write!(f, "guest SIMD floating-point exception"),
             Self::ProcessExit(status) => write!(f, "guest process exited with status {status}"),
@@ -601,7 +611,21 @@ impl<'a> Interpreter<'a> {
             memory.fetch_instruction_byte(address)
         })
         .map_err(ExitReason::from)?;
-        x86_exec::execute(&mut self.cpu, self.memory, &insn)
+        let trapped = self.cpu.tf;
+        let result = x86_exec::execute(&mut self.cpu, self.memory, &insn)?;
+        if trapped && result.is_none() {
+            // Hardware evaluates TF from the start of the completed
+            // instruction and clears it before entering the debug handler.
+            // An instruction that merely sets TF, such as POPFQ, is not itself
+            // trapped because TF was clear when that instruction started.
+            crate::exceptions::dispatch_fault(
+                ExitReason::SingleStep,
+                false,
+                &mut self.cpu,
+                self.memory,
+            )?;
+        }
+        Ok(result)
     }
 }
 

@@ -227,6 +227,7 @@ fn rflags_word(cpu: &CpuState) -> u64 {
         | u64::from(f.af) << 4
         | u64::from(f.zf) << 6
         | u64::from(f.sf) << 7
+        | u64::from(cpu.tf) << 8
         | u64::from(cpu.df) << 10
         | u64::from(f.of) << 11
 }
@@ -242,6 +243,7 @@ fn load_rflags(cpu: &mut CpuState, value: u64) {
         sf: value & (1 << 7) != 0,
         of: value & (1 << 11) != 0,
     };
+    cpu.tf = value & (1 << 8) != 0;
     cpu.df = value & (1 << 10) != 0;
 }
 
@@ -1290,7 +1292,7 @@ fn divide(cpu: &mut CpuState, memory: &mut GuestMemory, insn: &Insn) -> Result<(
         let divisor = u128::from(divisor);
         let quotient = dividend / divisor;
         if quotient > u128::from(mask(size)) {
-            return Err(ExitReason::DivideError);
+            return Err(ExitReason::IntegerOverflow);
         }
         (quotient as u64, (dividend % divisor) as u64)
     } else {
@@ -1300,10 +1302,10 @@ fn divide(cpu: &mut CpuState, memory: &mut GuestMemory, insn: &Insn) -> Result<(
         // Only i128::MIN / -1 overflows i128, and it overflows #DE too.
         let quotient = dividend
             .checked_div(divisor)
-            .ok_or(ExitReason::DivideError)?;
+            .ok_or(ExitReason::IntegerOverflow)?;
         let limit = i128::from(sign_bit(size));
         if quotient < -limit || quotient >= limit {
-            return Err(ExitReason::DivideError);
+            return Err(ExitReason::IntegerOverflow);
         }
         (quotient as u64, (dividend % divisor) as u64)
     };

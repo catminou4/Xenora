@@ -2544,7 +2544,7 @@ impl Op {
             Op::Stc => false,
             Op::Cmc => false,
             Op::Pushfq => false,
-            Op::Popfq => false,
+            Op::Popfq => true,
             Op::Lahf => false,
             Op::Sahf => false,
             Op::Cpuid => false,

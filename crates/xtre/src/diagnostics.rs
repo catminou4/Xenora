@@ -309,6 +309,8 @@ fn exit_reason_code(reason: ExitReason) -> &'static str {
         ExitReason::IllegalInstruction(_) => "illegal-instruction",
         ExitReason::StackUnderflow => "stack-underflow",
         ExitReason::DivideError => "divide-error",
+        ExitReason::IntegerOverflow => "integer-overflow",
+        ExitReason::SingleStep => "single-step",
         ExitReason::GeneralProtection => "general-protection",
         ExitReason::SimdException => "simd-exception",
         ExitReason::ServiceAbiViolation => "service-abi-violation",

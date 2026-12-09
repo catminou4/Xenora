@@ -6,9 +6,9 @@
 //! starts the same search as `RaiseException`, from the faulting instruction.
 //! The policy, recorded in docs/research/exception-handling.md:
 //!
-//! - `DivideError` is `STATUS_INTEGER_DIVIDE_BY_ZERO`. Xenora's #DE does not
-//!   say whether the divisor was zero or the quotient overflowed, so an
-//!   overflow is reported with the same code.
+//! - `DivideError` is `STATUS_INTEGER_DIVIDE_BY_ZERO`; `IntegerOverflow` is
+//!   `STATUS_INTEGER_OVERFLOW`. The shared division implementation preserves
+//!   that distinction even though both are x86 #DE outcomes.
 //! - `MemoryFault` with an address is `STATUS_ACCESS_VIOLATION` with two
 //!   parameters: 0 for a read, 1 for a write, 8 for an instruction fetch, then
 //!   the address. 8 is the documented DEP value; that Windows also reports it
@@ -41,8 +41,10 @@ const STATUS_BREAKPOINT: u32 = 0x8000_0003;
 const STATUS_ACCESS_VIOLATION: u32 = 0xC000_0005;
 const STATUS_ILLEGAL_INSTRUCTION: u32 = 0xC000_001D;
 const STATUS_INTEGER_DIVIDE_BY_ZERO: u32 = 0xC000_0094;
+const STATUS_INTEGER_OVERFLOW: u32 = 0xC000_0095;
 const STATUS_GUARD_PAGE_VIOLATION: u32 = 0x8000_0001;
 const STATUS_STACK_OVERFLOW: u32 = 0xC000_00FD;
+const STATUS_SINGLE_STEP: u32 = 0x8000_0004;
 
 const READ: u64 = 0;
 const WRITE: u64 = 1;
@@ -59,6 +61,8 @@ fn record_for(
     let write_fault = memory.write_fault.take();
     match reason {
         ExitReason::DivideError => Some((STATUS_INTEGER_DIVIDE_BY_ZERO, Vec::new())),
+        ExitReason::IntegerOverflow => Some((STATUS_INTEGER_OVERFLOW, Vec::new())),
+        ExitReason::SingleStep => Some((STATUS_SINGLE_STEP, Vec::new())),
         ExitReason::MemoryFault(MemoryError::UnmappedAddress(address)) => {
             let kind = if fetch {
                 EXECUTE
@@ -148,6 +152,9 @@ pub(crate) fn dispatch_fault(
     {
         return Ok(());
     }
+    if reason == ExitReason::SingleStep {
+        cpu.tf = false;
+    }
     if memory.function_tables.is_empty()
         && memory.dynamic_function_tables.is_empty()
         && memory.vectored_exception_handlers.is_empty()
@@ -201,6 +208,10 @@ mod tests {
         assert_eq!(
             record(ExitReason::DivideError, false),
             Some((0xC000_0094, vec![]))
+        );
+        assert_eq!(
+            record(ExitReason::IntegerOverflow, false),
+            Some((0xC000_0095, vec![]))
         );
         let unmapped = ExitReason::MemoryFault(MemoryError::UnmappedAddress(0x40));
         assert_eq!(record(unmapped, false), Some((0xC000_0005, vec![0, 0x40])));

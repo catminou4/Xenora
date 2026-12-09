@@ -1311,11 +1311,17 @@ impl DbtEngine {
             }
 
             // Look up or translate block at cpu.rip
-            let block_limit = if exact {
+            let mut block_limit = if exact {
                 (max_instructions - instructions_count).min(MAX_BLOCK_INSTRUCTIONS)
             } else {
                 MAX_BLOCK_INSTRUCTIONS
             };
+            if cpu.tf {
+                // Single-stepping is instruction granular. Keep TF-active
+                // translations out of full-block and linked chains so the
+                // architectural trap boundary cannot cross a guest instruction.
+                block_limit = 1;
+            }
             let mut attempted_limit = block_limit;
             // SAFETY: memory_access carries this execute call's memory contract.
             let shared = memory_access.shared;
@@ -1454,6 +1460,7 @@ impl DbtEngine {
                 flag_spills_elided: 0,
             };
 
+            let trapped = cpu.tf;
             self.metrics.dbt_dispatches += 1;
             let cpu_raw_ptr = cpu as *mut CpuState as *mut u64;
             let dispatch_started = self.profiling.then(Instant::now);
@@ -1514,6 +1521,30 @@ impl DbtEngine {
                     final_state: cpu.clone(),
                     exit_reason: exit,
                 };
+            }
+            if trapped {
+                // TF is sampled at the start of the completed instruction.
+                // A block that merely set TF had `trapped == false` here and
+                // does not trap until its successor instruction completes.
+                // SAFETY: memory_access carries this execute call's memory contract.
+                let dispatched_trap = unsafe {
+                    memory_access.with_structural(|memory| {
+                        crate::exceptions::dispatch_fault(
+                            ExitReason::SingleStep,
+                            false,
+                            cpu,
+                            memory,
+                        )
+                    })
+                };
+                if let Err(stop) = dispatched_trap {
+                    return ExecutionResult {
+                        instructions_executed: instructions_count,
+                        final_state: cpu.clone(),
+                        exit_reason: stop,
+                    };
+                }
+                continue;
             }
             if ctx.missed_slot != 0 {
                 self.link_metrics.link_fallbacks += 1;

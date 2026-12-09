@@ -318,6 +318,7 @@ fn shift_and_add(a: u128, b: u128) -> u128 {
 enum Outcome {
     Done(Undefined),
     DivideError,
+    IntegerOverflow,
 }
 
 fn reference(m: &mut Machine, text: &str) -> Outcome {
@@ -596,7 +597,7 @@ fn reference(m: &mut Machine, text: &str) -> Outcome {
             let (quotient, remainder) = if name == "div" {
                 let (q, r) = long_division(dividend, divisor, 2 * bits);
                 if q >= 1u128 << bits {
-                    return Outcome::DivideError;
+                    return Outcome::IntegerOverflow;
                 }
                 (q, r)
             } else {
@@ -618,7 +619,7 @@ fn reference(m: &mut Machine, text: &str) -> Outcome {
                 let negative = negative_dividend != negative_divisor;
                 let limit = 1u128 << (bits - 1);
                 if q > limit || (q == limit && !negative) {
-                    return Outcome::DivideError;
+                    return Outcome::IntegerOverflow;
                 }
                 let q = encode(if negative { -(q as i128) } else { q as i128 }, bits);
                 let r = encode(
@@ -1310,6 +1311,16 @@ fn every_fixture_instruction_matches_the_reference_in_both_engines() {
                 Outcome::DivideError => {
                     divide_errors += 1;
                     assert_eq!(interpreted.exit_reason, ExitReason::DivideError, "{text}");
+                    assert_eq!(interpreted.final_state, cpu, "{text}");
+                    continue;
+                }
+                Outcome::IntegerOverflow => {
+                    divide_errors += 1;
+                    assert_eq!(
+                        interpreted.exit_reason,
+                        ExitReason::IntegerOverflow,
+                        "{text}"
+                    );
                     assert_eq!(interpreted.final_state, cpu, "{text}");
                     continue;
                 }
@@ -2179,7 +2190,12 @@ fn division_accepts_exactly_the_representable_quotients() {
                 assert_eq!(low, value, "{code:02X?} {rax:#x}");
             }
             None => {
-                assert_eq!(exit, ExitReason::DivideError, "{code:02X?} {rax:#x}");
+                let wanted = if rcx == 0 {
+                    ExitReason::DivideError
+                } else {
+                    ExitReason::IntegerOverflow
+                };
+                assert_eq!(exit, wanted, "{code:02X?} {rax:#x}");
                 assert_eq!(state.gpr, machine.gpr);
             }
         }
@@ -2326,7 +2342,10 @@ fn flags_survive_when_the_next_flag_writer_is_never_reached() {
         machine.flags = Flags::default();
         let (state, exit, _) = run_both(&machine, &code, 16);
         assert!(
-            matches!(exit, ExitReason::MemoryFault(_) | ExitReason::DivideError),
+            matches!(
+                exit,
+                ExitReason::MemoryFault(_) | ExitReason::DivideError | ExitReason::IntegerOverflow
+            ),
             "{middle:02X?}: {exit:?}"
         );
         assert_eq!(state.rip, ENTRY + 3, "{middle:02X?}");

@@ -238,7 +238,7 @@ fn quotient_overflow_faults_without_mutating_any_state() {
             for result in run_both(&cpu, &memory) {
                 assert_eq!(
                     result.exit_reason,
-                    ExitReason::DivideError,
+                    ExitReason::IntegerOverflow,
                     "{bits} digit={digit}"
                 );
                 assert_eq!(result.final_state, cpu, "{bits} digit={digit}");
