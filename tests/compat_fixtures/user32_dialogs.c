@@ -73,6 +73,8 @@ IMPORT lresult __stdcall DialogBoxIndirectParamW(handle, const void *, handle,
                                                  dialog_proc_fn, lparam);
 IMPORT handle __stdcall CreateDialogIndirectParamA(handle, const void *, handle,
                                                    dialog_proc_fn, lparam);
+IMPORT handle __stdcall CreateDialogIndirectParamW(handle, const void *, handle,
+                                                   dialog_proc_fn, lparam);
 IMPORT lresult __stdcall DispatchMessageA(const struct message *);
 IMPORT lresult __stdcall SendMessageA(handle, u32, u64, lparam);
 IMPORT lresult __stdcall SendMessageW(handle, u32, u64, lparam);
@@ -134,6 +136,7 @@ static int modeless_seen;
 static int child_nc_seen;
 static int child_create_seen;
 static int child_message_seen;
+static int child_message_count;
 static handle child_parent;
 static u64 child_instance;
 static u32 child_style;
@@ -168,6 +171,7 @@ static void align_dword(void)
 static void reset_phase(void)
 {
     modeless = 0;
+    simple = 0;
     reject_child = 0;
     sent_seen = 0;
     font_seen = 0;
@@ -175,10 +179,12 @@ static void reset_phase(void)
     child_nc_seen = 0;
     child_create_seen = 0;
     child_message_seen = 0;
+    child_message_count = 0;
     child_parent = 0;
     child_instance = ~0ull;
     child_style = 0;
     child_magic = 0;
+    last_dialog = 0;
 }
 
 static void put_dialog_header(u32 item_count)
@@ -323,6 +329,7 @@ static lresult __stdcall child_procedure(handle window, u32 message, u64 wparam,
     }
     if (message == CHILD_MESSAGE) {
         CHECK(wparam == 0x11223344u && (u64)lparam == 0x55667788u, 83);
+        ++child_message_count;
         child_message_seen = phase;
         return 0x778899aau;
     }
@@ -386,7 +393,7 @@ static lresult __stdcall dialog_procedure(handle hwnd, u32 message, u64 wparam,
         return 1;
     case WM_COMMAND:
         if (modeless && wparam == MODELESS_COMMAND) {
-            modeless_seen = 1;
+            modeless_seen = phase;
             CHECK(EndDialog(hwnd, 0), 24);
             return 1;
         }
@@ -443,14 +450,27 @@ void entry(void)
     handle dialog = CreateDialogIndirectParamA(0, template, 0, dialog_procedure, 0);
     CHECK(dialog != 0, 50);
     CHECK(child_nc_seen == 1 && child_create_seen == 1, 59);
-    CHECK(child_parent == dialog && child_magic == CREATION_MAGIC, 60);
+    CHECK(child_parent == dialog && child_instance == 0 &&
+              child_style == (WS_CHILD | WS_VISIBLE) &&
+              child_magic == CREATION_MAGIC,
+          60);
     handle guest = GetDlgItem(dialog, CHILD_ID);
     CHECK(guest != 0, 62);
+    CHECK(SendMessageA(guest, CHILD_MESSAGE, 0x11223344u,
+                       (lparam)0x55667788u) == 0x778899aau,
+          105);
+    CHECK(child_message_count == 1 && child_message_seen == 1, 106);
     CHECK(PostMessageA(guest, CHILD_MESSAGE, 0x11223344u, (lparam)0x55667788u), 63);
+    CHECK(PeekMessageA(&message, guest, CHILD_MESSAGE, CHILD_MESSAGE, 0) == 1, 107);
+    CHECK(message.hwnd == guest && message.id == CHILD_MESSAGE &&
+              message.wparam == 0x11223344u &&
+              (u64)message.lparam == 0x55667788u,
+          108);
     CHECK(GetMessageA(&message, 0, 0, 0) == 1, 64);
     CHECK(message.hwnd == guest && message.id == CHILD_MESSAGE, 65);
     CHECK(DispatchMessageA(&message) == 0x778899aau, 66);
     CHECK(child_message_seen == 1, 67);
+    CHECK(child_message_count == 2, 109);
     CHECK(PostMessageA(dialog, WM_COMMAND, MODELESS_COMMAND, 0), 51);
     CHECK(GetMessageA(&message, 0, 0, 0) == 1, 52);
     CHECK(message.hwnd == dialog && message.id == WM_COMMAND &&
@@ -465,7 +485,59 @@ void entry(void)
           58);
     CHECK(!PeekMessageA(&message, 0, 0, 0, PM_REMOVE), 61);
     modeless = 0;
+    reset_phase();
 
+    // The W modeless path must deliver the same creation data, with UTF-16
+    // class and title strings, and must reach the child through both the
+    // synchronous and the posted dispatcher.
+    phase = 2;
+    reset_phase();
+    modeless = 1;
+    handle wide_dialog =
+        CreateDialogIndirectParamW(0, template, 0, dialog_procedure, 0);
+    CHECK(wide_dialog != 0, 110);
+    CHECK(child_nc_seen == 2 && child_create_seen == 2, 111);
+    CHECK(child_parent == wide_dialog && child_instance == 0 &&
+              child_style == (WS_CHILD | WS_VISIBLE) &&
+              child_magic == CREATION_MAGIC,
+          112);
+    handle wide_guest = GetDlgItem(wide_dialog, CHILD_ID);
+    CHECK(wide_guest != 0, 113);
+    CHECK(SendMessageW(wide_guest, CHILD_MESSAGE, 0x11223344u,
+                       (lparam)0x55667788u) == 0x778899aau,
+          114);
+    CHECK(child_message_count == 1 && child_message_seen == 2, 115);
+    CHECK(PostMessageW(wide_guest, CHILD_MESSAGE, 0x11223344u,
+                       (lparam)0x55667788u),
+          116);
+    CHECK(PeekMessageW(&message, wide_guest, CHILD_MESSAGE, CHILD_MESSAGE, 0) == 1,
+          117);
+    CHECK(message.hwnd == wide_guest && message.id == CHILD_MESSAGE &&
+              message.wparam == 0x11223344u &&
+              (u64)message.lparam == 0x55667788u,
+          118);
+    CHECK(GetMessageW(&message, 0, 0, 0) == 1, 119);
+    CHECK(message.hwnd == wide_guest && message.id == CHILD_MESSAGE, 120);
+    CHECK(DispatchMessageA(&message) == 0x778899aau, 121);
+    CHECK(child_message_seen == 2 && child_message_count == 2, 122);
+    CHECK(PostMessageW(wide_dialog, WM_COMMAND, MODELESS_COMMAND, 0), 123);
+    CHECK(GetMessageW(&message, 0, 0, 0) == 1, 124);
+    CHECK(message.hwnd == wide_dialog && message.id == WM_COMMAND &&
+              message.wparam == MODELESS_COMMAND,
+          125);
+    CHECK(DispatchMessageA(&message) == 1, 126);
+    CHECK(modeless_seen == 2, 127);
+    CHECK(!IsWindow(wide_dialog), 128);
+    CHECK(GetDlgItem(wide_dialog, CONTROL_ID) == 0, 129);
+    CHECK(!IsWindow((handle)((u64)wide_dialog + 1)) &&
+              !IsWindow((handle)((u64)wide_dialog + 2)),
+          130);
+    CHECK(!PeekMessageW(&message, 0, 0, 0, PM_REMOVE), 131);
+    modeless = 0;
+    reset_phase();
+
+    // The rollback checks create an ANSI child, so leave the W phase.
+    phase = 1;
     build_invalid_template();
     CHECK(CreateDialogIndirectParamA(0, template, 0, dialog_procedure, 0) == 0, 83);
     CHECK(DialogBoxIndirectParamA(0, template, 0, dialog_procedure, 0) == (lresult)-1,
@@ -485,6 +557,7 @@ void entry(void)
     reject_child = 0;
 
     CHECK(UnregisterClassA(child_class_name, 0) == 1, 87);
+    reset_phase();
 
     // A template with no guest-class child skips the creation callbacks and
     // still reaches WM_INITDIALOG.

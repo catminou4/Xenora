@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! An original compiled PE drives both modal dialog entry points and the
-//! synchronous and posted message paths end to end.
+//! An original compiled PE drives the modal and modeless A/W dialog entry
+//! points, creation-data delivery and the synchronous and posted message paths
+//! end to end.
 
 use std::path::Path;
 use std::process::Command;
@@ -14,7 +15,7 @@ use xenora_loader::{
 };
 
 #[test]
-fn both_modal_dialogs_receive_synchronous_and_posted_commands() {
+fn dialog_entry_points_deliver_creation_data_and_commands() {
     let directory = Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("user32-dialogs-{}", std::process::id()));
     let script = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -33,6 +34,7 @@ fn both_modal_dialogs_receive_synchronous_and_posted_commands() {
         "DialogBoxIndirectParamA",
         "DialogBoxIndirectParamW",
         "CreateDialogIndirectParamA",
+        "CreateDialogIndirectParamW",
         "RegisterClassExA",
         "UnregisterClassA",
         "DispatchMessageA",

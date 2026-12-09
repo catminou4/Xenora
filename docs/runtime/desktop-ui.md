@@ -318,22 +318,26 @@ procedure with `WM_COMMAND` and bit 16 of `wParam` set; it does not post.
   quanta 1, 64 and 1024. It also checks that the
   dialog and child are gone, that the queue is empty, that a thread message is
   retrieved by `GetMessageA`, and that `PostQuitMessage` makes `GetMessageA`
-  return zero. A modeless dialog created by `CreateDialogIndirectParamA` also
-  receives a posted `WM_COMMAND` through `GetMessageA` and `DispatchMessageA`.
+  return zero. Modeless dialogs created by `CreateDialogIndirectParamA` and
+  `CreateDialogIndirectParamW` also receive a posted `WM_COMMAND` through
+  `DispatchMessageA`. The A modeless phase peeks and retrieves with
+  `PeekMessageA` and `GetMessageA`; the W modeless phase uses `PeekMessageW`
+  and `GetMessageW`.
   A guest-class child in the template has 12 bytes of `extraCount` data. Its
   procedure checks the `CREATESTRUCTA` parent, `hInstance`, style, extended
   style and `(15,45)-(135,66)` rectangle during `WM_NCCREATE` and `WM_CREATE`,
   and reads the sentinel values `0x58444c47`, `0x1234`, `0xabcd` and
-  `0x55aa55aa` through `lpCreateParams`. The A phase also checks the ANSI
-  class and title strings; the W phase checks the UTF-16 strings. A custom
-  child message reaches the same procedure through `SendMessageA` during
-  `WM_INITDIALOG` and through `GetMessageA` plus `DispatchMessageA` in the
-  modeless phase. A template that adds the unknown ordinal `0x0086` and a
-  child that returns zero from `WM_NCCREATE` both make both entry points
-  fail, leave no candidate window handle, keep the queue empty and let
-  `UnregisterClassA` succeed. A button-only dialog proves that a template with
-  no guest child still reaches `WM_INITDIALOG`. The fixture also uses
-  `GetMessageW` and `PeekMessageW`. Removing the transport, the creation
+  `0x55aa55aa` through `lpCreateParams`. The A modal and A modeless phases
+  also check the ANSI class and title strings; the W modal and W modeless
+  phases check the UTF-16 strings. Each phase resets the child and message
+  globals before it starts. A custom child message reaches the same procedure
+  through `SendMessageA/W` and again through a posted message that
+  `GetMessageA/W` retrieves and `DispatchMessageA` delivers, in both modeless
+  phases. Both a template that adds the unknown ordinal `0x0086` and a child
+  that returns zero from `WM_NCCREATE` cause both entry points to fail, leave
+  no candidate window handle, keep the queue empty and let `UnregisterClassA`
+  succeed. A button-only dialog proves that a template with no guest child
+  still reaches `WM_INITDIALOG`. Removing the transport, the creation
   callbacks or the posted-message drain makes the guest exit with a non-zero
   code.
 - `cargo clippy -p xenora-loader --lib -- -D warnings`: clean in this working

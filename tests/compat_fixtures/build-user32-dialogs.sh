@@ -39,6 +39,7 @@ EXPORTS
     DialogBoxIndirectParamA
     DialogBoxIndirectParamW
     CreateDialogIndirectParamA
+    CreateDialogIndirectParamW
     RegisterClassExA
     UnregisterClassA
     DispatchMessageA
