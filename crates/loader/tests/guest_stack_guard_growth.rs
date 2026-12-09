@@ -14,7 +14,8 @@ use std::process::Command;
 use std::sync::{Arc, OnceLock};
 use xenora_loader::probe::{ProbeConfig, probe_pe_bytes};
 use xenora_loader::startup::{
-    StartupLayout, run_synthetic_startup_scheduled, run_synthetic_startup_scheduled_parallel,
+    StartupLayout, run_synthetic_startup_scheduled_parallel,
+    run_synthetic_startup_scheduled_with_linking,
 };
 use xenora_loader::{
     ExitReason, ImportRegistry, MockClock, ServicesState, register_standard_services,
@@ -28,7 +29,7 @@ const MEM_COMMIT: u64 = 0x1000;
 const MEM_RESERVE: u64 = 0x2000;
 const MEM_PRIVATE: u64 = 0x20000;
 const MBI_SIZE: u64 = 48;
-const WORDS: usize = 89;
+const WORDS: usize = 111;
 
 fn build() -> &'static Path {
     static DIRECTORY: OnceLock<PathBuf> = OnceLock::new();
@@ -134,6 +135,21 @@ struct Observation {
     unwound: Query,
     unwound_guard: Query,
     unwound_reserve: Query,
+    overflow_worker_exit: u64,
+    overflow_wait: u64,
+    overflow_exit_query: u64,
+    overflow_close: u64,
+    guarantee_call: u64,
+    guarantee_previous: u64,
+    overflow_hits: u64,
+    overflow_code: u64,
+    overflow_fault_rip_offset: u64,
+    overflow_fault_page: u64,
+    overflow_reset: u64,
+    overflow_recovery: u64,
+    overflow_guard: Query,
+    overflow_remove: u64,
+    overflow_unexpected: u64,
 }
 
 impl Observation {
@@ -158,19 +174,34 @@ impl Observation {
             unwound: Query::from_gate(words, 65),
             unwound_guard: Query::from_gate(words, 73),
             unwound_reserve: Query::from_gate(words, 81),
+            overflow_worker_exit: words[89],
+            overflow_wait: words[90],
+            overflow_exit_query: words[91],
+            overflow_close: words[92],
+            guarantee_call: words[93],
+            guarantee_previous: words[94],
+            overflow_hits: words[95],
+            overflow_code: words[96],
+            overflow_fault_rip_offset: words[97],
+            overflow_fault_page: words[98],
+            overflow_reset: words[99],
+            overflow_recovery: words[100],
+            overflow_guard: Query::from_gate(words, 101),
+            overflow_remove: words[109],
+            overflow_unexpected: words[110],
         }
     }
 }
 
-fn run(optimization: &str, quantum: usize) -> Observation {
-    run_mode(optimization, quantum, 0)
+fn run(optimization: &str, quantum: usize, linking: bool) -> Observation {
+    run_mode(optimization, quantum, 0, linking)
 }
 
 fn run_parallel(optimization: &str, quantum: usize, workers: usize) -> Observation {
-    run_mode(optimization, quantum, workers)
+    run_mode(optimization, quantum, workers, true)
 }
 
-fn run_mode(optimization: &str, quantum: usize, workers: usize) -> Observation {
+fn run_mode(optimization: &str, quantum: usize, workers: usize, linking: bool) -> Observation {
     let name = format!("stack-guard-growth-{optimization}.exe");
     let bytes = std::fs::read(build().join(&name)).expect("read the authored PE32+");
     // PE32+ optional-header fields SizeOfStackReserve/SizeOfStackCommit.
@@ -192,6 +223,10 @@ fn run_mode(optimization: &str, quantum: usize, workers: usize) -> Observation {
     let inspected = probe_pe_bytes(&bytes, &ProbeConfig::default()).expect("inspect the guest PE");
     assert_eq!(inspected.import_error, None);
     for symbol in [
+        "AddVectoredExceptionHandler",
+        "RemoveVectoredExceptionHandler",
+        "SetThreadStackGuarantee",
+        "VirtualAlloc",
         "CreateThread",
         "VirtualQuery",
         "WaitForSingleObject",
@@ -206,6 +241,12 @@ fn run_mode(optimization: &str, quantum: usize, workers: usize) -> Observation {
             "{name} must import kernel32.dll!{symbol}"
         );
     }
+    assert!(
+        inspected.imports.iter().any(|entry| {
+            entry.dll.eq_ignore_ascii_case("ucrtbase.dll") && entry.symbol == "_resetstkoflw"
+        }),
+        "{name} must import ucrtbase.dll!_resetstkoflw"
+    );
     let state = Arc::new(ServicesState::new(Arc::new(MockClock::new(0))));
     let mut imports = ImportRegistry::new();
     register_standard_services(&mut imports, Arc::clone(&state));
@@ -215,13 +256,14 @@ fn run_mode(optimization: &str, quantum: usize, workers: usize) -> Observation {
         tls_base: 0x3_0000_0000,
     };
     let run = if workers == 0 {
-        run_synthetic_startup_scheduled(
+        run_synthetic_startup_scheduled_with_linking(
             &bytes,
             layout,
             imports,
             Arc::clone(&state),
             BUDGET,
             quantum,
+            linking,
             |_| {},
         )
     } else {
@@ -237,18 +279,6 @@ fn run_mode(optimization: &str, quantum: usize, workers: usize) -> Observation {
         )
     }
     .unwrap_or_else(|error| panic!("{name}, quantum {quantum}: {error}"));
-    assert_eq!(
-        run.execution.exit_reason,
-        ExitReason::ProcessExit(0),
-        "{name}, quantum {quantum}"
-    );
-    assert_eq!(state.exit_status(), Some(0));
-    assert_eq!(state.open_handle_count(), 0);
-    if workers == 0 {
-        assert!(run.dbt_metrics.native_bytes_emitted > 0);
-    }
-    assert!(run.execution.instructions_executed < BUDGET);
-
     let section = run
         .image
         .pe
@@ -266,20 +296,91 @@ fn run_mode(optimization: &str, quantum: usize, workers: usize) -> Observation {
             .read_u64(base + index as u64 * 8)
             .expect("the complete guest observation record");
     }
-    Observation::from_gate(&words)
+    let observed = Observation::from_gate(&words);
+    assert_eq!(
+        run.execution.exit_reason,
+        ExitReason::ProcessExit(0),
+        "{name}, quantum {quantum}: {observed:?}"
+    );
+    assert_eq!(state.exit_status(), Some(0));
+    assert_eq!(state.open_handle_count(), 0);
+    if workers == 0 {
+        assert!(run.dbt_metrics.native_bytes_emitted > 0);
+    }
+    assert!(run.execution.instructions_executed < BUDGET);
+    observed
 }
 
-fn cases() -> impl Iterator<Item = (&'static str, usize)> {
-    ["O1", "O2"]
-        .into_iter()
-        .flat_map(|optimization| [1, 64].into_iter().map(move |q| (optimization, q)))
+fn assert_overflow_recovery(observed: &Observation, label: &str) {
+    const STATUS_STACK_OVERFLOW: u64 = 0xC000_00FD;
+    assert_eq!(observed.overflow_worker_exit, 0, "{label} overflow worker");
+    assert_eq!(observed.overflow_wait, 0, "{label} overflow wait");
+    assert_ne!(
+        observed.overflow_exit_query, 0,
+        "{label} overflow exit query"
+    );
+    assert_ne!(observed.overflow_close, 0, "{label} overflow close");
+    assert_eq!(
+        observed.guarantee_call, 1,
+        "{label} SetThreadStackGuarantee"
+    );
+    assert_eq!(
+        observed.guarantee_previous, 0,
+        "{label} initial stack guarantee"
+    );
+    assert_eq!(observed.overflow_hits, 1, "{label} overflow hit count");
+    assert_eq!(
+        observed.overflow_code, STATUS_STACK_OVERFLOW,
+        "{label} overflow code"
+    );
+    assert_eq!(
+        observed.overflow_fault_rip_offset, 10,
+        "{label} exact overflow store offset"
+    );
+    assert_eq!(
+        observed.overflow_fault_page, observed.overflow_guard.address,
+        "{label} overflow guard address"
+    );
+    assert_eq!(observed.overflow_reset, 1, "{label} _resetstkoflw result");
+    assert_eq!(
+        observed.overflow_recovery, 1,
+        "{label} overflow recovery epilogue"
+    );
+    assert_eq!(
+        observed.overflow_guard.protection,
+        PAGE_READWRITE | PAGE_GUARD,
+        "{label} reset guard protection"
+    );
+    assert_eq!(
+        observed.overflow_fault_page - observed.overflow_guard.allocation,
+        3 * 4096,
+        "{label} two guaranteed pages remain below the overflow guard"
+    );
+    assert_eq!(
+        observed.overflow_remove, 1,
+        "{label} vectored overflow handler removed"
+    );
+    assert_eq!(
+        observed.overflow_unexpected, 0,
+        "{label} unexpected overflow-dispatch exception"
+    );
+}
+
+fn cases() -> impl Iterator<Item = (&'static str, usize, bool)> {
+    ["O0", "O1", "O2"].into_iter().flat_map(|optimization| {
+        [1, 64].into_iter().flat_map(move |quantum| {
+            [false, true]
+                .into_iter()
+                .map(move |linking| (optimization, quantum, linking))
+        })
+    })
 }
 
 #[test]
 fn compiled_recursion_really_descends_and_preserves_live_frames() {
-    for (optimization, quantum) in cases() {
-        let observed = run(optimization, quantum);
-        let label = format!("{optimization}, quantum {quantum}");
+    for (optimization, quantum, linking) in cases() {
+        let observed = run(optimization, quantum, linking);
+        let label = format!("{optimization}, quantum {quantum}, linking {linking}");
         eprintln!("{label}: {observed:?}");
         assert_eq!(observed.depth, 200, "{label}");
         // The authored function contributes d + (3*d + 7) for each d=1..200.
@@ -300,6 +401,7 @@ fn compiled_recursion_really_descends_and_preserves_live_frames() {
         assert!(observed.initial.contains(observed.initial_marker));
         assert!(observed.deepest.writable(observed.deepest.allocation));
         assert!(observed.deepest.contains(observed.deepest_marker));
+        assert_overflow_recovery(&observed, &label);
     }
 }
 
@@ -311,14 +413,15 @@ fn small_commit_growth_survives_two_parallel_workers() {
     assert!(observed.deepest_guard.guard_below(observed.deepest));
     assert!(observed.old_guard.writable(observed.initial.allocation));
     assert!(observed.unwound.base <= observed.deepest.base);
+    assert_overflow_recovery(&observed, "parallel overflow recovery");
 }
 
 #[test]
 fn small_commit_grows_and_moves_the_one_shot_stack_guard() {
     let mut failures = Vec::new();
-    for (optimization, quantum) in cases() {
-        let o = run(optimization, quantum);
-        let label = format!("{optimization}, quantum {quantum}");
+    for (optimization, quantum, linking) in cases() {
+        let o = run(optimization, quantum, linking);
+        let label = format!("{optimization}, quantum {quantum}, linking {linking}");
         eprintln!("{label}: {o:?}");
         let allocation = o.initial.allocation;
         let checks = [

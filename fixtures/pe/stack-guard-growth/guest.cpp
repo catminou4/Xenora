@@ -25,6 +25,11 @@ static_assert(offsetof(MemoryInfo, type) == 40);
 
 extern "C" {
 __declspec(dllimport) uint64_t VirtualQuery(const void *, MemoryInfo *, uint64_t);
+__declspec(dllimport) void *VirtualAlloc(void *, uint64_t, uint32_t, uint32_t);
+__declspec(dllimport) void *AddVectoredExceptionHandler(uint32_t, void *);
+__declspec(dllimport) uint32_t RemoveVectoredExceptionHandler(void *);
+__declspec(dllimport) int SetThreadStackGuarantee(uint32_t *);
+__declspec(dllimport) int _resetstkoflw();
 __declspec(dllimport) Handle CreateThread(void *, uint64_t, ThreadStart, void *, uint32_t, uint32_t *);
 __declspec(dllimport) uint32_t WaitForSingleObject(Handle, uint32_t);
 __declspec(dllimport) int GetExitCodeThread(Handle, uint32_t *);
@@ -52,7 +57,22 @@ enum Word {
     UnwoundCurrent = 65,
     UnwoundPredecessor = 73,
     UnwoundBelowPredecessor = 81,
-    ReportWords = 89
+    OverflowWorkerExit = 89,
+    OverflowWait = 90,
+    OverflowExitQuery = 91,
+    OverflowClose = 92,
+    GuaranteeCall = 93,
+    GuaranteePrevious = 94,
+    OverflowHits = 95,
+    OverflowCode = 96,
+    OverflowFaultRipOffset = 97,
+    OverflowFaultPage = 98,
+    OverflowReset = 99,
+    OverflowRecovery = 100,
+    OverflowGuardQuery = 101,
+    OverflowRemove = 109,
+    OverflowUnexpected = 110,
+    ReportWords = 111
 };
 
 // Each query occupies eight words: requested address, return length,
@@ -64,6 +84,78 @@ __declspec(allocate(".gate")) static volatile uint64_t report[ReportWords] = {};
 static constexpr uint64_t PageSize = 4096;
 static constexpr uint64_t FrameCount = 200;
 static constexpr uint64_t ExpectedChecksum = 81800;
+static constexpr uint32_t StatusStackOverflow = 0xC00000FD;
+static constexpr uint32_t ContextRip = 0xF8;
+static constexpr uint32_t ContextRsp = 0x98;
+static constexpr uint32_t ExecuteReadWrite = 0x40;
+static constexpr uint32_t MemCommit = 0x1000;
+static constexpr uint32_t MemReserve = 0x2000;
+
+struct ExceptionRecord {
+    uint32_t code;
+    uint32_t flags;
+    ExceptionRecord *next;
+    void *address;
+    uint32_t count;
+    uint32_t alignment;
+    uint64_t information[15];
+};
+struct ExceptionPointers {
+    ExceptionRecord *record;
+    uint8_t *context;
+};
+
+
+// The freestanding fixture supplies the public compiler helper called by
+// clang for large fixed frames. It probes strictly page by page below the
+// call site while preserving RAX and using only volatile R10/R11; RAX still carries the frame size for the caller.
+__asm__(
+    ".intel_syntax noprefix\n"
+    ".globl __chkstk\n"
+    ".def __chkstk; .scl 2; .type 32; .endef\n"
+    "__chkstk:\n"
+    "  mov r10, rsp\n"
+    "  mov r11, rax\n"
+    "1:\n"
+    "  cmp r11, 4096\n"
+    "  jb 2f\n"
+    "  sub r10, 4096\n"
+    "  test byte ptr [r10], 0\n"
+    "  sub r11, 4096\n"
+    "  jmp 1b\n"
+    "2:\n"
+    "  test r11, r11\n"
+    "  je 3f\n"
+    "  sub r10, 4096\n"
+    "  test byte ptr [r10], 0\n"
+    "3:\n"
+    "  ret\n"
+    ".att_syntax\n"
+);
+
+static constexpr uint64_t LargeFrameWords = 96 * 1024 / sizeof(uint64_t);
+
+static __declspec(noinline) uint64_t large_frame(uint64_t seed) {
+    volatile uint64_t frame[LargeFrameWords];
+    for (uint64_t index = 0; index < LargeFrameWords; ++index)
+        frame[index] = seed + index;
+    return frame[0] + frame[LargeFrameWords - 1];
+}
+
+static volatile uint64_t overflow_code_base;
+static volatile uint64_t overflow_fault_page;
+
+static uint64_t context_qword(uint8_t *context, uint32_t offset) {
+    uint64_t value = 0;
+    for (uint32_t i = 0; i < 8; ++i)
+        value |= static_cast<uint64_t>(context[offset + i]) << (8 * i);
+    return value;
+}
+
+static void context_write_qword(uint8_t *context, uint32_t offset, uint64_t value) {
+    for (uint32_t i = 0; i < 8; ++i)
+        context[offset + i] = static_cast<uint8_t>(value >> (8 * i));
+}
 
 static __declspec(noinline) uint64_t query(Word start, uint64_t address) {
     MemoryInfo info;
@@ -97,6 +189,24 @@ static bool matches(Word result, Word current, uint64_t protect) {
 static void copy_query(Word destination, Word source) {
     for (unsigned i = 0; i < 8; ++i)
         report[destination + i] = report[source + i];
+}
+
+static __attribute__((ms_abi)) int32_t overflow_handler(ExceptionPointers *info) {
+    if (info->record->code != StatusStackOverflow) {
+        report[OverflowUnexpected] = info->record->code;
+        return 0;
+    }
+    report[OverflowHits]++;
+    report[OverflowCode] = info->record->code;
+    const uint64_t rip = context_qword(info->context, ContextRip);
+    const uint64_t rsp = context_qword(info->context, ContextRsp);
+    report[OverflowFaultRipOffset] = rip - overflow_code_base;
+    overflow_fault_page = rsp & ~static_cast<uint64_t>(PageSize - 1);
+    report[OverflowFaultPage] = overflow_fault_page;
+    // Resume in the probe's recovery epilogue. It restores the high RSP saved
+    // in R11 before returning to the worker that called the probe.
+    context_write_qword(info->context, ContextRip, overflow_code_base + 16);
+    return -1;
 }
 
 static __declspec(noinline) bool snapshot(Word current, Word predecessor, Word reserve,
@@ -171,6 +281,8 @@ static uint32_t worker(void *) {
     report[InitialAddress] = address;
     if (!snapshot(InitialCurrent, InitialPredecessor, InitialBelowPredecessor, address))
         return 11;
+    if (large_frame(3) != 3 + (3 + LargeFrameWords - 1))
+        return 15;
     const uint64_t checksum = descend(1);
     report[Checksum] = checksum;
     if (!snapshot(UnwoundCurrent, UnwoundPredecessor, UnwoundBelowPredecessor, address))
@@ -183,6 +295,40 @@ static uint32_t worker(void *) {
     if (checksum != ExpectedChecksum || report[Depth] != FrameCount ||
         report[InitialAddress] <= report[DeepestAddress])
         return 13;
+    return 0;
+}
+
+static void emit_overflow_probe(uint8_t *code) {
+    unsigned at = 0;
+    auto byte = [&](uint8_t value) { code[at++] = value; };
+    // mov r11,rsp; then repeatedly subtract one page from RSP and touch it.
+    // The overflow epilogue at byte 16 restores the original RSP and returns.
+    byte(0x49); byte(0x89); byte(0xE3);
+    byte(0x48); byte(0x81); byte(0xEC); byte(0x00); byte(0x10); byte(0x00); byte(0x00);
+    byte(0xC6); byte(0x04); byte(0x24); byte(0x5A);
+    byte(0xEB); byte(0xF3);
+    byte(0x4C); byte(0x89); byte(0xDC);
+    byte(0xC3);
+    if (at != 20)
+        ExitProcess(31);
+}
+
+static uint32_t overflow_worker(void *) {
+    uint32_t guarantee = 8192;
+    report[GuaranteeCall] = static_cast<uint32_t>(SetThreadStackGuarantee(&guarantee));
+    report[GuaranteePrevious] = guarantee;
+    uint8_t *code = static_cast<uint8_t *>(VirtualAlloc(nullptr, PageSize, MemCommit | MemReserve, ExecuteReadWrite));
+    if (!code)
+        return 32;
+    overflow_code_base = reinterpret_cast<uint64_t>(code);
+    emit_overflow_probe(code);
+    reinterpret_cast<void (*)()>(code)();
+    report[OverflowRecovery] = 1;
+    // Only the high, recovered stack may be converted back to a guard page.
+    report[OverflowReset] = static_cast<uint32_t>(_resetstkoflw());
+    query(OverflowGuardQuery, overflow_fault_page);
+    if (report[OverflowHits] != 1 || report[OverflowReset] == 0)
+        return 33;
     return 0;
 }
 
@@ -201,5 +347,26 @@ extern "C" void entry() {
     report[WorkerExit] = exit_code;
     const int closed = CloseHandle(thread);
     report[CloseResult] = static_cast<uint32_t>(closed);
-    ExitProcess(waited == 0 && got_exit && exit_code == 0 && closed ? 0 : 22);
+    if (!(waited == 0 && got_exit && exit_code == 0 && closed))
+        ExitProcess(22);
+
+    void *vectored = AddVectoredExceptionHandler(1, reinterpret_cast<void *>(&overflow_handler));
+    if (!vectored)
+        ExitProcess(23);
+    uint32_t overflow_thread_id = 0;
+    Handle overflow_thread = CreateThread(nullptr, PageSize, overflow_worker, nullptr, 0, &overflow_thread_id);
+    if (!overflow_thread || !overflow_thread_id)
+        ExitProcess(24);
+    const uint32_t overflow_waited = WaitForSingleObject(overflow_thread, UINT32_MAX);
+    report[OverflowWait] = overflow_waited;
+    uint32_t overflow_exit = UINT32_MAX;
+    const int overflow_got_exit = GetExitCodeThread(overflow_thread, &overflow_exit);
+    report[OverflowExitQuery] = static_cast<uint32_t>(overflow_got_exit);
+    report[OverflowWorkerExit] = overflow_exit;
+    report[OverflowClose] = static_cast<uint32_t>(CloseHandle(overflow_thread));
+    report[OverflowRemove] = RemoveVectoredExceptionHandler(vectored);
+    ExitProcess(overflow_waited == 0 && overflow_got_exit && overflow_exit == 0 &&
+                        report[OverflowClose] != 0 && report[OverflowRemove] != 0
+                    ? 0
+                    : 25);
 }

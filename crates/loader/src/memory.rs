@@ -2774,7 +2774,7 @@ impl GuestMemory {
         let stack = &mut self.dynamic_stacks[index];
         let old = u32::try_from(stack.guarantee.min(u64::from(u32::MAX))).ok()?;
         if requested != 0
-            && u64::from(requested) >= u64::from(stack.guarantee)
+            && u64::from(requested) >= stack.guarantee
             && u64::from(requested).div_ceil(PAGE) * PAGE < stack.end - stack.base
         {
             stack.guarantee = u64::from(requested);
@@ -2828,6 +2828,21 @@ impl GuestMemory {
         let guaranteed_pages = stack.guarantee.div_ceil(PAGE);
         let overflow_guard = stack.base + PAGE * (1 + guaranteed_pages);
         if stack.guard <= overflow_guard {
+            // The overflow guarantee is not ordinary growth: once the final
+            // convertible guard is consumed, those pages exist so exception
+            // dispatch and its handler have usable stack below the fault.
+            // Committing them here makes that documented guarantee real while
+            // keeping the ultimate floor page reserved and inaccessible.
+            for page in 1..=guaranteed_pages {
+                let guaranteed = stack.base + PAGE * page;
+                let _ = self.virtual_commit(
+                    guaranteed,
+                    PAGE,
+                    MemoryPermissions::READ_WRITE,
+                    false,
+                    false,
+                );
+            }
             self.stack_overflow_fault = Some(fault_address);
             return StackGuardOutcome::Overflow;
         }
@@ -3128,6 +3143,7 @@ impl GuestMemory {
         Ok(start)
     }
 
+    #[allow(clippy::too_many_arguments)] // Mirrors the VirtualAlloc protection/allocation ABI inputs.
     pub(crate) fn virtual_reserve_and_commit(
         &mut self,
         requested: u64,
@@ -3681,10 +3697,12 @@ mod tests {
             .unwrap();
         assert_eq!(query(&memory, base).protect, 0x104);
         assert!(memory.guest_read_u8(base).is_err());
+        assert!(memory.consume_guard_page(base));
         assert_eq!(query(&memory, base).protect, 0x04);
         assert_eq!(query(&memory, base + PAGE).protect, 0x104);
         assert_eq!(memory.guest_read_u8(base), Ok(0));
         assert!(memory.guest_read_u8(base + PAGE).is_err());
+        assert!(memory.consume_guard_page(base + PAGE));
         assert_eq!(memory.guest_read_u8(base + PAGE), Ok(0));
     }
 
