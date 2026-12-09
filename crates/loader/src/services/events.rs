@@ -1219,6 +1219,7 @@ mod tests {
         let object = Arc::new(Mutex::new(Waitable::Semaphore {
             count: 1,
             maximum: 2,
+            name: None,
         }));
         let mut names = parent.session.named.lock().unwrap();
         names

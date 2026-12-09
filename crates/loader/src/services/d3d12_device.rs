@@ -12758,8 +12758,8 @@ mod phoenix_iv_tests {
             1
         );
 
-        let ev_already = super::super::events::create_event_typed(&state, 0, 0, 1, 0, 0).unwrap();
-        let ev_pending = super::super::events::create_event_typed(&state, 0, 0, 1, 0, 0).unwrap();
+        let ev_already = super::super::events::create_event_typed(&state, &m, 0, 0, 1, 0, 0, true).unwrap();
+        let ev_pending = super::super::events::create_event_typed(&state, &m, 0, 0, 1, 0, 0, true).unwrap();
         assert_eq!(
             call(&r, PRIVATE, "FenceSetEvent", &mut m, [f1, 1, ev_already, 0]),
             0

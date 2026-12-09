@@ -940,6 +940,17 @@ fn zstd_corruption_and_size_mismatch_are_typed_failures() {
             .enqueue_request(
                 queue,
                 StorageRequest::memory(memory(bytes), 0, bytes.len(), Compression::Zstd, size)
+                    .with_cancellation_tag(tag),
+            )
+            .unwrap();
+    }
+    factory.submit(queue).unwrap();
+    let (_, first) = take_request(factory.process_next());
+    assert!(matches!(first, Err(StorageFailure::Zstd(_))));
+    let (_, second) = take_request(factory.process_next());
+    assert_eq!(second, Err(StorageFailure::SizeMismatch));
+}
+
 fn poll_until(factory: &mut StorageFactory, mut observe: impl FnMut(&mut StorageFactory) -> bool) {
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     while !observe(factory) {
@@ -1216,11 +1227,6 @@ fn async_codec_reserves_output_independently_of_the_declared_size() {
             )
             .unwrap();
     }
-    factory.submit(queue).unwrap();
-    let (_, first) = take_request(factory.process_next());
-    assert!(matches!(first, Err(StorageFailure::Zstd(_))));
-    let (_, second) = take_request(factory.process_next());
-    assert_eq!(second, Err(StorageFailure::SizeMismatch));
     assert_eq!(factory.pending_output_bytes(), 3);
     assert_eq!(factory.in_flight_requests(), 2);
 

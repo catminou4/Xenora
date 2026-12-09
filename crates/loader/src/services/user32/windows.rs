@@ -81,6 +81,30 @@ impl WindowState {
         self.windows.get(&hwnd).map(|window| window.owner)
     }
 
+    #[cfg(test)]
+    pub(in super::super) fn insert_test_window(&mut self, width: i32, height: i32) -> u64 {
+        let hwnd = self.last_window.max(FIRST_WINDOW - 1) + 1;
+        self.last_window = hwnd;
+        self.windows.insert(
+            hwnd,
+            Window {
+                atom: 1,
+                owner: 1,
+                visible: true,
+                showing: true,
+                destroying: false,
+                wndproc: 0,
+                userdata: 0,
+                style: 0,
+                ex_style: 0,
+                extra: Vec::new(),
+                rect: Rect { left: 0, top: 0, right: width, bottom: height },
+                paint: PaintState::default(),
+            },
+        );
+        hwnd
+    }
+
     pub(in super::super) fn client_extent(&self, hwnd: u64) -> Option<(u32, u32)> {
         let window = self.windows.get(&hwnd)?;
         if window.destroying {

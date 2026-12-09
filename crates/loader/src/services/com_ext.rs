@@ -2043,7 +2043,7 @@ mod phoenix_com_v2_tests {
         let teb = 0x300010000;
         // CREATE_EVENT_INITIAL_SET, without CREATE_EVENT_MANUAL_RESET.
         let handle = super::super::events::create_event_ex_typed(
-            &state, teb, 0, 0, 2, 0x001f0003,
+            &state, &memory, teb, 0, 0, 2, 0x001f0003, true,
         ).unwrap();
         assert_ne!(handle, 0);
         memory.write_u64(0x10000, handle).unwrap();

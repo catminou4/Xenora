@@ -1033,13 +1033,7 @@ fn variant_clear_never_keeps_a_released_array() {
     assert_eq!(g.call("VariantClear", &[VARIANT_B]), S_OK);
     assert_eq!(g.u16_at(VARIANT_B), 0);
     assert_eq!(g.call("SafeArrayGetDim", &[locked]), 0);
-    ("oleaut32.dll", "SafeArrayCreateVector"),
-    ("oleaut32.dll", "SafeArrayGetLBound"),
-    ("oleaut32.dll", "SafeArrayGetUBound"),
-    ("oleaut32.dll", "SafeArrayPutElement"),
-    ("oleaut32.dll", "SafeArrayGetElement"),
-    ("oleaut32.dll", "SafeArrayDestroy"),
-];
+}
 
 #[test]
 fn scalar_array_lifecycle() {

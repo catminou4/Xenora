@@ -1942,6 +1942,7 @@ mod phoenix_storage_batch_tests {
             Arc::new(Mutex::new(Waitable::Thread {
                 id: 7,
                 exit_code: None,
+                start_address: 0,
             })),
             EVENT_MODIFY_STATE,
         );

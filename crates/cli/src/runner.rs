@@ -19,10 +19,9 @@ use xenora::worker_endpoint::validate_endpoint;
 use xenora_loader::module_graph::{MAX_PACKAGE_MODULES, ModuleGraphError, PackageModule};
 use xenora_loader::module_store::{MAX_PROVISIONED_MODULES, MAX_PROVISIONED_TOTAL_BYTES};
 use xenora_loader::scheduler::DEFAULT_QUANTUM;
-use xenora_loader::services::gaming_runtime::register_synthetic_lifecycle;
 use xenora_loader::startup::{
-    StartupEvent, StartupLayout, run_synthetic_startup_scheduled_parallel_with_budget,
-    run_synthetic_startup_scheduled_with_budget, run_synthetic_startup_with_observer,
+    StartupEvent, StartupLayout, run_synthetic_startup_scheduled_with_budget,
+    run_synthetic_startup_with_observer,
 };
 use xenora_loader::{
     ExitReason, ImportRegistry, InitializationOutcome, PackageStartupError, ParsedPe,
@@ -34,10 +33,6 @@ use xenora_shader::{PIXEL_ENTRY_POINT, VERTEX_ENTRY_POINT};
 #[path = "runner_diagnostics.rs"]
 mod diagnostics;
 use diagnostics::{Collector, FailurePhase, Reporter, Stage, Termination};
-
-#[path = "runner_package.rs"]
-mod package_drive;
-use package_drive::PackageDriveOptions;
 
 const FIXTURE: &[u8] = include_bytes!("../../../fixtures/pe/trusted-runner.exe");
 const SERVICES_FIXTURE: &[u8] = include_bytes!("../../../fixtures/pe/runtime-services.exe");
@@ -63,7 +58,6 @@ const DEADLINE_GRACE: Duration = Duration::from_secs(2);
 /// the guest.
 const DEADLINE_CODE: u8 = 124;
 const FAILURE_CODE: u8 = 125;
-const USAGE: &str = "usage: xenora run --pe <executable> --experimental [--package <module>]... [--module <name>=<path>]... [--system-fixture <name>=<path>]... [--runtime-image <name>=<path>]... [--env <name>=<value>]... [--package-mount <dir> [--overlay-dir <dir>]] [--trace] [--startup-report] [--max-steps <n>] [--parallel-workers <1..=64>] [--wall-seconds <1..=3600>] [--sha256 <64 hex digits>] [--max-executable-bytes <n>] [--max-mapped-image-bytes <n>] [--graphics-backend <reference|metal>] [--save-root <directory>] [--export-guest-file <guest-path> <host-path>] [-- <program argument>...]
 const USAGE: &str = "usage: xenora run --pe <executable> --experimental [--microsoft-game-config <path>] [--package <module>]... [--module <name>=<path>]... [--system-fixture <name>=<path>]... [--runtime-image <name>=<path>]... [--com-inproc <CLSID>=<module.dll>]... [--fixture-data <name>=<path>]... [--gdk-runtime <none|synthetic|image>] [--runtime-fixture <none|diagnostics>] [--private-runtime-exports] [--env <name>=<value>]... [--trace] [--startup-report] [--max-steps <n>] [--wall-seconds <1..=3600>] [--sha256 <64 hex digits>] [--max-executable-bytes <n>] [--max-mapped-image-bytes <n>] [--graphics-backend <reference|metal>] [--present-window] [--resolution <1080p|1440p>] [--width <n>] [--height <n>] [--fullscreen] [--export-guest-file <guest-path> <host-path>] [-- <program argument>...]
        --runtime-fixture diagnostics installs Xenora's own authored runtime interface provider for a validated fixture; it is not a Microsoft interface
        --refuse-private-runtime-exports exposes the seven observed DLL names and ordinals but returns unsupported for private calls
@@ -75,11 +69,8 @@ const USAGE: &str = "usage: xenora run --pe <executable> --experimental [--micro
        --gdk-runtime selects no Gaming Runtime, opt-in synthetic fixture services, or an explicitly provisioned xgameruntime.dll image; the default is none
        --fixture-data admits explicit authored root data snapshots (not image runtime mode)
        --env supplies one variable to the isolated guest environment and may be repeated
-       --package-mount puts a host directory on the guest drive P:, which is never written
-       --overlay-dir names a separate directory, created if missing, that receives the guest's changes to P:; without it P: is read-only
        companion snapshots and provisioned module snapshots each have a 256 MiB aggregate limit, in addition to the per-image limit
        --graphics-backend selects hosted graphics; reference is the default, and metal enables flat draws and native fences
-       --save-root selects the host directory below which local XGameSave data persists; without it saves use this process's temporary namespace
        a hosted export copies up to 16 MiB from the synthetic C: drive to a new UTF-8 filename in an existing directory
        an embedded fixture takes --metal-hud instead of --wall-seconds, and its --max-steps is in 1..=10000";
 
@@ -343,12 +334,7 @@ struct Options {
     fixture_data: Vec<FixtureDataArg>,
     microsoft_game_config: Option<PathBuf>,
     environment: EnvironmentOptions,
-    /// The host directories behind the guest drive `P:`, if any.
-    package_drive: PackageDriveOptions,
     max_steps: Option<usize>,
-    /// Opt-in native workers for guest-thread execution; absent selects the
-    /// deterministic cooperative scheduler.
-    parallel_workers: Option<usize>,
     wall_seconds: Option<u64>,
     executable_budget: u64,
     mapped_image_budget: u64,
@@ -361,7 +347,6 @@ struct Options {
     report_fd: Option<RawFd>,
     export: Option<GuestExport>,
     graphics_backend: Option<graphics::Backend>,
-    save_root: Option<PathBuf>,
     present_window: bool,
     resolution: Option<xenora_metal::PresentationPreset>,
     width: Option<usize>,
@@ -406,9 +391,7 @@ impl Options {
         let mut fixture_data = Vec::<FixtureDataArg>::new();
         let mut microsoft_game_config = None;
         let mut environment = EnvironmentOptions::default();
-        let mut package_drive = PackageDriveOptions::default();
         let mut max_steps = None;
-        let mut parallel_workers = None;
         let mut digest = None;
         let mut arguments = Vec::new();
         let (mut experimental, mut trace, mut hud, mut worker) = (false, false, false, false);
@@ -417,7 +400,6 @@ impl Options {
         let mut report_fd = None;
         let mut export = None;
         let mut graphics_backend = None;
-        let mut save_root = None;
         let mut present_window = false;
         let mut resolution = None;
         let mut width = None;
@@ -436,9 +418,6 @@ impl Options {
                     path = Some(PathBuf::from(args.next().ok_or("missing --pe path")?));
                 }
                 Some("--env") => environment.push(args.next())?,
-                Some(flag @ (package_drive::MOUNT_FLAG | package_drive::OVERLAY_FLAG)) => {
-                    package_drive.set(flag, args.next())?;
-                }
                 Some("--package") => {
                     let module = args.next().ok_or("missing --package path")?;
                     if module.is_empty() {
@@ -486,14 +465,6 @@ impl Options {
                             .ok_or("--max-steps needs a number")?,
                     );
                 }
-                Some("--parallel-workers") if parallel_workers.is_none() => {
-                    parallel_workers = Some(
-                        args.next()
-                            .and_then(|arg| arg.to_str()?.parse::<usize>().ok())
-                            .filter(|&workers| (1..=64).contains(&workers))
-                            .ok_or("--parallel-workers needs a number in 1..=64")?,
-                    );
-                }
                 Some("--wall-seconds") if wall_seconds.is_none() => {
                     wall_seconds = Some(
                         args.next()
@@ -537,12 +508,6 @@ impl Options {
                             .ok_or("--graphics-backend needs reference or metal")?,
                     );
                 }
-                Some("--save-root") if save_root.is_none() => {
-                    let root = args.next().ok_or("missing --save-root directory")?;
-                    if root.is_empty() {
-                        return Err("--save-root needs a nonempty directory".into());
-                    }
-                    save_root = Some(PathBuf::from(root));
                 Some("--resolution") if resolution.is_none() => {
                     resolution = Some(
                         args.next()
@@ -697,10 +662,6 @@ impl Options {
             }
         }
         environment.validate()?;
-        if worker && !program && !package_drive.is_empty() {
-            return Err("--package-mount applies to a hosted program".into());
-        }
-        package_drive.validate()?;
         if (worker && startup_report) || (!worker && report_fd.is_some()) {
             return Err("invalid startup report option for this runner".into());
         }
@@ -729,9 +690,7 @@ impl Options {
             fixture_data,
             microsoft_game_config,
             environment,
-            package_drive,
             max_steps,
-            parallel_workers,
             wall_seconds,
             executable_budget: executable_budget.unwrap_or(DEFAULT_EXECUTABLE_BUDGET),
             mapped_image_budget: mapped_image_budget
@@ -743,7 +702,6 @@ impl Options {
             report_fd,
             export,
             graphics_backend,
-            save_root,
             present_window,
             resolution,
             width,
@@ -786,8 +744,6 @@ impl Options {
             if self.graphics_backend.is_some() {
                 return Err("--graphics-backend applies to a hosted program".into());
             }
-            if self.save_root.is_some() {
-                return Err("--save-root applies to a hosted program".into());
             if self.present_window {
                 return Err("--present-window applies to a hosted program".into());
             }
@@ -845,7 +801,6 @@ pub fn command(args: impl IntoIterator<Item = OsString>) -> ExitCode {
         options.program
     } else {
         options.digest.is_some()
-            || options.parallel_workers.is_some()
             || !options.arguments.is_empty()
             || !options.package.is_empty()
             || !options.modules.is_empty()
@@ -853,7 +808,6 @@ pub fn command(args: impl IntoIterator<Item = OsString>) -> ExitCode {
             || !options.fixture_data.is_empty()
             || options.microsoft_game_config.is_some()
             || !options.environment.is_empty()
-            || !options.package_drive.is_empty()
             || verify_fixture(&options.path).is_err()
     };
     let (steps, wall) = match options.limits(program) {
@@ -929,9 +883,6 @@ fn launch_worker(
         command
             .arg("--max-executable-bytes")
             .arg(options.executable_budget.to_string());
-        if let Some(workers) = options.parallel_workers {
-            command.arg("--parallel-workers").arg(workers.to_string());
-        }
         if options.trace {
             command.arg("--trace");
         }
@@ -941,8 +892,6 @@ fn launch_worker(
         if let Some(backend) = options.graphics_backend {
             command.arg("--graphics-backend").arg(backend.name());
         }
-        if let Some(root) = &options.save_root {
-            command.arg("--save-root").arg(root);
         if options.present_window {
             command.arg("--present-window");
         }
@@ -1027,7 +976,6 @@ fn launch_worker(
             command.arg("--fixture-data").arg(argument);
         }
         options.environment.forward(&mut command);
-        options.package_drive.forward(&mut command);
         command.arg("--").args(&options.arguments);
     }
 
@@ -1190,7 +1138,6 @@ fn start_deadline(
                 let _ = stdout.flush();
                 let _ = std::io::stderr().write_all(&state.standard_error());
                 eprintln!("{}", deadline_message(wall));
-                package_drive::sync_before_exit(&state);
             } else {
                 reporter.deadline();
             }
@@ -1396,11 +1343,6 @@ fn run_program_inner(
         None
     };
     let state = Arc::new(ServicesState::new(Arc::new(SystemClock)));
-    if let Some(root) = &options.save_root
-        && !state.set_save_root(root)
-    {
-        return Err("the XGameSave root could not be installed before guest startup".into());
-    }
     let finishing = Arc::new(Mutex::new(()));
     start_deadline(
         wall,
@@ -1442,15 +1384,6 @@ fn run_program_inner(
         .environment
         .install(&state)
         .inspect_err(|error| reporter.failed(FailurePhase::Admission, error))?;
-    let package_writable = options
-        .package_drive
-        .mount(&state)
-        .inspect_err(|error| reporter.failed(FailurePhase::Admission, error))?;
-    if options.trace
-        && let Some(writable) = package_writable
-    {
-        let overlay = if writable { "yes" } else { "no" };
-        eprintln!("trace package-drive=P: overlay={overlay}");
     install_fixture_data(options, &state)
         .inspect_err(|error| reporter.failed(FailurePhase::Admission, error))?;
     install_asset_snapshot(&state)
@@ -1533,10 +1466,6 @@ fn run_program_inner(
         }
     }
     register_standard_services(&mut imports, Arc::clone(&state));
-    // A program run is one synthetic linked Gaming Runtime library. This
-    // explicit opt-in preserves the loader's default profile while allowing
-    // ordinary GDK guests to initialize XUser/XGameSave and task queues.
-    register_synthetic_lifecycle(&mut imports, Arc::clone(&state));
     if let Some(private) = private_runtime {
         // Interface slots forward to the named exports registered above.
         private.bind_interface_slots(&mut imports)?;
@@ -1696,50 +1625,26 @@ fn run_program_inner(
         // so a program that creates threads with CreateThread runs them all,
         // one guest thread at a time. A program that creates none behaves as
         // before: its main thread takes every turn.
-        if let Some(parallel_workers) = options.parallel_workers {
-            run_synthetic_startup_scheduled_parallel_with_budget(
-                &bytes,
-                StartupLayout {
-                    image_base: IMAGE_BASE,
-                    stack_top: 0x200010000,
-                    tls_base: 0x300000000,
-                },
-                imports,
-                Arc::clone(&state),
-                steps,
-                DEFAULT_QUANTUM,
-                parallel_workers,
-                options.mapped_image_budget,
-                |event| {
-                    entered |= matches!(event, StartupEvent::Entering { .. });
-                    reporter.observed(&event);
-                    if options.trace {
-                        eprintln!("{}", startup_line(&event));
-                    }
-                },
-            )
-        } else {
-            run_synthetic_startup_scheduled_with_budget(
-                &bytes,
-                StartupLayout {
-                    image_base: IMAGE_BASE,
-                    stack_top: 0x200010000,
-                    tls_base: 0x300000000,
-                },
-                imports,
-                Arc::clone(&state),
-                steps,
-                DEFAULT_QUANTUM,
-                options.mapped_image_budget,
-                |event| {
-                    entered |= matches!(event, StartupEvent::Entering { .. });
-                    reporter.observed(&event);
-                    if options.trace {
-                        eprintln!("{}", startup_line(&event));
-                    }
-                },
-            )
-        }
+        run_synthetic_startup_scheduled_with_budget(
+            &bytes,
+            StartupLayout {
+                image_base: IMAGE_BASE,
+                stack_top: 0x200010000,
+                tls_base: 0x300000000,
+            },
+            imports,
+            Arc::clone(&state),
+            steps,
+            DEFAULT_QUANTUM,
+            options.mapped_image_budget,
+            |event| {
+                entered |= matches!(event, StartupEvent::Entering { .. });
+                reporter.observed(&event);
+                if options.trace {
+                    eprintln!("{}", startup_line(&event));
+                }
+            },
+        )
         .map(|startup| startup.execution)
     } else {
         let mut package = Vec::with_capacity(1 + companions.len());
@@ -1762,81 +1667,58 @@ fn run_program_inner(
                 wall.as_millis()
             );
         }
-        let package_layout = xenora_loader::PackageStartupLayout {
-            arena: xenora_loader::module_layout::ModuleLayoutArena {
-                base: IMAGE_BASE,
-                size: options.mapped_image_budget,
+        xenora_loader::package::run_package_startup_with_entry_observer(
+            &package,
+            xenora_loader::PackageStartupLayout {
+                arena: xenora_loader::module_layout::ModuleLayoutArena {
+                    base: IMAGE_BASE,
+                    size: options.mapped_image_budget,
+                },
+                stack_top: 0x200010000,
+                thread_tls_base: 0x300000000,
             },
-            stack_top: 0x200010000,
-            thread_tls_base: 0x300000000,
-        };
-        let package_scheduler = Some((Arc::clone(&state), DEFAULT_QUANTUM));
-        let startup = if let Some(workers) = options.parallel_workers {
-            xenora_loader::package::run_package_startup_parallel_with_entry_observer(
-                &package,
-                package_layout,
-                0,
-                imports,
-                steps,
-                package_scheduler,
-                workers,
-                |event| match event {
-                    xenora_loader::package::PackageEntryEvent::Entering { .. } => {
-                        entered = true;
-                        report_package_startup_stages(reporter, true);
-                        reporter.stage(Stage::EntryStarted);
-                    }
-                    xenora_loader::package::PackageEntryEvent::Leaving => left_entry = true,
-                },
-            )
-        } else {
-            xenora_loader::package::run_package_startup_with_entry_observer(
-                &package,
-                package_layout,
-                0,
-                imports,
-                steps,
-                package_scheduler,
-                |event| match event {
-                    xenora_loader::package::PackageEntryEvent::Entering { .. } => {
-                        entered = true;
-                        report_package_startup_stages(reporter, true);
-                        reporter.stage(Stage::EntryStarted);
-                    }
-                    xenora_loader::package::PackageEntryEvent::Leaving => left_entry = true,
-                },
-            )
-        };
-        startup
-            .map_err(|error| {
-                match &error {
-                    PackageStartupError::Graph(
-                        ModuleGraphError::InvalidPe { module, .. }
-                        | ModuleGraphError::TruncatedDataDirectory { module, .. },
-                    ) if module.index == 0 => {}
-                    PackageStartupError::Graph(_) => failure_phase = FailurePhase::Admission,
-                    PackageStartupError::Initialization { .. } => {
-                        report_package_startup_stages(reporter, false);
-                    }
-                    _ => {}
+            0,
+            imports,
+            steps,
+            Some((Arc::clone(&state), DEFAULT_QUANTUM)),
+            |event| match event {
+                xenora_loader::package::PackageEntryEvent::Entering { .. } => {
+                    entered = true;
+                    report_package_startup_stages(reporter, true);
+                    reporter.stage(Stage::EntryStarted);
                 }
-                Box::new(error) as Box<dyn Error>
-            })
-            .map(|result| {
-                package_initialization_started = !result.diagnostics.initialization.is_empty();
-                if options.trace {
-                    eprintln!(
-                        "trace package imports={} initialization={}",
-                        result.diagnostics.imports.len(),
-                        result.diagnostics.initialization.len()
-                    );
+                xenora_loader::package::PackageEntryEvent::Leaving => left_entry = true,
+            },
+        )
+        .map_err(|error| {
+            match &error {
+                PackageStartupError::Graph(
+                    ModuleGraphError::InvalidPe { module, .. }
+                    | ModuleGraphError::TruncatedDataDirectory { module, .. },
+                ) if module.index == 0 => {}
+                PackageStartupError::Graph(_) => failure_phase = FailurePhase::Admission,
+                PackageStartupError::Initialization { .. } => {
+                    report_package_startup_stages(reporter, false);
                 }
-                let shutdown = result.diagnostics.shutdown;
-                package_shutdown_fault = shutdown
-                    .into_iter()
-                    .find(|record| matches!(record.outcome, InitializationOutcome::Fault(_)));
-                result.execution
-            })
+                _ => {}
+            }
+            Box::new(error) as Box<dyn Error>
+        })
+        .map(|result| {
+            package_initialization_started = !result.diagnostics.initialization.is_empty();
+            if options.trace {
+                eprintln!(
+                    "trace package imports={} initialization={}",
+                    result.diagnostics.imports.len(),
+                    result.diagnostics.initialization.len()
+                );
+            }
+            let shutdown = result.diagnostics.shutdown;
+            package_shutdown_fault = shutdown
+                .into_iter()
+                .find(|record| matches!(record.outcome, InitializationOutcome::Fault(_)));
+            result.execution
+        })
     };
     drop(phoenix_window_capture);
     // Whatever the program wrote is shown, however the run ended. From here
@@ -1886,15 +1768,6 @@ fn run_program_inner(
                 stats.average_encode_ns() as f64 / 1000.0
             );
         }
-    }
-    // A change the package drive cannot write out fails the run, whatever the
-    // guest reported.
-    if let Err(error) = state.sync_package_drive() {
-        reporter.failed(FailurePhase::Execution, &error);
-        if let Err(first) = &execution {
-            eprintln!("run failed: {first}");
-        }
-        return Err(error.into());
     }
     let execution = execution?;
     if options.trace {
@@ -2443,58 +2316,6 @@ mod tests {
         let guest = parse(&["--", "--export-guest-file", "source", "output"]).unwrap();
         assert!(guest.export.is_none());
         assert_eq!(guest.arguments, ["--export-guest-file", "source", "output"]);
-    }
-
-    #[test]
-    fn save_root_is_a_program_option_and_is_parsed_once() {
-        fn parse(extra: &[&str]) -> Result<Options, String> {
-            Options::parse(
-                ["--pe", "program.exe", "--experimental"]
-                    .into_iter()
-                    .chain(extra.iter().copied())
-                    .map(OsString::from),
-            )
-        }
-
-        let options = parse(&["--save-root", "saves", "--", "run-as-program"]).unwrap();
-        assert_eq!(options.save_root, Some(std::path::PathBuf::from("saves")));
-        assert!(parse(&["--save-root", "one", "--save-root", "two"]).is_err());
-        let embedded = parse(&["--save-root", "saves"]).unwrap();
-        assert!(embedded.limits(false).is_err());
-    }
-
-    #[test]
-    fn parallel_worker_options_are_checked() {
-        let parse = |extra: &[&str]| {
-            Options::parse(
-                ["--pe", "fixture.exe", "--experimental"]
-                    .into_iter()
-                    .chain(extra.iter().copied())
-                    .map(OsString::from),
-            )
-        };
-        assert_eq!(
-            parse(&["--parallel-workers", "2"])
-                .unwrap()
-                .parallel_workers,
-            Some(2)
-        );
-        assert_eq!(
-            parse(&["--worker", "--program", "--parallel-workers", "64"])
-                .unwrap()
-                .parallel_workers,
-            Some(64)
-        );
-        for invalid in [
-            &["--parallel-workers"][..],
-            &["--parallel-workers", "0"][..],
-            &["--parallel-workers", "65"][..],
-            &["--parallel-workers", "two"][..],
-            &["--parallel-workers", "2", "--parallel-workers", "2"][..],
-            &["--parallel-workers", "2", "--package", "dll.dll"][..],
-        ] {
-            assert!(parse(invalid).is_err(), "{invalid:?}");
-        }
     }
 
     #[test]

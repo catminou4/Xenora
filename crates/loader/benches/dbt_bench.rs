@@ -701,15 +701,6 @@ fn profile_json(before: DbtProfileSnapshot, after: DbtProfileSnapshot) -> String
             "code_cache_capacity_bytes",
             after.code_cache_capacity_bytes.to_string(),
         ),
-        (
-            "code_cache_publication_limit_bytes",
-            after.code_cache_publication_limit_bytes.to_string(),
-        ),
-        ("cached_source_bytes", after.cached_source_bytes.to_string()),
-        (
-            "retained_instruction_bytes",
-            after.retained_instruction_bytes.to_string(),
-        ),
     ])
 }
 
