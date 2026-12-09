@@ -185,19 +185,22 @@ match, and reports a chained logical stream as unsupported.
 
 `vorbis::VorbisDecoder` decodes a Vorbis I stream. It reads the identification,
 comment and setup headers; codebooks with ordered, unordered and sparse
-codeword lists and lookup types 1 and 2; floor type 1 with the line prediction
-and the integer line drawing of section 7.2.4; residue formats 0, 1 and 2; the
+codeword lists and lookup types 1 and 2; floor types 0 and 1: floor 0 with
+the setup fields, amplitude and VQ coefficient chain and the LSP curve of
+section 6.2, and floor 1 with the line prediction and integer line drawing of
+section 7.2.4; residue formats 0, 1 and 2; the
 square polar channel coupling; the floor and residue product; the inverse MDCT
 with the lapping window of section 4.3.1 and the overlap-add of section 4.3.8;
 and it returns interleaved 16-bit PCM in the stream channel order of section
 4.3.9, trimmed to the granule position of the last page. Codewords follow the
 "lowest free codeword of its length, in entry order" rule of section 3.2.1.
 
-Limits: floor type 0 is refused with `Unsupported`, because its curve equations
-are images in the published specification and no independent bitstream here
-uses them. Chained logical streams are refused. One to eight channels are
-verified; above six channels the comparison uses `ogg123`, because `oggdec`
-1.4.3 cannot write a valid multichannel WAVE.
+Limits: chained logical streams are refused. No known encoder after Xiph.Org's
+beta 4 writes floor 0, so no real floor 0 stream was found: floor 0 is checked
+by synthetic odd- and even-order curves and a packet over a codebook, all
+derived from section 6.2. One to eight channels are verified; above six
+channels the comparison uses `ogg123`, because `oggdec` 1.4.3 cannot write a
+valid multichannel WAVE.
 
 
 ### MIDI files, SoundFont banks and synthesis (`midi`, `sf2`, `synth`)
@@ -517,7 +520,8 @@ Not done and not claimed:
 - No MIDI or SoundFont writer, and no RIFF reader in this crate.
 - The seven- and eight-channel reference streams come from `ogg123 -d wav`
   and are generated locally; none is committed.
-- Floor type 0 is refused, so a stream that uses it is not decoded.
+- Floor 0 has no real encoder fixture; it is checked by synthetic curve and
+  packet vectors derived from section 6.2.3.
 - No Vorbis encoder is provided; the crate decodes only.
 - No independent reviewer has accepted this component.
 

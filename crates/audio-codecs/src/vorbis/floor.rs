@@ -9,10 +9,9 @@
 //! corners. The line is then drawn with integer arithmetic and each drawn
 //! value is replaced by the amplitude in `floor1_inverse_dB_table`.
 //!
-//! Floor type 0 (section 6) is not modelled. Its curve equations are given as
-//! images in the published specification and this decoder has no independent
-//! bitstream that uses them, so a stream that needs floor 0 is refused with
-//! `Unsupported` instead of being decoded on a guess.
+//! Floor type 0 (section 6) lives in `floor0.rs`. It uses the same codebook
+//! and floor/residue pipeline but a line-spectral-pair curve instead of this
+//! integer line drawing.
 
 use crate::CodecError;
 use crate::vorbis::bitreader::{BitReader, ilog};

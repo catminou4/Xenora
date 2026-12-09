@@ -399,6 +399,24 @@ fn insert_lowest(
 
 #[cfg(test)]
 impl Codebook {
+    /// Build a codebook with an explicit value table for a unit test.
+    pub(crate) fn from_parts(
+        dimensions: usize,
+        entries: u32,
+        lengths: Vec<u8>,
+        data: Vec<f32>,
+    ) -> Self {
+        let (nodes, single) = build_tree(&lengths).expect("a test codebook tree");
+        Self {
+            dimensions,
+            entries,
+            lengths,
+            nodes,
+            single,
+            lookup: Some(Lookup { data }),
+        }
+    }
+
     /// The codeword assigned to every entry of a length list.
     pub(crate) fn canonical_codes(lengths: &[u8]) -> Result<Vec<u32>, CodecError> {
         let (nodes, single) = build_tree(lengths)?;

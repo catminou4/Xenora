@@ -12,16 +12,17 @@
 //! decoder, as section 4.3.8 says, and the last block is trimmed to the
 //! granule position of the end-of-stream page.
 //!
-//! Two parts of the specification are not modelled, and a stream that needs
-//! them is refused rather than guessed:
+//! Floor types 0 and 1 are decoded. Floor 0 follows the LSP curve equations of
+//! section 6.2.3; floor 1 follows the line drawing of section 7.2.4. No known
+//! encoder after Xiph.Org's beta 4 writes floor 0, so its checks use the
+//! synthetic vector in `tests/vorbis_oracle.py`.
 //!
-//! - floor type 0, whose curve equations are images in the published
-//!   specification and which no independent bitstream here exercises;
-//! - chained Ogg logical streams, which the Ogg layer reports.
+//! Chained Ogg logical streams are not modelled; the Ogg layer reports them.
 
 pub mod bitreader;
 pub mod codebook;
 pub mod floor;
+pub mod floor0;
 mod floor_table;
 pub mod residue;
 
@@ -35,6 +36,7 @@ use crate::ogg::PacketReader;
 use crate::vorbis::bitreader::{BitReader, ilog};
 use crate::vorbis::codebook::Codebook;
 use crate::vorbis::floor::Floor1;
+use crate::vorbis::floor0::Floor0;
 use crate::vorbis::residue::Residue;
 
 /// What the identification and comment headers of a stream declare.
@@ -80,6 +82,7 @@ struct Mode {
 /// One floor configuration.
 #[derive(Debug, Clone)]
 enum Floor {
+    Zero(Floor0),
     One(Floor1),
 }
 
@@ -173,17 +176,28 @@ impl Stream {
         for channel in 0..setup.channels {
             let submap = mapping.mux[channel];
             let floor_number = mapping.floors[submap];
-            let decoded = match &setup.floors[floor_number] {
-                Floor::One(floor) => floor.read_packet(&mut reader, &setup.codebooks)?,
-            };
-            state.do_not_decode[channel] = decoded.is_none();
-            match decoded {
-                Some(packet) => match &setup.floors[floor_number] {
-                    Floor::One(floor) => {
-                        floor.synthesise(&packet, &mut state.curve[channel][..half])
+            let floor = &setup.floors[floor_number];
+            match floor {
+                Floor::Zero(floor) => match floor.read_packet(&mut reader, &setup.codebooks)? {
+                    Some(packet) => {
+                        state.do_not_decode[channel] = false;
+                        floor.synthesise(&packet, &mut state.curve[channel][..half]);
+                    }
+                    None => {
+                        state.do_not_decode[channel] = true;
+                        state.curve[channel][..half].fill(0.0);
                     }
                 },
-                None => state.curve[channel][..half].fill(0.0),
+                Floor::One(floor) => match floor.read_packet(&mut reader, &setup.codebooks)? {
+                    Some(packet) => {
+                        state.do_not_decode[channel] = false;
+                        floor.synthesise(&packet, &mut state.curve[channel][..half]);
+                    }
+                    None => {
+                        state.do_not_decode[channel] = true;
+                        state.curve[channel][..half].fill(0.0);
+                    }
+                },
             }
         }
 
@@ -541,11 +555,7 @@ fn parse_setup(
     for _ in 0..floor_count {
         let kind = reader.read_bits(16)?;
         match kind {
-            0 => {
-                return Err(CodecError::Unsupported(
-                    "floor type 0 is not modelled: its curve equations are images in the specification",
-                ));
-            }
+            0 => floors.push(Floor::Zero(Floor0::read(&mut reader, codebook_count)?)),
             1 => floors.push(Floor::One(Floor1::read(&mut reader, codebook_count)?)),
             _ => return Err(CodecError::Format("a Vorbis floor type is reserved")),
         }

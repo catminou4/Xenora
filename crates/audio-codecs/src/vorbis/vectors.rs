@@ -12,6 +12,7 @@ use crate::ogg::page_crc;
 use crate::vorbis::codebook::Codebook;
 use crate::vorbis::floor::{Floor1, Floor1Packet};
 use crate::vorbis::floor_table::FLOOR1_INVERSE_DB_TABLE;
+use crate::vorbis::floor0::{Floor0, Floor0Packet};
 
 const VECTORS: &str = include_str!("../../tests/vectors/vorbis.txt");
 
@@ -112,6 +113,52 @@ fn inverse_mdct_matches_a_direct_sum() {
             );
         }
     }
+}
+
+#[test]
+fn floor0_curves_match_the_specification() {
+    let mut checked = 0;
+    for line in VECTORS.lines() {
+        let Some(("floor0", parts)) = fields(line) else {
+            continue;
+        };
+        let n: usize = parts[0].parse().expect("curve length");
+        let order: usize = parts[1].parse().expect("order");
+        let rate: u32 = parts[2].parse().expect("rate");
+        let bark_map_size: usize = parts[3].parse().expect("bark map size");
+        let amplitude_bits: u32 = parts[4].parse().expect("amplitude bits");
+        let amplitude_offset: u32 = parts[5].parse().expect("amplitude offset");
+        let amplitude: u64 = parts[6].parse().expect("amplitude");
+        let coefficients: Vec<f32> = parts[7]
+            .split(',')
+            .map(|value| value.parse().expect("coefficient"))
+            .collect();
+        let expected = numbers(parts[8]);
+        let floor = Floor0::from_parts(
+            order,
+            rate,
+            bark_map_size,
+            amplitude_bits,
+            amplitude_offset,
+            vec![0],
+        );
+        let packet = Floor0Packet {
+            amplitude,
+            coefficients,
+        };
+        let mut curve = vec![0f32; n];
+        floor.synthesise(&packet, &mut curve);
+        for (index, value) in expected.iter().enumerate() {
+            let ours = f64::from(curve[index]);
+            let tolerance = 1e-4 * value.abs().max(1e-6);
+            assert!(
+                (ours - value).abs() <= tolerance,
+                "floor0 point {index} is {ours}, not {value}"
+            );
+        }
+        checked += 1;
+    }
+    assert!(checked >= 2, "the vector file has too few floor0 curves");
 }
 
 #[test]
