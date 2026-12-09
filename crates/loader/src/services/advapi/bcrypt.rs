@@ -8,7 +8,9 @@
 //! The ECB, CBC and CFB modes and PBKDF2 are built on them here; expectations
 //! in tests are independent published known answers.
 
+pub(crate) mod asym209;
 pub(crate) mod asymmetric;
+pub(crate) use asym209::register as register_asym209;
 mod modes;
 mod pbkdf2;
 mod secret;

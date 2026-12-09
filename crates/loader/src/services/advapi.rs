@@ -198,7 +198,6 @@ const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
 pub(super) const MACHINE_TOKEN: u64 = 0x70C0DE;
 /// The machine user's SID bytes: revision 1, one sub-authority, NT
 /// authority (5), RID 1000 - the layout GetTokenInformation answers.
-#[cfg(test)]
 const MACHINE_SID: [u8; 12] = [1, 1, 0, 0, 0, 0, 0, 5, 0xE8, 0x03, 0, 0];
 
 /// The live SAFER level handles and the level each was opened for.

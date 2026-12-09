@@ -150,7 +150,6 @@ fn insert_named_waitable(
     object: Waitable,
     access: u32,
     address: u64,
-    wide: bool,
 ) -> Result<u64, ExitReason> {
     create_named_waitable(state, memory, teb, name, wide, object, access, true)
 }
@@ -1448,4 +1447,55 @@ pub(super) fn poll_graphics_fence_events(state: &ServicesState) {
     for handle in ready {
         signal_event_handle(state, handle);
     }
+}
+
+pub(super) fn signal_event_handle(state: &ServicesState, handle: u64) -> bool {
+    let objects = state.objects.lock().expect("guest object state");
+    let Some(GuestObject::Waitable {
+        state: event,
+        access,
+    }) = objects.handles.get(&handle)
+    else {
+        return false;
+    };
+    if access & EVENT_MODIFY_STATE == 0 {
+        return false;
+    }
+    let mut event = event.lock().expect("guest waitable state");
+    let Waitable::Event {
+        signaled: current, ..
+    } = &mut *event
+    else {
+        return false;
+    };
+    *current = true;
+    state.hooks.signal();
+    true
+}
+
+pub(super) fn validate_event_handle(state: &ServicesState, handle: u64) -> bool {
+    let objects = state.objects.lock().expect("guest object state");
+    let Some(GuestObject::Waitable {
+        state: event,
+        access,
+    }) = objects.handles.get(&handle)
+    else {
+        return false;
+    };
+    if access & EVENT_MODIFY_STATE == 0 {
+        return false;
+    }
+    matches!(
+        &*event.lock().expect("guest waitable state"),
+        Waitable::Event { .. }
+    )
+}
+
+pub(crate) const MAX_SEMAPHORE_NAME_UNITS: usize = 260;
+
+pub(super) struct SemaphoreName {
+    // Spawned guests share the backing object table. Their namespaces are
+    // distinct, and a weak reference does not keep an ended guest alive.
+    owner: Weak<ServicesState>,
+    text: String,
 }

@@ -66,6 +66,7 @@ const RRF_RT_REG_MULTI_SZ: u32 = 0x0000_0020;
 const RRF_RT_REG_QWORD: u32 = 0x0000_0040;
 const RRF_RT_ANY: u32 = 0x0000_ffff;
 const RRF_NOEXPAND: u32 = 0x1000_0000;
+const RRF_TYPE_MASK: u32 = 0x0000_ffff;
 const RRF_ZEROONFAILURE: u32 = 0x2000_0000;
 const RRF_SUBKEY_WOW6464KEY: u32 = 0x0001_0000;
 const RRF_SUBKEY_WOW6432KEY: u32 = 0x0002_0000;
@@ -1961,11 +1962,6 @@ fn phoenix_lookup(r:&GuestRegistry,m:&GuestMemory,key:u64,sub:u64,name:u64)->Reg
 }
 
 // PHOENIX XXIV: documented RegGetValueW flags and lookup precedence.
-const RRF_ZEROONFAILURE: u32 = 0x2000_0000;
-const RRF_NOEXPAND: u32 = 0x1000_0000;
-const RRF_TYPE_MASK: u32 = 0x0000_ffff;
-const RRF_RT_REG_DWORD: u32 = 0x10;
-const ERROR_UNSUPPORTED_TYPE: u32 = 1630;
 
 fn phoenix_get_flags(flags: u32, data: u64, size: u64) -> RegistryResult<()> {
     // Separate registry views remain outside the isolated HKCU model.

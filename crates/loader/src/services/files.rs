@@ -244,11 +244,6 @@ fn resolve_bare_path_text(state: &ServicesState, name: &str) -> Option<String> {
     resolve_bare_path_from(&cwd, name)
 }
 
-fn resolve_bare_path(state: &ServicesState, name: &str) -> Option<String> {
-    let cwd = state.crt_streams().working_directory();
-    resolve_bare_path_from(&cwd, name)
-}
-
 fn resolve_bare_path_from(cwd: &str, name: &str) -> Option<String> {
     // A drive prefix (`c:`) anchors at the volume; what remains resolves
     // against the working directory, dot segments included.

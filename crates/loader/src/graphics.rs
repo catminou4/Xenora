@@ -5744,3 +5744,36 @@ pub(crate) fn monotonic_nanos() -> u64 {
 }
 
 pub struct PhoenixV16MsaaDesc {pub base:u64,pub bytes:u64,pub width:usize,pub height:usize,pub samples:usize,pub depth:bool,pub clear:[u8;20]}
+
+/// Descriptors the public graphics API or root-table parser admits.
+pub const MAX_DESCRIPTORS_PER_HEAP: u32 = 64;
+/// Bound COM heap storage independently of the smaller root-table parser limit.
+pub(crate) const MAX_COM_DESCRIPTORS_PER_HEAP: u32 = 2_097_152;
+
+/// Bounded constant buffer view description (`D3D12_CONSTANT_BUFFER_VIEW_DESC`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ConstantBufferViewDesc {
+    pub offset_bytes: u64,
+    pub size_bytes: u32,
+}
+
+/// Bounded unordered access view description (`D3D12_UNORDERED_ACCESS_VIEW_DESC`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnorderedAccessViewDesc {
+    pub element_count: u32,
+    pub stride_bytes: u32,
+}
+
+/// Parameters of a DXGI swapchain managed by [`GraphicsContext`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SwapChainDesc {
+    pub queue: GraphicsHandle,
+    pub device: GraphicsHandle,
+    pub hwnd: u64,
+    pub width: u32,
+    pub height: u32,
+    pub format: u32,
+    pub buffer_count: u32,
+    pub swap_effect: u32,
+    pub flags: u32,
+}

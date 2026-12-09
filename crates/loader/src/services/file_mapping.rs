@@ -22,7 +22,6 @@
 //!   sparsely on first write.
 
 use super::session_namespace::{NamedObject, read_name};
-use super::{ERROR_ACCESS_DENIED, GuestObject, MappingViewEntry, ServicesState};
 use super::{ERROR_ACCESS_DENIED, ERROR_NOT_SUPPORTED, GuestObject, MappingViewEntry, ObjectState, ServicesState};
 use crate::cpu::ExitReason;
 use crate::memory::{
@@ -890,4 +889,27 @@ pub(super) fn reserve_backing(objects: &ObjectState, size: u64, limit: u64) -> O
         len: size,
         ..SparsePageStorage::default()
     })))
+}
+
+/// Count each reserved anonymous backing once, even when both a handle and a
+/// live view retain it, and even after all its handles have closed.
+pub(crate) fn backing_capacity(objects: &ObjectState) -> u64 {
+    let handles = objects.handles.values().filter_map(|object| match object {
+        GuestObject::FileMapping {
+            backing,
+            charged_capacity,
+            ..
+        } => Some((backing, *charged_capacity)),
+        _ => None,
+    });
+    let views = objects
+        .mapping_views
+        .values()
+        .map(|entry| (&entry.backing, entry.charged_capacity));
+    let mut seen = BTreeSet::new();
+    handles
+        .chain(views)
+        .filter(|(backing, _)| seen.insert(Arc::as_ptr(backing)))
+        .map(|(_, charged)| charged)
+        .sum()
 }
