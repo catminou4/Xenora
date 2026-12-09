@@ -1429,8 +1429,9 @@ and the `api-ms-win-core-memory-l1-1-0.dll` binding share this implementation.
 
 `VirtualProtect` supports the base protections Xenora models:
 `PAGE_NOACCESS`, `PAGE_READONLY`, `PAGE_READWRITE`, `PAGE_EXECUTE`,
-`PAGE_EXECUTE_READ` and `PAGE_EXECUTE_READWRITE`, together with the documented
-`PAGE_GUARD` modifier on accessible pages. `PAGE_GUARD` combined
+`PAGE_EXECUTE_READ` and `PAGE_EXECUTE_READWRITE`, the two copy-on-write
+protections `PAGE_WRITECOPY` and `PAGE_EXECUTE_WRITECOPY`, together with the
+documented `PAGE_GUARD` modifier on accessible pages. `PAGE_GUARD` combined
 with `PAGE_NOACCESS` is refused with `ERROR_INVALID_PARAMETER`; applying it to
 a supported committed range records one guard bit per 4 KiB page. The affected
 range is rounded to whole pages as documented, including a two-byte range
@@ -1441,9 +1442,13 @@ page is written before the change, so the output variable may itself lie in a
 range being made inaccessible. Split regions preserve the original allocation
 identity, keeping adjacent independent allocations distinct.
 
-`PAGE_EXECUTE_WRITECOPY` and mapped-file access modes remain unsupported
-because copy-on-write execution ownership is outside the current slice; the
-DBT validates cached translations against current execute permission before
+A first write to either copy-on-write protection converts only the touched
+4 KiB page to its writable executable or non-executable form and then retries
+the write transparently; `VirtualQuery` reflects the per-page conversion while
+untouched pages keep their write-copy protection. Mapped-file sharing semantics
+remain outside the current slice, so the private-copy behavior is the owned
+virtual-allocation model rather than a file-mapping coherence claim. The DBT
+validates cached translations against current execute permission before
 reusing them. Heap, thread and Xmem-owned allocations are
 likewise refused rather than confused with `VirtualAlloc` ownership. The
 registrations remain partial; no Windows comparison, independent acceptance
@@ -1494,6 +1499,8 @@ handlers are not frame-based and run even when no function table exists:
 | `MemoryFault` with an address | `STATUS_ACCESS_VIOLATION` (`0xC0000005`), parameters 0 read / 1 write / 8 instruction fetch, then the address |
 | `IllegalInstruction` at UD2 | `STATUS_ILLEGAL_INSTRUCTION` (`0xC000001D`) |
 | verified INT3 fetch | `STATUS_BREAKPOINT` (`0x80000003`) |
+| completed instruction with TF set at its start | `STATUS_SINGLE_STEP` (`0x80000004`), with TF clear in the handler context |
+| nonzero-divisor quotient overflow | `STATUS_INTEGER_OVERFLOW` (`0xC0000095`) |
 | first access to a `PAGE_GUARD` page | `STATUS_GUARD_PAGE_VIOLATION` (`0x80000001`), parameters 0 read / 1 write / 8 execute, then the exact faulting address |
 
 The first guarded access does not retire: the page's one-shot guard bit is
@@ -1521,6 +1528,18 @@ guest memory is refused. References include Microsoft's public
 [`AddVectoredContinueHandler`](https://learn.microsoft.com/windows/win32/api/errhandlingapi/nf-errhandlingapi-addvectoredcontinuehandler),
 [handler return contract](https://learn.microsoft.com/windows/win32/api/winnt/nc-winnt-pvectored_exception_handler)
 and [memory protection constants](https://learn.microsoft.com/windows/win32/memory/memory-protection-constants).
+
+
+`POPFQ` materializes TF through the shared flag model in both engines. The
+interpreter samples TF before each instruction; the DBT forces TF-active
+translation to one instruction and ends a block after `POPFQ`, so a trap cannot
+cross an instruction boundary inside a translated or linked block. The dedicated
+hardware-fault witness checks the first trap after the instruction following
+`POPFQ`, a restored second victim, committed nonvolatile registers and exact
+mid-block DBT state at quanta 1 and 64 with linking enabled and disabled.
+The guarded-stack witness is compiled at `-O0`, `-O1` and `-O2` and includes a
+96 KiB fixed frame whose compiler-emitted `__chkstk` helper probes the moving
+guard page by page before the recursion and overflow-recovery phases.
 
 Every other fault still stops the guest: `GeneralProtection`, `SimdException`,
 `IllegalInstruction` at any other opcode (it may be a valid instruction Xenora

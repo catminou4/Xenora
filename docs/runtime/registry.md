@@ -7,7 +7,7 @@ Guest imports resolve through one lookup, `ImportRegistry::resolve`. Binding, th
 | Typed registry | `crates/loader/runtime/services.txt` | Library, symbol, typed signature, API-set aliases, failure contract, status, reference and tests. Data only. |
 | Typed generator | `xenora-runtime-gen` in `crates/import-gen` | `validate`, `generate` and `--check`. Rejects conflicting keys, unlisted API sets, unsupported types, and behaviour without a named, existing test. |
 | Adapters | `crates/loader/src/runtime_table.rs` | Generated Win64 argument and result adapters and static metadata. |
-| Handlers | `handlers` in `crates/loader/src/services.rs` | Rust implementations. They see guest memory and service state, never the CPU. |
+| Handlers | `handlers` in `crates/loader/src/services.rs` | Rust implementations. Ordinary typed handlers see guest memory and service state, never the CPU; explicit `cpu` and `context` entries are the bounded ABI exceptions. |
 | Typed report | [services.md](services.md) | Generated counts for the typed registry only. Aliases are counted apart from services. |
 | Live inventory | `scripts/audit/runtime_inventory.py` and `crates/loader/examples/runtime_inventory.rs` | Constructs the standard registry without loading a PE image or executing guest code, then writes [inventory.md](inventory.md) and `inventory.json`. |
 
@@ -18,6 +18,8 @@ Guest imports resolve through one lookup, `ImportRegistry::resolve`. Binding, th
 - An optional `ordinal <number> <source>` field adds an ordinal for the canonical DLL. Cite the export catalog and version that establish the mapping. Named and ordinal imports share the same adapter. The ordinal applies only to the canonical DLL.
 - An optional `before <hook>(<parameter>)` field emits a catalogued pre-handler statement in the generated adapter. The only current hook is `run_pending_writer_for_fd(fd)`: before CRT `_read` drains a descriptor, it runs the deferred `CreateProcess` child feeding that pipe. The generator validates the hook name, parameter name and parameter type, so adapters stay reproducible from this catalog.
 - A `module_service` entry uses the ordinary Win64 adapter and additionally captures the module catalog and dynamic service trampolines of its own import registry. Registry-local module identities remain separate even when several registries share service state.
+- A `cpu` entry uses the ordinary returning Win64 adapter but lets its handler inspect the live CPU. This is reserved for ABI services such as `RtlCaptureContext`; the dispatcher still enforces the nonvolatile-register contract.
+- A `context` entry registers a continuation-owning context service. It must return `void`; the dispatcher neither returns to the caller nor checks preserved registers, so the handler owns the complete replacement CPU state. `RtlRestoreContext` uses this boundary.
 - Registering a key twice is an error. A host module cannot replace a standard service.
 - Binding resolves every import before it writes any slot. A malformed table or an unresolved import leaves every slot unbound.
 - A service call reads its return address first, and stops the guest with `ServiceAbiViolation` if the service changed a nonvolatile register, including XMM6 to XMM15.

@@ -74,6 +74,7 @@ retired prototype's fixture and coverage record is in
 - [Guest property store and PROPVARIANT helpers](runtime/propsys.md) — The `propsys.dll` property key text, the in-memory property store and its four COM interfaces, a bounded serialized property storage buffer, `PropVariantCopy`, `PropVariantClear` for `BSTR` and vectors, conversion and comparison, and the `VARIANT` bridge, with Xenora's own policy choices and the forms that stop the guest.
 - [Guest security descriptors, SDDL and tokens](runtime/security-sddl.md) — Bounded Windows data types, local guest tokens, access-check evaluation and synthetic object security metadata.
 - [Guest threads](runtime/threads.md) — Deterministic scheduler, thread services, limits and tests.
+- [Guest exceptions, guard pages and dynamic stack memory](runtime/exceptions-memory.md) — Per-page protections, copy-on-write, guarded growth, precise fault records, vectored dispatch and dynamic unwind tables.
 - [Guest process sessions and named IPC](runtime/session-ipc.md) — Session namespaces, shared sections, named waitable objects, job limits, pipe endpoint lifetime and deterministic child scheduling.
 - [Guest GDI32 device contexts and USER32 painting](runtime/gdi32.md) — Device contexts, bitmap transfers, regions, paths, text and window invalidation.
 - [USER32 windows and posted messages](runtime/thread-messages.md) — Headless guest windows, procedure callbacks, per-thread queues and lifecycle limits.

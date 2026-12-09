@@ -191,8 +191,8 @@ claims = ["CLAIM-GUEST-VEH-PAGEGUARD-M1"]
 architecture = "arm64 macOS"
 semantics = "Original PE32+ guests register vectored exception and continue handlers, mutate continuation contexts, interact with frame-based SEH and trigger one-shot guarded read, write and execute accesses through the loader runtime"
 metal_mapping = "Not applicable; this milestone exercises the guest CPU and virtual-memory runtime, not the GPU"
-limitations = "Synthetic bounded vectored-handler chains, guarded stacks and dynamic unwind tables on one local host. No debugger, Windows Error Reporting, Windows comparison, Xbox execution or commercial-title compatibility. Single-step traps remain unsupported. Independent acceptance remains pending."
-test = "cargo test --locked -p xenora-loader --test guest_veh_pageguard --test guest_stack_guard_growth --test guest_dynamic_jit_eh"
+limitations = "Synthetic bounded vectored-handler chains, guarded stacks and dynamic unwind tables on one local host. No debugger, Windows Error Reporting, Windows comparison, Xbox execution or commercial-title compatibility. Independent acceptance remains pending."
+test = "cargo test --locked -p xenora-loader --test guest_veh_pageguard --test guest_stack_guard_growth --test guest_dynamic_jit_eh --test guest_veh_hw_faults"
 
 [[feature]]
 id = "guest-dbghelp"

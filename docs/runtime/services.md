@@ -6,15 +6,15 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 
 | Measure | Count |
 | --- | ---: |
-| Services with a declared ABI | 2064 |
+| Services with a declared ABI | 2069 |
 | Data exports (variables, not functions) | 15 |
-| Generated adapters | 2049 |
-| Unique handler implementations | 1931 |
-| Implemented | 377 |
-| Partial | 1681 |
+| Generated adapters | 2054 |
+| Unique handler implementations | 1934 |
+| Implemented | 379 |
+| Partial | 1684 |
 | Stub | 6 |
-| Conformance-tested through guest dispatch | 2064 |
-| API-set aliases (not services) | 1289 |
+| Conformance-tested through guest dispatch | 2069 |
+| API-set aliases (not services) | 1291 |
 | Independently accepted | 0 |
 
 | Service | Signature | Status | Failure |
@@ -1116,6 +1116,11 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 | `ntdll.dll!RtlAddVectoredContinueHandler` | `(first: u32, handler: ptr) -> ptr` | partial | zero at the bounded per-process vectored-handler capacity |
 | `ntdll.dll!RtlRemoveVectoredExceptionHandler` | `(handle: ptr) -> bool32` | partial | false when the handle is not registered |
 | `ntdll.dll!RtlRemoveVectoredContinueHandler` | `(handle: ptr) -> bool32` | partial | false when the handle is not registered |
+| `kernel32.dll!RtlCaptureContext` | `(record: ptr) -> void` | implemented | unreadable or unwritable context memory stops the guest |
+| `ntdll.dll!RtlCaptureContext` | `(record: ptr) -> void` | implemented | unreadable or unwritable context memory stops the guest |
+| `kernel32.dll!RtlRestoreContext` | `(record: ptr, exception_record: ptr) -> void` | partial | unreadable context memory stops the guest; STATUS_UNWIND_CONSOLIDATE records fail closed as unmodeled |
+| `ntdll.dll!RtlRestoreContext` | `(record: ptr, exception_record: ptr) -> void` | partial | unreadable context memory stops the guest; STATUS_UNWIND_CONSOLIDATE records fail closed as unmodeled |
+| `kernel32.dll!RaiseFailFastException` | `(exception_record: ptr, context_record: ptr, flags: u32) -> void` | partial | unreadable exception-record memory stops the guest; debugger, Windows Error Reporting and second-chance delivery are unmodeled |
 | `kernel32.dll!RtlAddFunctionTable` | `(table: ptr, count: u32, base: ptr) -> bool32` | partial | false for a null, unsorted, malformed or overlapping table or at the bounded process table capacity |
 | `ntdll.dll!RtlAddFunctionTable` | `(table: ptr, count: u32, base: ptr) -> bool32` | partial | false for a null, unsorted, malformed or overlapping table or at the bounded process table capacity |
 | `kernel32.dll!RtlDeleteFunctionTable` | `(table: ptr) -> bool32` | partial | false when the table pointer or callback identifier is not registered |

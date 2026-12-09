@@ -25288,7 +25288,7 @@
       "family": "windows-system",
       "kind": "name",
       "library": "kernel32.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "implemented",
       "status_explicit": true,
       "symbol": "RtlCaptureContext"
@@ -25368,7 +25368,7 @@
       "family": "windows-system",
       "kind": "name",
       "library": "kernel32.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "partial",
       "status_explicit": true,
       "symbol": "RtlRestoreContext"
@@ -31758,7 +31758,7 @@
       "family": "other",
       "kind": "name",
       "library": "ntdll.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "implemented",
       "status_explicit": true,
       "symbol": "RtlCaptureContext"
@@ -32138,7 +32138,7 @@
       "family": "other",
       "kind": "name",
       "library": "ntdll.dll",
-      "source": "manual",
+      "source": "typed",
       "status": "partial",
       "status_explicit": true,
       "symbol": "RtlRestoreContext"
@@ -71073,13 +71073,13 @@
     "implemented": 546,
     "implicit_status_services": 19,
     "libraries": 113,
-    "manual_services": 3498,
+    "manual_services": 3494,
     "ordinal_aliases": 36,
     "partial": 4935,
     "structural_consistency_findings": 6,
     "stub": 81,
-    "typed_registry_entries": 2064,
-    "typed_services": 2064,
+    "typed_registry_entries": 2068,
+    "typed_services": 2068,
     "wanted_imports": null,
     "wanted_missing": null
   },
