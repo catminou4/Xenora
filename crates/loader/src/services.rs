@@ -9214,6 +9214,7 @@ pub(crate) mod handlers {
                 .is_none()
         {
             return context.state.fail(context.teb, ERROR_INVALID_HANDLE, false);
+        }
         if let Some((owner, _)) = objects.power_requests200.get(&handle) {
             if *owner != context.state.process_id {
                 return context.state.fail(context.teb, ERROR_INVALID_HANDLE, false);
@@ -13824,39 +13825,21 @@ pub(crate) mod handlers {
     }
 
     pub fn create_event_a(
-    pub fn create_event_w200(
         context: &mut ServiceContext<'_>,
         attributes: u64,
         manual_reset: u64,
         signaled: u64,
         name: u64,
     ) -> Outcome<u64> {
-        let flags = u32::from(manual_reset as u32 != 0) | 2 * u32::from(signaled as u32 != 0);
-        super::events::create_named_event200(
+        super::events::create_event_typed(
             context.state,
             context.memory,
             context.teb,
             attributes,
+            manual_reset,
+            signaled,
             name,
-            flags,
-            super::events::EVENT_ALL_ACCESS,
-        )
-    }
-    pub fn create_event_ex_w200(
-        context: &mut ServiceContext<'_>,
-        attributes: u64,
-        name: u64,
-        flags: u64,
-        access: u64,
-    ) -> Outcome<u64> {
-        super::events::create_named_event200(
-            context.state,
-            context.memory,
-            context.teb,
-            attributes,
-            name,
-            flags as u32,
-            access as u32,
+            false,
         )
     }
 

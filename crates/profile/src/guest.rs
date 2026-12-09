@@ -10,9 +10,7 @@
 //! concept is informed only by the public signed-in-guest vocabulary.
 
 use std::collections::BTreeMap;
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
-use std::fs::{self, DirBuilder, OpenOptions};
+use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Write};
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -22,7 +20,6 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::{
-    MAX_GAMERTAG_COMPONENT_BYTES, ProfileError, Result, valid_component, valid_fixture_key,
     LocalUserFixture, MAX_GAMERTAG_COMPONENT_BYTES, ProfileError, Result, valid_component,
     valid_fixture_key,
 };
@@ -314,8 +311,6 @@ fn reject_symlink_tree(root: &Path) -> Result<()> {
     Ok(())
 }
 
-struct StoreInner {
-    root: PathBuf,
 fn read_profile(root: &Path) -> Result<Option<ProfileState>> {
     let path = root.join(PROFILE_FILE);
     let invalid = || ProfileError::InvalidStore("stored profile is not a bounded regular file");
@@ -437,34 +432,6 @@ impl GuestProfileStore {
         }
         reject_symlink(&root)?;
         reject_symlink_tree(&root)?;
-        let path = root.join(PROFILE_FILE);
-        let state = match fs::symlink_metadata(&path) {
-            Ok(metadata) if metadata.file_type().is_symlink() => {
-                return Err(ProfileError::InvalidStore("symlinked profile storage"));
-            }
-            Ok(metadata) if !metadata.is_file() => {
-                return Err(ProfileError::InvalidStore("stored profile is not a file"));
-            }
-            Ok(metadata) if metadata.len() > MAX_PROFILE_FILE_BYTES as u64 => {
-                return Err(ProfileError::InvalidStore("profile exceeds its bound"));
-            }
-            Ok(_) => {
-                let mut bytes = Vec::new();
-                File::open(&path)
-                    .and_then(|mut file| file.read_to_end(&mut bytes))
-                    .map_err(io_error)?;
-                parse_profile(&bytes)?
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => ProfileState {
-                display_name: DEFAULT_GUEST_DISPLAY_NAME.to_owned(),
-                settings: BTreeMap::new(),
-            },
-            Err(error) => return Err(io_error(error)),
-        };
-        remove_stale_temporary_files(&root)?;
-        Ok(Self {
-            inner: Arc::new(StoreInner {
-                root,
         let state = read_profile(&root)?.unwrap_or_else(|| ProfileState {
             display_name: DEFAULT_GUEST_DISPLAY_NAME.to_owned(),
             settings: BTreeMap::new(),
@@ -579,7 +546,6 @@ impl GuestProfileStore {
                 state: Mutex::new(state),
                 temporary_sequence: AtomicU64::new(0),
             }),
-        })
         }
     }
 
@@ -662,10 +628,6 @@ impl GuestProfileStore {
     }
 
     /// Publishes the current display name and settings atomically. A failed
-    /// save leaves the previously stored profile intact.
-    pub fn save(&self) -> Result<()> {
-        self.inner.active()?;
-        let bytes = self.state(|state| serialize_profile(state))?;
     /// save leaves the previously stored profile intact. Named stores also
     /// validate the local user fixture before publishing.
     pub fn save(&self) -> Result<()> {
@@ -685,22 +647,6 @@ impl GuestProfileStore {
             "{TEMPORARY_PREFIX}{}-{sequence}.{TEMPORARY_SUFFIX}",
             std::process::id()
         ));
-        let outcome = (|| {
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&temporary)
-                .map_err(io_error)?;
-            file.write_all(&bytes).map_err(io_error)?;
-            file.sync_all().map_err(io_error)?;
-            drop(file);
-            fs::rename(&temporary, self.inner.root.join(PROFILE_FILE)).map_err(io_error)?;
-            Ok(())
-        })();
-        if outcome.is_err() {
-            let _ = fs::remove_file(&temporary);
-        }
-        outcome
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
@@ -711,9 +657,9 @@ impl GuestProfileStore {
         let destination = self.inner.root.join(PROFILE_FILE);
         let outcome = outcome.and_then(|()| {
             if create_only {
-                fs::hard_link(&temporary, destination)
+                fs::hard_link(&temporary, &destination)
             } else {
-                fs::rename(&temporary, destination)
+                fs::rename(&temporary, &destination)
             }
         });
         if create_only || outcome.is_err() {

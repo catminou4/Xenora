@@ -2129,6 +2129,8 @@ impl GuestMemory {
             }
         }
         (total, total.saturating_sub(file_backed))
+    }
+
     pub(crate) fn phoenix_private_heap(&mut self, aligned: bool) -> Option<u64> {
         let existing = if aligned {
             self.phoenix_private_aligned_heap

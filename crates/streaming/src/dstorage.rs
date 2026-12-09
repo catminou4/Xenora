@@ -68,7 +68,6 @@ pub enum Compression {
     /// RFC 8878 Zstandard frames, decoded by the bounded clean-room
     /// implementation in `xenora-compress`.
     Zstd,
-    GDeflate,
 }
 
 /// Source kind a queue accepts.
@@ -249,7 +248,6 @@ pub enum StorageFailure {
     Lz4Frame(Lz4FrameError),
     GDeflate(crate::gdeflate::GDeflateError),
     Zstd(xenora_compress::zstd::ZstdError),
-    GDeflate(GDeflateError),
     SizeMismatch,
     Allocation,
     WorkerPanicked,
@@ -1296,7 +1294,6 @@ impl StorageFactory {
                 let output =
                     xenora_compress::zstd::decode_bounded(&encoded, request.uncompressed_size + 1)
                         .map_err(StorageFailure::Zstd)?;
-                let output = decode_gdeflate(&encoded).map_err(StorageFailure::GDeflate)?;
                 if output.len() != request.uncompressed_size {
                     return Err(StorageFailure::SizeMismatch);
                 }
@@ -1355,7 +1352,9 @@ fn worker_output_charge(request: &StorageRequest) -> usize {
         // Reserve the codec's full output bound before starting the job.
         Compression::Lz4Frame => MAX_LZ4_FRAME_OUTPUT_BYTES,
         Compression::GDeflate => MAX_GDEFLATE_OUTPUT_BYTES,
-        Compression::Zlib | Compression::Deflate => request.uncompressed_size + 1,
+        Compression::Zlib | Compression::Deflate | Compression::Zstd => {
+            request.uncompressed_size + 1
+        }
         Compression::None | Compression::Lz4Block => request.uncompressed_size,
     }
 }

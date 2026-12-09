@@ -1948,6 +1948,9 @@ mod tests {
             processor_keys(&mut registry, 1),
             ["HARDWARE\\DESCRIPTION\\SYSTEM\\CENTRALPROCESSOR\\0"]
         );
+    }
+}
+
 fn phoenix_lookup(r:&GuestRegistry,m:&GuestMemory,key:u64,sub:u64,name:u64)->RegistryResult<u32>{
     let (root,parent,access)=r.key(key)?;
     if access & KEY_QUERY_VALUE==0 {return Err(ERROR_ACCESS_DENIED.into());}
@@ -2172,3 +2175,5 @@ mod phoenix_xxiv_registry_tests {
         assert_eq!(m.read_u64(0x10000),Ok(u64::MAX));
     }
 }
+
+const DWORD_BYTES: u32 = 4;

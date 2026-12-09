@@ -196,13 +196,12 @@ impl EnumerationKind {
             context, scratch, ..
         } = self
         {
-            // Service scratch is distinct from the incoming stack arguments.
-            // Reinitialize the fifth argument for every invocation because
-            // guest code may overwrite its incoming argument slot.
-            let argument = crate::imports::callback_first_stack_argument(scratch)
-                .map_err(ExitReason::MemoryFault)?;
+            // The dispatcher places its service scratch at callback RSP+40,
+            // the first Win64 stack-argument slot, beyond the home area.
+            // Reinitialize it every time since the guest callback owns its
+            // incoming argument slot and is free to overwrite it.
             memory
-                .write_u64(argument, context)
+                .write_u64(scratch, context)
                 .map_err(ExitReason::MemoryFault)?;
         }
         Ok(())

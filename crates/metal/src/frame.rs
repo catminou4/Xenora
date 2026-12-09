@@ -18,20 +18,8 @@ use objc2::Message;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::ProtocolObject;
 use objc2_foundation::{NSRange, NSString};
-use objc2_metal::{
-    MTLBlitCommandEncoder, MTLBlitOption, MTLBuffer, MTLClearColor, MTLCommandBuffer,
-    MTLCommandEncoder, MTLCompareFunction, MTLCullMode, MTLDepthStencilDescriptor,
-    MTLDepthStencilState, MTLDevice, MTLIndexType, MTLLibrary, MTLLoadAction, MTLOrigin,
-    MTLPixelFormat, MTLPrimitiveType, MTLRenderCommandEncoder, MTLRenderPassDescriptor,
-    MTLRenderPipelineDescriptor, MTLRenderPipelineState, MTLResourceOptions, MTLScissorRect,
-    MTLSize, MTLStencilDescriptor, MTLStencilOperation, MTLStorageMode, MTLStoreAction, MTLTexture,
-    MTLTextureDescriptor, MTLTextureType, MTLTextureUsage, MTLViewport, MTLWinding,
-};
-use xenora_frame::{
-    BackendKind, BufferSlice, CompareFunction, CullMode, DepthState, Draw, Elements, Format,
-    FrameBackend, FrameError, Op, PipelineCacheStats, PipelineDesc, Program, Readback, Region,
-    SamplerDesc, StencilMode, Submission, TextureBinding, TextureDesc, validate_op,
-};
+use objc2_metal::{MTLBlitCommandEncoder, MTLBlitOption, MTLBuffer, MTLClearColor, MTLCommandBuffer, MTLCommandEncoder, MTLCompareFunction, MTLCullMode, MTLDepthStencilDescriptor, MTLDepthStencilState, MTLDevice, MTLIndexType, MTLLibrary, MTLLoadAction, MTLOrigin, MTLPixelFormat, MTLPrimitiveType, MTLRenderCommandEncoder, MTLRenderPassDescriptor, MTLRenderPipelineDescriptor, MTLRenderPipelineState, MTLResourceOptions, MTLScissorRect, MTLSize, MTLStencilDescriptor, MTLStencilOperation, MTLStorageMode, MTLStoreAction, MTLTexture, MTLTextureDescriptor, MTLTextureType, MTLTextureUsage, MTLViewport, MTLWinding};
+use xenora_frame::{BackendKind, BufferSlice, CompareFunction, CullMode, DepthState, Draw, Elements, Format, FrameBackend, FrameError, Op, PipelineCacheStats, PipelineDesc, Program, Readback, Region, SamplerDesc, StencilMode, Submission, TextureBinding, TextureDesc, validate_op};
 
 use crate::cache_key::{BindingKind, BindingTable};
 use crate::compute::compile_options;

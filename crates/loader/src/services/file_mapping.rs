@@ -878,3 +878,16 @@ pub(super) fn register_named_mapping203(r:&mut crate::imports::ImportRegistry,s:
     }
     if r.binding(API,"OpenFileMappingW").is_none(){r.try_alias(API,"kernel32.dll","OpenFileMappingW").expect("named mapping alias");}
 }
+
+/// Called with the object-table lock held so the accounting and insertion
+/// cannot race another creation.
+pub(super) fn reserve_backing(objects: &ObjectState, size: u64, limit: u64) -> Option<Backing> {
+    let remaining = limit.saturating_sub(backing_capacity(objects));
+    if size > remaining {
+        return None;
+    }
+    Some(Arc::new(Mutex::new(SparsePageStorage {
+        len: size,
+        ..SparsePageStorage::default()
+    })))
+}

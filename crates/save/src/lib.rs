@@ -994,7 +994,6 @@ impl SaveProvider {
         {
             return Err(SaveError::InvalidSessionName);
         }
-        Self::open(&base, quota_bytes)
         Ok(base)
     }
 

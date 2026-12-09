@@ -4,10 +4,8 @@ use std::fmt;
 use std::mem::size_of_val;
 use std::ptr::{NonNull, copy_nonoverlapping};
 use std::sync::{
-    Mutex, MutexGuard, PoisonError,
-    atomic::{AtomicU64, AtomicUsize, Ordering},
     Arc, Mutex, MutexGuard, PoisonError,
-    atomic::{AtomicUsize, Ordering},
+    atomic::{AtomicU64, AtomicUsize, Ordering},
 };
 use std::time::Instant;
 
@@ -17,20 +15,9 @@ use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{NSObjectProtocol, ProtocolObject};
 use objc2::sel;
 use objc2_foundation::NSString;
-use objc2_metal::{
-    MTLBarrierScope, MTLBuffer, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder,
-    MTLCommandQueue, MTLCompileOptions, MTLComputeCommandEncoder, MTLComputePipelineState,
-    MTLCreateSystemDefaultDevice, MTLDevice, MTLFunction, MTLGPUFamily, MTLLibrary,
-    MTLMathFloatingPointFunctions, MTLMathMode, MTLOrigin, MTLPixelFormat, MTLRegion,
-    MTLRenderPipelineState, MTLResidencySet, MTLResourceOptions, MTLSamplerState,
-    MTLShaderValidation, MTLSharedEvent, MTLSize, MTLStorageMode, MTLTexture, MTLTextureDescriptor,
-    MTLTextureUsage,
-};
+use objc2_metal::{MTLBarrierScope, MTLBuffer, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder, MTLCommandQueue, MTLCompileOptions, MTLComputeCommandEncoder, MTLComputePipelineState, MTLCreateSystemDefaultDevice, MTLDevice, MTLFunction, MTLGPUFamily, MTLLibrary, MTLMathFloatingPointFunctions, MTLMathMode, MTLOrigin, MTLPixelFormat, MTLRegion, MTLRenderPipelineState, MTLResidencySet, MTLResourceOptions, MTLSamplerState, MTLShaderValidation, MTLSharedEvent, MTLSize, MTLStorageMode, MTLTexture, MTLTextureDescriptor, MTLTextureUsage};
 
-use xenora_texture::{
-    AddressMode, Bc1Upload, BcAlphaFormat, BcAlphaUpload, BcChannelFormat, BcChannelUpload,
-    BptcFormat, BptcUpload, FilterMode, TiledBc1,
-};
+use xenora_texture::{AddressMode, Bc1Upload, BcAlphaFormat, BcAlphaUpload, BcChannelFormat, BcChannelUpload, BptcFormat, BptcUpload, FilterMode, TiledBc1};
 
 #[path = "graphics_pass.rs"]
 mod graphics_pass;
@@ -39,27 +26,10 @@ mod render;
 pub(crate) use render::DxbcStageBindings;
 #[path = "translated_adapter.rs"]
 mod translated_adapter;
-pub use translated_adapter::{
-    TranslatedSurfaceBindings, TranslatedSurfaceCache, TranslatedSurfaceCacheStats,
-};
+pub use translated_adapter::{TranslatedSurfaceBindings, TranslatedSurfaceCache, TranslatedSurfaceCacheStats};
 
-pub use graphics_pass::{
-    ConstantBufferBinding, GraphicsColorFormat, GraphicsColorTarget, GraphicsPass,
-    GraphicsPassDraw, GraphicsPassOutput,
-};
-pub use render::{
-    BlendDraw, BlendFactor, BlendOperation, BlendPass, BlendState, ColorWriteMask, DepthCompare,
-    DepthDraw, DepthFill, DepthOutput, DepthPass, DepthState, DxbcCullMode, IndexBuffer,
-    IndexedDraw, IndexedPass, MAX_TRANSLATED_CONSTANT_BUFFER_BYTES, MAX_TRANSLATED_SCENE_HEIGHT,
-    MAX_TRANSLATED_SCENE_WIDTH, TranslatedColorAttachment, TranslatedConstantBuffer,
-    TranslatedDepth, TranslatedDepthAttachment, TranslatedIndexedOutput, TranslatedIndexedPass,
-    TranslatedIndexedPassOutput, TranslatedIndexedScene, TranslatedLoad, TranslatedSampledTexture,
-    TranslatedStencilAttachment, TranslatedStencilFace, TranslatedStencilOperation,
-    DepthDraw, DepthFill, DepthOutput, DepthPass, DepthState, IndexBuffer, IndexedDraw,
-    IndexedPass, MetalBufferStream, MetalRenderFence, PreparedBlendAttachment, PreparedDepthFormat,
-    PreparedPipelineDesc, PreparedRenderPipeline, PreparedRenderTargetFormat, PhoenixV366DepthDraw,
-    MetalResourceStage, MetalTextureBinding, MetalSamplerBinding,
-};
+pub use graphics_pass::{ConstantBufferBinding, GraphicsColorFormat, GraphicsColorTarget, GraphicsPass, GraphicsPassDraw, GraphicsPassOutput};
+pub use render::{BlendDraw, BlendFactor, BlendOperation, BlendPass, BlendState, ColorWriteMask, DepthCompare, DepthDraw, DepthFill, DepthOutput, DepthPass, DepthState, DxbcCullMode, IndexBuffer, IndexedDraw, IndexedPass, MAX_TRANSLATED_CONSTANT_BUFFER_BYTES, MAX_TRANSLATED_SCENE_HEIGHT, MAX_TRANSLATED_SCENE_WIDTH, TranslatedColorAttachment, TranslatedConstantBuffer, TranslatedDepth, TranslatedDepthAttachment, TranslatedIndexedOutput, TranslatedIndexedPass, TranslatedIndexedPassOutput, TranslatedIndexedScene, TranslatedLoad, TranslatedSampledTexture, TranslatedStencilAttachment, TranslatedStencilFace, TranslatedStencilOperation, MetalBufferStream, MetalRenderFence, PreparedBlendAttachment, PreparedDepthFormat, PreparedPipelineDesc, PreparedRenderPipeline, PreparedRenderTargetFormat, PhoenixV366DepthDraw, MetalResourceStage, MetalTextureBinding, MetalSamplerBinding};
 
 const MAX_THREADS_PER_GROUP: usize = 64;
 const MAX_GROUPS: usize = 64;
@@ -424,7 +394,7 @@ pub struct NativeCompute {
     render_pipeline_hits: AtomicU64,
     render_pipeline_misses: AtomicU64,
     // Prepared native render pipelines keyed by shader + attachment + blend + sample state.
-    render_pipelines: Mutex<HashMap<render::PreparedPipelineKey, Arc<PreparedRenderPipeline>>>,
+    prepared_render_pipelines: Mutex<HashMap<render::PreparedPipelineKey, Arc<PreparedRenderPipeline>>>,
     // Optional persistent MTLBinaryArchive cache synchronized after compute_pipelines.
     binary_archive: Mutex<Option<crate::archive::PipelineBinaryArchive>>,
     // Number of buffer barriers encoded by the most recent successful batch.
@@ -687,6 +657,10 @@ impl Drop for NativeCompute {
                 .get_mut()
                 .unwrap_or_else(PoisonError::into_inner)
                 .clear();
+            self.prepared_render_pipelines
+                .get_mut()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clear();
             *self
                 .binary_archive
                 .get_mut()
@@ -731,7 +705,7 @@ impl NativeCompute {
                 pipeline_misses: AtomicU64::new(0),
                 render_pipeline_hits: AtomicU64::new(0),
                 render_pipeline_misses: AtomicU64::new(0),
-                render_pipelines: Mutex::default(),
+                prepared_render_pipelines: Mutex::default(),
                 binary_archive: Mutex::default(),
                 batch_barriers: AtomicUsize::new(0),
             })
@@ -2479,7 +2453,7 @@ kernel void sample_rgba8(texture2d<float, access::sample> tex [[texture(0)]],
         validate_source(source,&[entry])?;
         if input.len()<4||input.len()>16384{return Err(MetalError::new("resource dispatch","input bounds"));}
         autoreleasepool(|_|{
-            let (p,_,_)=self.prepare_compute_pipeline(source,entry)?;
+            let (p,_,_)=self.prepare_compute_pipeline(source,entry,BindingLayout::empty())?;
             if self.pipeline_group_width_limit(&p)<64{return Err(MetalError::new("resource dispatch","Wave64 width unsupported"));}
             let data=self.new_buffer(input)?;let fault=self.new_buffer(&[u32::MAX;64])?;
             let cmd=self.queue.commandBuffer().ok_or_else(||MetalError::new("resource dispatch","command buffer"))?;
@@ -2514,7 +2488,7 @@ kernel void sample_rgba8(texture2d<float, access::sample> tex [[texture(0)]],
             }
             let (ty,expr)=match dimension{5=>("texture2d_array<float>","tex.sample(s,float2(0.5f),gid,level(0.0f))"),9=>("texturecube<float>","tex.sample(s,dir[gid%6u],level(0.0f))"),_=>("texturecube_array<float>","tex.sample(s,dir[gid%6u],gid/6u,level(0.0f))")};
             let source=format!("#include <metal_stdlib>\nusing namespace metal;\nkernel void phoenix_v21_sample(device uint* out [[buffer(0)]], {ty} tex [[texture(0)]],uint gid [[thread_position_in_grid]]) {{ constexpr sampler s(coord::normalized,address::clamp_to_edge,filter::nearest); const float3 dir[6]={{float3(1,0,0),float3(-1,0,0),float3(0,1,0),float3(0,-1,0),float3(0,0,1),float3(0,0,-1)}}; uint4 p=uint4(round(clamp({expr},0.0f,1.0f)*255.0f)); out[gid]=p.x|(p.y<<8)|(p.z<<16)|(p.w<<24); }}");
-            let (pipe,_,_)=self.prepare_compute_pipeline(&source,"phoenix_v21_sample")?;
+            let (pipe,_,_)=self.prepare_compute_pipeline(&source,"phoenix_v21_sample",BindingLayout::empty())?;
             let result=self.new_buffer(&vec![0u32;n])?;let cmd=self.queue.commandBuffer().ok_or_else(||MetalError::new("singleton array","command buffer"))?;let enc=cmd.computeCommandEncoder().ok_or_else(||MetalError::new("singleton array","encoder"))?;
             enc.setComputePipelineState(&pipe);unsafe{enc.setBuffer_offset_atIndex(Some(&result),0,0);enc.setTexture_atIndex(Some(&texture),0);}
             let width=n.min(self.pipeline_group_width_limit(&pipe));if width==0{return Err(MetalError::new("singleton array","group width"));}
@@ -3206,7 +3180,6 @@ fn validate_image_binding(
     texture: &crate::texture_pipeline::MetalRgba8Texture,
     sampler: &crate::sampler::MetalSampler,
 ) -> Result<(), MetalError> {
-    use xenora_ref::texture_sampling;
 
     let last_level = validate_image_resource_binding(input, texture)?;
     let sampler_words: [u32; 4] = input
@@ -3219,7 +3192,7 @@ fn validate_image_binding(
         })?
         .try_into()
         .expect("a slice of length four");
-    texture_sampling::validate_sampler_descriptor(sampler_words, last_level)
+    xenora_ref::texture_sampling::validate_sampler_descriptor(sampler_words, last_level)
         .map_err(|error| MetalError::new("image sampler descriptor", error.to_string()))?;
 
     let state = sampler.desc();
@@ -3416,6 +3389,9 @@ fragment float4 f() { return float4(1.0); }
             (stats.render_pipeline_misses, stats.render_pipeline_hits),
             (3, 2)
         );
+    }
+}
+
 // V15: real standalone native Metal MSAA attachment allocation. This does
 // not bind an Xbox VA or resolve the guest color/depth alias. Its caller must
 // hold the returned texture and synchronize it with guest-backed storage.
@@ -3477,7 +3453,7 @@ impl NativeCompute {
         let product=group.into_iter().try_fold(1usize,|a,b|a.checked_mul(b)).filter(|&n|n>0).ok_or_else(||fail("invalid group"))?;
         let limits=self.device.maxThreadsPerThreadgroup();
         if group[0]>limits.width||group[1]>limits.height||group[2]>limits.depth{return Err(fail("group dimension exceeds device"));}
-        let (pipeline,_,_)=self.prepare_compute_pipeline(source,entry)?;
+        let (pipeline,_,_)=self.prepare_compute_pipeline(source,entry,BindingLayout::empty())?;
         if product>pipeline.maxTotalThreadsPerThreadgroup(){return Err(fail("group exceeds pipeline capacity"));}
         Ok(PreparedComputeBindings{pipeline,device:self.device.clone(),layouts:layouts.to_vec(),group})
     }

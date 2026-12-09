@@ -1337,3 +1337,115 @@ pub(super) fn register_named_event200(r:&mut crate::imports::ImportRegistry,stat
 pub(super) fn named_waitable_exists203(o:&ObjectState,s:&ServicesState,name:&str)->bool{
     find_named_mutex(o,s,name).is_some()||find_semaphore(o,s,name).is_some()||find_named_event200(o,s,name).is_some()
 }
+
+const ERROR_INVALID_NAME: u32 = 123;
+
+pub(super) fn read_waitable_name(
+    memory: &GuestMemory,
+    address: u64,
+    wide: bool,
+    allow_local: bool,
+) -> Result<String, u32> {
+    // A narrow guest string uses the console's UTF-8 code page. Three bytes
+    // per UTF-16 unit cover every valid UTF-8 name within the wide limit.
+    let (limit, unit_size) = if wide {
+        (MAX_SEMAPHORE_NAME_UNITS, 2)
+    } else {
+        (MAX_SEMAPHORE_NAME_UNITS * 3, 1)
+    };
+    let mut units = Vec::new();
+    for index in 0..=limit {
+        let at = address
+            .checked_add(index as u64 * unit_size)
+            .ok_or(ERROR_NOACCESS)?;
+        let unit = if wide {
+            memory.read_u16(at)
+        } else {
+            memory.read_u8(at).map(u16::from)
+        }
+        .map_err(|_| ERROR_NOACCESS)?;
+        if unit != 0 {
+            units.push(unit);
+            continue;
+        }
+        let name = if wide {
+            String::from_utf16(&units).map_err(|_| ERROR_INVALID_NAME)?
+        } else {
+            let bytes = units.into_iter().map(|unit| unit as u8).collect();
+            String::from_utf8(bytes).map_err(|_| ERROR_INVALID_NAME)?
+        };
+        if name.is_empty() || name.encode_utf16().count() > MAX_SEMAPHORE_NAME_UNITS {
+            return Err(ERROR_INVALID_NAME);
+        }
+        // The modeled namespace is private to the current guest. Its
+        // explicit Local prefix and unqualified spelling are equivalent.
+        let name = if allow_local {
+            name.strip_prefix("Local\\").unwrap_or(&name)
+        } else {
+            &name
+        };
+        if name.is_empty() {
+            return Err(ERROR_INVALID_NAME);
+        }
+        if name.contains('\\') {
+            return Err(ERROR_NOT_SUPPORTED);
+        }
+        return Ok(name.to_owned());
+    }
+    Err(ERROR_INVALID_NAME)
+}
+
+pub(super) fn find_named_mutex(
+    objects: &ObjectState,
+    owner: &ServicesState,
+    name: &str,
+) -> Option<Arc<Mutex<Waitable>>> {
+    objects.handles.values().find_map(|object| {
+        let GuestObject::Waitable { state, .. } = object else {
+            return None;
+        };
+        let waitable = state.lock().expect("guest waitable state");
+        match &*waitable {
+            Waitable::Mutex { name: Some(existing), .. }
+                if std::ptr::eq(existing.owner.as_ptr(), owner) && existing.text == name =>
+            {
+                Some(Arc::clone(state))
+            }
+            _ => None,
+        }
+    })
+}
+
+pub(super) fn find_semaphore(
+    objects: &ObjectState,
+    owner: &ServicesState,
+    name: &str,
+) -> Option<Arc<Mutex<Waitable>>> {
+    // Search only the bounded handle table. A blocked wait can retain the
+    // object after its last handle closes, but cannot keep its name available.
+    objects.handles.values().find_map(|object| {
+        let GuestObject::Waitable { state, .. } = object else {
+            return None;
+        };
+        let waitable = state.lock().expect("guest waitable state");
+        match &*waitable {
+            Waitable::Semaphore {
+                name: Some(existing),
+                ..
+            } if std::ptr::eq(existing.owner.as_ptr(), owner) && existing.text == name => {
+                Some(Arc::clone(state))
+            }
+            _ => None,
+        }
+    })
+}
+
+pub(super) fn poll_graphics_fence_events(state: &ServicesState) {
+    let ready = {
+        let mut graphics = state.graphics.lock().expect("guest graphics state");
+        graphics.poll_ready_fence_events().unwrap_or_default()
+    };
+    for handle in ready {
+        signal_event_handle(state, handle);
+    }
+}

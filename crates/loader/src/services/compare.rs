@@ -47,3 +47,30 @@ pub(super) fn compare_bytes(left: &[u8], right: &[u8], ignore_case: bool) -> i32
     }
     (left.len() as i64 - right.len() as i64).signum() as i32
 }
+
+/// Classifies one wide unit in Xenora's bounded `CT_CTYPE1` table.
+/// Unicode 17.0 §23.1 defines the C0, DELETE, and C1 controls and identifies
+/// NEXT LINE (U+0085) as whitespace.
+pub(super) fn ctype1(unit: u16) -> u16 {
+    let byte = match unit {
+        0x00..=0x7f => unit as u8,
+        0x85 => return C1_SPACE | C1_CNTRL,
+        0x80..=0x9f => return C1_CNTRL,
+        _ => return 0,
+    };
+    let xdigit = if byte.is_ascii_hexdigit() {
+        C1_XDIGIT
+    } else {
+        0
+    };
+    match byte {
+        b'A'..=b'Z' => C1_UPPER | C1_ALPHA | xdigit,
+        b'a'..=b'z' => C1_LOWER | C1_ALPHA | xdigit,
+        b'0'..=b'9' => C1_DIGIT | C1_XDIGIT,
+        b' ' => C1_SPACE | C1_BLANK,
+        b'\t' => C1_SPACE | C1_BLANK | C1_CNTRL,
+        b'\n' | b'\r' | 0x0b | 0x0c => C1_SPACE | C1_CNTRL,
+        0x00..=0x1f | 0x7f => C1_CNTRL,
+        _ => C1_PUNCT,
+    }
+}

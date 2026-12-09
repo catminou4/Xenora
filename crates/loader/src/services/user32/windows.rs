@@ -41,10 +41,6 @@ const WM_NCDESTROY: u64 = 0x0082;
 
 pub(super) struct WindowClass {
     name: Vec<u16>,
-struct WindowClass {
-    cxv_style: u32,
-    cxv_brush: u64,
-    name: Vec<u8>,
     instance: u64,
     entry: u64,
     wnd_extra: u16,
@@ -54,11 +50,6 @@ pub(super) struct Window {
     atom: u16,
     owner: u32,
     pub(super) visible: bool,
-    style: u32,
-    exstyle: u32,
-    user_data: u64,
-    phoenix_rect: Option<[i32;4]>,
-    visible: bool,
     showing: bool,
     destroying: bool,
     /// The effective procedure: the class procedure until `GWLP_WNDPROC`
@@ -77,30 +68,15 @@ pub(super) struct Window {
 
 #[derive(Default)]
 pub(crate) struct WindowState {
-pub(in super::super) struct WindowState {
     classes: BTreeMap<u16, WindowClass>,
     windows: BTreeMap<u64, Window>,
     last_window: u64,
-    phoenix_z_order: Vec<u64>,
-    phoenix_foreground: u64,
     // An abandoned callback task can retire its guest allocation on the
     // next creation, when guest memory is available again.
     retired_scratch: Vec<u64>,
 }
 
 impl WindowState {
-    fn phoenix_prune(&mut self) {
-        self.phoenix_z_order.retain(|h|self.windows.contains_key(h));
-        if !self.windows.get(&self.phoenix_foreground).is_some_and(|w|w.visible && !w.destroying) {
-            self.phoenix_foreground=0;
-        }
-    }
-    fn phoenix_activate(&mut self,hwnd:u64) {
-        self.phoenix_z_order.retain(|h|*h!=hwnd);
-        self.phoenix_z_order.insert(0,hwnd);
-        self.phoenix_foreground=hwnd;
-    }
-
     pub(super) fn owner_of(&self, hwnd: u64) -> Option<u32> {
         self.windows.get(&hwnd).map(|window| window.owner)
     }
@@ -130,40 +106,6 @@ impl WindowState {
     pub(super) fn instance_of(&self, hwnd: u64) -> Option<u64> {
         let window = self.windows.get(&hwnd)?;
         self.classes.get(&window.atom).map(|class| class.instance)
-    pub(in super::super) fn client_extent(&self, hwnd: u64) -> Option<(u32, u32)> {
-        let window = self.windows.get(&hwnd)?;
-        if window.destroying {
-            return None;
-        }
-        Some(if let Some([left, top, right, bottom]) = window.phoenix_rect {
-            (
-                (right - left).clamp(1, 4096) as u32,
-                (bottom - top).clamp(1, 4096) as u32,
-            )
-        } else {
-            (1280, 720)
-        })
-    }
-
-    #[cfg(test)]
-    pub(in super::super) fn insert_test_window(&mut self, width: i32, height: i32) -> u64 {
-        let hwnd = self.last_window.max(FIRST_WINDOW - 1) + 1;
-        self.last_window = hwnd;
-        self.windows.insert(
-            hwnd,
-            Window {
-                atom: 1,
-                owner: 1,
-                style: 0,
-                exstyle: 0,
-                user_data: 0,
-                phoenix_rect: Some([0, 0, width, height]),
-                visible: true,
-                showing: true,
-                destroying: false,
-            },
-        );
-        hwnd
     }
 
     fn class_atom(&self, selector: ClassSelector, instance: u64) -> Option<u16> {
@@ -332,23 +274,9 @@ fn register_class(
         || class_extra != 0
         || window_extra > super::properties::MAX_WND_EXTRA as u32
         || [32, 40, 48, 56, 72]
-    // CXV: register the redraw policy and system-color brush as metadata.
-    // This does not implement GDI painting, background erasure or native
-    // resize invalidation; the guest renderer still owns presentation.
-    let style = read_u32(&bytes, 4);
-    let brush = read_u64(&bytes, 48);
-    const REDRAW: u32 = 0x0003; // CS_VREDRAW | CS_HREDRAW
-    const COLOR_WINDOW_BRUSH: u64 = 6; // COLOR_WINDOW + 1
-    if style & !REDRAW != 0
-        || !matches!(brush, 0 | COLOR_WINDOW_BRUSH)
-        || read_u64(&bytes, 16) != 0
-        || [32, 40, 56, 72]
             .into_iter()
             .any(|offset| read_u64(&bytes, offset) != 0)
     {
-        if std::env::var_os("XENORA_CXV_WINDOW_TRACE").is_some() {
-            eprintln!("[phoenix-cxv] RegisterClassExA unsupported style={style:#x} brush={brush:#x}");
-        }
         return state.fail(teb, ERROR_NOT_SUPPORTED, 0);
     }
     let name = match if unicode {
@@ -378,18 +306,12 @@ fn register_class(
     windows.classes.insert(
         atom,
         WindowClass {
-            cxv_style: style,
-            cxv_brush: brush,
             name,
             instance,
             entry,
             wnd_extra: window_extra as u16,
         },
     );
-    if std::env::var_os("XENORA_CXV_WINDOW_TRACE").is_some() {
-        let c = &windows.classes[&atom];
-        eprintln!("[phoenix-cxv] RegisterClassExA atom={atom:#x} style={:#x} brush={:#x} instance={instance:#x} wndproc={entry:#x}", c.cxv_style, c.cxv_brush);
-    }
     Ok(u64::from(atom))
 }
 
@@ -422,7 +344,6 @@ impl Desktop {
                 live
             });
         }
-        windows.phoenix_prune();
         if !retired.is_empty() {
             let mut messages = self.messages.lock().expect("guest message queues");
             for hwnd in retired {
@@ -443,8 +364,6 @@ impl Desktop {
         let mut messages = self.messages.lock().expect("guest message queues");
         discard_window_messages(&mut messages.queues, hwnd);
         timers::remove_window(&mut messages, hwnd);
-        windows.phoenix_prune();
-        discard_window_messages(&mut self.queues.lock().expect("guest message queues"), hwnd);
     }
 }
 
@@ -511,9 +430,6 @@ impl CallbackTask for CreateTask {
         };
         match self.phase {
             CreatePhase::Nonclient => {
-                if std::env::var_os("XENORA_CXV_WINDOW_TRACE").is_some() {
-                    eprintln!("[phoenix-cxv] WM_NCCREATE rejected hwnd={:#x} result={result:#x}", self.window.hwnd);
-                }
                 window.destroying = true;
                 self.phase = CreatePhase::RejectedNonclient;
                 Ok(self.window.next(WM_NCDESTROY, 0, 0))
@@ -525,9 +441,6 @@ impl CallbackTask for CreateTask {
             }
             CreatePhase::Client => {
                 self.committed = true;
-                if std::env::var_os("XENORA_CXV_WINDOW_TRACE").is_some() {
-                    eprintln!("[phoenix-cxv] CreateWindowExA committed hwnd={:#x}", self.window.hwnd);
-                }
                 Ok(CallbackStep::Return(self.window.hwnd))
             }
             CreatePhase::RejectedDestroy => {
@@ -626,23 +539,11 @@ fn start_creation(
     let class = &windows.classes[&atom];
     let entry = class.entry;
     let extra = vec![0; usize::from(class.wnd_extra)];
-    let entry = windows.classes[&atom].entry;
-    if std::env::var_os("XENORA_CXV_WINDOW_TRACE").is_some() {
-        eprintln!("[phoenix-cxv] CreateWindowExA begin hwnd={hwnd:#x} atom={atom:#x} style={style:#x} width={} height={}", width as i32, height as i32);
-    }
     windows.windows.insert(
         hwnd,
         Window {
             atom,
             owner,
-            style,
-            exstyle,
-            user_data: 0,
-            phoenix_rect: {
-                let (x,y,w,h)=(x as i32,y as i32,width as i32,height as i32);
-                if [x,y,w,h].contains(&i32::MIN) || w<0 || h<0 {None}
-                else {x.checked_add(w).zip(y.checked_add(h)).map(|(r,b)|[x,y,r,b])}
-            },
             visible: false,
             showing: false,
             destroying: false,
@@ -656,7 +557,6 @@ fn start_creation(
         },
     );
     windows.last_window = hwnd;
-    windows.phoenix_z_order.insert(0,hwnd);
     drop(windows);
     let task = CreateTask {
         window: WindowCallback {
@@ -729,32 +629,6 @@ fn start_destruction(
         task: Box::new(task),
         entry,
         args: [hwnd, WM_DESTROY, 0, 0],
-    }
-}
-
-// A stable snapshot avoids holding the desktop lock across guest callbacks.
-struct EnumTask {
-    windows: Arc<Mutex<WindowState>>,
-    handles: Vec<u64>,
-    next: usize,
-    callback: u64,
-    parameter: u64,
-}
-impl EnumTask {
-    fn advance(&mut self) -> CallbackStep {
-        while let Some(&hwnd) = self.handles.get(self.next) {
-            self.next += 1;
-            if self.windows.lock().expect("guest windows").windows.contains_key(&hwnd) {
-                return CallbackStep::Call { entry: self.callback, args: [hwnd,self.parameter,0,0] };
-            }
-        }
-        CallbackStep::Return(1)
-    }
-}
-impl CallbackTask for EnumTask {
-    fn resume(&mut self,result:u64,_:u64,_:&mut GuestMemory) -> Result<CallbackStep,ExitReason> {
-        if result as u32 == 0 { Ok(CallbackStep::Return(0)) }
-        else { Ok(self.advance()) }
     }
 }
 
@@ -842,7 +716,6 @@ struct ShowTask {
     hwnd: u64,
     previous: bool,
     show: bool,
-    phoenix_activate: bool,
 }
 
 impl Drop for ShowTask {
@@ -861,9 +734,7 @@ impl CallbackTask for ShowTask {
             && !window.destroying
         {
             window.visible = self.show;
-            if self.show && self.phoenix_activate {windows.phoenix_activate(self.hwnd);}
         }
-        windows.phoenix_prune();
         Ok(CallbackStep::Return(u64::from(self.previous)))
     }
 }
@@ -899,149 +770,6 @@ pub(super) fn register(
             },
         );
     }
-    let query = desktop.clone();
-    let query_state = Arc::clone(state);
-    registry.register_with_status(MODULE,"GetWindowThreadProcessId",ServiceStatus::Partial,
-        move |a,c,m| {
-            query.reap_exited_windows(&query_state,m);
-            let Some(owner) = query.windows.lock().expect("guest windows").owner_of(a.rcx) else {
-                return query_state.fail(c.gs_base,ERROR_INVALID_WINDOW_HANDLE,0);
-            };
-            if a.rdx != 0 && m.write_u32(a.rdx,query_state.process_id).is_err() {
-                return query_state.fail(c.gs_base,ERROR_NOACCESS,0);
-            }
-            Ok(u64::from(owner))
-        });
-    let query = desktop.clone();
-    let query_state = Arc::clone(state);
-    registry.register_with_status(MODULE,"GetWindowLongW",ServiceStatus::Partial,
-        move |a,c,m| {
-            query.reap_exited_windows(&query_state,m);
-            let windows = query.windows.lock().expect("guest windows");
-            let Some(w) = windows.windows.get(&a.rcx) else {
-                return query_state.fail(c.gs_base,ERROR_INVALID_WINDOW_HANDLE,0);
-            };
-            match a.rdx as i32 {
-                -16 => Ok(u64::from(w.style | if w.visible {0x10000000} else {0})),
-                -20 => Ok(u64::from(w.exstyle)),
-                -21 => Ok(u64::from(w.user_data as u32)),
-                _ => query_state.fail(c.gs_base,ERROR_NOT_SUPPORTED,0),
-            }
-        });
-    let query = desktop.clone();
-    let query_state = Arc::clone(state);
-    registry.register_with_status(MODULE,"SetWindowLongPtrW",ServiceStatus::Partial,
-        move |a,c,m| {
-            query.reap_exited_windows(&query_state,m);
-            let mut windows = query.windows.lock().expect("guest windows");
-            let Some(w) = windows.windows.get_mut(&a.rcx) else {
-                return query_state.fail(c.gs_base,ERROR_INVALID_WINDOW_HANDLE,0);
-            };
-            if a.rdx as i32 != -21 { return query_state.fail(c.gs_base,ERROR_NOT_SUPPORTED,0); }
-            Ok(std::mem::replace(&mut w.user_data,a.r8))
-        });
-    let enum_desktop = desktop.clone();
-    let enum_state = Arc::clone(state);
-    registry.register_callback_task(MODULE,"EnumWindows",ServiceStatus::Partial,
-        move |a,teb,m,_| {
-            if a.rcx == 0 { return Ok(refuse(&enum_state,teb,ERROR_INVALID_PARAMETER)); }
-            enum_desktop.reap_exited_windows(&enum_state,m);
-            let handles = enum_desktop.windows.lock().expect("guest windows").windows.keys().copied().collect();
-            let mut task = EnumTask { windows: Arc::clone(&enum_desktop.windows), handles,
-                                      next: 0, callback: a.rcx, parameter: a.rdx };
-            match task.advance() {
-                CallbackStep::Return(value) => Ok(CallbackStart::Return(value)),
-                CallbackStep::Call {entry,args} => Ok(CallbackStart::Call {task:Box::new(task),entry,args}),
-            }
-        });
-
-    let query=desktop.clone();
-    let st=Arc::clone(state);
-    registry.register_with_status(MODULE,"GetForegroundWindow",ServiceStatus::Partial,move |_,_,m|{
-        query.reap_exited_windows(&st,m);
-        Ok(query.windows.lock().expect("guest windows").phoenix_foreground)
-    });
-    let query=desktop.clone();
-    let st=Arc::clone(state);
-    registry.register_with_status(MODULE,"SetForegroundWindow",ServiceStatus::Partial,move |a,c,m|{
-        query.reap_exited_windows(&st,m);
-        let mut w=query.windows.lock().expect("guest windows");
-        let Some(target)=w.windows.get(&a.rcx) else {return st.fail(c.gs_base,ERROR_INVALID_WINDOW_HANDLE,0);};
-        if target.destroying || !target.visible || target.owner!=st.thread_id_of(c.gs_base) {
-            return st.fail(c.gs_base,ERROR_NOT_SUPPORTED,0);
-        }
-        w.phoenix_activate(a.rcx);
-        Ok(1)
-    });
-    let query=desktop.clone();
-    let st=Arc::clone(state);
-    registry.register_with_status(MODULE,"GetWindow",ServiceStatus::Partial,move |a,c,m|{
-        query.reap_exited_windows(&st,m);
-        let w=query.windows.lock().expect("guest windows");
-        let Some(i)=w.phoenix_z_order.iter().position(|h|*h==a.rcx) else {
-            return st.fail(c.gs_base,ERROR_INVALID_WINDOW_HANDLE,0);
-        };
-        let z=&w.phoenix_z_order;
-        Ok(match a.rdx as u32 {
-            0=>z.first().copied().unwrap_or(0),
-            1=>z.last().copied().unwrap_or(0),
-            2=>z.get(i+1).copied().unwrap_or(0),
-            3=>i.checked_sub(1).and_then(|i|z.get(i)).copied().unwrap_or(0),
-            4|5=>0, // creation admits no owned/child windows
-            6=>a.rcx, // no owned popups; documented fallback
-            _=>return st.fail(c.gs_base,ERROR_INVALID_PARAMETER,0),
-        })
-    });
-    let query=desktop.clone();
-    let st=Arc::clone(state);
-    registry.register_callback_task(MODULE,"CallWindowProcW",ServiceStatus::Partial,move |a,teb,m,_|{
-        let lparam=a.get(4,m).map_err(ExitReason::MemoryFault)?;
-        query.reap_exited_windows(&st,m);
-        // The desktop's registered callbacks are ANSI. Refuse messages whose
-        // W->A translation would require interpreting an unknown structure.
-        let message=a.r8 as u32;
-        if !matches!(message,0|0x10|0x400..=0xbfff) {
-            return Ok(refuse(&st,teb,ERROR_NOT_SUPPORTED));
-        }
-        let w=query.windows.lock().expect("guest windows");
-        let Some(target)=w.windows.get(&a.rdx) else {return Ok(refuse(&st,teb,ERROR_INVALID_WINDOW_HANDLE));};
-        if target.destroying || target.owner!=st.thread_id_of(teb) || a.rcx==0 || m.fetch_instruction_byte(a.rcx).is_err() {
-            return Ok(refuse(&st,teb,ERROR_INVALID_PARAMETER));
-        }
-        Ok(CallbackStart::Call{task:Box::new(DispatchTask),entry:a.rcx,args:[a.rdx,u64::from(message),a.r9,lparam]})
-    });
-
-    let query=desktop.clone();
-    let st=Arc::clone(state);
-    registry.register_with_status(MODULE,"GetWindowPlacement",ServiceStatus::Partial,move |a,c,m|{
-        query.reap_exited_windows(&st,m);
-        let w=query.windows.lock().expect("guest windows");
-        let Some(window)=w.windows.get(&a.rcx) else {return st.fail(c.gs_base,ERROR_INVALID_WINDOW_HANDLE,0);};
-        if a.rdx==0 || m.read_u32(a.rdx).ok()!=Some(44) {return st.fail(c.gs_base,ERROR_INVALID_PARAMETER,0);}
-        let Some(rect)=window.phoenix_rect else {return st.fail(c.gs_base,ERROR_NOT_SUPPORTED,0);};
-        // No minimized/maximized windows are admitted by the model.
-        let fields=[44i32,0,1,-1,-1,-1,-1,rect[0],rect[1],rect[2],rect[3]];
-        let mut bytes=Vec::with_capacity(44);
-        for field in fields {bytes.extend_from_slice(&field.to_le_bytes());}
-        if !m.can_write(a.rdx,44) || m.write_bytes(a.rdx,&bytes).is_err() {return st.fail(c.gs_base,ERROR_NOACCESS,0);}
-        Ok(1)
-    });
-    let foreground_state=Arc::clone(state);
-    registry.register_with_status(MODULE,"AllowSetForegroundWindow",ServiceStatus::Partial,move |a,c,_|{
-        if a.rcx as u32==foreground_state.process_id {return Ok(1);}
-        // ASFW_ANY would grant rights across processes; this desktop cannot.
-        foreground_state.fail(c.gs_base,ERROR_NOT_SUPPORTED,0)
-    });
-    let class_windows = Arc::clone(windows);
-    let class_state = Arc::clone(state);
-    registry.register_with_status(
-        MODULE,
-        "RegisterClassExA",
-        ServiceStatus::Partial,
-        move |args, cpu, memory| {
-            register_class(&class_windows, &class_state, cpu.gs_base, memory, args.rcx)
-        },
-    );
 
     for (symbol, unicode) in [("UnregisterClassA", false), ("UnregisterClassW", true)] {
         let unregister = desktop.clone();
@@ -1187,7 +915,6 @@ pub(super) fn register(
             };
             let previous = window.visible;
             if show == previous {
-                if show && matches!(command,1|5) {windows.phoenix_activate(args.rcx);}
                 return Ok(CallbackStart::Return(u64::from(previous)));
             }
             if window.showing {
@@ -1195,7 +922,6 @@ pub(super) fn register(
             }
             if command == 1 {
                 window.visible = show;
-                if show {windows.phoenix_activate(args.rcx);}
                 return Ok(CallbackStart::Return(u64::from(previous)));
             }
             // The callback can inspect the previous visibility until the
@@ -1208,7 +934,6 @@ pub(super) fn register(
                     hwnd: args.rcx,
                     previous,
                     show,
-                    phoenix_activate: command == 5,
                 }),
                 entry,
                 args: [args.rcx, WM_SHOWWINDOW, u64::from(show), 0],
@@ -1290,50 +1015,5 @@ pub(super) fn register(
                 })
             },
         );
-    }
-}
-
-#[cfg(test)]
-mod phoenix_cxv_tests {
-    use super::*;
-    use crate::memory::MemoryPermissions;
-    use crate::services::MockClock;
-
-    #[test]
-    fn cxv_redraw_system_brush_registration() {
-        let state = ServicesState::new(Arc::new(MockClock::new(0)));
-        let windows = Arc::new(Mutex::new(WindowState::default()));
-        let mut memory = GuestMemory::new();
-        let data = 0x10000;
-        let code = 0x20000;
-        memory.map_region(data, 4096, MemoryPermissions::READ_WRITE).unwrap();
-        memory.map_region_with_data(code, 4096, MemoryPermissions::READ_EXECUTE, &[0xc3]).unwrap();
-        let mut bytes = [0u8; WINDOW_CLASS_SIZE];
-        bytes[0..4].copy_from_slice(&(WINDOW_CLASS_SIZE as u32).to_le_bytes());
-        bytes[4..8].copy_from_slice(&3u32.to_le_bytes());
-        bytes[8..16].copy_from_slice(&code.to_le_bytes());
-        bytes[24..32].copy_from_slice(&0x150000000u64.to_le_bytes());
-        bytes[48..56].copy_from_slice(&6u64.to_le_bytes());
-        bytes[64..72].copy_from_slice(&(data + 256).to_le_bytes());
-        memory.write_bytes(data + 256, b"CXVFixture\0").unwrap();
-        memory.write_bytes(data, &bytes).unwrap();
-        let atom = register_class(&windows, &state, 0, &memory, data).unwrap();
-        assert!((0xc000..0xc040).contains(&atom));
-        {
-            let w = windows.lock().unwrap();
-            let c = &w.classes[&(atom as u16)];
-            assert_eq!(c.cxv_style, 3);
-            assert_eq!(c.cxv_brush, 6);
-            assert_eq!(c.entry, code);
-            assert_eq!(w.class_atom(ClassSelector::Name(b"cxvfixture".to_vec()), 0x150000000), Some(atom as u16));
-        }
-        assert_eq!(register_class(&windows, &state, 0, &memory, data).unwrap(), 0);
-        memory.write_bytes(data + 256, b"OtherFixture\0").unwrap();
-        memory.write_u32(data + 4, 4).unwrap();
-        assert_eq!(register_class(&windows, &state, 0, &memory, data).unwrap(), 0);
-        memory.write_u32(data + 4, 3).unwrap();
-        memory.write_u64(data + 48, 0x12345678).unwrap();
-        assert_eq!(register_class(&windows, &state, 0, &memory, data).unwrap(), 0);
-        assert_eq!(windows.lock().unwrap().classes.len(), 1);
     }
 }

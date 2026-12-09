@@ -16,8 +16,6 @@ mod secret;
 pub(crate) use pbkdf2::bcrypt_derive_key_pbkdf2_typed;
 
 use super::{ServicesState, fill_random};
-mod asym209;
-pub(crate) use asym209::register as register_asym209;
 use crate::cpu::ExitReason;
 use crate::memory::{DYNAMIC_BUDGET, GuestMemory};
 use aes_gcm::aead::generic_array::typenum::{U12, U16};
@@ -117,14 +115,12 @@ impl ChainingMode {
             _ => None,
         }
     }
-    EcdsaP256,
 }
 
 impl CngAlgorithm {
     fn name(self) -> &'static str {
         match self {
             Self::Rng => "RNG",
-            Self::EcdsaP256 => "ECDSA_P256",
             Self::Md5 => "MD5",
             Self::Sha1 => "SHA1",
             Self::Sha256 => "SHA256",
@@ -158,7 +154,6 @@ impl CngAlgorithm {
             Self::Sha384 => 48,
             Self::Sha512 => 64,
             Self::Rng | Self::Aes | Self::Asymmetric(_) => 0,
-            Self::Rng | Self::EcdsaP256 => 0,
         }
     }
 
@@ -168,7 +163,6 @@ impl CngAlgorithm {
             Self::Sha384 | Self::Sha512 => 128,
             Self::Aes => AES_BLOCK_BYTES,
             Self::Rng | Self::Asymmetric(_) => 0,
-            Self::Rng | Self::EcdsaP256 => 0,
         }
     }
 }
@@ -191,7 +185,6 @@ impl DigestState {
     fn new(algorithm: CngAlgorithm, hmac_enabled: bool, key: &[u8]) -> Option<Self> {
         use digest::Digest;
         use hmac::Mac;
-        if algorithm.digest_length()==0{return None;}
         if hmac_enabled {
             return Some(match algorithm {
                 CngAlgorithm::Md5 => {
@@ -212,7 +205,6 @@ impl DigestState {
                 CngAlgorithm::Rng | CngAlgorithm::Aes | CngAlgorithm::Asymmetric(_) => {
                     unreachable!("RNG and AES have no hash digest")
                 }
-                CngAlgorithm::Rng | CngAlgorithm::EcdsaP256 => unreachable!("non-hash algorithm"),
             });
         }
         Some(match algorithm {
@@ -224,7 +216,6 @@ impl DigestState {
             CngAlgorithm::Rng | CngAlgorithm::Aes | CngAlgorithm::Asymmetric(_) => {
                 unreachable!("RNG and AES have no hash digest")
             }
-            CngAlgorithm::Rng | CngAlgorithm::EcdsaP256 => unreachable!("non-hash algorithm"),
         })
     }
 
@@ -297,7 +288,6 @@ pub(crate) struct CngState {
     keys: BTreeMap<u64, SymmetricKey>,
     pairs: BTreeMap<u64, asymmetric::Pair>,
     secrets: BTreeMap<u64, asymmetric::Agreed>,
-    keys209: BTreeMap<u64, asym209::Key209>,
 }
 
 fn status(code: u32) -> Result<u64, ExitReason> {
@@ -327,7 +317,6 @@ fn provider_name(memory: &GuestMemory, address: u64) -> Result<String, u32> {
 fn algorithm_name(name: &str) -> Option<CngAlgorithm> {
     match name {
         "RNG" => Some(CngAlgorithm::Rng),
-        "ECDSA_P256" => Some(CngAlgorithm::EcdsaP256),
         "MD5" => Some(CngAlgorithm::Md5),
         "SHA1" => Some(CngAlgorithm::Sha1),
         "SHA256" => Some(CngAlgorithm::Sha256),
@@ -404,16 +393,6 @@ fn key_property(key: &SymmetricKey, property: &str) -> Option<Vec<u8>> {
         MESSAGE_BLOCK_LENGTH_PROPERTY if key.chaining == ChainingMode::Cfb => {
             dword(key.message_block)
         }
-        "KeyLength" if algorithm==CngAlgorithm::EcdsaP256 => dword(256),
-        "KeyLengths" if algorithm==CngAlgorithm::EcdsaP256 => Some([256u32,256,0].into_iter().flat_map(u32::to_le_bytes).collect()),
-        "AlgorithmName" => Some(
-            algorithm
-                .name()
-                .encode_utf16()
-                .chain([0])
-                .flat_map(u16::to_le_bytes)
-                .collect(),
-        ),
         _ => None,
     }
 }
@@ -462,7 +441,7 @@ pub(crate) fn bcrypt_open_algorithm_provider_typed(
         ) {
             return Err(STATUS_NOT_FOUND);
         }
-        if matches!(algorithm,CngAlgorithm::Rng|CngAlgorithm::EcdsaP256) && flags != 0 {
+        if algorithm == CngAlgorithm::Rng && flags != 0 {
             return Err(STATUS_NOT_SUPPORTED);
         }
         if matches!(algorithm, CngAlgorithm::Aes | CngAlgorithm::Asymmetric(_)) && flags != 0 {
@@ -907,10 +886,6 @@ pub(crate) fn bcrypt_get_property_typed(
                 (!matches!(opened.algorithm, CngAlgorithm::Asymmetric(_)))
                     .then_some(opened.chaining),
             )
-        let algorithm = if let Some(opened) = cng.providers.get(&object_handle) {
-            opened.algorithm
-        } else if cng.keys209.contains_key(&object_handle) {
-            CngAlgorithm::EcdsaP256
         } else if let Some(object) = cng.hashes.get(&object_handle) {
             (object.algorithm, None)
         } else if let Some(key) = cng.keys.get(&object_handle) {

@@ -241,6 +241,9 @@ fn resolve_bare_path_text(state: &ServicesState, name: &str) -> Option<String> {
         }
         streams.working_directory()
     };
+    resolve_bare_path_from(&cwd, name)
+}
+
 fn resolve_bare_path(state: &ServicesState, name: &str) -> Option<String> {
     let cwd = state.crt_streams().working_directory();
     resolve_bare_path_from(&cwd, name)
@@ -565,7 +568,7 @@ fn move_file(
             return Ok(());
         }
         return Err(FILE_NOT_FOUND);
-fn move_file(objects: &mut super::ObjectState, source: &str, target: &str) -> Result<(), u32> {
+    }
     if [source, target].into_iter().any(|name| objects.cxiii_streams.contains_key(
         objects.hardlinks.get(name).map_or(name, String::as_str))) {
         return Err(ERROR_ACCESS_DENIED);
@@ -3376,7 +3379,6 @@ impl super::ObjectState {
         if is_package_key(path) {
             return self.package_create(path);
         }
-        if self.files.len() >= MAX_FILES {
         if self.cxiii_streams.contains_key(path) || self.files.len() >= MAX_FILES {
             return false;
         }
@@ -3414,9 +3416,6 @@ impl super::ObjectState {
         }
         self.drive_file_arc(path)
             .map(|data| data.lock().expect("synthetic file").len())
-        let followed = self.drive_follow(path, true).unwrap_or_else(|| path.to_owned());
-        let canonical = self.hardlinks.get(&followed).map_or(followed.as_str(), String::as_str);
-        self.files.get(canonical).map(|data| data.lock().expect("synthetic file").len())
     }
 
     /// Install complete bytes as one synthetic drive file, creating the
@@ -4676,6 +4675,8 @@ pub(super) fn set_file_pointer_typed(
     // Without a high pointer the new position has to fit in 32 bits. The
     // documentation names no error code; this one is Xenora's choice.
     if high_ptr == 0 && new_position > i64::from(u32::MAX) {
+        return state.fail(teb, ERROR_INVALID_PARAMETER, u32::MAX as u64);
+    }
     if file.no_buffering && new_position as u64 % CVIII_SECTOR != 0 {
         return state.fail(teb, ERROR_INVALID_PARAMETER, u32::MAX as u64);
     }

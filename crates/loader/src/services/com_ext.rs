@@ -2011,6 +2011,7 @@ pub(super) fn buffer_set_bytes(
     memory.write_bytes(*base, bytes).map_err(|_| E_POINTER)?;
     *length = count;
     Ok(())
+}
 
 // PHOENIX 202: read-only snapshot of a guest-provisioned file. Never opens a host path.
 pub(super) fn register_file_stream202(r:&mut ImportRegistry,s:&Arc<ServicesState>){

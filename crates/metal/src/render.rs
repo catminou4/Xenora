@@ -7,38 +7,12 @@ use std::time::{Duration, Instant};
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{NSObjectProtocol, ProtocolObject};
 use objc2::{ProtocolType, sel};
-use objc2_metal::{
-    MTLAutoreleasedRenderPipelineReflection, MTLBinding, MTLBindingAccess, MTLBindingType,
-    MTLBlendFactor, MTLBlendOperation, MTLBlitCommandEncoder, MTLBlitOption, MTLBuffer,
-    MTLClearColor, MTLColorWriteMask, MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue,
-    MTLCompareFunction, MTLComputeCommandEncoder, MTLCullMode, MTLDataType,
-    MTLDepthStencilDescriptor, MTLDepthStencilState, MTLDevice, MTLGPUFamily, MTLIndexType,
-    MTLLoadAction, MTLOrigin, MTLPipelineOption, MTLPixelFormat, MTLPrimitiveType, MTLRegion,
-    MTLRenderCommandEncoder, MTLRenderPassDescriptor, MTLRenderPipelineDescriptor,
-    MTLRenderPipelineState, MTLResidencySet, MTLResource, MTLResourceOptions, MTLSamplerState,
-    MTLScissorRect, MTLShaderValidation, MTLSharedEvent, MTLSize, MTLStencilDescriptor,
-    MTLStencilOperation, MTLStorageMode, MTLStoreAction, MTLTexture, MTLTextureBinding,
-    MTLTextureDescriptor, MTLTextureUsage, MTLTriangleFillMode, MTLViewport,
-    MTLVisibilityResultMode, MTLWinding,
-    MTLAutoreleasedRenderPipelineReflection, MTLBinding, MTLBindingType, MTLBlendFactor,
-    MTLBlendOperation, MTLBuffer, MTLClearColor, MTLColorWriteMask, MTLCommandBuffer, MTLCommandEncoder,
-    MTLCommandQueue, MTLCompareFunction, MTLDepthStencilDescriptor, MTLDepthStencilState,
-    MTLDevice, MTLFunction, MTLIndexType, MTLLoadAction, MTLOrigin, MTLPipelineOption,
-    MTLPixelFormat, MTLPrimitiveType, MTLRegion, MTLRenderCommandEncoder, MTLRenderPassDescriptor,
-    MTLRenderPipelineDescriptor, MTLRenderPipelineState, MTLResidencySet, MTLSamplerState,
-    MTLShaderValidation, MTLSharedEvent, MTLSize, MTLStorageMode, MTLStoreAction, MTLTexture,
-    MTLTextureDescriptor, MTLTextureUsage, MTLViewport,
-};
+use objc2_metal::{MTLAutoreleasedRenderPipelineReflection, MTLBinding, MTLBindingAccess, MTLBindingType, MTLBlendFactor, MTLBlendOperation, MTLBlitCommandEncoder, MTLBlitOption, MTLBuffer, MTLClearColor, MTLColorWriteMask, MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue, MTLCompareFunction, MTLComputeCommandEncoder, MTLCullMode, MTLDataType, MTLDepthStencilDescriptor, MTLDepthStencilState, MTLDevice, MTLFunction, MTLGPUFamily, MTLIndexType, MTLLoadAction, MTLOrigin, MTLPipelineOption, MTLPixelFormat, MTLPrimitiveType, MTLRegion, MTLRenderCommandEncoder, MTLRenderPassDescriptor, MTLRenderPipelineDescriptor, MTLRenderPipelineState, MTLResidencySet, MTLResource, MTLResourceOptions, MTLSamplerState, MTLScissorRect, MTLShaderValidation, MTLSharedEvent, MTLSize, MTLStencilDescriptor, MTLStencilOperation, MTLStorageMode, MTLStoreAction, MTLTexture, MTLTextureBinding, MTLTextureDescriptor, MTLTextureUsage, MTLTriangleFillMode, MTLViewport, MTLVisibilityResultMode, MTLWinding};
 
-use xenora_ref::graphics::{
-    RefColorFormat, RefCullMode, RefFillMode, RefPrimitiveTopology, RefRasterState,
-};
+use xenora_ref::graphics::{RefColorFormat, RefCullMode, RefFillMode, RefPrimitiveTopology, RefRasterState};
 use xenora_texture::{Bc1Subresource, Bc1Upload};
 
-use super::{
-    ComputeInput, MetalError, NativeCompute, check_command_status, compile_options,
-    complete_command, find_function, validate_source,
-};
+use super::{ComputeInput, MetalError, NativeCompute, check_command_status, compile_options, complete_command, find_function, validate_source};
 use crate::cache_key::{AttachmentKey, BindingLayout, PipelineKey, ShaderIdentity, Specialization};
 use crate::dxbc::{DXBC_ATTRIBUTE_BUFFER_START, NativeVertexLayout};
 
@@ -640,7 +614,19 @@ impl NativeCompute {
                         "pipeline reflection was unavailable",
                     )
                 })?;
-                validate_sampled_render_bindings(&reflection, sampled.is_some(), system_bindings)?;
+                match geometry {
+                    Some(streams) => validate_geometry_render_bindings(
+                        &reflection,
+                        streams.vertex,
+                        streams.constants,
+                        sampled.is_some(),
+                    )?,
+                    None => validate_sampled_render_bindings(
+                        &reflection,
+                        sampled.is_some(),
+                        system_bindings,
+                    )?,
+                }
                 verify_render_validation(&pipeline)?;
                 Ok(pipeline)
             };
@@ -660,23 +646,6 @@ impl NativeCompute {
             } else {
                 None
             };
-            let reflection = reflection.ok_or_else(|| {
-                MetalError::new(
-                    "newRenderPipelineStateWithDescriptor",
-                    "pipeline reflection was unavailable",
-                )
-            })?;
-            match geometry {
-                Some(streams) => validate_geometry_render_bindings(
-                    &reflection,
-                    streams.vertex,
-                    streams.constants,
-                    sampled.is_some(),
-                )?,
-                None => validate_sampled_render_bindings(&reflection, sampled.is_some())?,
-            }
-            verify_render_validation(&pipeline)?;
-
             // SAFETY: The nonzero dimensions are bounded by MAX_PIXELS, and
             // RGBA8Unorm is a renderable format on the selected Apple family.
             let texture_descriptor = unsafe {
@@ -986,6 +955,12 @@ fn check_sampling_fault(fault: Option<&ProtocolObject<dyn MTLBuffer>>) -> Result
             return Err(MetalError::new(
                 "translated image sample domain",
                 "a fragment used invalid texture coordinates, LOD or gradients",
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Validate the caller's explicit buffer sets before any GPU work.
 ///
 /// An empty stream cannot satisfy a declared constant buffer and is rejected
@@ -4585,7 +4560,7 @@ impl NativeCompute {
 
         {
             let cache = self
-                .render_pipelines
+                .prepared_render_pipelines
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(hit) = cache.get(&key) {
@@ -4680,7 +4655,7 @@ impl NativeCompute {
 
         let arc = std::sync::Arc::new(prepared);
         let mut cache = self
-            .render_pipelines
+            .prepared_render_pipelines
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let entry = cache.entry(key).or_insert_with(|| std::sync::Arc::clone(&arc));
@@ -4690,7 +4665,7 @@ impl NativeCompute {
     /// Number of cached prepared render pipelines.
     #[must_use]
     pub fn prepared_pipeline_cache_len(&self) -> usize {
-        self.render_pipelines
+        self.prepared_render_pipelines
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .len()
@@ -4698,7 +4673,7 @@ impl NativeCompute {
 
     /// Clear all cached prepared render pipelines.
     pub fn clear_prepared_pipeline_cache(&self) {
-        self.render_pipelines
+        self.prepared_render_pipelines
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clear();
@@ -4776,7 +4751,7 @@ impl NativeCompute {
         self.render_prepared_impl(prepared,&[root],&[],indices,count,1,extent,clear,initial,None,Some(fault_slot),true,Some((depth,state)),Some((stencil,reference)))
     }
     fn phoenix_v371_depth_state(&self,state:DepthState,stencil:[u32;7])->Result<Retained<ProtocolObject<dyn MTLDepthStencilState>>,MetalError>{
-        use objc2_metal::{MTLStencilDescriptor,MTLStencilOperation as O};
+        use objc2_metal::{MTLStencilDescriptor, MTLStencilOperation as O};
         if stencil[0]==0{return self.depth_state(state);}
         let err=||MetalError::new("V37.1 stencil","invalid stencil state");
         if stencil[0]!=1||stencil[1]>255||stencil[2]>255{return Err(err());}
