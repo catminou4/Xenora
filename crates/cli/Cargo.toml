@@ -19,6 +19,7 @@ xenora-loader = { path = "../loader" }
 xenora-import-gen = { path = "../import-gen" }
 xenora-texture = { path = "../texture" }
 sha2 = "0.10"
+xenora-dxil = { version = "0.1.0", path = "../dxil" }
 
 [target.'cfg(all(target_arch = "aarch64", target_os = "macos"))'.dependencies]
 objc2 = "=0.6.5"

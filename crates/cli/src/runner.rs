@@ -982,10 +982,14 @@ fn run_program(
     }
     state.set_provisioned_modules(provisioned);
 
-    if let Some(graphics::Backend::Metal) = options.graphics_backend {
-        graphics::install_metal(&state)
-            .inspect_err(|error| reporter.failed(FailurePhase::Startup, error))?;
-    }
+    let metal = if let Some(graphics::Backend::Metal) = options.graphics_backend {
+        Some(
+            graphics::install_metal(&state)
+                .inspect_err(|error| reporter.failed(FailurePhase::Startup, error))?,
+        )
+    } else {
+        None
+    };
 
     let packaged = !companions.is_empty();
     let mut entered = false;
@@ -1158,6 +1162,17 @@ fn run_program(
     std::io::stderr().write_all(&state.standard_error())?;
     if options.trace && options.graphics_backend.is_some() {
         graphics::trace(&state);
+    }
+    if options.trace
+        && let Some(metal) = &metal
+    {
+        eprintln!(
+            "trace d3d12 native compute={} mesh={} fallback_compute={} fallback_mesh={}",
+            metal.d3d12_compute_calls(),
+            metal.d3d12_mesh_calls(),
+            xenora_loader::services::compute_backend_fallbacks(&state),
+            xenora_loader::services::mesh_backend_fallbacks(&state)
+        );
     }
     // A change the package drive cannot write out fails the run, whatever the
     // guest reported.

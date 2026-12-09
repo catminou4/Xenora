@@ -84,30 +84,47 @@ pub fn compile_sampled_shader() -> Result<String, Box<dyn Error>> {
     .msl)
 }
 
-pub fn install_metal(state: &ServicesState) -> Result<(), Box<dyn Error>> {
+pub struct MetalInstallation {
+    d3d12: Arc<d3d12_metal_backend::NativeD3d12Backend>,
+}
+
+impl MetalInstallation {
+    pub fn d3d12_compute_calls(&self) -> usize {
+        self.d3d12.compute_calls()
+    }
+
+    pub fn d3d12_mesh_calls(&self) -> usize {
+        self.d3d12.mesh_calls()
+    }
+}
+
+pub fn install_metal(state: &ServicesState) -> Result<MetalInstallation, Box<dyn Error>> {
     install_metal_backend(state, None)
 }
 
 pub fn install_metal_profiled(
     state: &ServicesState,
     profile: Arc<MetalRenderProfile>,
-) -> Result<(), Box<dyn Error>> {
+) -> Result<MetalInstallation, Box<dyn Error>> {
     install_metal_backend(state, Some(profile))
 }
 
 #[path = "d3d11_metal_backend.rs"]
 mod d3d11_metal_backend;
+#[path = "d3d12_metal_backend.rs"]
+mod d3d12_metal_backend;
 #[path = "d3d9_metal_backend.rs"]
 mod d3d9_metal_backend;
 
 fn install_metal_backend(
     state: &ServicesState,
     profile: Option<Arc<MetalRenderProfile>>,
-) -> Result<(), Box<dyn Error>> {
+) -> Result<MetalInstallation, Box<dyn Error>> {
     let flat_msl = compile_rgba_shader()?;
     let sampled_msl = compile_sampled_shader()?;
     let gpu = Arc::new(NativeCompute::new()?);
     d3d11_metal_backend::install(state, Arc::clone(&gpu));
+    let d3d12 = d3d12_metal_backend::install(state, Arc::clone(&gpu));
     d3d9_metal_backend::install(state, Arc::clone(&gpu));
     let presenter = Arc::new(MetalGuestPresenter::new(Arc::clone(&gpu))?);
     let d3d9_presenter = Arc::clone(&presenter);
@@ -215,7 +232,7 @@ fn install_metal_backend(
             )
             .map_err(backend_error)
     });
-    Ok(())
+    Ok(MetalInstallation { d3d12 })
 }
 
 fn profile_draw(

@@ -52,6 +52,11 @@ pub mod d2d1;
 pub mod d3d11;
 mod d3d12;
 mod d3d12_xs_fixture;
+pub use d3d12::{
+    ComputeBackendOutcome, ComputeExecutionBackend, ComputeRayBlas, ComputeRayInstance,
+    ComputeRayScene, MeshExecutionBackend, MeshHeapResources, MeshPipeline,
+    compute_backend_fallbacks, mesh_backend_fallbacks, set_compute_backend, set_mesh_backend,
+};
 pub mod d3d9;
 mod d3d_root_blob;
 mod d3dcompiler;

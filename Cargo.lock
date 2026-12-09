@@ -528,6 +528,7 @@ dependencies = [
  "objc2-foundation",
  "sha2",
  "xenora-decoder",
+ "xenora-dxil",
  "xenora-import-gen",
  "xenora-isa",
  "xenora-loader",
