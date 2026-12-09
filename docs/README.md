@@ -65,8 +65,8 @@ retired prototype's fixture and coverage record is in
 - [XTRE startup slice](runtime/xtre.md) — Validated application configuration, isolated sessions, scoped synthetic storage, opt-in reference or native Metal graphics startup, bounded persistent authored sessions, ordered milestones, first-failure diagnostics and the original executable acceptance fixtures.
 - [Package entry observation](runtime/package-entry-observer.md) — Root executable entry boundaries and the initial guest thread environment block.
 - [COM base services](runtime/com.md) — Partial apartment, GUID, task allocation and class lookup behavior, with explicit object-model limits.
-- [Local TLS, certificates and Schannel SSPI](runtime/tls-x509-sspi.md) — Explicit session trust, X.509 chains, signed messages, Authenticode and memory-loopback TLS 1.2.
-- [Secure WinHTTP and Winsock loopback readiness](runtime/winhttp-tls-winsock.md) — Session-validated HTTPS and WebSocket streams, socket readiness, network events and cooperative waits.
+- [Local TLS, certificates and Schannel SSPI](runtime/tls-x509-sspi.md) — Explicit session trust, X.509 chains, signed messages, Authenticode and memory-loopback TLS 1.2 and 1.3.
+- [Secure WinHTTP and Winsock loopback readiness](runtime/winhttp-tls-winsock.md) — Session-validated HTTPS and WebSocket streams, HTTP/1.1 reuse, cookies and decoding, socket readiness, network events and cooperative waits.
 - [Guest WinRT system classes](runtime/winrt-system.md) — Foundation, observable collections, storage, streams, JSON, URI and Gamepad.
 - [Guest asymmetric cryptography, key storage and PKCS#12](runtime/cng-ncrypt-pkcs12.md) — Bounded BCrypt asymmetric operations, explicit NCrypt profiles, PFX certificate associations, and CMS signing and encryption.
 - [Windows platform infrastructure](runtime/windows-platform-infrastructure.md) — HSTRING, bounded COM objects, WinRT activation/errors, CNG hashing, loopback networking, ETW registration and OLE Automation ownership limits.

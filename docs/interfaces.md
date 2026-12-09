@@ -4439,7 +4439,7 @@ Connection, request and WebSocket handles take the asynchronous mode, the status
 callback and its mask from the handle they derive from.
 `WinHttpCheckPlatform` returns `TRUE`. HTTP/1.1 and WebSocket use the
 loopback transport to `127.0.0.1`, `[::1]` and `localhost`. The secure-request
-flag enables a validated TLS 1.2 stream behind the same protocol handlers.
+flag enables a validated TLS 1.3 or TLS 1.2 stream behind the same protocol handlers.
 
 `WinHttpSetStatusCallback` accepts
 `WINHTTP_CALLBACK_FLAG_ALL_NOTIFICATIONS`, or any combination of the handle
@@ -4491,9 +4491,9 @@ Because a transfer holds its guest thread, a call returns only after the
 loopback I/O finishes or times out. A WebSocket receive posted before the guest
 has sent what the peer is waiting for therefore times out, a callback that waits
 for a later completion of its own thread never receives it, and a transfer in
-progress cannot be cancelled. Proxies, external hosts, fragmented
-WebSocket messages and the progress notifications remain unsupported. Secure
-transport and certificate options are described in
+progress cannot be cancelled. Proxies, external hosts and the progress
+notifications remain unsupported. Secure transport, certificate options,
+connection reuse and the other HTTP/1.1 behaviours are described in
 [Secure WinHTTP and Winsock loopback readiness](runtime/winhttp-tls-winsock.md). The
 original PE32+ witness `fixtures/pe/winhttp-async/async.c` runs under the ARM64
 DBT and the x86-64 interpreter against a scripted loopback server. Nothing here
@@ -4567,11 +4567,11 @@ verify the admitted SHA-256 SignedData profile and code-signing chain.
 `WinVerifyTrust` accepts the generic verification V2 action for synthetic VFS
 files and signed memory blobs, including PE32+ Authenticode verification.
 
-The registered Schannel SSPI subset uses a local pure-Rust TLS 1.2 client and
-server, ECDHE P-256, ECDSA or RSA server authentication and AES-128-GCM
-application records. It supports explicit credentials, handshake tokens,
-stream sizes, remote certificate inspection, encrypted stream buffers and
-shutdown tokens. The caller transfers the tokens. There is no host socket,
+The registered Schannel SSPI subset uses local pure-Rust TLS 1.3 and TLS 1.2
+clients and servers. It supports explicit server and client credentials,
+application protocol negotiation, session tickets, KeyUpdate, handshake tokens,
+stream sizes, connection queries, encrypted stream buffers and shutdown tokens.
+The caller transfers the tokens. There is no host socket,
 automatic root import or network revocation service. See
 [local TLS, certificate and SSPI profiles](runtime/tls-x509-sspi.md) for
 the supported ABI, certificate policy, evidence and limits.

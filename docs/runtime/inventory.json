@@ -39021,6 +39021,16 @@
       "source": "manual",
       "status": "partial",
       "status_explicit": true,
+      "symbol": "WinHttpQueryAuthSchemes"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "winhttp.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
       "symbol": "WinHttpQueryDataAvailable"
     },
     {
@@ -39072,6 +39082,16 @@
       "status": "partial",
       "status_explicit": true,
       "symbol": "WinHttpSendRequest"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "winhttp.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "WinHttpSetCredentials"
     },
     {
       "data_import": false,
@@ -70807,15 +70827,15 @@
   "summary": {
     "aliases": 1518,
     "api_set_aliases": 1225,
-    "canonical_services": 5543,
+    "canonical_services": 5545,
     "data_import_services": 24,
     "duplicate_registrations": 0,
     "implemented": 546,
     "implicit_status_services": 19,
     "libraries": 113,
-    "manual_services": 3501,
+    "manual_services": 3503,
     "ordinal_aliases": 36,
-    "partial": 4915,
+    "partial": 4917,
     "structural_consistency_findings": 6,
     "stub": 82,
     "typed_registry_entries": 2042,

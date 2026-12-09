@@ -17,6 +17,8 @@ The workspace is GPL-3.0-or-later. The following is the lead's preliminary compa
 | vendored LZMS codec | ms-compress 0.2.1, upstream commit `96ab465bfbb7eba0f82b2cb279e486079c8cc46d` | LGPL-2.1-or-later | Pure-Rust LZMS decoder/encoder files under `crates/compress/src/lzms/`; copyright notices and license text preserved |
 | FFmpeg WMA Pro numerical tables | n7.1, `b08d7969c550a804a59511c7b83f2dd8cc0499b8` | LGPL-2.1-or-later | Codebooks, critical frequencies and default matrices from the pinned public `libavcodec/wmaprodata.h`, represented in `crates/xaudio2/src/xma_decoder/tables.rs` |
 | Unicode Character Database | 15.0.0 and 3.2.0, Python 3.12 `unicodedata` / `stringprep` | Unicode-DFS-2016; Unicode 3.2 UCD Terms of Use | Generated scalar property and mapping tables, [15.0.0 notice](../licenses/Unicode-DFS-2016.txt) and [3.2.0 extraction and source notice](../licenses/Unicode-UCD-3.2.txt) |
+| Project Wycheproof test vectors | `c0cfeee0654850a5f407628a00381e6e685227cd` | Apache-2.0 | Converted copies under `crates/cng/tests/wycheproof/` with the [license text and modification notes](../crates/cng/tests/wycheproof/README.md); test data only |
+| RFC 8448 example traces | RFC 8448 | IETF Trust Legal Provisions; whether the printed octets are a licensed Code Component is unresolved | Octet strings copied by `crates/tls/tests/rfc8448/extract.py` into `trace.tsv`; test data only, not linked into any binary |
 | LLVM AMDGPU tools | 23.1.6 | Apache-2.0 WITH LLVM-exception | External fixture tool, not linked |
 | Xcode and Metal tools | Xcode 27.2 | Apple proprietary terms | External host tools, not distributed |
 

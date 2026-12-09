@@ -12,12 +12,12 @@ independent acceptance or compatibility claims.
 
 | Measure | Count |
 | --- | --- |
-| Canonical services | 5543 |
+| Canonical services | 5545 |
 | Typed registry services | 2042 |
-| Manual code registrations | 3501 |
+| Manual code registrations | 3503 |
 | Canonical libraries | 113 |
 | Implemented | 546 |
-| Partial | 4915 |
+| Partial | 4917 |
 | Stub | 82 |
 | Data-import services | 24 |
 | Aliases of every kind | 1518 |
@@ -90,7 +90,7 @@ independent acceptance or compatibility claims.
 | <code>vcruntime140.dll</code> | <code>other</code> | 17 | 1 | 16 | 0 | 0 | 17 | 0 | 0 |
 | <code>vcruntime140_1.dll</code> | <code>other</code> | 1 | 0 | 1 | 0 | 0 | 1 | 0 | 0 |
 | <code>windowscodecs.dll</code> | <code>other</code> | 2 | 2 | 0 | 0 | 0 | 2 | 0 | 0 |
-| <code>winhttp.dll</code> | <code>other</code> | 26 | 0 | 26 | 0 | 0 | 26 | 0 | 0 |
+| <code>winhttp.dll</code> | <code>other</code> | 28 | 0 | 28 | 0 | 0 | 28 | 0 | 0 |
 | <code>winmm.dll</code> | <code>other</code> | 51 | 51 | 0 | 0 | 8 | 43 | 0 | 0 |
 | <code>wintrust.dll</code> | <code>other</code> | 1 | 1 | 0 | 0 | 0 | 1 | 0 | 0 |
 | <code>wintypes.dll</code> | <code>other</code> | 1 | 1 | 0 | 0 | 0 | 1 | 0 | 0 |
