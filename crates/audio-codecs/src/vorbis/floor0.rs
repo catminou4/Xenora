@@ -79,6 +79,20 @@ impl Floor0 {
         reader: &mut BitReader<'_>,
         books: &[Codebook],
     ) -> Result<Option<Floor0Packet>, CodecError> {
+        match self.read_packet_inner(reader, books) {
+            Ok(packet) => Ok(packet),
+            // Section 6.2.2: an end-of-packet condition makes the channel
+            // unused, as if the amplitude had been zero.
+            Err(CodecError::Format("the Vorbis packet ended early")) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn read_packet_inner(
+        &self,
+        reader: &mut BitReader<'_>,
+        books: &[Codebook],
+    ) -> Result<Option<Floor0Packet>, CodecError> {
         let amplitude = reader.read_bits_u64(self.amplitude_bits)?;
         if amplitude == 0 {
             return Ok(None);
@@ -126,6 +140,10 @@ impl Floor0 {
             return;
         }
         if packet.amplitude == 0 {
+            out.fill(0.0);
+            return;
+        }
+        if packet.coefficients.len() < self.order {
             out.fill(0.0);
             return;
         }
@@ -299,6 +317,20 @@ mod tests {
             floor
                 .read_packet(&mut reader, &[])
                 .expect("a floor0 packet")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_truncated_packet_is_unused() {
+        let floor = Floor0::from_parts(3, 44_100, 128, 10, 10, vec![0]);
+        // The ten-bit amplitude cannot be read from one octet.
+        let packet = [0xff];
+        let mut reader = BitReader::new(&packet);
+        assert!(
+            floor
+                .read_packet(&mut reader, &[])
+                .expect("a truncated floor0 packet")
                 .is_none()
         );
     }

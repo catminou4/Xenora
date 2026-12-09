@@ -59,9 +59,9 @@ impl<'a> BitReader<'a> {
         u32::try_from(value).map_err(|_| CodecError::Format("a Vorbis field is too wide"))
     }
 
-    /// Read an unsigned number of up to 53 bits.
+    /// Read an unsigned number of up to 64 bits.
     pub fn read_bits_u64(&mut self, count: u32) -> Result<u64, CodecError> {
-        if count > 53 {
+        if count > 64 {
             return Err(CodecError::Format("a Vorbis field is too wide"));
         }
         if count as usize > self.bits_left() {
@@ -103,6 +103,14 @@ mod tests {
         assert_eq!(reader.read_bit().expect("bit"), 1);
         assert_eq!(reader.read_bits(7).expect("seven bits"), 0);
         assert_eq!(reader.read_bits(4).expect("four bits"), 0b0010);
+    }
+
+    #[test]
+    fn reads_a_wide_field() {
+        let mut reader = BitReader::new(&[0xff; 8]);
+        assert_eq!(reader.read_bits_u64(63).expect("63 bits"), (1u64 << 63) - 1);
+        let mut reader = BitReader::new(&[0xff; 8]);
+        assert_eq!(reader.read_bits_u64(64).expect("64 bits"), u64::MAX);
     }
 
     #[test]
