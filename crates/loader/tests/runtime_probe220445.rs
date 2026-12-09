@@ -124,8 +124,11 @@ fn locale_name_and_geo_answers_are_bounded() {
 
     let en_us = wide(&mut guest, "en-US");
     assert_eq!(guest.call("LocaleNameToLCID", &[en_us]), EN_US_LCID);
+    // The LCIDs are those of [MS-LCID]; "xx-XX" names no locale.
     let fr_fr = wide(&mut guest, "fr-FR");
-    assert_eq!(guest.call("LocaleNameToLCID", &[fr_fr]), 0);
+    assert_eq!(guest.call("LocaleNameToLCID", &[fr_fr]), 0x040C);
+    let unknown = wide(&mut guest, "xx-XX");
+    assert_eq!(guest.call("LocaleNameToLCID", &[unknown]), 0);
     assert_eq!(guest.call("LocaleNameToLCID", &[0]), EN_US_LCID);
 
     // "US" plus a terminator is three UTF-16 code units. A shorter buffer is
