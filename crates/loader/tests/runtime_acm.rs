@@ -54,6 +54,13 @@ const ACMSTREAMHEADER_SIZE: u32 = 144;
 
 const VECTORS: &str = include_str!("vectors/acm_g711.txt");
 
+/// The service keeps one process-wide stream table, so the tests take turns.
+static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    SERIAL.lock().unwrap_or_else(|error| error.into_inner())
+}
+
 fn write_format(
     memory: &mut xenora_loader::memory::GuestMemory,
     address: u64,
@@ -75,11 +82,12 @@ fn write_format(
 }
 
 fn open_stream(guest: &mut Guest) -> u64 {
+    open_stream_between(guest, FORMAT_SOURCE, FORMAT_DEST)
+}
+
+fn open_stream_between(guest: &mut Guest, source: u64, dest: u64) -> u64 {
     guest.memory.write_bytes(HANDLE_OUT, &[0; 8]).unwrap();
-    let result = guest.call(
-        "acmStreamOpen",
-        &[HANDLE_OUT, FORMAT_SOURCE, FORMAT_DEST, 0, 0, 0, 0],
-    );
+    let result = guest.call("acmStreamOpen", &[HANDLE_OUT, source, dest, 0, 0, 0, 0]);
     assert_eq!(result, MMSYSERR_NOERROR);
     guest.u64_at(HANDLE_OUT)
 }
@@ -173,16 +181,19 @@ fn companded_matches_the_oracle(tag: u16, kind: &str) {
 
 #[test]
 fn mulaw_to_pcm_matches_the_python_oracle() {
+    let _serial = serial();
     companded_matches_the_oracle(WAVE_FORMAT_MULAW, "mulaw");
 }
 
 #[test]
 fn alaw_to_pcm_matches_the_python_oracle() {
+    let _serial = serial();
     companded_matches_the_oracle(WAVE_FORMAT_ALAW, "alaw");
 }
 
 #[test]
 fn ima_stereo_split_conversion_equals_one_call() {
+    let _serial = serial();
     const FRAMES_PER_BLOCK: usize = 1 + (512 - 8) * 2 / 2;
     const BLOCKS: usize = 3;
     let frames = FRAMES_PER_BLOCK * BLOCKS;
@@ -273,6 +284,7 @@ fn ima_stereo_split_conversion_equals_one_call() {
 
 #[test]
 fn pcm_resampling_keeps_the_tone_above_the_crate_threshold() {
+    let _serial = serial();
     const FRAMES: usize = 1024;
     const FREQUENCY: f64 = 1000.0;
     let samples: Vec<i16> = (0..FRAMES)
@@ -332,6 +344,7 @@ fn pcm_resampling_keeps_the_tone_above_the_crate_threshold() {
 
 #[test]
 fn format_suggestion_answers_sixteen_bit_pcm() {
+    let _serial = serial();
     let mut guest = Guest::new(IMPORTS, &[]);
     write_format(
         &mut guest.memory,
@@ -421,6 +434,7 @@ fn write_extensible(
 
 #[test]
 fn extensible_pcm_and_ieee_float_convert_both_ways() {
+    let _serial = serial();
     let mut guest = Guest::new(IMPORTS, &[]);
     let (source, dest) = buffers(&mut guest);
     write_extensible(&mut guest.memory, FORMAT_SOURCE, 2, 48_000, 16);
@@ -511,6 +525,7 @@ fn extensible_pcm_and_ieee_float_convert_both_ways() {
 
 #[test]
 fn stream_size_matches_what_conversion_produces() {
+    let _serial = serial();
     let mut guest = Guest::new(IMPORTS, &[]);
     let (source, dest) = buffers(&mut guest);
     write_format(
@@ -555,6 +570,7 @@ const WAVE_FORMAT_ADPCM: u16 = 0x0002;
 
 #[test]
 fn microsoft_adpcm_round_trips_through_the_stream() {
+    let _serial = serial();
     const FRAMES: usize = 500;
     let mut guest = Guest::new(IMPORTS, &[]);
     let (source, dest) = buffers(&mut guest);
@@ -652,4 +668,395 @@ fn microsoft_adpcm_round_trips_through_the_stream() {
         guest.call("acmStreamClose", &[decoder, 0]),
         MMSYSERR_NOERROR
     );
+}
+
+/// `WAVE_FORMAT_CS_IMAADPCM` from `mmreg.h`: the Crystal Semiconductor IMA
+/// ADPCM tag, which carries IMA/DVI blocks. The campaign names it
+/// `WAVE_FORMAT_IMS`; `mmreg.h` calls it `WAVE_FORMAT_CS_IMAADPCM`.
+const WAVE_FORMAT_CS_IMAADPCM: u16 = 0x0039;
+const MMSYSERR_NOTSUPPORTED: u64 = 8;
+const MMSYSERR_INVALFORMAT: u64 = 13;
+const ACM_FORMATSUGGESTF_WFORMATTAG: u64 = 0x0001_0000;
+const ACM_FORMATSUGGESTF_NCHANNELS: u64 = 0x0002_0000;
+const ACM_FORMATSUGGESTF_NSAMPLESPERSEC: u64 = 0x0004_0000;
+const IMA_BLOCK: usize = 256;
+const IMA_FRAMES_PER_BLOCK: usize = 505;
+const IMA_VECTORS: &str = include_str!("vectors/acm_ima.txt");
+
+fn ima_vector(kind: &str) -> String {
+    IMA_VECTORS
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .find_map(|line| {
+            let (name, values) = line.split_once(' ')?;
+            (name == kind).then(|| values.to_string())
+        })
+        .unwrap_or_else(|| panic!("no {kind} line in the IMA vector file"))
+}
+
+fn ima_samples(kind: &str) -> Vec<i16> {
+    ima_vector(kind)
+        .split_whitespace()
+        .map(|value| value.parse().expect("an i16 sample"))
+        .collect()
+}
+
+fn ima_block_bytes(kind: &str) -> Vec<u8> {
+    let hex = ima_vector(kind);
+    (0..hex.len() / 2)
+        .map(|index| u8::from_str_radix(&hex[2 * index..2 * index + 2], 16).expect("hex"))
+        .collect()
+}
+
+#[test]
+fn cs_ima_adpcm_tag_negotiates_and_converts_block_aligned() {
+    let _serial = serial();
+    let mut guest = Guest::new(IMPORTS, &[]);
+    let (source, dest) = buffers(&mut guest);
+
+    // Three blocks of a sine, written as 16-bit PCM for the encoder.
+    let mut pcm = Vec::new();
+    for frame in 0..3 * IMA_FRAMES_PER_BLOCK {
+        let value =
+            (12_000.0 * (2.0 * std::f64::consts::PI * 440.0 * frame as f64 / 8000.0).sin()) as i16;
+        pcm.extend_from_slice(&value.to_le_bytes());
+    }
+    write_format(
+        &mut guest.memory,
+        FORMAT_SOURCE,
+        WAVE_FORMAT_PCM,
+        1,
+        8000,
+        2,
+        16,
+    );
+
+    // acmFormatSuggest negotiates the IMA tag the caller asks for.
+    guest.memory.write_bytes(SUGGESTED, &[0; 40]).unwrap();
+    guest
+        .memory
+        .write_u16(SUGGESTED, WAVE_FORMAT_CS_IMAADPCM)
+        .unwrap();
+    guest.memory.write_u16(SUGGESTED + 2, 1).unwrap();
+    guest.memory.write_u32(SUGGESTED + 4, 8000).unwrap();
+    let flags = ACM_FORMATSUGGESTF_WFORMATTAG
+        | ACM_FORMATSUGGESTF_NCHANNELS
+        | ACM_FORMATSUGGESTF_NSAMPLESPERSEC;
+    assert_eq!(
+        guest.call("acmFormatSuggest", &[FORMAT_SOURCE, SUGGESTED, 40, flags]),
+        MMSYSERR_NOERROR
+    );
+    assert_eq!(guest.u16_at(SUGGESTED), WAVE_FORMAT_CS_IMAADPCM);
+    assert_eq!(guest.u16_at(SUGGESTED + 2), 1, "channels");
+    assert_eq!(guest.u32_at(SUGGESTED + 4), 8000, "rate");
+    assert_eq!(
+        guest.u16_at(SUGGESTED + 12),
+        IMA_BLOCK as u16,
+        "block align"
+    );
+    assert_eq!(guest.u16_at(SUGGESTED + 14), 4, "bits per sample");
+    assert_eq!(guest.u16_at(SUGGESTED + 16), 2, "extra bytes");
+    assert_eq!(
+        guest.u16_at(SUGGESTED + 18),
+        IMA_FRAMES_PER_BLOCK as u16,
+        "samples per block"
+    );
+
+    // A tag no codec provides answers MMSYSERR_NOTSUPPORTED.
+    let mut unknown = [0u8; 18];
+    unknown[0..2].copy_from_slice(&0x0055u16.to_le_bytes());
+    guest.memory.write_bytes(SUGGESTED, &unknown).unwrap();
+    assert_eq!(
+        guest.call(
+            "acmFormatSuggest",
+            &[FORMAT_SOURCE, SUGGESTED, 40, ACM_FORMATSUGGESTF_WFORMATTAG]
+        ),
+        MMSYSERR_NOTSUPPORTED
+    );
+
+    // A block that is too small to hold one IMA group is an invalid format.
+    guest.memory.write_bytes(SUGGESTED, &[0; 18]).unwrap();
+    write_format(
+        &mut guest.memory,
+        SUGGESTED,
+        WAVE_FORMAT_CS_IMAADPCM,
+        1,
+        8000,
+        2,
+        4,
+    );
+    guest.memory.write_bytes(HANDLE_OUT, &[0; 8]).unwrap();
+    assert_eq!(
+        guest.call(
+            "acmStreamOpen",
+            &[HANDLE_OUT, FORMAT_SOURCE, SUGGESTED, 0, 0, 0, 0]
+        ),
+        MMSYSERR_INVALFORMAT
+    );
+
+    // Rebuild the negotiated header the service itself produced.
+    write_format(
+        &mut guest.memory,
+        FORMAT_DEST,
+        WAVE_FORMAT_CS_IMAADPCM,
+        1,
+        8000,
+        IMA_BLOCK as u16,
+        4,
+    );
+    guest.memory.write_u16(FORMAT_DEST + 16, 2).unwrap();
+    guest
+        .memory
+        .write_u16(FORMAT_DEST + 18, IMA_FRAMES_PER_BLOCK as u16)
+        .unwrap();
+    let encoder = open_stream(&mut guest);
+    assert_eq!(
+        guest.call("acmStreamSize", &[encoder, pcm.len() as u64, SIZE_OUT, 0]),
+        MMSYSERR_NOERROR
+    );
+    assert_eq!(guest.u32_at(SIZE_OUT), (3 * IMA_BLOCK) as u32);
+
+    guest.memory.write_bytes(source, &pcm).unwrap();
+    let whole = convert(
+        &mut guest,
+        encoder,
+        source,
+        dest,
+        pcm.len() as u32,
+        (3 * IMA_BLOCK) as u32,
+    );
+    assert_eq!(whole, (3 * IMA_BLOCK) as u32);
+    let mut encoded = vec![0u8; whole as usize];
+    guest.memory.read_bytes(dest, &mut encoded).unwrap();
+
+    // The same three blocks, each encoded in its own call, give the same bytes.
+    let split = open_stream(&mut guest);
+    let mut split_bytes = Vec::new();
+    for block in 0..3u64 {
+        let written = convert(
+            &mut guest,
+            split,
+            source + block * IMA_FRAMES_PER_BLOCK as u64 * 2,
+            dest + block * IMA_BLOCK as u64,
+            (IMA_FRAMES_PER_BLOCK * 2) as u32,
+            IMA_BLOCK as u32,
+        );
+        assert_eq!(written, IMA_BLOCK as u32, "block {block}");
+        let mut piece = vec![0u8; written as usize];
+        guest
+            .memory
+            .read_bytes(dest + block * IMA_BLOCK as u64, &mut piece)
+            .unwrap();
+        split_bytes.extend_from_slice(&piece);
+    }
+    assert_eq!(split_bytes, encoded, "split encoding differs from one call");
+    assert_eq!(guest.call("acmStreamClose", &[split, 0]), MMSYSERR_NOERROR);
+
+    // Decoding the encoded stream returns the encoded samples in one call and
+    // in three block-aligned calls.
+    write_format(
+        &mut guest.memory,
+        FORMAT_SOURCE,
+        WAVE_FORMAT_CS_IMAADPCM,
+        1,
+        8000,
+        IMA_BLOCK as u16,
+        4,
+    );
+    guest.memory.write_u16(FORMAT_SOURCE + 16, 2).unwrap();
+    guest
+        .memory
+        .write_u16(FORMAT_SOURCE + 18, IMA_FRAMES_PER_BLOCK as u16)
+        .unwrap();
+    write_format(
+        &mut guest.memory,
+        FORMAT_DEST,
+        WAVE_FORMAT_PCM,
+        1,
+        8000,
+        2,
+        16,
+    );
+    let decoder = open_stream(&mut guest);
+    guest.memory.write_bytes(source, &encoded).unwrap();
+    let decoded = convert(
+        &mut guest,
+        decoder,
+        source,
+        dest,
+        encoded.len() as u32,
+        (3 * IMA_FRAMES_PER_BLOCK * 2) as u32,
+    );
+    assert_eq!(decoded, (3 * IMA_FRAMES_PER_BLOCK * 2) as u32);
+    let mut whole_pcm = vec![0u8; decoded as usize];
+    guest.memory.read_bytes(dest, &mut whole_pcm).unwrap();
+
+    let split_decode = open_stream(&mut guest);
+    let mut split_pcm = Vec::new();
+    for block in 0..3u64 {
+        let written = convert(
+            &mut guest,
+            split_decode,
+            source + block * IMA_BLOCK as u64,
+            dest + block * IMA_FRAMES_PER_BLOCK as u64 * 2,
+            IMA_BLOCK as u32,
+            (IMA_FRAMES_PER_BLOCK * 2) as u32,
+        );
+        assert_eq!(written, (IMA_FRAMES_PER_BLOCK * 2) as u32, "block {block}");
+        let mut piece = vec![0u8; written as usize];
+        guest
+            .memory
+            .read_bytes(dest + block * IMA_FRAMES_PER_BLOCK as u64 * 2, &mut piece)
+            .unwrap();
+        split_pcm.extend_from_slice(&piece);
+    }
+    assert_eq!(split_pcm, whole_pcm, "split decoding differs from one call");
+    assert_eq!(
+        guest.call("acmStreamClose", &[split_decode, 0]),
+        MMSYSERR_NOERROR
+    );
+
+    // The Python oracle's own block, decoded here, matches its own PCM.
+    let oracle_block = ima_block_bytes("block");
+    let oracle_pcm = ima_samples("decoded");
+    assert_eq!(ima_block_bytes("block").len(), IMA_BLOCK);
+    let oracle_handle = open_stream(&mut guest);
+    guest.memory.write_bytes(source, &oracle_block).unwrap();
+    let oracle_bytes = convert(
+        &mut guest,
+        oracle_handle,
+        source,
+        dest,
+        IMA_BLOCK as u32,
+        (IMA_FRAMES_PER_BLOCK * 2) as u32,
+    );
+    assert_eq!(oracle_bytes as usize, oracle_pcm.len() * 2);
+    for (index, expected) in oracle_pcm.iter().enumerate() {
+        let actual = guest.u16_at(dest + 2 * index as u64) as i16;
+        assert_eq!(*expected, actual, "oracle sample {index}");
+    }
+    // A block whose header starts at a non-zero step index also matches the
+    // Python decoder, so the header index is honoured.
+    let shifted_block = ima_block_bytes("blockshifted");
+    let shifted_pcm = ima_samples("decodedshifted");
+    guest.memory.write_bytes(source, &shifted_block).unwrap();
+    let shifted_bytes = convert(
+        &mut guest,
+        oracle_handle,
+        source,
+        dest,
+        IMA_BLOCK as u32,
+        (IMA_FRAMES_PER_BLOCK * 2) as u32,
+    );
+    assert_eq!(shifted_bytes as usize, shifted_pcm.len() * 2);
+    for (index, expected) in shifted_pcm.iter().enumerate() {
+        let actual = guest.u16_at(dest + 2 * index as u64) as i16;
+        assert_eq!(*expected, actual, "shifted oracle sample {index}");
+    }
+
+    // The crate's encoder stores the first sample and a step index from 0 to
+    // 88 in the header, and its own round trip recovers the input.
+    let oracle_source = ima_samples("source");
+    let mut oracle_pcm_bytes = Vec::new();
+    for sample in &oracle_source {
+        oracle_pcm_bytes.extend_from_slice(&sample.to_le_bytes());
+    }
+    write_format(
+        &mut guest.memory,
+        FORMAT_SOURCE,
+        WAVE_FORMAT_PCM,
+        1,
+        8000,
+        2,
+        16,
+    );
+    write_format(
+        &mut guest.memory,
+        FORMAT_DEST,
+        WAVE_FORMAT_CS_IMAADPCM,
+        1,
+        8000,
+        IMA_BLOCK as u16,
+        4,
+    );
+    guest.memory.write_u16(FORMAT_DEST + 16, 2).unwrap();
+    guest
+        .memory
+        .write_u16(FORMAT_DEST + 18, IMA_FRAMES_PER_BLOCK as u16)
+        .unwrap();
+    let oracle_encoder = open_stream(&mut guest);
+    guest.memory.write_bytes(source, &oracle_pcm_bytes).unwrap();
+    let oracle_written = convert(
+        &mut guest,
+        oracle_encoder,
+        source,
+        dest,
+        oracle_pcm_bytes.len() as u32,
+        IMA_BLOCK as u32,
+    );
+    assert_eq!(oracle_written, IMA_BLOCK as u32);
+    let mut oracle_encoded = vec![0u8; oracle_written as usize];
+    guest.memory.read_bytes(dest, &mut oracle_encoded).unwrap();
+    let mut header = [0u8; 4];
+    guest.memory.read_bytes(dest, &mut header).unwrap();
+    assert_eq!(
+        i16::from_le_bytes([header[0], header[1]]),
+        oracle_source[0],
+        "the block header stores the first sample"
+    );
+    assert!(header[2] <= 88, "the step index stays inside the table");
+
+    write_format(
+        &mut guest.memory,
+        FORMAT_SOURCE,
+        WAVE_FORMAT_CS_IMAADPCM,
+        1,
+        8000,
+        IMA_BLOCK as u16,
+        4,
+    );
+    guest.memory.write_u16(FORMAT_SOURCE + 16, 2).unwrap();
+    guest
+        .memory
+        .write_u16(FORMAT_SOURCE + 18, IMA_FRAMES_PER_BLOCK as u16)
+        .unwrap();
+    write_format(
+        &mut guest.memory,
+        FORMAT_DEST,
+        WAVE_FORMAT_PCM,
+        1,
+        8000,
+        2,
+        16,
+    );
+    let round_trip = open_stream(&mut guest);
+    guest.memory.write_bytes(source, &oracle_encoded).unwrap();
+    let round_bytes = convert(
+        &mut guest,
+        round_trip,
+        source,
+        dest,
+        IMA_BLOCK as u32,
+        (IMA_FRAMES_PER_BLOCK * 2) as u32,
+    );
+    assert_eq!(round_bytes as usize, oracle_pcm_bytes.len());
+    let mut signal = 0.0f64;
+    let mut noise = 0.0f64;
+    for (index, sample) in oracle_source.iter().enumerate() {
+        let value = guest.u16_at(dest + 2 * index as u64) as i16;
+        signal += f64::from(*sample) * f64::from(*sample);
+        let delta = f64::from(value - *sample);
+        noise += delta * delta;
+    }
+    let snr = 10.0 * (signal / noise.max(1.0)).log10();
+    println!("IMA ADPCM round-trip SNR: {snr:.2} dB");
+    assert!(snr > 15.0, "SNR fell to {snr:.2} dB");
+    assert_eq!(
+        guest.call("acmStreamClose", &[round_trip, 0]),
+        MMSYSERR_NOERROR
+    );
+
+    for handle in [encoder, decoder, oracle_handle, oracle_encoder] {
+        assert_eq!(guest.call("acmStreamClose", &[handle, 0]), MMSYSERR_NOERROR);
+    }
 }

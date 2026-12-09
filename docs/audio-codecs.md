@@ -258,12 +258,22 @@ The service is registered in `crates/loader/runtime/services.txt` and the
 generated `crates/loader/src/runtime_table.rs`, so a PE that imports
 `msacm32.dll` binds to it. The G.711 expectations in
 `crates/loader/tests/runtime_acm.rs` come from `tests/acm_oracle.py`, which
-derives them from the ITU-T G.711 tables. Eight guest-PE tests drive the
-service through the import table and pass: µ-Law and A-Law against the oracle,
-IMA ADPCM split into blocks against one call, a Microsoft ADPCM round trip,
-44.1 to 48 kHz resampling at 45 dB SNR or more, `WAVE_FORMAT_EXTENSIBLE` and
-IEEE float in both directions, format negotiation, and `acmStreamSize` against
-the bytes a conversion writes.
+derives them from the ITU-T G.711 tables, and the IMA ADPCM vectors in
+`tests/vectors/acm_ima.txt` come from `tests/acm_oracle.py`, which implements
+the published IMA step and index tables, the four-byte block preamble and the
+low-nibble-first order on its own. Nine guest-PE tests drive the service
+through the import table and pass: µ-Law and A-Law against the oracle, IMA
+ADPCM split into blocks against one call, a Microsoft ADPCM round trip, 44.1 to
+48 kHz resampling at 45 dB SNR or more, `WAVE_FORMAT_EXTENSIBLE` and IEEE float
+in both directions, format negotiation, `acmStreamSize` against the bytes a
+conversion writes, and the `WAVE_FORMAT_CS_IMAADPCM` tag.
+
+`mmreg.h` gives tag `0x0039` the name `WAVE_FORMAT_CS_IMAADPCM` and documents
+it as IMA ADPCM; the campaign lists it as `WAVE_FORMAT_IMS`. The service
+accepts it as a second IMA tag, `acmFormatSuggest` proposes a 256-byte block of
+505 frames for it with `nSamplesPerBlock` in the header extension, and both the
+encoder and the decoder use the same IMA block code as tag `0x0011`. No
+Windows comparison was made.
 
 ## Independent oracle
 

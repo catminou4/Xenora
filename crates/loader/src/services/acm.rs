@@ -51,6 +51,11 @@ pub(crate) const WAVE_FORMAT_IEEE_FLOAT: u16 = 0x0003;
 pub(crate) const WAVE_FORMAT_ALAW: u16 = 0x0006;
 pub(crate) const WAVE_FORMAT_MULAW: u16 = 0x0007;
 pub(crate) const WAVE_FORMAT_IMA_ADPCM: u16 = 0x0011;
+/// `WAVE_FORMAT_CS_IMAADPCM` from `mmreg.h`: the Crystal Semiconductor IMA
+/// ADPCM tag. The header documents it as IMA ADPCM, which uses the same block
+/// layout as `WAVE_FORMAT_IMA_ADPCM`, so one decoder and one encoder serve
+/// both tags.
+pub(crate) const WAVE_FORMAT_CS_IMAADPCM: u16 = 0x0039;
 pub(crate) const WAVE_FORMAT_EXTENSIBLE: u16 = 0xFFFE;
 
 const KSDATAFORMAT_SUBTYPE_PCM: [u8; 16] = [
@@ -79,6 +84,11 @@ pub(crate) const ACM_FORMATSUGGESTF_WBITSPERSAMPLE: u32 = 0x0008_0000;
 
 /// The standard Microsoft ADPCM predictor pairs from the public format
 /// documentation, used when a format carries no coefficient table.
+/// The two tags that carry IMA/DVI ADPCM blocks.
+fn is_ima_tag(tag: u16) -> bool {
+    matches!(tag, WAVE_FORMAT_IMA_ADPCM | WAVE_FORMAT_CS_IMAADPCM)
+}
+
 const STANDARD_COEFFICIENTS: [[i16; 2]; 7] = [
     [256, 0],
     [512, -256],
@@ -116,9 +126,11 @@ pub(crate) struct Format {
 
 impl Format {
     fn bytes_per_frame(&self) -> usize {
+        if self.is_compressed() {
+            return 0;
+        }
         match self.tag {
             WAVE_FORMAT_MULAW | WAVE_FORMAT_ALAW => usize::from(self.channels),
-            WAVE_FORMAT_IMA_ADPCM | WAVE_FORMAT_ADPCM => 0,
             _ => usize::from(self.channels) * usize::from(self.bits / 8),
         }
     }
@@ -135,12 +147,12 @@ impl Format {
     }
 
     fn is_compressed(&self) -> bool {
-        matches!(self.tag, WAVE_FORMAT_IMA_ADPCM | WAVE_FORMAT_ADPCM)
+        is_ima_tag(self.tag) || self.tag == WAVE_FORMAT_ADPCM
     }
 
     fn frames_per_block(&self) -> Option<usize> {
         match self.tag {
-            WAVE_FORMAT_IMA_ADPCM => {
+            tag if is_ima_tag(tag) => {
                 ima_samples_per_block(usize::from(self.block_align), usize::from(self.channels))
                     .ok()
             }
@@ -189,7 +201,7 @@ impl Format {
                     return Err(MMSYSERR_INVALFORMAT);
                 }
             }
-            WAVE_FORMAT_IMA_ADPCM | WAVE_FORMAT_ADPCM => {
+            tag if is_ima_tag(tag) || tag == WAVE_FORMAT_ADPCM => {
                 if self.frames_per_block().is_none() {
                     return Err(MMSYSERR_INVALFORMAT);
                 }
@@ -288,9 +300,17 @@ impl Format {
         memory
             .write_u16(address + 14, self.bits)
             .map_err(|_| MMSYSERR_INVALPARAM)?;
+        let ima = is_ima_tag(self.tag);
         memory
-            .write_u16(address + 16, if extensible { 22 } else { 0 })
+            .write_u16(address + 16, if extensible { 22 } else if ima { 2 } else { 0 })
             .map_err(|_| MMSYSERR_INVALPARAM)?;
+        if ima {
+            // An IMA ADPCM header carries `nSamplesPerBlock` in its extension.
+            let frames = self.frames_per_block().unwrap_or(0) as u16;
+            memory
+                .write_u16(address + 18, frames)
+                .map_err(|_| MMSYSERR_INVALPARAM)?;
+        }
         if extensible {
             memory
                 .write_u16(address + 18, self.bits)
@@ -393,13 +413,13 @@ impl Stream {
                     decoded.push(f32::from(sample) / 32_768.0);
                 }
             }
-            WAVE_FORMAT_IMA_ADPCM | WAVE_FORMAT_ADPCM => {
+            tag if is_ima_tag(tag) || tag == WAVE_FORMAT_ADPCM => {
                 let block = usize::from(self.source.block_align);
                 let mut at = 0;
                 while at + block <= self.pending_source.len() {
                     let mut samples = Vec::new();
                     let slice = &self.pending_source[at..at + block];
-                    let outcome = if self.source.tag == WAVE_FORMAT_IMA_ADPCM {
+                    let outcome = if is_ima_tag(self.source.tag) {
                         decode_ima_block(slice, channels, &mut samples)
                     } else {
                         decode_ms_block(slice, channels, &self.source.coefficients, &mut samples)
@@ -450,7 +470,7 @@ impl Stream {
                 }
                 Ok(())
             }
-            WAVE_FORMAT_IMA_ADPCM | WAVE_FORMAT_ADPCM => {
+            tag if is_ima_tag(tag) || tag == WAVE_FORMAT_ADPCM => {
                 let per_block = self.dest.frames_per_block().ok_or(MMSYSERR_INVALFORMAT)?;
                 let needed = per_block * channels;
                 let mut at = 0;
@@ -459,7 +479,7 @@ impl Stream {
                         .iter()
                         .map(|value| (value.clamp(-1.0, 1.0) * 32_768.0).round() as i16)
                         .collect();
-                    let outcome = if self.dest.tag == WAVE_FORMAT_IMA_ADPCM {
+                    let outcome = if is_ima_tag(self.dest.tag) {
                         encode_ima_block(
                             &samples,
                             channels,
@@ -687,7 +707,7 @@ pub(crate) fn acm_format_suggest_typed(
     } else {
         WAVE_FORMAT_PCM
     };
-    if !matches!(tag, WAVE_FORMAT_PCM | WAVE_FORMAT_IEEE_FLOAT) {
+    if !(matches!(tag, WAVE_FORMAT_PCM | WAVE_FORMAT_IEEE_FLOAT) || is_ima_tag(tag)) {
         return refuse(state, teb, MMSYSERR_NOTSUPPORTED);
     }
     let bits = if tag == WAVE_FORMAT_IEEE_FLOAT {
@@ -695,7 +715,28 @@ pub(crate) fn acm_format_suggest_typed(
     } else {
         bits
     };
-    let suggestion = pcm_format(channels, rate, bits);
+    let suggestion = if is_ima_tag(tag) {
+        // The documented Microsoft IMA ADPCM block: 256 bytes per channel, so
+        // 505 frames per block for either one or two channels.
+        let block_align = 256 * channels;
+        let frames =
+            ima_samples_per_block(usize::from(block_align), usize::from(channels)).unwrap_or(505);
+        Format {
+            tag,
+            channels,
+            rate,
+            avg_bytes: u32::try_from(
+                u64::from(rate) * u64::from(block_align) / frames.max(1) as u64,
+            )
+            .unwrap_or(0),
+            block_align,
+            bits: 4,
+            mask: 0,
+            coefficients: STANDARD_COEFFICIENTS,
+        }
+    } else {
+        pcm_format(channels, rate, bits)
+    };
     let needed = u64::from(WAVEFORMATEX_SIZE);
     if dest_size < needed {
         return refuse(state, teb, MMSYSERR_INVALPARAM);
