@@ -33,12 +33,18 @@ fn both_modal_dialogs_receive_synchronous_and_posted_commands() {
         "DialogBoxIndirectParamA",
         "DialogBoxIndirectParamW",
         "CreateDialogIndirectParamA",
+        "RegisterClassExA",
+        "UnregisterClassA",
         "DispatchMessageA",
         "SendMessageA",
         "SendMessageW",
         "PostMessageA",
         "PostMessageW",
         "GetMessageA",
+        "GetMessageW",
+        "PeekMessageA",
+        "PeekMessageW",
+        "PostThreadMessageW",
         "PostQuitMessage",
     ] {
         assert!(

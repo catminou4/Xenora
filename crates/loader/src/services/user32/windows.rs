@@ -366,6 +366,27 @@ pub(super) fn refuse(state: &ServicesState, teb: u64, error: u32) -> CallbackSta
 #[path = "windows_tests.rs"]
 mod tests;
 
+/// One guest-class child created from a dialog template. The dialog entry
+/// point materialises its `CREATESTRUCT` and creation data before any child
+/// procedure runs.
+pub(super) struct DialogChildSeed {
+    pub hwnd: u64,
+    pub entry: u64,
+    pub style: u32,
+    pub ex_style: u32,
+    pub rect: WindowRect,
+    pub text: Vec<u8>,
+    pub class_name: Vec<u8>,
+    pub creation_data: Vec<u8>,
+}
+
+/// The dialog handle and the guest-class children that need a creation
+/// callback. Built-in controls are complete as soon as they are inserted.
+pub(super) struct DialogCreation {
+    pub hwnd: u64,
+    pub children: Vec<DialogChildSeed>,
+}
+
 /// Create a modeless dialog and its controls from a parsed template.
 ///
 /// The caller owns the `WM_INITDIALOG` delivery. Control classes are the
@@ -379,7 +400,7 @@ pub(super) fn create_dialog(
     parent: u64,
     template: &xenora_ui_controls::dialog::DialogTemplate,
     base: xenora_ui_controls::dialog::BaseUnits,
-) -> Result<u64, u32> {
+) -> Result<DialogCreation, u32> {
     use xenora_ui_controls::clipboard::ansi_from_wide;
     use xenora_ui_controls::dialog::{DialogRect, TemplateReference, map_dialog_rect};
 
@@ -429,8 +450,10 @@ pub(super) fn create_dialog(
     {
         parent_window.children.push(hwnd);
     }
+    let mut guest_children = Vec::new();
     let created = (|| -> Result<(), u32> {
         for item in &template.items {
+            let mut guest_class_name = Vec::new();
             let kind = match &item.class {
                 TemplateReference::Ordinal(ordinal) => SystemClass::from_ordinal(*ordinal)
                     .map(WindowKind::System)
@@ -439,11 +462,14 @@ pub(super) fn create_dialog(
                     let bytes = name.as_bytes();
                     match SystemClass::from_name(bytes) {
                         Some(class) => WindowKind::System(class),
-                        None => WindowKind::Guest(
-                            windows
-                                .guest_class_by_name(bytes)
-                                .ok_or(ERROR_CANNOT_FIND_WND_CLASS)?,
-                        ),
+                        None => {
+                            guest_class_name = bytes.to_vec();
+                            WindowKind::Guest(
+                                windows
+                                    .guest_class_by_name(bytes)
+                                    .ok_or(ERROR_CANNOT_FIND_WND_CLASS)?,
+                            )
+                        }
                     }
                 }
                 TemplateReference::None => WindowKind::System(SystemClass::Static),
@@ -476,9 +502,25 @@ pub(super) fn create_dialog(
             control.enabled = item.style & WS_DISABLED == 0;
             control.visible = item.style & WS_VISIBLE != 0;
             control.check = 0;
+            let child_text = control.text.clone();
+            let child_rect = control.rect;
             windows.windows.insert(child, control);
             if let Some(dialog_window) = windows.windows.get_mut(&hwnd) {
                 dialog_window.children.push(child);
+            }
+            if matches!(kind, WindowKind::Guest(_))
+                && let Some(entry) = windows.windows[&child].guest_entry(&windows)
+            {
+                guest_children.push(DialogChildSeed {
+                    hwnd: child,
+                    entry,
+                    style: item.style,
+                    ex_style: item.extended_style,
+                    rect: child_rect,
+                    text: child_text,
+                    class_name: guest_class_name,
+                    creation_data: item.creation_data.clone(),
+                });
             }
         }
         Ok(())
@@ -487,7 +529,10 @@ pub(super) fn create_dialog(
         windows.remove_subtree(hwnd);
         return Err(error);
     }
-    Ok(hwnd)
+    Ok(DialogCreation {
+        hwnd,
+        children: guest_children,
+    })
 }
 
 /// Read a NUL-terminated ANSI string from guest memory.
@@ -643,6 +688,16 @@ impl Desktop {
                 discard_window_messages(&mut queues, hwnd);
             }
         }
+    }
+
+    /// Keep guest allocations for release on the next creation, when memory
+    /// is available again. A callback task may drop without a memory handle.
+    pub(super) fn retire_allocations(&self, allocations: impl IntoIterator<Item = u64>) {
+        self.windows
+            .lock()
+            .expect("guest windows")
+            .retired_scratch
+            .extend(allocations);
     }
 
     pub(super) fn remove_window(&self, hwnd: u64, retired_scratch: Option<u64>) {

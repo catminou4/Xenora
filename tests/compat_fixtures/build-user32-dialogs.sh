@@ -39,14 +39,19 @@ EXPORTS
     DialogBoxIndirectParamA
     DialogBoxIndirectParamW
     CreateDialogIndirectParamA
+    RegisterClassExA
+    UnregisterClassA
     DispatchMessageA
     SendMessageA
     SendMessageW
     PostMessageA
     PostMessageW
     PostThreadMessageA
+    PostThreadMessageW
     GetMessageA
+    GetMessageW
     PeekMessageA
+    PeekMessageW
     PostQuitMessage
     EndDialog
     GetDlgItem

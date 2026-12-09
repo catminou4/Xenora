@@ -256,8 +256,13 @@ procedure with `WM_COMMAND` and bit 16 of `wParam` set; it does not post.
 - No themed drawing, no compositor and no IME.
 - `CreateDialogIndirectParamA/W` create a modeless dialog;
   `DialogBoxIndirectParamA/W` create a modal one and drive it with posted
-  messages. `MessageBoxA/W` accepts a terminated caption or text string only
-  and still returns the default button without showing a box.
+  messages. A guest-class child receives `WM_NCCREATE` and `WM_CREATE` with a
+  `CREATESTRUCTA` whose `lpCreateParams` points at the template item's
+  `extraCount` bytes; the parent, `hInstance`, style, extended style and
+  rectangle come from the dialog and the item. An invalid item or a child that
+  refuses `WM_NCCREATE` removes the whole dialog subtree. `MessageBoxA/W`
+  accepts a terminated caption or text string only and still returns the
+  default button without showing a box.
 - The window table has no Z-order, so `GetWindow(GW_HWNDFIRST/GW_HWNDNEXT)`
   walks creation order, not stacking order.
 - `CreateWindowExA` refuses a non-zero extended style and per-class extra
@@ -315,10 +320,22 @@ procedure with `WM_COMMAND` and bit 16 of `wParam` set; it does not post.
   retrieved by `GetMessageA`, and that `PostQuitMessage` makes `GetMessageA`
   return zero. A modeless dialog created by `CreateDialogIndirectParamA` also
   receives a posted `WM_COMMAND` through `GetMessageA` and `DispatchMessageA`.
-  Each template child keeps its `extraCount` creation data on the window
-  record; the built-in host controls do not interpret it. Removing the
-  transport, the dialog procedure dispatch or the posted-message drain makes
-  the guest exit with a non-zero code.
+  A guest-class child in the template has 12 bytes of `extraCount` data. Its
+  procedure checks the `CREATESTRUCTA` parent, `hInstance`, style, extended
+  style and `(15,45)-(135,66)` rectangle during `WM_NCCREATE` and `WM_CREATE`,
+  and reads the sentinel values `0x58444c47`, `0x1234`, `0xabcd` and
+  `0x55aa55aa` through `lpCreateParams`. The A phase also checks the ANSI
+  class and title strings; the W phase checks the UTF-16 strings. A custom
+  child message reaches the same procedure through `SendMessageA` during
+  `WM_INITDIALOG` and through `GetMessageA` plus `DispatchMessageA` in the
+  modeless phase. A template that adds the unknown ordinal `0x0086` and a
+  child that returns zero from `WM_NCCREATE` both make both entry points
+  fail, leave no candidate window handle, keep the queue empty and let
+  `UnregisterClassA` succeed. A button-only dialog proves that a template with
+  no guest child still reaches `WM_INITDIALOG`. The fixture also uses
+  `GetMessageW` and `PeekMessageW`. Removing the transport, the creation
+  callbacks or the posted-message drain makes the guest exit with a non-zero
+  code.
 - `cargo clippy -p xenora-loader --lib -- -D warnings`: clean in this working
   tree, which carries an unrelated `needless_borrow` fix in
   `crates/loader/src/dbt.rs`. That fix is not part of this commit, so the

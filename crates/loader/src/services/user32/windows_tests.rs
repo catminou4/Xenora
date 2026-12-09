@@ -203,7 +203,9 @@ fn a_dialog_template_creates_pixel_sized_children() {
     // Hand-computed from Microsoft's dialog-unit formula: 9 pt at 96 dpi is
     // 12 pixels high and half that wide.
     let base = BaseUnits::from_font(9, 96).unwrap();
-    let hwnd = create_dialog(&windows, state.thread_id, 0, &template, base).unwrap();
+    let hwnd = create_dialog(&windows, state.thread_id, 0, &template, base)
+        .unwrap()
+        .hwnd;
     let windows = windows.lock().expect("guest windows");
     let dialog = &windows.windows[&hwnd];
     assert_eq!(

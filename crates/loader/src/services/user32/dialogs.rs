@@ -18,6 +18,7 @@
 //! one `MB_DEFBUTTON2` to `MB_DEFBUTTON4` selects. The caption and text are
 //! read and validated, then shown to no one.
 
+use super::dialog_creation::{PreparedChild, prepare};
 use super::windows::{
     Desktop, ERROR_INVALID_WINDOW_HANDLE, WindowState, create_dialog, read_ansi_text,
 };
@@ -32,6 +33,8 @@ use xenora_ui_controls::dialog::{BaseUnits, DialogRect, map_dialog_rect, parse_t
 
 const ERROR_INVALID_DATA: u32 = 13;
 const ERROR_NO_MORE_ITEMS: u32 = 259;
+const WM_CREATE: u64 = 0x0001;
+const WM_NCCREATE: u64 = 0x0081;
 const WM_INITDIALOG: u64 = 0x0110;
 const MAX_TEMPLATE_BYTES: usize = 65_536;
 const RECT_BYTES: u64 = 16;
@@ -139,30 +142,177 @@ fn choose_default_button(flags: u32) -> Option<u64> {
     Some(buttons[selected.min(buttons.len() - 1)])
 }
 
-struct InitDialogTask {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BootstrapStage {
+    Nonclient,
+    Client,
+    Init,
+    Modal,
+}
+
+/// Sends `WM_NCCREATE` and `WM_CREATE` to every guest-class dialog child,
+/// then `WM_INITDIALOG`. A refused child removes the whole dialog subtree and
+/// releases every guest allocation.
+struct DialogBootstrapTask {
+    state: Arc<ServicesState>,
     desktop: Desktop,
     dialogs: Arc<Mutex<DialogState>>,
     hwnd: u64,
+    procedure: u64,
+    owner: u32,
+    init_parameter: u64,
+    first_control: u64,
+    modal: bool,
+    children: Vec<PreparedChild>,
+    index: usize,
+    stage: BootstrapStage,
     committed: bool,
+    modal_task: Option<ModalTask>,
 }
 
-impl Drop for InitDialogTask {
-    fn drop(&mut self) {
-        if !self.committed {
-            self.dialogs
-                .lock()
-                .expect("dialog state")
-                .dialogs
-                .remove(&self.hwnd);
-            self.desktop.remove_window(self.hwnd, None);
+impl DialogBootstrapTask {
+    fn fail(&mut self, memory: &mut GuestMemory, teb: u64, error: u32) -> CallbackStep {
+        for child in &mut self.children {
+            child.release(memory);
+        }
+        {
+            let mut shared = self.dialogs.lock().expect("dialog state");
+            shared.dialogs.remove(&self.hwnd);
+            shared.results.remove(&self.hwnd);
+        }
+        self.desktop.remove_window(self.hwnd, None);
+        self.committed = true;
+        self.state.set_last_error(teb, error);
+        CallbackStep::Return(if self.modal { u64::MAX } else { 0 })
+    }
+
+    fn init_step(&mut self) -> CallbackStep {
+        self.stage = BootstrapStage::Init;
+        CallbackStep::Call {
+            entry: self.procedure,
+            args: [
+                self.hwnd,
+                WM_INITDIALOG,
+                self.first_control,
+                self.init_parameter,
+            ],
+        }
+    }
+
+    fn next_child_step(&mut self) -> CallbackStep {
+        self.stage = BootstrapStage::Nonclient;
+        let child = &self.children[self.index];
+        CallbackStep::Call {
+            entry: child.entry,
+            args: [child.hwnd, WM_NCCREATE, 0, child.scratch],
         }
     }
 }
 
-impl CallbackTask for InitDialogTask {
-    fn resume(&mut self, _: u64, _: u64, _: &mut GuestMemory) -> Result<CallbackStep, ExitReason> {
-        self.committed = true;
-        Ok(CallbackStep::Return(self.hwnd))
+impl Drop for DialogBootstrapTask {
+    fn drop(&mut self) {
+        if self.committed {
+            return;
+        }
+        {
+            let mut shared = self.dialogs.lock().expect("dialog state");
+            shared.dialogs.remove(&self.hwnd);
+            shared.results.remove(&self.hwnd);
+        }
+        self.desktop.remove_window(self.hwnd, None);
+        let allocations: Vec<u64> = self
+            .children
+            .iter_mut()
+            .flat_map(PreparedChild::take_allocations)
+            .collect();
+        if !allocations.is_empty() {
+            self.desktop.retire_allocations(allocations);
+        }
+    }
+}
+
+impl CallbackTask for DialogBootstrapTask {
+    fn resume(
+        &mut self,
+        result: u64,
+        teb: u64,
+        memory: &mut GuestMemory,
+    ) -> Result<CallbackStep, ExitReason> {
+        match self.stage {
+            BootstrapStage::Nonclient => {
+                if result == 0 {
+                    return Ok(self.fail(memory, teb, ERROR_INVALID_DATA));
+                }
+                self.stage = BootstrapStage::Client;
+                let child = &self.children[self.index];
+                Ok(CallbackStep::Call {
+                    entry: child.entry,
+                    args: [child.hwnd, WM_CREATE, 0, child.scratch],
+                })
+            }
+            BootstrapStage::Client => {
+                if result == u64::MAX {
+                    return Ok(self.fail(memory, teb, ERROR_INVALID_DATA));
+                }
+                self.children[self.index].release(memory);
+                self.index += 1;
+                if self.index < self.children.len() {
+                    return Ok(self.next_child_step());
+                }
+                Ok(self.init_step())
+            }
+            BootstrapStage::Init => {
+                if self.modal {
+                    let mut modal = ModalTask {
+                        state: Arc::clone(&self.state),
+                        desktop: self.desktop.clone(),
+                        dialogs: Arc::clone(&self.dialogs),
+                        hwnd: self.hwnd,
+                        procedure: self.procedure,
+                        owner: self.owner,
+                        finished: false,
+                    };
+                    self.committed = true;
+                    self.stage = BootstrapStage::Modal;
+                    let step = modal.resume(result, teb, memory)?;
+                    self.modal_task = Some(modal);
+                    return Ok(step);
+                }
+                self.committed = true;
+                Ok(CallbackStep::Return(self.hwnd))
+            }
+            BootstrapStage::Modal => {
+                let Some(modal) = &mut self.modal_task else {
+                    return Ok(CallbackStep::Return(u64::MAX));
+                };
+                modal.resume(result, teb, memory)
+            }
+        }
+    }
+}
+
+fn start_bootstrap(mut task: DialogBootstrapTask) -> CallbackStart {
+    let first = task
+        .children
+        .first()
+        .map(|child| (child.entry, child.hwnd, child.scratch));
+    if let Some((entry, hwnd, scratch)) = first {
+        CallbackStart::Call {
+            task: Box::new(task),
+            entry,
+            args: [hwnd, WM_NCCREATE, 0, scratch],
+        }
+    } else {
+        task.stage = BootstrapStage::Init;
+        let procedure = task.procedure;
+        let hwnd = task.hwnd;
+        let first_control = task.first_control;
+        let init_parameter = task.init_parameter;
+        CallbackStart::Call {
+            task: Box::new(task),
+            entry: procedure,
+            args: [hwnd, WM_INITDIALOG, first_control, init_parameter],
+        }
     }
 }
 
@@ -275,6 +425,7 @@ fn start_modal(
     shared: &Arc<Mutex<DialogState>>,
     args: &crate::imports::Win64Args,
     teb: u64,
+    wide: bool,
     memory: &mut GuestMemory,
 ) -> Result<CallbackStart, ExitReason> {
     let owner = state.thread_id_of(teb);
@@ -305,9 +456,17 @@ fn start_modal(
         Some(font) => BaseUnits::from_font(font.point_size, 96).unwrap_or(BaseUnits::SHELL_8PT),
         None => BaseUnits::SYSTEM,
     };
-    let hwnd = match create_dialog(windows, owner, parent, &template, base) {
-        Ok(hwnd) => hwnd,
+    let creation = match create_dialog(windows, owner, parent, &template, base) {
+        Ok(creation) => creation,
         Err(error) => return Ok(modal_refuse(state, teb, error)),
+    };
+    let hwnd = creation.hwnd;
+    let children = match prepare(memory, &creation.children, hwnd, args.rcx, wide) {
+        Ok(children) => children,
+        Err(error) => {
+            desktop.remove_window(hwnd, None);
+            return Ok(modal_refuse(state, teb, error));
+        }
     };
     set_dialog_proc(windows, hwnd, procedure);
     shared
@@ -322,20 +481,23 @@ fn start_modal(
         .get(&hwnd)
         .and_then(|window| window.children.first().copied())
         .unwrap_or(0);
-    let task = ModalTask {
+    let task = DialogBootstrapTask {
         state: Arc::clone(state),
         desktop: desktop.clone(),
         dialogs: Arc::clone(shared),
         hwnd,
         procedure,
         owner,
-        finished: false,
+        init_parameter,
+        first_control,
+        modal: true,
+        children,
+        index: 0,
+        stage: BootstrapStage::Nonclient,
+        committed: false,
+        modal_task: None,
     };
-    Ok(CallbackStart::Call {
-        task: Box::new(task),
-        entry: procedure,
-        args: [hwnd, WM_INITDIALOG, first_control, init_parameter],
-    })
+    Ok(start_bootstrap(task))
 }
 
 pub(super) fn register(
@@ -411,7 +573,10 @@ pub(super) fn register(
 
     // The template is always Unicode, so the A and W entry points share one
     // implementation; only the symbol a guest imports differs.
-    for symbol in ["CreateDialogIndirectParamA", "CreateDialogIndirectParamW"] {
+    for (symbol, wide) in [
+        ("CreateDialogIndirectParamA", false),
+        ("CreateDialogIndirectParamW", true),
+    ] {
         let create_state = Arc::clone(state);
         let create_windows = Arc::clone(windows);
         let create_shared = Arc::clone(&shared);
@@ -468,9 +633,18 @@ pub(super) fn register(
                     }
                     None => BaseUnits::SYSTEM,
                 };
-                let hwnd = match create_dialog(&create_windows, owner, parent, &template, base) {
-                    Ok(hwnd) => hwnd,
+                let creation = match create_dialog(&create_windows, owner, parent, &template, base)
+                {
+                    Ok(creation) => creation,
                     Err(error) => return Ok(super::windows::refuse(&create_state, teb, error)),
+                };
+                let hwnd = creation.hwnd;
+                let children = match prepare(memory, &creation.children, hwnd, args.rcx, wide) {
+                    Ok(children) => children,
+                    Err(error) => {
+                        create_desktop.remove_window(hwnd, None);
+                        return Ok(super::windows::refuse(&create_state, teb, error));
+                    }
                 };
                 let first_control = create_windows
                     .lock()
@@ -485,17 +659,23 @@ pub(super) fn register(
                     .expect("dialog state")
                     .dialogs
                     .insert(hwnd, DialogRecord { base, modal: false });
-                let task = InitDialogTask {
+                let task = DialogBootstrapTask {
+                    state: Arc::clone(&create_state),
                     desktop: create_desktop.clone(),
                     dialogs: Arc::clone(&create_shared),
                     hwnd,
+                    procedure,
+                    owner,
+                    init_parameter,
+                    first_control,
+                    modal: false,
+                    children,
+                    index: 0,
+                    stage: BootstrapStage::Nonclient,
                     committed: false,
+                    modal_task: None,
                 };
-                Ok(CallbackStart::Call {
-                    task: Box::new(task),
-                    entry: procedure,
-                    args: [hwnd, WM_INITDIALOG, first_control, init_parameter],
-                })
+                Ok(start_bootstrap(task))
             },
         );
     }
@@ -530,7 +710,10 @@ pub(super) fn register(
         },
     );
 
-    for symbol in ["DialogBoxIndirectParamA", "DialogBoxIndirectParamW"] {
+    for (symbol, wide) in [
+        ("DialogBoxIndirectParamA", false),
+        ("DialogBoxIndirectParamW", true),
+    ] {
         let modal_state = Arc::clone(state);
         let modal_windows = Arc::clone(windows);
         let modal_shared = Arc::clone(&shared);
@@ -547,6 +730,7 @@ pub(super) fn register(
                     &modal_shared,
                     args,
                     teb,
+                    wide,
                     memory,
                 )
             },

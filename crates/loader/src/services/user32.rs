@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 mod desktop;
+mod dialog_creation;
 mod dialogs;
 mod menus;
 mod message;

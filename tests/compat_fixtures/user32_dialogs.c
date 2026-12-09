@@ -2,14 +2,37 @@
 
 // Original Win64 program using the public winuser.h template and message
 // layouts. It builds a classic DLGTEMPLATE at run time, shows it with both
-// modal entry points, and checks the synchronous and posted message paths.
+// modal entry points and a modeless entry point, and checks the synchronous
+// and posted message paths. A guest-class child checks the CREATESTRUCT and
+// creation data handed to WM_NCCREATE and WM_CREATE.
 
 typedef unsigned int u32;
+typedef unsigned short u16;
+typedef unsigned short atom;
 typedef unsigned long long u64;
 typedef long long lparam;
 typedef long long lresult;
 typedef void *handle;
 typedef lresult(__stdcall *dialog_proc_fn)(handle, u32, u64, lparam);
+typedef lresult(__stdcall *window_proc_fn)(handle, u32, u64, lparam);
+
+struct window_class {
+    u32 size, style;
+    window_proc_fn proc;
+    int class_extra, window_extra;
+    handle instance, icon, cursor, background;
+    const char *menu_name, *class_name;
+    handle small_icon;
+};
+
+struct create_struct {
+    void *params;
+    handle instance, menu, parent;
+    int height, width, y, x;
+    u32 style;
+    const char *title, *class_name;
+    u32 exstyle;
+};
 
 struct message {
     handle hwnd;
@@ -28,10 +51,22 @@ struct rect {
     int bottom;
 };
 
+struct creation_data {
+    u32 magic;
+    u16 first;
+    u16 second;
+    u32 tail;
+};
+
+_Static_assert(sizeof(struct window_class) == 80, "Win64 WNDCLASSEXA size");
+_Static_assert(sizeof(struct create_struct) == 80, "Win64 CREATESTRUCTA size");
 _Static_assert(sizeof(struct message) == 48, "Win64 MSG size");
 _Static_assert(sizeof(struct rect) == 16, "Win32 RECT size");
+_Static_assert(sizeof(struct creation_data) == 12, "creation data size");
 
 #define IMPORT __declspec(dllimport)
+IMPORT atom __stdcall RegisterClassExA(const struct window_class *);
+IMPORT int __stdcall UnregisterClassA(const char *, handle);
 IMPORT lresult __stdcall DialogBoxIndirectParamA(handle, const void *, handle,
                                                  dialog_proc_fn, lparam);
 IMPORT lresult __stdcall DialogBoxIndirectParamW(handle, const void *, handle,
@@ -44,8 +79,11 @@ IMPORT lresult __stdcall SendMessageW(handle, u32, u64, lparam);
 IMPORT int __stdcall PostMessageA(handle, u32, u64, lparam);
 IMPORT int __stdcall PostMessageW(handle, u32, u64, lparam);
 IMPORT int __stdcall PostThreadMessageA(u32, u32, u64, lparam);
+IMPORT int __stdcall PostThreadMessageW(u32, u32, u64, lparam);
 IMPORT int __stdcall GetMessageA(struct message *, handle, u32, u32);
+IMPORT int __stdcall GetMessageW(struct message *, handle, u32, u32);
 IMPORT int __stdcall PeekMessageA(struct message *, handle, u32, u32, u32);
+IMPORT int __stdcall PeekMessageW(struct message *, handle, u32, u32, u32);
 IMPORT void __stdcall PostQuitMessage(int);
 IMPORT int __stdcall EndDialog(handle, lresult);
 IMPORT handle __stdcall GetDlgItem(handle, int);
@@ -57,7 +95,9 @@ IMPORT __declspec(noreturn) void __stdcall ExitProcess(u32);
 
 #define CHECK(condition, code) do { if (!(condition)) ExitProcess(code); } while (0)
 
+#define WM_CREATE 0x0001u
 #define WM_SETFONT 0x0030u
+#define WM_NCCREATE 0x0081u
 #define WM_COMMAND 0x0111u
 #define WM_QUIT 0x0012u
 #define PM_REMOVE 0x0001u
@@ -71,17 +111,33 @@ IMPORT __declspec(noreturn) void __stdcall ExitProcess(u32);
 #define BS_DEFPUSHBUTTON 0x00000001u
 
 #define CONTROL_ID 1001
+#define CHILD_ID 1002
 #define SENT_COMMAND 100
 #define POSTED_COMMAND 200
 #define MODELESS_COMMAND 300
+#define CHILD_MESSAGE 0x8001u
+#define CREATION_MAGIC 0x58444c47u
+#define CREATION_FIRST 0x1234u
+#define CREATION_SECOND 0xabcdu
+#define CREATION_TAIL 0x55aa55aau
 
+static const char child_class_name[] = "XenoraDialogChild";
 static unsigned char template[512];
 static u32 template_length;
 static int phase;
 static int modeless;
+static int simple;
+static int reject_child;
 static int sent_seen;
 static int font_seen;
 static int modeless_seen;
+static int child_nc_seen;
+static int child_create_seen;
+static int child_message_seen;
+static handle child_parent;
+static u64 child_instance;
+static u32 child_style;
+static u32 child_magic;
 static handle last_dialog;
 
 static void put16(u32 value)
@@ -109,12 +165,27 @@ static void align_dword(void)
         template[template_length++] = 0;
 }
 
-static void build_template(void)
+static void reset_phase(void)
 {
-    // DLGTEMPLATE: style, extended style, one item, 100x50 dialog units.
+    modeless = 0;
+    reject_child = 0;
+    sent_seen = 0;
+    font_seen = 0;
+    modeless_seen = 0;
+    child_nc_seen = 0;
+    child_create_seen = 0;
+    child_message_seen = 0;
+    child_parent = 0;
+    child_instance = ~0ull;
+    child_style = 0;
+    child_magic = 0;
+}
+
+static void put_dialog_header(u32 item_count)
+{
     put32(WS_POPUP | WS_CAPTION | DS_MODALFRAME | DS_SETFONT);
     put32(0);
-    put16(1);
+    put16(item_count);
     put16(0);
     put16(0);
     put16(100);
@@ -129,7 +200,10 @@ static void build_template(void)
     template[template_length++] = 1;
     put_text("MS Shell Dlg");
     align_dword();
-    // DLGITEMTEMPLATE: one default push button at 10,10,60,14.
+}
+
+static void put_button(void)
+{
     put32(WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON);
     put32(0);
     put16(10);
@@ -144,6 +218,117 @@ static void build_template(void)
     align_dword();
 }
 
+static void put_guest_child(void)
+{
+    put32(WS_CHILD | WS_VISIBLE);
+    put32(0);
+    put16(10);
+    put16(30);
+    put16(80);
+    put16(14);
+    put16(CHILD_ID);
+    put_text(child_class_name);
+    put_text("Child");
+    put16(12); // extraCount bytes of creation data
+    put32(CREATION_MAGIC);
+    put16(CREATION_FIRST);
+    put16(CREATION_SECOND);
+    put32(CREATION_TAIL);
+    align_dword();
+}
+
+static void build_template(void)
+{
+    template_length = 0;
+    put_dialog_header(2);
+    put_button();
+    put_guest_child();
+}
+
+static void build_button_only_template(void)
+{
+    template_length = 0;
+    put_dialog_header(1);
+    put_button();
+}
+
+static void build_invalid_template(void)
+{
+    build_template();
+    // Add a third item whose class ordinal 0x0086 is not a system class.
+    template[8] = 3;
+    template[9] = 0;
+    align_dword();
+    put32(WS_CHILD | WS_VISIBLE);
+    put32(0);
+    put16(10);
+    put16(50);
+    put16(50);
+    put16(14);
+    put16(1003);
+    put16(0xffff);
+    put16(0x0086);
+    put_text("Bad");
+    put16(0);
+    align_dword();
+}
+
+static lresult __stdcall child_procedure(handle window, u32 message, u64 wparam,
+                                         lparam lparam)
+{
+    (void)window;
+    if (message == WM_NCCREATE || message == WM_CREATE) {
+        const struct create_struct *create = (const struct create_struct *)lparam;
+        CHECK(create != 0 && wparam == 0, 70);
+        CHECK(create->parent != 0, 71);
+        CHECK(create->instance == 0, 72);
+        CHECK(create->style == (WS_CHILD | WS_VISIBLE), 73);
+        CHECK(create->exstyle == 0, 74);
+        CHECK(create->x == 15 && create->y == 45 && create->width == 120 &&
+                  create->height == 21,
+              75);
+        const struct creation_data *data =
+            (const struct creation_data *)create->params;
+        CHECK(data != 0, 76);
+        CHECK(data->magic == CREATION_MAGIC && data->first == CREATION_FIRST &&
+                  data->second == CREATION_SECOND && data->tail == CREATION_TAIL,
+              77);
+        if (phase == 1) {
+            CHECK(create->title != 0 && create->title[0] == 'C' &&
+                      create->title[1] == 'h',
+                  78);
+            CHECK(create->class_name != 0 && create->class_name[0] == 'X' &&
+                      create->class_name[1] == 'e',
+                  79);
+        } else {
+            const unsigned short *title = (const unsigned short *)create->title;
+            const unsigned short *name =
+                (const unsigned short *)create->class_name;
+            CHECK(title != 0 && title[0] == 'C' && title[1] == 'h', 80);
+            CHECK(name != 0 && name[0] == 'X' && name[1] == 'e', 81);
+        }
+        child_parent = create->parent;
+        child_instance = (u64)create->instance;
+        child_style = create->style;
+        child_magic = data->magic;
+        if (message == WM_NCCREATE) {
+            child_nc_seen = phase;
+            if (reject_child)
+                return 0;
+        } else {
+            child_create_seen = phase;
+            CHECK(child_nc_seen == phase, 82);
+        }
+        return 1;
+    }
+    if (message == CHILD_MESSAGE) {
+        CHECK(wparam == 0x11223344u && (u64)lparam == 0x55667788u, 83);
+        child_message_seen = phase;
+        return 0x778899aau;
+    }
+    return 0;
+}
+
 static lresult __stdcall dialog_procedure(handle hwnd, u32 message, u64 wparam,
                                           lparam parameter)
 {
@@ -153,6 +338,21 @@ static lresult __stdcall dialog_procedure(handle hwnd, u32 message, u64 wparam,
         last_dialog = hwnd;
         if (modeless)
             return 0;
+        if (simple) {
+            CHECK(EndDialog(hwnd, 44), 97);
+            return 0;
+        }
+        CHECK(child_nc_seen == phase && child_create_seen == phase, 25);
+        CHECK(child_parent == hwnd, 26);
+        CHECK(child_instance == 0 && child_style == (WS_CHILD | WS_VISIBLE) &&
+                  child_magic == CREATION_MAGIC,
+              27);
+        handle guest = GetDlgItem(hwnd, CHILD_ID);
+        CHECK(guest != 0, 28);
+        CHECK(SendMessageA(guest, CHILD_MESSAGE, 0x11223344u,
+                           (lparam)0x55667788u) == 0x778899aau,
+              29);
+        CHECK(child_message_seen == phase, 35);
         handle child = GetDlgItem(hwnd, CONTROL_ID);
         CHECK(child != 0, 10);
         struct rect bounds;
@@ -207,31 +407,50 @@ static lresult __stdcall dialog_procedure(handle hwnd, u32 message, u64 wparam,
 static void check_teardown(void)
 {
     CHECK(!IsWindow(last_dialog), 30);
+    CHECK(!IsWindow((handle)((u64)last_dialog + 1)) &&
+              !IsWindow((handle)((u64)last_dialog + 2)),
+          33);
     CHECK(GetDlgItem(last_dialog, CONTROL_ID) == 0, 31);
+    CHECK(GetDlgItem(last_dialog, CHILD_ID) == 0, 32);
     struct message message;
-    CHECK(!PeekMessageA(&message, 0, 0, 0, PM_REMOVE), 32);
+    CHECK(!PeekMessageA(&message, 0, 0, 0, PM_REMOVE), 34);
 }
 
 void entry(void)
 {
+    struct window_class window_class = {0};
+    window_class.size = sizeof(window_class);
+    window_class.proc = child_procedure;
+    window_class.class_name = child_class_name;
+    CHECK(RegisterClassExA(&window_class) != 0, 2);
+
     build_template();
     struct message message;
 
     phase = 1;
-    sent_seen = 0;
-    font_seen = 0;
+    reset_phase();
     CHECK(DialogBoxIndirectParamA(0, template, 0, dialog_procedure, 0) == 42, 40);
     check_teardown();
 
     phase = 2;
-    sent_seen = 0;
-    font_seen = 0;
+    reset_phase();
     CHECK(DialogBoxIndirectParamW(0, template, 0, dialog_procedure, 0) == 43, 41);
     check_teardown();
 
+    phase = 1;
+    reset_phase();
     modeless = 1;
     handle dialog = CreateDialogIndirectParamA(0, template, 0, dialog_procedure, 0);
     CHECK(dialog != 0, 50);
+    CHECK(child_nc_seen == 1 && child_create_seen == 1, 59);
+    CHECK(child_parent == dialog && child_magic == CREATION_MAGIC, 60);
+    handle guest = GetDlgItem(dialog, CHILD_ID);
+    CHECK(guest != 0, 62);
+    CHECK(PostMessageA(guest, CHILD_MESSAGE, 0x11223344u, (lparam)0x55667788u), 63);
+    CHECK(GetMessageA(&message, 0, 0, 0) == 1, 64);
+    CHECK(message.hwnd == guest && message.id == CHILD_MESSAGE, 65);
+    CHECK(DispatchMessageA(&message) == 0x778899aau, 66);
+    CHECK(child_message_seen == 1, 67);
     CHECK(PostMessageA(dialog, WM_COMMAND, MODELESS_COMMAND, 0), 51);
     CHECK(GetMessageA(&message, 0, 0, 0) == 1, 52);
     CHECK(message.hwnd == dialog && message.id == WM_COMMAND &&
@@ -241,10 +460,55 @@ void entry(void)
     CHECK(modeless_seen == 1, 55);
     CHECK(!IsWindow(dialog), 56);
     CHECK(GetDlgItem(dialog, CONTROL_ID) == 0, 57);
-    CHECK(!PeekMessageA(&message, 0, 0, 0, PM_REMOVE), 58);
+    CHECK(!IsWindow((handle)((u64)dialog + 1)) &&
+              !IsWindow((handle)((u64)dialog + 2)),
+          58);
+    CHECK(!PeekMessageA(&message, 0, 0, 0, PM_REMOVE), 61);
     modeless = 0;
 
-    CHECK(PostThreadMessageA(GetCurrentThreadId(), 0x0407, 0x1234, 0x5678), 42);
+    build_invalid_template();
+    CHECK(CreateDialogIndirectParamA(0, template, 0, dialog_procedure, 0) == 0, 83);
+    CHECK(DialogBoxIndirectParamA(0, template, 0, dialog_procedure, 0) == (lresult)-1,
+          84);
+    CHECK(!PeekMessageA(&message, 0, 0, 0, PM_REMOVE), 85);
+    for (u64 candidate = (u64)dialog; candidate <= (u64)dialog + 8; ++candidate)
+        CHECK(!IsWindow((handle)candidate), 86);
+    // A child that refuses WM_NCCREATE also rolls back the whole subtree.
+    reject_child = 1;
+    build_template();
+    CHECK(CreateDialogIndirectParamA(0, template, 0, dialog_procedure, 0) == 0, 101);
+    CHECK(DialogBoxIndirectParamA(0, template, 0, dialog_procedure, 0) == (lresult)-1,
+          102);
+    CHECK(!PeekMessageA(&message, 0, 0, 0, PM_REMOVE), 103);
+    for (u64 candidate = (u64)dialog; candidate <= (u64)dialog + 20; ++candidate)
+        CHECK(!IsWindow((handle)candidate), 104);
+    reject_child = 0;
+
+    CHECK(UnregisterClassA(child_class_name, 0) == 1, 87);
+
+    // A template with no guest-class child skips the creation callbacks and
+    // still reaches WM_INITDIALOG.
+    simple = 1;
+    build_button_only_template();
+    CHECK(DialogBoxIndirectParamA(0, template, 0, dialog_procedure, 0) == 44, 98);
+    simple = 0;
+    CHECK(!IsWindow(last_dialog), 99);
+    CHECK(!PeekMessageA(&message, 0, 0, 0, PM_REMOVE), 100);
+
+    CHECK(PostThreadMessageW(GetCurrentThreadId(), 0x0408, 0x1111, 0x2222), 88);
+    CHECK(PeekMessageW(&message, 0, 0x0408, 0x0408, 0) == 1, 89);
+    CHECK(message.hwnd == 0 && message.id == 0x0408 && message.wparam == 0x1111 &&
+              (u64)message.lparam == 0x2222,
+          90);
+    CHECK(PeekMessageW(&message, 0, 0, 0, PM_REMOVE) == 1, 91);
+    CHECK(PostThreadMessageW(GetCurrentThreadId(), 0x0409, 0x3333, 0x4444), 92);
+    CHECK(GetMessageW(&message, 0, 0, 0) == 1, 93);
+    CHECK(message.id == 0x0409 && message.wparam == 0x3333 &&
+              (u64)message.lparam == 0x4444,
+          94);
+    CHECK(!PeekMessageW(&message, 0, 0, 0, PM_REMOVE), 95);
+
+    CHECK(PostThreadMessageA(GetCurrentThreadId(), 0x0407, 0x1234, 0x5678), 96);
     CHECK(GetMessageA(&message, 0, 0, 0) == 1, 43);
     CHECK(message.hwnd == 0 && message.id == 0x0407 && message.wparam == 0x1234 &&
               (u64)message.lparam == 0x5678,
