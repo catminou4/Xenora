@@ -6,14 +6,14 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 
 | Measure | Count |
 | --- | ---: |
-| Services with a declared ABI | 1029 |
+| Services with a declared ABI | 1064 |
 | Data exports (variables, not functions) | 15 |
-| Generated adapters | 1014 |
-| Unique handler implementations | 938 |
-| Implemented | 229 |
-| Partial | 785 |
+| Generated adapters | 1049 |
+| Unique handler implementations | 973 |
+| Implemented | 232 |
+| Partial | 817 |
 | Stub | 15 |
-| Conformance-tested through guest dispatch | 1029 |
+| Conformance-tested through guest dispatch | 1064 |
 | API-set aliases (not services) | 898 |
 | Independently accepted | 0 |
 
@@ -1048,3 +1048,38 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 | `msacm32.dll!acmStreamPrepareHeader` | `(handle: handle, header: ptr, size: u64, flags: u64) -> u64` | implemented | 11 for a null header or a wrong cbStruct, exactly as documented |
 | `msacm32.dll!acmStreamUnprepareHeader` | `(handle: handle, header: ptr, size: u64, flags: u64) -> u64` | implemented | 514 for a header that was never prepared, exactly as documented |
 | `msacm32.dll!acmStreamConvert` | `(handle: handle, header: ptr, flags: u64) -> u64` | implemented | 11 for null buffers and 514 for an unprepared header, exactly as documented |
+| `winmm.dll!midiOutGetNumDevs` | `() -> u32` | implemented | never |
+| `winmm.dll!midiOutGetDevCapsW` | `(device: u64, caps: ptr, size: u32) -> u32` | partial | 2 for an unknown device and 11 for a null or short structure, exactly as documented |
+| `winmm.dll!midiOutGetDevCapsA` | `(device: u64, caps: ptr, size: u32) -> u32` | partial | 2 for an unknown device and 11 for a null or short structure, exactly as documented |
+| `winmm.dll!midiOutOpen` | `(handle_out: ptr, device: u64, callback: u64, flags: u32) -> u32` | partial | 2 for an unknown device, 8 for a callback this service never runs, 10 for a nonzero flag and 11 for a null output, exactly as documented |
+| `winmm.dll!midiOutClose` | `(handle: handle) -> u32` | partial | 5 for an unknown handle, exactly as documented |
+| `winmm.dll!midiOutShortMsg` | `(handle: handle, message: u32) -> u32` | partial | 5 for an unknown handle and 11 for a message without a channel or real-time status byte; no hardware sends the message further |
+| `winmm.dll!midiOutLongMsg` | `(handle: handle, header: ptr, size: u32) -> u32` | partial | 5 for an unknown handle, 11 for a null header, a wrong cbmh or a payload that is not one system-exclusive message, 64 for an unprepared header and 65 for a queued one, exactly as documented |
+| `winmm.dll!midiOutPrepareHeader` | `(handle: handle, header: ptr, size: u32) -> u32` | partial | 5 for an unknown handle and 11 for a null header or a wrong cbmh, exactly as documented |
+| `winmm.dll!midiOutUnprepareHeader` | `(handle: handle, header: ptr, size: u32) -> u32` | partial | 5 for an unknown handle, 11 for a null header or a wrong cbmh, 64 for a header that was never prepared and 65 for a queued one, exactly as documented |
+| `winmm.dll!midiOutReset` | `(handle: handle) -> u32` | partial | 5 for an unknown handle, exactly as documented |
+| `winmm.dll!midiOutGetVolume` | `(handle: handle, output: ptr) -> u32` | partial | 5 for an unknown handle and 11 for a null output, exactly as documented |
+| `winmm.dll!midiOutSetVolume` | `(handle: handle, volume: u32) -> u32` | partial | 5 for an unknown handle, exactly as documented |
+| `winmm.dll!midiOutGetID` | `(handle: handle, output: ptr) -> u32` | implemented | 5 for an unknown handle and 11 for a null output, exactly as documented |
+| `winmm.dll!mixerGetNumDevs` | `() -> u32` | implemented | never |
+| `winmm.dll!mixerOpen` | `(handle_out: ptr, device: u64, callback: u64, flags: u32) -> u32` | partial | 2 for an unknown device, 8 for a nonzero flag or a callback this service never runs, and 11 for a null output, exactly as documented |
+| `winmm.dll!mixerClose` | `(handle: handle) -> u32` | partial | 5 for an unknown handle, exactly as documented |
+| `winmm.dll!mixerGetDevCapsW` | `(device: u64, caps: ptr, size: u32) -> u32` | partial | 2 for an unknown device and 11 for a null or short structure, exactly as documented |
+| `winmm.dll!mixerGetDevCapsA` | `(device: u64, caps: ptr, size: u32) -> u32` | partial | 2 for an unknown device and 11 for a null or short structure, exactly as documented |
+| `winmm.dll!mixerGetLineInfoW` | `(handle: handle, line: ptr, flags: u32) -> u32` | partial | 5 for an unknown handle, 11 for a null line or a wrong cbStruct, and 1024 for a line the device does not have, exactly as documented |
+| `winmm.dll!mixerGetLineInfoA` | `(handle: handle, line: ptr, flags: u32) -> u32` | partial | 5 for an unknown handle, 11 for a null line or a wrong cbStruct, and 1024 for a line the device does not have, exactly as documented |
+| `winmm.dll!mixerGetLineControlsW` | `(handle: handle, controls: ptr, flags: u32) -> u32` | partial | 5 for an unknown handle, 11 for a null structure, a wrong cbStruct or a short control array, 1024 for a line the device does not have and 1025 for a control it does not have, exactly as documented |
+| `winmm.dll!mixerGetLineControlsA` | `(handle: handle, controls: ptr, flags: u32) -> u32` | partial | 5 for an unknown handle, 11 for a null structure, a wrong cbStruct or a short control array, 1024 for a line the device does not have and 1025 for a control it does not have, exactly as documented |
+| `winmm.dll!mixerGetControlDetailsW` | `(handle: handle, details: ptr, flags: u32) -> u32` | partial | 5 for an unknown handle, 8 for a list-text query, 11 for a null structure and 1025 or 1026 for a control or channel count the device does not have, exactly as documented |
+| `winmm.dll!mixerGetControlDetailsA` | `(handle: handle, details: ptr, flags: u32) -> u32` | partial | 5 for an unknown handle, 8 for a list-text query, 11 for a null structure and 1025 or 1026 for a control or channel count the device does not have, exactly as documented |
+| `winmm.dll!mixerSetControlDetails` | `(handle: handle, details: ptr, flags: u32) -> u32` | partial | 5 for an unknown handle, 8 for a custom-data write, 11 for a null structure, and 1025 or 1026 for a control the device does not have or a value out of range, exactly as documented |
+| `winmm.dll!mciSendStringW` | `(command: ptr, buffer: ptr, length: u32, callback: ptr) -> u32` | partial | the documented MCIERR codes for a missing command, an unknown verb or parameter, a missing or duplicate device, a bad integer, a missing file and a short reply buffer; no notification is posted for a callback |
+| `winmm.dll!mciSendStringA` | `(command: ptr, buffer: ptr, length: u32, callback: ptr) -> u32` | partial | the documented MCIERR codes for a missing command, an unknown verb or parameter, a missing or duplicate device, a bad integer, a missing file and a short reply buffer; no notification is posted for a callback |
+| `winmm.dll!mciGetErrorStringW` | `(error: u32, buffer: ptr, length: u32) -> bool32` | partial | 0 for a code this service does not know and for a buffer that cannot hold the text, exactly as documented |
+| `winmm.dll!mciGetErrorStringA` | `(error: u32, buffer: ptr, length: u32) -> bool32` | partial | 0 for a code this service does not know and for a buffer that cannot hold the text, exactly as documented |
+| `winmm.dll!mciGetDeviceIDW` | `(name: ptr) -> u32` | partial | 0 for a name that is not open, exactly as documented |
+| `winmm.dll!mciGetDeviceIDA` | `(name: ptr) -> u32` | partial | 0 for a name that is not open, exactly as documented |
+| `winmm.dll!PlaySoundW` | `(sound: ptr, module: u64, flags: u32) -> bool32` | partial | 0 for a missing file, a resource request, a name that is not a file, a loop without an asynchronous flag, a stopped sound with SND_NOSTOP and a sound that does not fit the device queue |
+| `winmm.dll!PlaySoundA` | `(sound: ptr, module: u64, flags: u32) -> bool32` | partial | 0 for a missing file, a resource request, a name that is not a file, a loop without an asynchronous flag, a stopped sound with SND_NOSTOP and a sound that does not fit the device queue |
+| `winmm.dll!sndPlaySoundW` | `(sound: ptr, flags: u32) -> bool32` | partial | 0 for what PlaySound refuses; an asynchronous request is the default, as documented |
+| `winmm.dll!sndPlaySoundA` | `(sound: ptr, flags: u32) -> bool32` | partial | 0 for what PlaySound refuses; an asynchronous request is the default, as documented |

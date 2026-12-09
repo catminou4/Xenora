@@ -87,6 +87,7 @@ mod user32;
 mod uxtheme;
 pub mod wasapi;
 mod winhttp;
+pub(crate) mod winmm;
 mod winsock;
 mod xasync;
 pub mod xaudio2;
@@ -597,6 +598,9 @@ pub struct ServicesState {
     pub graphics: Arc<Mutex<crate::graphics::GraphicsContext>>,
     /// The WASAPI endpoint objects of the guest process.
     wasapi: Mutex<wasapi::Wasapi>,
+    /// The `winmm` device: MIDI streams, mixers, MCI devices and the queue of
+    /// rendered 48 kHz stereo frames.
+    winmm: Mutex<winmm::Winmm>,
     /// The XAudio2 objects of the guest process.
     xaudio2: Mutex<xaudio2::XAudio2>,
     /// Static TLS templates of the initial package images, captured once the
@@ -780,6 +784,7 @@ impl ServicesState {
             next_alloc_addr: AtomicU64::new(0x0000_0002_0000_0000), // 8GB guest heap
             graphics: Arc::new(Mutex::new(crate::graphics::GraphicsContext::new())),
             wasapi: Mutex::default(),
+            winmm: Mutex::default(),
             xaudio2: Mutex::default(),
             static_tls_templates: std::sync::Arc::new(Mutex::default()),
         }
@@ -800,6 +805,43 @@ impl ServicesState {
     /// Whether a WASAPI render stream is currently started.
     pub fn has_started_wasapi(&self) -> bool {
         self.wasapi.lock().expect("WASAPI state").has_started()
+    }
+
+    /// The `winmm` device of the process.
+    pub(crate) fn winmm(&self) -> std::sync::MutexGuard<'_, winmm::Winmm> {
+        self.winmm.lock().expect("winmm device state")
+    }
+
+    /// Take at most `frames` stereo frames of the sound `PlaySound` and MCI
+    /// rendered. The frames are interleaved 48 kHz stereo.
+    pub fn drain_winmm_pcm(&self, frames: usize) -> Vec<f32> {
+        self.winmm().drain(frames)
+    }
+
+    /// The MIDI notes a guest started and has not released, as (channel, key).
+    pub fn winmm_midi_notes(&self) -> Vec<(u8, u8)> {
+        self.winmm()
+            .active_notes()
+            .into_iter()
+            .map(|note| (note.channel, note.key))
+            .collect()
+    }
+
+    /// The mixer gain the `winmm` device applies, as (left, right, muted).
+    pub fn winmm_volume(&self) -> (u16, u16, bool) {
+        let device = self.winmm();
+        (device.left, device.right, device.mute)
+    }
+
+    /// Put a file on the synthetic drive, as a host that supplies a sound
+    /// does before the guest plays it. The name follows the drive rules: a
+    /// bare name, or a `C:\` path.
+    pub fn seed_guest_file(&self, path: &str, bytes: &[u8]) -> bool {
+        let Some(key) = ObjectState::drive_path(path.as_bytes()) else {
+            return false;
+        };
+        let mut objects = self.objects.lock().expect("guest object state");
+        objects.drive_create(&key) && objects.drive_write(&key, 0, bytes) == Some(true)
     }
 
     /// The XAudio2 objects of the guest process.
@@ -1820,7 +1862,6 @@ pub(crate) mod handlers {
         k32_get_module_information, rtl_pc_to_file_header,
     };
 
-
     /// acmGetVersion answers the packed version of the manager.
     pub fn acm_get_version(_context: &mut ServiceContext<'_>) -> Outcome<u64> {
         Ok(super::acm::acm_get_version())
@@ -1845,7 +1886,14 @@ pub(crate) mod handlers {
         flags: u64,
     ) -> Outcome<u64> {
         let teb = context.teb;
-        super::acm::acm_driver_open_typed(context.state, context.memory, teb, handle_out, driver, flags)
+        super::acm::acm_driver_open_typed(
+            context.state,
+            context.memory,
+            teb,
+            handle_out,
+            driver,
+            flags,
+        )
     }
 
     /// acmDriverClose closes a driver handle.
@@ -1867,7 +1915,15 @@ pub(crate) mod handlers {
         flags: u64,
     ) -> Outcome<u64> {
         let teb = context.teb;
-        super::acm::acm_format_suggest_typed(context.state, context.memory, teb, source, dest, dest_size, flags)
+        super::acm::acm_format_suggest_typed(
+            context.state,
+            context.memory,
+            teb,
+            source,
+            dest,
+            dest_size,
+            flags,
+        )
     }
 
     /// acmStreamOpen opens a conversion stream.
@@ -1916,7 +1972,15 @@ pub(crate) mod handlers {
         flags: u64,
     ) -> Outcome<u64> {
         let teb = context.teb;
-        super::acm::acm_stream_size_typed(context.state, context.memory, teb, handle, source_bytes, size_out, flags)
+        super::acm::acm_stream_size_typed(
+            context.state,
+            context.memory,
+            teb,
+            handle,
+            source_bytes,
+            size_out,
+            flags,
+        )
     }
 
     /// acmStreamMessage refuses driver messages.
@@ -1940,7 +2004,15 @@ pub(crate) mod handlers {
         flags: u64,
     ) -> Outcome<u64> {
         let teb = context.teb;
-        super::acm::acm_stream_prepare_typed(context.state, context.memory, teb, handle, header, size, flags)
+        super::acm::acm_stream_prepare_typed(
+            context.state,
+            context.memory,
+            teb,
+            handle,
+            header,
+            size,
+            flags,
+        )
     }
 
     /// acmStreamUnprepareHeader clears the prepared flag.
@@ -1952,7 +2024,15 @@ pub(crate) mod handlers {
         flags: u64,
     ) -> Outcome<u64> {
         let teb = context.teb;
-        super::acm::acm_stream_unprepare_typed(context.state, context.memory, teb, handle, header, size, flags)
+        super::acm::acm_stream_unprepare_typed(
+            context.state,
+            context.memory,
+            teb,
+            handle,
+            header,
+            size,
+            flags,
+        )
     }
 
     /// acmStreamConvert converts the prepared source bytes.
@@ -1963,7 +2043,14 @@ pub(crate) mod handlers {
         flags: u64,
     ) -> Outcome<u64> {
         let teb = context.teb;
-        super::acm::acm_stream_convert_typed(context.state, context.memory, teb, handle, header, flags)
+        super::acm::acm_stream_convert_typed(
+            context.state,
+            context.memory,
+            teb,
+            handle,
+            header,
+            flags,
+        )
     }
 
     /// acmDriverEnum needs a guest callback, which this service does not run.
@@ -2084,6 +2171,534 @@ pub(crate) mod handlers {
     ) -> Outcome<u64> {
         let _ = (details, flags);
         super::acm::acm_not_supported_typed(context.state, context.teb, handle)
+    }
+
+    /// midiOutGetNumDevs reports the one port.
+    pub fn midi_out_get_num_devs(_context: &mut ServiceContext<'_>) -> Outcome<u32> {
+        Ok(super::winmm::midi::midi_out_get_num_devs())
+    }
+
+    /// midiOutGetDevCapsW describes the port.
+    pub fn midi_out_get_dev_caps_w(
+        context: &mut ServiceContext<'_>,
+        device: u64,
+        caps: u64,
+        size: u32,
+    ) -> Outcome<u32> {
+        Ok(super::winmm::midi::midi_out_get_dev_caps(
+            context.memory,
+            device,
+            caps,
+            size,
+            true,
+        ))
+    }
+
+    /// midiOutGetDevCapsA describes the port with a narrow name.
+    pub fn midi_out_get_dev_caps_a(
+        context: &mut ServiceContext<'_>,
+        device: u64,
+        caps: u64,
+        size: u32,
+    ) -> Outcome<u32> {
+        Ok(super::winmm::midi::midi_out_get_dev_caps(
+            context.memory,
+            device,
+            caps,
+            size,
+            false,
+        ))
+    }
+
+    /// midiOutOpen opens a stream on the port.
+    pub fn midi_out_open(
+        context: &mut ServiceContext<'_>,
+        handle_out: u64,
+        device: u64,
+        callback: u64,
+        flags: u32,
+    ) -> Outcome<u32> {
+        let mut winmm = context.state.winmm();
+        Ok(super::winmm::midi::midi_out_open(
+            &mut winmm,
+            context.memory,
+            handle_out,
+            device,
+            callback,
+            flags,
+        ))
+    }
+
+    /// midiOutClose releases a stream.
+    pub fn midi_out_close(context: &mut ServiceContext<'_>, handle: u64) -> Outcome<u32> {
+        let mut winmm = context.state.winmm();
+        Ok(super::winmm::midi::midi_out_close(&mut winmm, handle))
+    }
+
+    /// midiOutShortMsg sends one short message.
+    pub fn midi_out_short_msg(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        message: u32,
+    ) -> Outcome<u32> {
+        let mut winmm = context.state.winmm();
+        Ok(super::winmm::midi::midi_out_short_msg(
+            &mut winmm, handle, message,
+        ))
+    }
+
+    /// midiOutLongMsg sends one system-exclusive message.
+    pub fn midi_out_long_msg(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        header: u64,
+        size: u32,
+    ) -> Outcome<u32> {
+        let mut winmm = context.state.winmm();
+        Ok(super::winmm::midi::midi_out_long_msg(
+            &mut winmm,
+            context.memory,
+            handle,
+            header,
+            size,
+        ))
+    }
+
+    /// midiOutPrepareHeader prepares a header.
+    pub fn midi_out_prepare_header(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        header: u64,
+        size: u32,
+    ) -> Outcome<u32> {
+        let mut winmm = context.state.winmm();
+        Ok(super::winmm::midi::midi_out_prepare_header(
+            &mut winmm,
+            context.memory,
+            handle,
+            header,
+            size,
+        ))
+    }
+
+    /// midiOutUnprepareHeader releases a prepared header.
+    pub fn midi_out_unprepare_header(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        header: u64,
+        size: u32,
+    ) -> Outcome<u32> {
+        let mut winmm = context.state.winmm();
+        Ok(super::winmm::midi::midi_out_unprepare_header(
+            &mut winmm,
+            context.memory,
+            handle,
+            header,
+            size,
+        ))
+    }
+
+    /// midiOutReset releases every note of the stream.
+    pub fn midi_out_reset(context: &mut ServiceContext<'_>, handle: u64) -> Outcome<u32> {
+        let mut winmm = context.state.winmm();
+        Ok(super::winmm::midi::midi_out_reset(&mut winmm, handle))
+    }
+
+    /// midiOutGetVolume answers the stream volume.
+    pub fn midi_out_get_volume(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        output: u64,
+    ) -> Outcome<u32> {
+        let mut winmm = context.state.winmm();
+        Ok(super::winmm::midi::midi_out_get_volume(
+            &mut winmm,
+            context.memory,
+            handle,
+            output,
+        ))
+    }
+
+    /// midiOutSetVolume sets the stream volume.
+    pub fn midi_out_set_volume(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        volume: u32,
+    ) -> Outcome<u32> {
+        let mut winmm = context.state.winmm();
+        Ok(super::winmm::midi::midi_out_set_volume(
+            &mut winmm, handle, volume,
+        ))
+    }
+
+    /// midiOutGetID answers the device identifier of a stream.
+    pub fn midi_out_get_id(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        output: u64,
+    ) -> Outcome<u32> {
+        let mut winmm = context.state.winmm();
+        Ok(super::winmm::midi::midi_out_get_id(
+            &mut winmm,
+            context.memory,
+            handle,
+            output,
+        ))
+    }
+
+    /// mixerGetNumDevs reports the one mixer.
+    pub fn mixer_get_num_devs(_context: &mut ServiceContext<'_>) -> Outcome<u32> {
+        Ok(super::winmm::mixer::mixer_get_num_devs())
+    }
+
+    /// mixerOpen opens the mixer.
+    pub fn mixer_open(
+        context: &mut ServiceContext<'_>,
+        handle_out: u64,
+        device: u64,
+        callback: u64,
+        flags: u32,
+    ) -> Outcome<u32> {
+        let mut winmm = context.state.winmm();
+        Ok(super::winmm::mixer::mixer_open(
+            &mut winmm,
+            context.memory,
+            handle_out,
+            device,
+            callback,
+            flags,
+        ))
+    }
+
+    /// mixerClose releases the mixer.
+    pub fn mixer_close(context: &mut ServiceContext<'_>, handle: u64) -> Outcome<u32> {
+        let mut winmm = context.state.winmm();
+        Ok(super::winmm::mixer::mixer_close(&mut winmm, handle))
+    }
+
+    /// mixerGetDevCapsW describes the mixer.
+    pub fn mixer_get_dev_caps_w(
+        context: &mut ServiceContext<'_>,
+        device: u64,
+        caps: u64,
+        size: u32,
+    ) -> Outcome<u32> {
+        let winmm = context.state.winmm();
+        Ok(super::winmm::mixer::mixer_get_dev_caps(
+            &winmm,
+            context.memory,
+            device,
+            caps,
+            size,
+            true,
+        ))
+    }
+
+    /// mixerGetDevCapsA describes the mixer with a narrow name.
+    pub fn mixer_get_dev_caps_a(
+        context: &mut ServiceContext<'_>,
+        device: u64,
+        caps: u64,
+        size: u32,
+    ) -> Outcome<u32> {
+        let winmm = context.state.winmm();
+        Ok(super::winmm::mixer::mixer_get_dev_caps(
+            &winmm,
+            context.memory,
+            device,
+            caps,
+            size,
+            false,
+        ))
+    }
+
+    /// mixerGetLineInfoW describes a line.
+    pub fn mixer_get_line_info_w(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        line: u64,
+        flags: u32,
+    ) -> Outcome<u32> {
+        let mut winmm = context.state.winmm();
+        Ok(super::winmm::mixer::mixer_get_line_info(
+            &mut winmm,
+            context.memory,
+            handle,
+            line,
+            flags,
+            true,
+        ))
+    }
+
+    /// mixerGetLineInfoA describes a line with narrow names.
+    pub fn mixer_get_line_info_a(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        line: u64,
+        flags: u32,
+    ) -> Outcome<u32> {
+        let mut winmm = context.state.winmm();
+        Ok(super::winmm::mixer::mixer_get_line_info(
+            &mut winmm,
+            context.memory,
+            handle,
+            line,
+            flags,
+            false,
+        ))
+    }
+
+    /// mixerGetLineControlsW lists the controls of a line.
+    pub fn mixer_get_line_controls_w(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        controls: u64,
+        flags: u32,
+    ) -> Outcome<u32> {
+        let mut winmm = context.state.winmm();
+        Ok(super::winmm::mixer::mixer_get_line_controls(
+            &mut winmm,
+            context.memory,
+            handle,
+            controls,
+            flags,
+            true,
+        ))
+    }
+
+    /// mixerGetLineControlsA lists the controls with narrow names.
+    pub fn mixer_get_line_controls_a(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        controls: u64,
+        flags: u32,
+    ) -> Outcome<u32> {
+        let mut winmm = context.state.winmm();
+        Ok(super::winmm::mixer::mixer_get_line_controls(
+            &mut winmm,
+            context.memory,
+            handle,
+            controls,
+            flags,
+            false,
+        ))
+    }
+
+    /// mixerGetControlDetailsW reads a control value.
+    pub fn mixer_get_control_details_w(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        details: u64,
+        flags: u32,
+    ) -> Outcome<u32> {
+        let mut winmm = context.state.winmm();
+        Ok(super::winmm::mixer::mixer_get_control_details(
+            &mut winmm,
+            context.memory,
+            handle,
+            details,
+            flags,
+        ))
+    }
+
+    /// mixerGetControlDetailsA reads a control value.
+    pub fn mixer_get_control_details_a(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        details: u64,
+        flags: u32,
+    ) -> Outcome<u32> {
+        let mut winmm = context.state.winmm();
+        Ok(super::winmm::mixer::mixer_get_control_details(
+            &mut winmm,
+            context.memory,
+            handle,
+            details,
+            flags,
+        ))
+    }
+
+    /// mixerSetControlDetails writes a control value.
+    pub fn mixer_set_control_details(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        details: u64,
+        flags: u32,
+    ) -> Outcome<u32> {
+        let mut winmm = context.state.winmm();
+        Ok(super::winmm::mixer::mixer_set_control_details(
+            &mut winmm,
+            context.memory,
+            handle,
+            details,
+            flags,
+        ))
+    }
+
+    /// mciSendStringW runs one command string.
+    pub fn mci_send_string_w(
+        context: &mut ServiceContext<'_>,
+        command: u64,
+        buffer: u64,
+        length: u32,
+        _callback: u64,
+    ) -> Outcome<u32> {
+        let mut winmm = context.state.winmm();
+        Ok(super::winmm::mci::mci_send_string(
+            &mut winmm,
+            context.state,
+            context.memory,
+            command,
+            buffer,
+            length,
+            true,
+        ))
+    }
+
+    /// mciSendStringA runs one narrow command string.
+    pub fn mci_send_string_a(
+        context: &mut ServiceContext<'_>,
+        command: u64,
+        buffer: u64,
+        length: u32,
+        _callback: u64,
+    ) -> Outcome<u32> {
+        let mut winmm = context.state.winmm();
+        Ok(super::winmm::mci::mci_send_string(
+            &mut winmm,
+            context.state,
+            context.memory,
+            command,
+            buffer,
+            length,
+            false,
+        ))
+    }
+
+    /// mciGetErrorStringW describes an MCI error.
+    pub fn mci_get_error_string_w(
+        context: &mut ServiceContext<'_>,
+        error: u32,
+        buffer: u64,
+        length: u32,
+    ) -> Outcome<bool> {
+        Ok(super::winmm::mci::mci_get_error_string(
+            context.memory,
+            error,
+            buffer,
+            length,
+            true,
+        ))
+    }
+
+    /// mciGetErrorStringA describes an MCI error with a narrow string.
+    pub fn mci_get_error_string_a(
+        context: &mut ServiceContext<'_>,
+        error: u32,
+        buffer: u64,
+        length: u32,
+    ) -> Outcome<bool> {
+        Ok(super::winmm::mci::mci_get_error_string(
+            context.memory,
+            error,
+            buffer,
+            length,
+            false,
+        ))
+    }
+
+    /// mciGetDeviceIDW answers the identifier of an open alias.
+    pub fn mci_get_device_id_w(context: &mut ServiceContext<'_>, name: u64) -> Outcome<u32> {
+        let winmm = context.state.winmm();
+        Ok(super::winmm::mci::mci_get_device_id(
+            &winmm,
+            context.memory,
+            name,
+            true,
+        ))
+    }
+
+    /// mciGetDeviceIDA answers the identifier of an open alias.
+    pub fn mci_get_device_id_a(context: &mut ServiceContext<'_>, name: u64) -> Outcome<u32> {
+        let winmm = context.state.winmm();
+        Ok(super::winmm::mci::mci_get_device_id(
+            &winmm,
+            context.memory,
+            name,
+            false,
+        ))
+    }
+
+    /// PlaySoundW plays a file or an image.
+    pub fn play_sound_w(
+        context: &mut ServiceContext<'_>,
+        sound: u64,
+        module: u64,
+        flags: u32,
+    ) -> Outcome<bool> {
+        let mut winmm = context.state.winmm();
+        Ok(super::winmm::playsound::play_sound(
+            &mut winmm,
+            context.state,
+            context.memory,
+            sound,
+            module,
+            flags,
+            true,
+        ))
+    }
+
+    /// PlaySoundA plays a narrow name or an image.
+    pub fn play_sound_a(
+        context: &mut ServiceContext<'_>,
+        sound: u64,
+        module: u64,
+        flags: u32,
+    ) -> Outcome<bool> {
+        let mut winmm = context.state.winmm();
+        Ok(super::winmm::playsound::play_sound(
+            &mut winmm,
+            context.state,
+            context.memory,
+            sound,
+            module,
+            flags,
+            false,
+        ))
+    }
+
+    /// sndPlaySoundW plays a file or an image, asynchronous by default.
+    pub fn snd_play_sound_w(
+        context: &mut ServiceContext<'_>,
+        sound: u64,
+        flags: u32,
+    ) -> Outcome<bool> {
+        let mut winmm = context.state.winmm();
+        Ok(super::winmm::playsound::snd_play_sound(
+            &mut winmm,
+            context.state,
+            context.memory,
+            sound,
+            flags,
+            true,
+        ))
+    }
+
+    /// sndPlaySoundA plays a narrow name or an image.
+    pub fn snd_play_sound_a(
+        context: &mut ServiceContext<'_>,
+        sound: u64,
+        flags: u32,
+    ) -> Outcome<bool> {
+        let mut winmm = context.state.winmm();
+        Ok(super::winmm::playsound::snd_play_sound(
+            &mut winmm,
+            context.state,
+            context.memory,
+            sound,
+            flags,
+            false,
+        ))
     }
 
     /// GetProcessHeap answers the process heap handle.
