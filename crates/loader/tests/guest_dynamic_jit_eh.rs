@@ -9,7 +9,8 @@ use std::process::Command;
 use std::sync::{Arc, OnceLock};
 use xenora_loader::probe::{ProbeConfig, probe_pe_bytes};
 use xenora_loader::startup::{
-    StartupLayout, run_synthetic_startup_interpreted_scheduled, run_synthetic_startup_scheduled,
+    StartupLayout, run_synthetic_startup_interpreted_scheduled,
+    run_synthetic_startup_scheduled_with_linking,
 };
 use xenora_loader::{
     ExitReason, ImportRegistry, MockClock, ServicesState, register_standard_services,
@@ -104,7 +105,7 @@ impl Observation {
     }
 }
 
-fn run(optimization: &str, quantum: usize, interpreted: bool) -> Observation {
+fn run(optimization: &str, quantum: usize, interpreted: bool, linking: bool) -> Observation {
     let name = format!("dynamic-jit-eh-{optimization}.exe");
     let bytes = std::fs::read(build().join(&name)).expect("read the authored PE32+");
     let inspected = probe_pe_bytes(&bytes, &ProbeConfig::default()).expect("inspect the guest PE");
@@ -145,13 +146,14 @@ fn run(optimization: &str, quantum: usize, interpreted: bool) -> Observation {
             |_| {},
         )
     } else {
-        run_synthetic_startup_scheduled(
+        run_synthetic_startup_scheduled_with_linking(
             &bytes,
             layout,
             imports,
             Arc::clone(&state),
             BUDGET,
             quantum,
+            linking,
             |_| {},
         )
     }
@@ -219,9 +221,11 @@ fn check(o: &Observation, label: String) {
 fn direct_and_callback_dynamic_tables_unwind_through_generated_code() {
     for optimization in ["O1", "O2"] {
         for quantum in [1, 64] {
-            let label = format!("{optimization}, quantum {quantum}");
-            let observed = run(optimization, quantum, false);
-            check(&observed, format!("{label}, dbt"));
+            for linking in [false, true] {
+                let label = format!("{optimization}, quantum {quantum}, linking {linking}");
+                let observed = run(optimization, quantum, false, linking);
+                check(&observed, format!("{label}, dbt"));
+            }
         }
     }
 }
@@ -229,7 +233,7 @@ fn direct_and_callback_dynamic_tables_unwind_through_generated_code() {
 #[test]
 fn callback_dynamic_tables_unwind_in_the_interpreter() {
     for optimization in ["O1", "O2"] {
-        let observed = run(optimization, 64, true);
+        let observed = run(optimization, 64, true, true);
         check(&observed, format!("{optimization}, interpreter"));
     }
 }

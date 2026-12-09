@@ -210,6 +210,50 @@ pub fn run_synthetic_startup_scheduled_with_budget(
     )
 }
 
+/// Run scheduled startup with direct block linking explicitly enabled or
+/// disabled for the entry-point engine. This is the same execution contract as
+/// [`run_synthetic_startup_scheduled`]; the linking switch exists so CPU
+/// witnesses can validate both translated-control-flow modes.
+#[allow(clippy::too_many_arguments)]
+pub fn run_synthetic_startup_scheduled_with_linking(
+    bytes: &[u8],
+    layout: StartupLayout,
+    imports: ImportRegistry,
+    state: std::sync::Arc<crate::services::ServicesState>,
+    entry_budget: usize,
+    quantum: usize,
+    linking: bool,
+    observe: impl FnMut(StartupEvent),
+) -> Result<StartupResult, Box<dyn std::error::Error>> {
+    run_startup_with(
+        bytes,
+        layout,
+        imports,
+        entry_budget,
+        crate::pe::DEFAULT_MAPPED_IMAGE_BUDGET,
+        observe,
+        #[cfg(test)]
+        |_| {},
+        move |engine, entry_cpu, memory, budget| {
+            engine.set_block_linking(linking);
+            match crate::scheduler::Scheduler::new(std::sync::Arc::clone(&state), quantum)
+                .run(engine, memory, entry_cpu, budget)
+            {
+                Ok(report) => ExecutionResult {
+                    instructions_executed: report.instructions,
+                    final_state: report.main,
+                    exit_reason: scheduled_exit_reason(report.outcome),
+                },
+                Err(reason) => ExecutionResult {
+                    instructions_executed: 0,
+                    final_state: entry_cpu.clone(),
+                    exit_reason: reason,
+                },
+            }
+        },
+    )
+}
+
 /// Run scheduled startup with the guest entry point interpreted instead of
 /// translated. TLS callbacks, when a fixture has them, still use the hosted
 /// DBT engine because TLS setup predates scheduler ownership; the XGameSave

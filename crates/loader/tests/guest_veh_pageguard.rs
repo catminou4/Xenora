@@ -7,8 +7,8 @@ use xenora_loader::ExitReason;
 use xenora_loader::imports::ImportRegistry;
 use xenora_loader::services::{MockClock, ServicesState, register_standard_services};
 use xenora_loader::startup::{
-    StartupLayout, run_synthetic_startup_interpreted_scheduled, run_synthetic_startup_scheduled,
-    run_synthetic_startup_scheduled_parallel,
+    StartupLayout, run_synthetic_startup_interpreted_scheduled,
+    run_synthetic_startup_scheduled_parallel, run_synthetic_startup_scheduled_with_linking,
 };
 
 const IMAGE: &[u8] = include_bytes!("../../../fixtures/pe/veh-pageguard/veh_pageguard.exe");
@@ -30,16 +30,17 @@ fn registry(state: &Arc<ServicesState>) -> ImportRegistry {
     registry
 }
 
-fn run_dbt(quantum: usize) {
+fn run_dbt(quantum: usize, linking: bool) {
     let clock = Arc::new(MockClock::new(0));
     let state = Arc::new(ServicesState::new(clock));
-    let result = run_synthetic_startup_scheduled(
+    let result = run_synthetic_startup_scheduled_with_linking(
         IMAGE,
         layout(),
         registry(&state),
         Arc::clone(&state),
         BUDGET,
         quantum,
+        linking,
         |_| {},
     )
     .unwrap();
@@ -48,12 +49,16 @@ fn run_dbt(quantum: usize) {
 
 #[test]
 fn veh_and_page_guard_witness_runs_in_the_dbt_quantum_64() {
-    run_dbt(64);
+    for linking in [false, true] {
+        run_dbt(64, linking);
+    }
 }
 
 #[test]
 fn veh_and_page_guard_witness_runs_in_the_dbt_quantum_1() {
-    run_dbt(1);
+    for linking in [false, true] {
+        run_dbt(1, linking);
+    }
 }
 
 #[test]
@@ -105,13 +110,14 @@ fn invalid_rip_result(interpreter: bool) -> ExitReason {
             |_| {},
         )
     } else {
-        run_synthetic_startup_scheduled(
+        run_synthetic_startup_scheduled_with_linking(
             INVALID_RIP_IMAGE,
             layout(),
             registry(&state),
             Arc::clone(&state),
             BUDGET,
             64,
+            true,
             |_| {},
         )
     }
