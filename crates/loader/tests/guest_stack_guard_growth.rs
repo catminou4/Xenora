@@ -13,7 +13,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, OnceLock};
 use xenora_loader::probe::{ProbeConfig, probe_pe_bytes};
-use xenora_loader::startup::{StartupLayout, run_synthetic_startup_scheduled};
+use xenora_loader::startup::{
+    StartupLayout, run_synthetic_startup_scheduled, run_synthetic_startup_scheduled_parallel,
+};
 use xenora_loader::{
     ExitReason, ImportRegistry, MockClock, ServicesState, register_standard_services,
 };
@@ -161,6 +163,14 @@ impl Observation {
 }
 
 fn run(optimization: &str, quantum: usize) -> Observation {
+    run_mode(optimization, quantum, 0)
+}
+
+fn run_parallel(optimization: &str, quantum: usize, workers: usize) -> Observation {
+    run_mode(optimization, quantum, workers)
+}
+
+fn run_mode(optimization: &str, quantum: usize, workers: usize) -> Observation {
     let name = format!("stack-guard-growth-{optimization}.exe");
     let bytes = std::fs::read(build().join(&name)).expect("read the authored PE32+");
     // PE32+ optional-header fields SizeOfStackReserve/SizeOfStackCommit.
@@ -199,19 +209,33 @@ fn run(optimization: &str, quantum: usize) -> Observation {
     let state = Arc::new(ServicesState::new(Arc::new(MockClock::new(0))));
     let mut imports = ImportRegistry::new();
     register_standard_services(&mut imports, Arc::clone(&state));
-    let run = run_synthetic_startup_scheduled(
-        &bytes,
-        StartupLayout {
-            image_base: IMAGE_BASE,
-            stack_top: 0x2_0001_0000,
-            tls_base: 0x3_0000_0000,
-        },
-        imports,
-        Arc::clone(&state),
-        BUDGET,
-        quantum,
-        |_| {},
-    )
+    let layout = StartupLayout {
+        image_base: IMAGE_BASE,
+        stack_top: 0x2_0001_0000,
+        tls_base: 0x3_0000_0000,
+    };
+    let run = if workers == 0 {
+        run_synthetic_startup_scheduled(
+            &bytes,
+            layout,
+            imports,
+            Arc::clone(&state),
+            BUDGET,
+            quantum,
+            |_| {},
+        )
+    } else {
+        run_synthetic_startup_scheduled_parallel(
+            &bytes,
+            layout,
+            imports,
+            Arc::clone(&state),
+            BUDGET,
+            quantum,
+            workers,
+            |_| {},
+        )
+    }
     .unwrap_or_else(|error| panic!("{name}, quantum {quantum}: {error}"));
     assert_eq!(
         run.execution.exit_reason,
@@ -220,7 +244,9 @@ fn run(optimization: &str, quantum: usize) -> Observation {
     );
     assert_eq!(state.exit_status(), Some(0));
     assert_eq!(state.open_handle_count(), 0);
-    assert!(run.dbt_metrics.native_bytes_emitted > 0);
+    if workers == 0 {
+        assert!(run.dbt_metrics.native_bytes_emitted > 0);
+    }
     assert!(run.execution.instructions_executed < BUDGET);
 
     let section = run
@@ -275,6 +301,16 @@ fn compiled_recursion_really_descends_and_preserves_live_frames() {
         assert!(observed.deepest.writable(observed.deepest.allocation));
         assert!(observed.deepest.contains(observed.deepest_marker));
     }
+}
+
+#[test]
+fn small_commit_growth_survives_two_parallel_workers() {
+    let observed = run_parallel("O2", 64, 2);
+    assert_eq!(observed.depth, 200);
+    assert_eq!(observed.checksum, 81_800);
+    assert!(observed.deepest_guard.guard_below(observed.deepest));
+    assert!(observed.old_guard.writable(observed.initial.allocation));
+    assert!(observed.unwound.base <= observed.deepest.base);
 }
 
 #[test]

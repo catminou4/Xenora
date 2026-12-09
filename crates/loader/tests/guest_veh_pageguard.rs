@@ -8,6 +8,7 @@ use xenora_loader::imports::ImportRegistry;
 use xenora_loader::services::{MockClock, ServicesState, register_standard_services};
 use xenora_loader::startup::{
     StartupLayout, run_synthetic_startup_interpreted_scheduled, run_synthetic_startup_scheduled,
+    run_synthetic_startup_scheduled_parallel,
 };
 
 const IMAGE: &[u8] = include_bytes!("../../../fixtures/pe/veh-pageguard/veh_pageguard.exe");
@@ -53,6 +54,24 @@ fn veh_and_page_guard_witness_runs_in_the_dbt_quantum_64() {
 #[test]
 fn veh_and_page_guard_witness_runs_in_the_dbt_quantum_1() {
     run_dbt(1);
+}
+
+#[test]
+fn veh_and_page_guard_witness_runs_with_two_parallel_workers() {
+    let clock = Arc::new(MockClock::new(0));
+    let state = Arc::new(ServicesState::new(clock));
+    let result = run_synthetic_startup_scheduled_parallel(
+        IMAGE,
+        layout(),
+        registry(&state),
+        Arc::clone(&state),
+        BUDGET,
+        64,
+        2,
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!(result.execution.exit_reason, ExitReason::ProcessExit(0));
 }
 
 #[test]
