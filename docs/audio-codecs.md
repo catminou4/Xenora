@@ -220,9 +220,11 @@ to the attenuation and pan and to the coarse and fine tune, preset values
 replace the envelope times, the sustain level and the scale tuning, and a
 region needs the key and the velocity to fall inside both the preset range and
 the instrument range. A pool sample is `smpl + sm24/256` in 16-bit units, so a
-16-bit bank keeps its values and a 24-bit bank keeps its low eight bits; a
-`sm24` chunk whose length differs from the sample count, or one without a
-`smpl` chunk, is refused. Modulators are read but not applied.
+16-bit bank keeps its values and a 24-bit bank keeps its low eight bits. The
+`sm24` chunk is ignored, as the specification requires, when `ifil` is older
+than 2.04, when `smpl` is absent and when its size is not one byte per sample
+(plus one byte for an odd count); the bank then plays `smpl` alone. Modulators
+are read but not applied.
 `SoundFont::find` returns a preset by bank and program.
 
 `synth::Synth` renders a bank with MIDI events. Its own documented design uses
@@ -376,9 +378,10 @@ Local run on Apple Silicon (macOS, `aarch64-apple-darwin`) on 2026-12-08:
   difference at or below 2 LSB and RMS difference below 0.5 LSB over 3000
   stereo frames at 4000 Hz. A second bank carries an `sm24` chunk with
   non-zero low bytes, and the script writes its expected PCM to
-  `tests/vectors/synth24.txt` from `smpl + sm24/256`; the same test compares
-  both banks and the two renderings differ in 500 samples. The Rust unit tests
-  also cover the running status,
+  `tests/vectors/synth24.txt` from `smpl + sm24/256`. The bank declares version
+  2.04, the same test compares both banks, and the two renderings differ in 500
+  samples; a copy that declares 2.01 ignores the chunk and renders exactly like
+  the 16-bit bank. The Rust unit tests also cover the running status,
   the tempo map, the release ordering, the SMPTE refusal, the RIFF walk, the
   generator ranges and offsets, and the envelope and gain formulas.
 - `cargo clippy -p xenora-audio-codecs --all-targets -- -D warnings` and

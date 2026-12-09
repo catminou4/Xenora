@@ -2,8 +2,9 @@
 
 //! Check the SoundFont reader, the MIDI reader and the synthesiser against the
 //! expected PCM that `tests/synth_oracle.py` computes from the same files with
-//! its own parsers. The bank built with an `sm24` chunk proves that the low
-//! eight bits of a 24-bit pool sample reach the rendered audio.
+//! its own parsers. The bank built with an `sm24` chunk checks that the low
+//! eight bits of a 24-bit pool sample reach the rendered audio: its output must
+//! differ from the 16-bit bank and match the oracle's 24-bit rendering.
 
 use xenora_audio_codecs::midi;
 use xenora_audio_codecs::sf2;
@@ -132,29 +133,50 @@ fn reads_the_24_bit_oracle_bank() {
 fn rendered_24_bit_pcm_matches_the_python_oracle() {
     let (rate, wanted) = expected(EXPECTED_24);
     assert_eq!(rate, 4000);
-    compare(&render(SOUND_FONT_24, rate), &wanted);
+    let twenty_four = render(SOUND_FONT_24, rate);
+    let sixteen = render(SOUND_FONT, rate);
+    let differing = sixteen
+        .iter()
+        .zip(&twenty_four)
+        .filter(|(low, high)| low != high)
+        .count();
+    assert!(
+        differing >= 400,
+        "the low byte changed only {differing} of {} samples",
+        twenty_four.len()
+    );
+    compare(&twenty_four, &wanted);
+}
+
+fn with_minor_version(bank: &[u8], minor: u16) -> Vec<u8> {
+    let mut patched = bank.to_vec();
+    let at = patched
+        .windows(4)
+        .position(|window| window == b"ifil")
+        .expect("the ifil chunk");
+    patched[at + 10..at + 12].copy_from_slice(&minor.to_le_bytes());
+    patched
 }
 
 #[test]
-fn refuses_a_24_bit_pool_with_the_wrong_length() {
+fn ignores_low_bits_before_version_2_04() {
+    let bank = with_minor_version(SOUND_FONT_24, 1);
+    let font = sf2::SoundFont::parse(&bank).expect("a 2.01 SoundFont");
+    assert!(font.sample_low.is_empty());
+    assert_eq!(render(&bank, 4000), render(SOUND_FONT, 4000));
+}
+
+#[test]
+fn ignores_a_24_bit_pool_with_the_wrong_length() {
     let mut bank = SOUND_FONT_24.to_vec();
     let at = bank
         .windows(4)
         .position(|window| window == b"sm24")
         .expect("the sm24 chunk");
     bank[at + 4..at + 8].copy_from_slice(&127u32.to_le_bytes());
-    assert!(sf2::SoundFont::parse(&bank).is_err());
-}
-
-#[test]
-fn refuses_low_bits_without_a_16_bit_pool() {
-    let mut bank = SOUND_FONT_24.to_vec();
-    let at = bank
-        .windows(4)
-        .position(|window| window == b"smpl")
-        .expect("the smpl chunk");
-    bank[at..at + 4].copy_from_slice(b"junk");
-    assert!(sf2::SoundFont::parse(&bank).is_err());
+    let font = sf2::SoundFont::parse(&bank).expect("a SoundFont");
+    assert!(font.sample_low.is_empty());
+    assert!((font.sample_value(0) - f32::from(font.sample_data[0])).abs() < 1e-6);
 }
 
 #[test]

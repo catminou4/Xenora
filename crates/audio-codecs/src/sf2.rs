@@ -20,8 +20,10 @@
 //! Modulators (`pmod`, `imod`) are read but not applied: the synthesiser has
 //! no modulation matrix. The `smpl` chunk holds 16-bit little-endian samples.
 //! An optional `sm24` chunk holds the low eight bits of 24-bit samples, so one
-//! pool sample is `smpl + sm24 / 256` in 16-bit units; a `sm24` chunk whose
-//! length differs from the sample count is refused.
+//! pool sample is `smpl + sm24 / 256` in 16-bit units. The chunk is used only
+//! when `ifil` declares version 2.04 or later and its size is one byte per
+//! sample, or one byte more when the sample count is odd; otherwise the bank
+//! renders from `smpl` alone, as the specification requires.
 
 use crate::CodecError;
 
@@ -212,26 +214,24 @@ impl SoundFont {
 
         let pdta = list(body, b"pdta").ok_or(CodecError::Format("missing pdta list"))?;
         let sdta = list(body, b"sdta");
+        let version = list(body, b"INFO")
+            .and_then(|info| chunk(info, b"ifil", false))
+            .filter(|record| record.len() >= 4)
+            .map_or((2, 1), |record| (le16(record, 0), le16(record, 2)));
 
         let mut sample_data = Vec::new();
         let mut sample_low = Vec::new();
-        if let Some(sdta) = sdta {
-            let smpl = chunk(sdta, b"smpl", false);
-            let sm24 = chunk(sdta, b"sm24", false);
-            if sm24.is_some() && smpl.is_none() {
-                return Err(CodecError::Format("sm24 without smpl"));
+        if let Some(sdta) = sdta
+            && let Some(smpl) = chunk(sdta, b"smpl", false)
+        {
+            sample_data.reserve(smpl.len() / 2);
+            for pair in smpl.as_chunks::<2>().0 {
+                sample_data.push(i16::from_le_bytes(*pair));
             }
-            if let Some(smpl) = smpl {
-                sample_data.reserve(smpl.len() / 2);
-                for pair in smpl.as_chunks::<2>().0 {
-                    sample_data.push(i16::from_le_bytes(*pair));
-                }
-                if let Some(sm24) = sm24 {
-                    if sm24.len() != sample_data.len() {
-                        return Err(CodecError::Format("sm24 sample count"));
-                    }
-                    sample_low.extend_from_slice(sm24);
-                }
+            if let Some(sm24) = chunk(sdta, b"sm24", false)
+                && uses_sm24(version, sample_data.len(), sm24.len())
+            {
+                sample_low.extend_from_slice(&sm24[..sample_data.len()]);
             }
         }
 
@@ -458,6 +458,14 @@ impl SoundFont {
     }
 }
 
+/// Whether the `sm24` chunk describes the pool, by the rules of the 2.04
+/// specification: the file must declare version 2.04 or later, and the chunk
+/// must hold one byte per sample, or one more when the sample count is odd.
+/// In every other case the chunk is ignored and the bank plays `smpl` alone.
+fn uses_sm24(version: (u16, u16), samples: usize, low: usize) -> bool {
+    version >= (2, 4) && (low == samples || (samples % 2 == 1 && low == samples + 1))
+}
+
 fn offset(base: usize, delta: i32, low: usize, high: usize) -> usize {
     let moved = base as i64 + i64::from(delta);
     moved.clamp(low as i64, high as i64) as usize
@@ -475,6 +483,17 @@ mod tests {
         assert_eq!(offset(10, -5, 0, 100), 5);
         assert_eq!(offset(10, 500, 0, 100), 100);
         assert_eq!(offset(0, -5, 0, 100), 0);
+    }
+
+    #[test]
+    fn sm24_is_used_only_when_the_spec_allows() {
+        assert!(uses_sm24((2, 4), 128, 128));
+        assert!(!uses_sm24((2, 1), 128, 128));
+        assert!(!uses_sm24((2, 3), 128, 128));
+        assert!(!uses_sm24((2, 4), 128, 127));
+        assert!(uses_sm24((2, 4), 127, 127));
+        assert!(uses_sm24((2, 4), 127, 128));
+        assert!(!uses_sm24((2, 4), 127, 129));
     }
 
     #[test]

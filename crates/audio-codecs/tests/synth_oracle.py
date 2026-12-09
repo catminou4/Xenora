@@ -71,7 +71,7 @@ def sample_values(with_low_bits):
     return values
 
 
-def build_sound_font(with_low_bits):
+def build_sound_font(with_low_bits, version):
     values = sample_values(with_low_bits)
     smpl = b"".join(struct.pack("<h", value >> 8) for value in values)
     sm24 = bytes(value & 0xFF for value in values)
@@ -131,7 +131,7 @@ def build_sound_font(with_low_bits):
 
     info = riff_list(
         b"INFO",
-        chunk(b"ifil", u16(2) + u16(1))
+        chunk(b"ifil", u16(version[0]) + u16(version[1]))
         + chunk(b"isng", b"EMU8000\0")
         + chunk(b"INAM", b"oracle bank\0"),
     )
@@ -206,6 +206,11 @@ def parse_sound_font(data):
     assert data[:4] == b"RIFF" and data[8:12] == b"sfbk", "not a SoundFont"
     total = struct.unpack("<I", data[4:8])[0]
     body = data[12 : 8 + total]
+    info = read_list(body, b"INFO")
+    version = (2, 1)
+    for identifier, payload in read_chunks(info):
+        if identifier == b"ifil" and len(payload) >= 4:
+            version = struct.unpack("<HH", payload[:4])
     sdta = read_list(body, b"sdta")
     pdta = read_list(body, b"pdta")
     smpl = None
@@ -216,11 +221,17 @@ def parse_sound_font(data):
         elif identifier == b"sm24":
             sm24 = list(payload)
     assert smpl is not None, "missing smpl"
-    if sm24 is None:
-        pool = [float(value) for value in smpl]
-    else:
-        assert len(sm24) == len(smpl), "sm24 sample count"
-        pool = [float(high) + low / 256.0 for high, low in zip(smpl, sm24)]
+    samples = len(smpl)
+    # The 2.04 specification ignores sm24 below version 2.04 and when its size
+    # is not one byte per sample, plus one byte for an odd sample count.
+    matched = sm24 is not None and version >= (2, 4) and (
+        len(sm24) == samples or (samples % 2 == 1 and len(sm24) == samples + 1)
+    )
+    pool = (
+        [float(high) + low / 256.0 for high, low in zip(smpl, sm24)]
+        if matched
+        else [float(value) for value in smpl]
+    )
     shdr = read_records(pdta, b"shdr", 46)
     samples = []
     for record in shdr[:-1]:
@@ -568,8 +579,8 @@ def write_pcm(path, pcm):
 
 def main():
     VECTORS.mkdir(parents=True, exist_ok=True)
-    sound_font = build_sound_font(False)
-    sound_font_24 = build_sound_font(True)
+    sound_font = build_sound_font(False, (2, 1))
+    sound_font_24 = build_sound_font(True, (2, 4))
     midi = build_midi()
     (VECTORS / "synth.sf2").write_bytes(sound_font)
     (VECTORS / "synth24.sf2").write_bytes(sound_font_24)
