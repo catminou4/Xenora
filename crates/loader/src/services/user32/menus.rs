@@ -149,10 +149,13 @@ pub(super) fn register(
     state: &Arc<ServicesState>,
     windows: &Arc<Mutex<WindowState>>,
     queues: &Arc<Mutex<MessageQueues>>,
+    shared: &Arc<Mutex<super::desktop::DesktopState>>,
 ) {
     let desktop = Desktop {
         windows: Arc::clone(windows),
         queues: Arc::clone(queues),
+        state: Arc::clone(state),
+        shared: Arc::clone(shared),
     };
     let shared = Arc::new(Mutex::new(MenuState::default()));
 

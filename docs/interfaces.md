@@ -2316,6 +2316,36 @@ through `ServicesState`. See the [guest audio contract](runtime/xaudio2.md)
 for supported formats, guest ABI, reproducible tests and limits. Commercial
 Xbox execution is unsupported.
 
+### Standalone audio codecs (`xenora_audio_codecs`)
+
+`crates/audio-codecs` implements the linear PCM encodings and
+`WAVE_FORMATEXTENSIBLE` parsing, bit-exact ITU-T G.711 µ-law and A-law, IMA
+and Microsoft ADPCM block encoders and decoders, a Kaiser-windowed polyphase
+resampler whose streaming output does not depend on the chunking, and the
+mono, stereo, 5.1 and 7.1 mixing matrix. The crate is safe Rust with no
+dependencies, so it builds for `aarch64-apple-darwin` without Rosetta. It is a
+library only: no loader, XAudio2 or WASAPI path calls it yet, so no guest
+behaviour changes. Expectations come from an independent Python oracle. See
+the [audio codec contract](audio-codecs.md) for the modelled subsets,
+measured results and explicit limits.
+
+The same crate holds a streaming RFC 9639 FLAC decoder. `FlacDecoder::push`
+appends bytes in chunks of any size, `decode_next` returns `Ok(Some(frame))`
+with the block size, coded number and channel assignment for one decoded frame,
+`Ok(None)` while more bytes are needed and `Err(FlacError)` for a malformed
+stream, and `samples` returns that frame's interleaved `i32` PCM. `finish`
+reports a stream that ends inside a frame. The decoded STREAMINFO and every
+metadata block are readable through `stream_info` and `metadata`, and `reset`
+reuses the decoder's buffers. The decoder refuses nothing that RFC 9639 allows
+inside its documented subset: CONSTANT, VERBATIM, FIXED orders 0 to 4, LPC
+orders 1 to 32, wasted bits, Rice and escaped partitions, 4- to 32-bit depths,
+one to eight channels, the left/side, side/right and mid/side assignments, both
+blocking strategies, and CRC-8 and CRC-16 validation. It does not verify the
+STREAMINFO MD5, retain picture payloads or use the seek table; the local
+real-file test compares the signature outside the decoder and, when a source
+WAVE file sits next to the stream, its samples too, because those files must
+not be committed.
+
 ## Synthetic tiled textures
 
 The texture crate reads original fixtures in an array-layer-major layout. Each
@@ -3377,3 +3407,34 @@ with API and GPU validation enabled. The headless command checked 350 exact
 RGBA8 pixels over ten 7-by-5 frames. The native AppKit command submitted three
 CAMetalLayer frames at an 80-by-60 initial content rectangle. A forced GPU
 command fault and physical display output were not exercised.
+
+## Headless Win32 dialog keyboard
+
+`IsDialogMessageA/W` own a message only when its window is the dialog itself or
+a direct child. `WM_KEYDOWN`, `WM_CHAR` and `WM_SYSCHAR` are input. `WM_CHAR`
+is a mnemonic only while the calling thread's `VK_MENU` state has the `0x80`
+bit; the guest sets that state through `SetKeyboardState` because this runtime
+does not translate a virtual key into a character.
+
+The manager sends `WM_GETDLGCODE` to the focused direct child before it keeps a
+key. For `WM_CHAR`, a `DLGC_WANTCHARS`, `DLGC_WANTALLKEYS` or
+`DLGC_HASSETSEL` answer makes `IsDialogMessage` return FALSE. For
+`WM_SYSCHAR`, only `DLGC_WANTALLKEYS` blocks. Tab, the arrows and Space use the
+matching `DLGC_WANTTAB`, `DLGC_WANTARROWS` or `DLGC_WANTCHARS` bit, and every
+key also honours `DLGC_WANTALLKEYS`. A handled key returns TRUE even when the
+resulting `WM_COMMAND` returns another value.
+
+`WM_NEXTDLGCTL` sent to a dialog runs the dialog procedure first. When that
+procedure returns zero, the `DefDlgProc` fallback applies. A TRUE low word in
+`lParam` makes `wParam` the direct child to focus; the handle must belong to
+that dialog. A FALSE low word selects the next tab stop for `wParam` zero and
+the previous one for any other value, wrapping in both directions. An invalid
+handle, a handle outside the dialog or a missing tab stop changes neither the
+focus nor the anchor. A move sets the thread focus, sends `WM_KILLFOCUS` then
+`WM_SETFOCUS`, and sends `EM_SETSEL(0, -1)` to an edit target. The fallback
+does not change the default identifier or repaint a default-button border.
+
+A system target that returns `DLGC_HASSETSEL` is refused as a mnemonic target.
+A focused guest class is checked through its `WM_GETDLGCODE`; a guest-class
+target that is not focused is not pre-queried. There is no host input, keyboard
+translation, IME or Windows comparison in this contract.

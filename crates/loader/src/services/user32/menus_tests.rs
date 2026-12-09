@@ -15,7 +15,8 @@ fn setup() -> (ImportRegistry, GuestMemory) {
     let windows = Arc::new(Mutex::new(WindowState::default()));
     let queues = Arc::new(Mutex::new(MessageQueues::new()));
     let mut registry = ImportRegistry::new();
-    register(&mut registry, &state, &windows, &queues);
+    let shared = Arc::new(Mutex::new(super::super::desktop::DesktopState::default()));
+    register(&mut registry, &state, &windows, &queues, &shared);
     let mut memory = GuestMemory::new();
     memory
         .map_region(0x1000, 0x2000, MemoryPermissions::READ_WRITE)

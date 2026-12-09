@@ -20,7 +20,8 @@ fn setup() -> (
     let windows = Arc::new(Mutex::new(WindowState::default()));
     let queues = Arc::new(Mutex::new(MessageQueues::new()));
     let mut registry = ImportRegistry::new();
-    register(&mut registry, &state, &windows, &queues);
+    let shared = Arc::new(Mutex::new(super::super::desktop::DesktopState::default()));
+    register(&mut registry, &state, &windows, &queues, &shared);
     super::super::paint::register(&mut registry, &state, &windows, &queues);
     let mut memory = GuestMemory::new();
     memory

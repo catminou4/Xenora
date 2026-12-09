@@ -246,11 +246,11 @@ fn register_with_windows(
     queues: Arc<Mutex<MessageQueues>>,
 ) {
     register_message_queues(registry, state, &windows, &queues);
-    message::register(registry, state, &windows, &queues);
-    windows::register(registry, state, &windows, &queues);
     let desktop_state = Arc::new(Mutex::new(desktop::DesktopState::default()));
+    message::register(registry, state, &windows, &queues, &desktop_state);
+    windows::register(registry, state, &windows, &queues, &desktop_state);
     desktop::register(registry, state, &windows, &queues, &desktop_state);
-    menus::register(registry, state, &windows, &queues);
+    menus::register(registry, state, &windows, &queues, &desktop_state);
     paint::register(registry, state, &windows, &queues);
     dialogs::register(registry, state, &windows, &queues, &desktop_state);
 

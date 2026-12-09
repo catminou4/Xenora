@@ -57,6 +57,7 @@ const WM_SETFONT: u64 = 0x0030;
 const WM_GETTEXTLENGTH: u64 = 0x000e;
 const WM_ENABLE: u64 = 0x000a;
 const WM_CHAR: u64 = 0x0102;
+const WM_NEXTDLGCTL: u64 = 0x0028;
 const BM_GETCHECK: u64 = 0x00f0;
 const BM_SETCHECK: u64 = 0x00f1;
 pub(super) const BM_CLICK: u64 = 0x00f5;
@@ -692,6 +693,8 @@ fn register_class(
 pub(super) struct Desktop {
     pub windows: Arc<Mutex<WindowState>>,
     pub queues: Arc<Mutex<MessageQueues>>,
+    pub state: Arc<ServicesState>,
+    pub shared: Arc<Mutex<super::desktop::DesktopState>>,
 }
 
 impl Desktop {
@@ -1035,15 +1038,50 @@ struct MessageTask {
     message: u64,
     wparam: u64,
     lparam: u64,
+    /// The dialog-navigation task started by an unhandled `WM_NEXTDLGCTL`.
+    inner: Option<Box<dyn CallbackTask>>,
 }
 
 impl CallbackTask for MessageTask {
     fn resume(
         &mut self,
-        result: u64,
-        _: u64,
+        mut result: u64,
+        teb: u64,
         memory: &mut GuestMemory,
     ) -> Result<CallbackStep, ExitReason> {
+        if let Some(mut inner) = self.inner.take() {
+            match inner.resume(result, teb, memory)? {
+                CallbackStep::Call { entry, args } => {
+                    self.inner = Some(inner);
+                    return Ok(CallbackStep::Call { entry, args });
+                }
+                CallbackStep::Return(value) => {
+                    if self.message == WM_NEXTDLGCTL {
+                        return Ok(CallbackStep::Return(value));
+                    }
+                    result = value;
+                }
+            }
+        }
+        if result == 0 && self.message == WM_NEXTDLGCTL {
+            if let Some(next) = super::dialogs::begin_next_dialog_control(
+                &self.desktop,
+                self.hwnd,
+                teb,
+                self.wparam,
+                self.lparam,
+                memory,
+            )? {
+                match next.step {
+                    CallbackStep::Call { entry, args } => {
+                        self.inner = Some(next.task);
+                        return Ok(CallbackStep::Call { entry, args });
+                    }
+                    CallbackStep::Return(value) => return Ok(CallbackStep::Return(value)),
+                }
+            }
+            return Ok(CallbackStep::Return(0));
+        }
         if result == 0 {
             if let Some(system) = dispatch_system_message(
                 &self.desktop.windows,
@@ -1123,6 +1161,7 @@ pub(super) fn dispatch_to_window(
                 message,
                 wparam,
                 lparam,
+                inner: None,
             }),
             entry,
             args: [hwnd, message, wparam, lparam],
@@ -1257,7 +1296,7 @@ pub(super) fn click_system_button(windows: &mut WindowState, control: u64) -> Op
 /// arrows, Space and Enter. An edit keeps characters and `EM_SETSEL`; a list
 /// box, combo box and scroll bar keep the arrow keys. A control that needs a
 /// different answer must be a guest class and answer itself.
-fn system_dialog_code(window: &Window) -> u64 {
+pub(super) fn system_dialog_code(window: &Window) -> u64 {
     match window.kind {
         WindowKind::System(SystemClass::Button) => {
             let mut code = DLGC_BUTTON;
@@ -1450,10 +1489,13 @@ pub(super) fn register(
     state: &Arc<ServicesState>,
     windows: &Arc<Mutex<WindowState>>,
     queues: &Arc<Mutex<MessageQueues>>,
+    shared: &Arc<Mutex<super::desktop::DesktopState>>,
 ) {
     let desktop = Desktop {
         windows: Arc::clone(windows),
         queues: Arc::clone(queues),
+        state: Arc::clone(state),
+        shared: Arc::clone(shared),
     };
 
     let class_windows = Arc::clone(windows);

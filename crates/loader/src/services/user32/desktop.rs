@@ -170,6 +170,8 @@ pub(super) fn register(
     let desktop = Desktop {
         windows: Arc::clone(windows),
         queues: Arc::clone(queues),
+        state: Arc::clone(state),
+        shared: Arc::clone(shared),
     };
 
     register_focus(registry, state, &desktop, shared);

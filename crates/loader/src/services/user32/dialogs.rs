@@ -23,7 +23,7 @@ use super::dialog_creation::{PreparedChild, prepare};
 use super::windows::{
     Desktop, ERROR_INVALID_WINDOW_HANDLE, ERROR_WINDOW_OF_OTHER_THREAD, SystemClass, Window,
     WindowKind, WindowState, click_system_button, create_dialog, dispatch_to_window, group_bounds,
-    read_ansi_text,
+    read_ansi_text, system_dialog_code,
 };
 use super::{MODULE, MSG_SIZE, MessageQueues, WM_QUIT, prune_message_queues};
 use crate::cpu::ExitReason;
@@ -40,14 +40,18 @@ const WM_CREATE: u64 = 0x0001;
 const WM_NCCREATE: u64 = 0x0081;
 const WM_SETFOCUS: u64 = 0x0007;
 const WM_KILLFOCUS: u64 = 0x0008;
+const WM_NEXTDLGCTL: u64 = 0x0028;
 const WM_KEYDOWN: u64 = 0x0100;
+const WM_CHAR: u64 = 0x0102;
 const WM_SYSCHAR: u64 = 0x0106;
+const EM_SETSEL: u64 = 0x00b1;
 const WM_GETDLGCODE: u64 = 0x0087;
 const WM_COMMAND: u64 = 0x0111;
 const WM_INITDIALOG: u64 = 0x0110;
 const BM_CLICK: u64 = 0x00f5;
 const VK_TAB: u32 = 0x09;
 const VK_SHIFT: u32 = 0x10;
+const VK_MENU: u32 = 0x12;
 const VK_RETURN: u32 = 0x0d;
 const VK_ESCAPE: u32 = 0x1b;
 const VK_SPACE: u32 = 0x20;
@@ -63,6 +67,7 @@ const BS_AUTORADIOBUTTON: u32 = 0x0000_0009;
 const DLGC_WANTARROWS: u32 = 0x0000_0001;
 const DLGC_WANTTAB: u32 = 0x0000_0002;
 const DLGC_WANTALLKEYS: u32 = 0x0000_0004;
+const DLGC_HASSETSEL: u32 = 0x0000_0008;
 const DLGC_WANTCHARS: u32 = 0x0000_0080;
 const MAX_TEMPLATE_BYTES: usize = 65_536;
 const RECT_BYTES: u64 = 16;
@@ -610,6 +615,12 @@ impl DialogKeyTask {
         if code & (u64::from(DLGC_WANTALLKEYS) | u64::from(self.required)) != 0 {
             return Ok(CallbackStep::Return(0));
         }
+        // A control that keeps characters for itself must not have a plain
+        // character stolen as a mnemonic. DLGC_HASSETSEL marks the controls
+        // that own their selection, such as an edit box.
+        if self.message == WM_CHAR && code & u64::from(DLGC_HASSETSEL) != 0 {
+            return Ok(CallbackStep::Return(0));
+        }
         self.plan_and_run(memory)
     }
 
@@ -714,7 +725,7 @@ impl DialogKeyTask {
                 ]),
                 _ => finish(0),
             },
-            WM_SYSCHAR => self.mnemonic_plan(windows),
+            WM_SYSCHAR | WM_CHAR => self.mnemonic_plan(windows),
             _ => finish(0),
         }
     }
@@ -728,6 +739,15 @@ impl DialogKeyTask {
         let Some((index, target)) = find_mnemonic(windows, self.hwnd, character) else {
             return finish(0);
         };
+        // A control that keeps its own selection, such as an edit box, is not
+        // a mnemonic target even when its text contains a matching `&`.
+        let refuses = windows.windows.get(&target).is_some_and(|window| {
+            matches!(window.kind, WindowKind::System(_))
+                && system_dialog_code(window) & u64::from(DLGC_HASSETSEL) != 0
+        });
+        if refuses {
+            return finish(0);
+        }
         let mut plan = VecDeque::new();
         let is_static = windows
             .windows
@@ -916,6 +936,104 @@ impl CallbackTask for DialogKeyTask {
             DialogKeyStage::Run => self.run_actions(memory),
         }
     }
+}
+
+/// A started `WM_NEXTDLGCTL` fallback: the task that continues after a guest
+/// focus callback and its first step.
+pub(super) struct NextDialogStart {
+    pub task: Box<dyn CallbackTask>,
+    pub step: CallbackStep,
+}
+
+/// The fallback that `DefDlgProc` runs for an unhandled `WM_NEXTDLGCTL`.
+///
+/// With a TRUE low word in `lParam`, `wParam` names a direct child to focus.
+/// With FALSE, zero moves to the next tab stop and any other value to the
+/// previous one, wrapping in both directions. An invalid handle changes
+/// nothing. The new control receives the focus notifications and, for an edit
+/// box, the documented select-all.
+pub(super) fn begin_next_dialog_control(
+    desktop: &Desktop,
+    hwnd: u64,
+    teb: u64,
+    wparam: u64,
+    lparam: u64,
+    memory: &mut GuestMemory,
+) -> Result<Option<NextDialogStart>, ExitReason> {
+    let thread = desktop.state.thread_id_of(teb);
+    let focus = {
+        let shared = desktop.shared.lock().expect("desktop state");
+        shared.focus_of(thread)
+    };
+    let (focus, target, select) = {
+        let windows = desktop.windows.lock().expect("guest windows");
+        let Some(dialog) = windows.windows.get(&hwnd) else {
+            return Ok(None);
+        };
+        // Only a dialog procedure has this fallback; a plain guest window
+        // keeps its own answer.
+        if dialog.dialog_proc == 0 {
+            return Ok(None);
+        }
+        let focus = if is_child(&windows, hwnd, focus) {
+            focus
+        } else {
+            0
+        };
+        let target = if lparam & 0xffff != 0 {
+            if !is_child(&windows, hwnd, wparam) {
+                return Ok(None);
+            }
+            wparam
+        } else {
+            let Some(target) = tab_target(&windows, hwnd, focus, wparam != 0) else {
+                return Ok(None);
+            };
+            target
+        };
+        if target == focus {
+            return Ok(None);
+        }
+        let select = windows
+            .windows
+            .get(&target)
+            .is_some_and(|window| matches!(window.kind, WindowKind::System(SystemClass::Edit)));
+        (focus, target, select)
+    };
+    let mut actions = VecDeque::from([DialogAction::Focus {
+        from: focus,
+        to: target,
+    }]);
+    if select {
+        actions.push_back(DialogAction::Send {
+            target,
+            message: EM_SETSEL,
+            wparam: 0,
+            lparam: u64::MAX,
+        });
+    }
+    actions.push_back(DialogAction::Finish(0));
+    let mut task = DialogKeyTask {
+        state: Arc::clone(&desktop.state),
+        desktop: desktop.clone(),
+        desktop_shared: Arc::clone(&desktop.shared),
+        hwnd,
+        thread,
+        teb,
+        message: WM_NEXTDLGCTL,
+        key: 0,
+        message_pointer: 0,
+        focus,
+        required: 0,
+        stage: DialogKeyStage::Run,
+        actions,
+        inner: None,
+    };
+    let step = task.run_actions(memory)?;
+    Ok(Some(NextDialogStart {
+        task: Box::new(task),
+        step,
+    }))
 }
 
 fn is_child(windows: &WindowState, dialog: u64, child: u64) -> bool {
@@ -1143,6 +1261,9 @@ fn required_dlg_code(message: u64, key: u32) -> u32 {
     if message == WM_SYSCHAR {
         return DLGC_WANTALLKEYS;
     }
+    if message == WM_CHAR {
+        return DLGC_WANTCHARS;
+    }
     match key {
         VK_TAB => DLGC_WANTTAB,
         VK_LEFT | VK_UP | VK_RIGHT | VK_DOWN => DLGC_WANTARROWS,
@@ -1203,10 +1324,23 @@ fn is_dialog_message(
             return Ok(CallbackStart::Return(0));
         }
     }
-    if message != WM_KEYDOWN && message != WM_SYSCHAR {
+    if message != WM_KEYDOWN && message != WM_CHAR && message != WM_SYSCHAR {
+        return Ok(CallbackStart::Return(0));
+    }
+    // A plain character is a mnemonic only while Alt is held down. Windows
+    // sends such input as WM_SYSCHAR after translation; a guest may also post
+    // WM_CHAR directly, and the dialog manager applies the same rule.
+    let alt = desktop_shared
+        .lock()
+        .expect("desktop state")
+        .key_state(thread, VK_MENU)
+        & 0x80
+        != 0;
+    if message == WM_CHAR && (!alt || key == 0) {
         return Ok(CallbackStart::Return(0));
     }
     let handled = message == WM_SYSCHAR
+        || message == WM_CHAR
         || matches!(
             key,
             VK_TAB | VK_RETURN | VK_ESCAPE | VK_SPACE | VK_LEFT | VK_UP | VK_RIGHT | VK_DOWN
@@ -1264,6 +1398,8 @@ pub(super) fn register(
     let desktop = Desktop {
         windows: Arc::clone(windows),
         queues: Arc::clone(queues),
+        state: Arc::clone(state),
+        shared: Arc::clone(desktop_shared),
     };
     let shared = Arc::new(Mutex::new(DialogState::default()));
 

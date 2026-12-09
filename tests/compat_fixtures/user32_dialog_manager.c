@@ -3,8 +3,9 @@
 // Original Win64 program that checks the documented Win32 dialog keyboard
 // manager through IsDialogMessageA/W. The expected order comes from the
 // public Dialog Box Keyboard Interface rules: creation-order WS_TABSTOP
-// navigation, WS_GROUP arrow movement, option-button selection, Space clicks,
-// mnemonic labels, WM_GETDLGCODE filtering, focus notifications and
+// navigation, WM_NEXTDLGCTL, WS_GROUP arrow movement, option-button
+// selection, Space clicks, Alt-letter and plain-letter mnemonic labels,
+// WM_GETDLGCODE filtering (including DLGC_HASSETSEL), focus notifications and
 // DM_SETDEFID. The program does not read Xenora source.
 
 typedef unsigned int u32;
@@ -67,7 +68,9 @@ IMPORT __declspec(noreturn) void __stdcall ExitProcess(u32);
 
 #define WM_SETFOCUS 0x0007u
 #define WM_KILLFOCUS 0x0008u
+#define WM_NEXTDLGCTL 0x0028u
 #define WM_KEYDOWN 0x0100u
+#define WM_CHAR 0x0102u
 #define WM_SYSCHAR 0x0106u
 #define WM_COMMAND 0x0111u
 #define WM_GETDLGCODE 0x0087u
@@ -79,6 +82,7 @@ IMPORT __declspec(noreturn) void __stdcall ExitProcess(u32);
 #define DM_SETDEFID 0x0401u
 
 #define VK_SHIFT 0x10u
+#define VK_MENU 0x12u
 #define VK_TAB 0x09u
 #define VK_RETURN 0x0du
 #define VK_ESCAPE 0x1bu
@@ -107,6 +111,7 @@ IMPORT __declspec(noreturn) void __stdcall ExitProcess(u32);
 #define DLGC_WANTARROWS 0x0001u
 #define DLGC_WANTTAB 0x0002u
 #define DLGC_WANTALLKEYS 0x0004u
+#define DLGC_HASSETSEL 0x0008u
 
 #define IDOK 1
 #define IDCANCEL 2
@@ -125,7 +130,7 @@ IMPORT __declspec(noreturn) void __stdcall ExitProcess(u32);
 #define ID_DISABLED 17
 #define ID_HIDDEN 18
 
-static unsigned char template[1024];
+static unsigned char template[2048];
 static u32 template_length;
 
 static handle dialog;
@@ -232,7 +237,7 @@ static void build_template(void)
     item_begin(WS_CHILD | WS_VISIBLE, 5, 5, 40, 10, ID_STATIC);
     item_system(0x0082, "&Name");
     item_begin(WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_BORDER, 50, 5, 80, 12, ID_EDIT);
-    item_system(0x0081, "");
+    item_system(0x0081, "&Select");
     item_begin(WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, 5, 20, 40, 14, IDOK);
     item_system(0x0080, "&OK");
     item_begin(WS_CHILD | WS_VISIBLE | WS_TABSTOP, 50, 20, 40, 14, IDCANCEL);
@@ -263,6 +268,7 @@ static void build_template(void)
     item_system(0x0080, "Tri");
     item_begin(WS_CHILD | WS_VISIBLE | BS_CHECKBOX, 95, 90, 40, 10, ID_MANUAL);
     item_system(0x0080, "Manual");
+    CHECK(template_length <= sizeof(template), 7);
 }
 
 static lresult send_message(handle control, u32 id, u64 wparam, lparam parameter)
@@ -335,6 +341,16 @@ static void set_shift(int down)
     CHECK(SetKeyboardState(keys) == 1, 3);
 }
 
+static void set_alt(int down)
+{
+    unsigned char keys[256];
+    for (int index = 0; index < 256; ++index)
+        keys[index] = 0;
+    if (down)
+        keys[VK_MENU] = 0x80;
+    CHECK(SetKeyboardState(keys) == 1, 6);
+}
+
 static void post_key(u32 id, u64 wparam, int expected, u32 code)
 {
     CHECK(wide_mode ? PostMessageW(dialog, id, wparam, 0)
@@ -364,6 +380,18 @@ static void key(int virtual_key, int expected, u32 code)
 static void mnemonic(char character, int expected, u32 code)
 {
     post_key(WM_SYSCHAR, (u64)(unsigned char)character, expected, code);
+}
+
+static void char_mnemonic(char character, int expected, u32 code)
+{
+    set_alt(1);
+    post_key(WM_CHAR, (u64)(unsigned char)character, expected, code);
+    set_alt(0);
+}
+
+static void next_control(u64 wparam, u64 parameter)
+{
+    (void)send_message(dialog, WM_NEXTDLGCTL, wparam, (lparam)parameter);
 }
 
 static void check_focus(handle expected, u32 code)
@@ -510,6 +538,52 @@ static void run_phase(int wide)
     check_focus(filter2, 155);
     expect_event(0, WM_SETFOCUS, filter2, control_edit, 156);
 
+    // WM_NEXTDLGCTL with a TRUE lParam focuses the named direct child and
+    // reports both sides of the focus change. That child is the new anchor.
+    SetFocus(filter1);
+    reset_records();
+    next_control((u64)filter2, 1);
+    check_focus(filter2, 340);
+    expect_event(0, WM_KILLFOCUS, filter1, filter2, 341);
+    expect_event(1, WM_SETFOCUS, filter2, filter1, 342);
+    CHECK(focus_event_count == 2, 343);
+    CHECK(command_count == 0, 344);
+
+    // A following Tab starts at the control focused by WM_NEXTDLGCTL.
+    reset_records();
+    tab_key(0, 1, 345);
+    check_focus(control_edit, 346);
+    expect_event(0, WM_KILLFOCUS, filter2, control_edit, 347);
+    CHECK(focus_event_count == 1, 348);
+
+    // lParam FALSE: zero is next, non-zero is previous, both with wrap.
+    reset_records();
+    next_control(1, 0);
+    check_focus(filter2, 349);
+    expect_event(0, WM_SETFOCUS, filter2, control_edit, 350);
+    reset_records();
+    next_control(0, 0);
+    check_focus(control_edit, 351);
+    expect_event(0, WM_KILLFOCUS, filter2, control_edit, 352);
+    reset_records();
+    next_control(1, 0);
+    check_focus(filter2, 353);
+    expect_event(0, WM_SETFOCUS, filter2, control_edit, 354);
+
+    // Invalid handles and handles outside the dialog change neither focus
+    // nor the anchor.
+    reset_records();
+    next_control(0xdead, 1);
+    check_focus(filter2, 355);
+    next_control((u64)dialog, 1);
+    check_focus(filter2, 356);
+    CHECK(focus_event_count == 0, 357);
+    CHECK(command_count == 0, 358);
+    reset_records();
+    tab_key(0, 1, 359);
+    check_focus(control_edit, 360);
+    expect_event(0, WM_KILLFOCUS, filter2, control_edit, 361);
+
     // Option buttons: the arrows move and select within their WS_GROUP.
     SetFocus(control_red);
     reset_records();
@@ -613,6 +687,37 @@ static void run_phase(int wide)
     check_focus(control_ok, 269);
     expect_command(0, IDOK, control_ok, 270);
     CHECK(command_count == 1, 273);
+
+    // A plain WM_CHAR with Alt held down is a mnemonic too.
+    SetFocus(control_ok);
+    reset_records();
+    char_mnemonic('a', 1, 430);
+    check_focus(control_apply, 431);
+    expect_command(0, ID_APPLY, control_apply, 432);
+    CHECK(command_count == 1, 433);
+
+    // An edit box keeps a plain character through DLGC_WANTCHARS.
+    SetFocus(control_edit);
+    reset_records();
+    char_mnemonic('a', 0, 434);
+    check_focus(control_edit, 435);
+    CHECK(command_count == 0, 436);
+    CHECK(focus_event_count == 0, 437);
+
+    // Without Alt the same character is not a mnemonic.
+    SetFocus(control_ok);
+    reset_records();
+    post_key(WM_CHAR, (u64)'a', 0, 438);
+    check_focus(control_ok, 439);
+    CHECK(command_count == 0, 440);
+
+    // A control that owns its selection is refused as a mnemonic target.
+    SetFocus(control_ok);
+    reset_records();
+    char_mnemonic('s', 0, 441);
+    check_focus(control_ok, 442);
+    CHECK(command_count == 0, 443);
+    CHECK(focus_event_count == 0, 444);
 
     // A direct BM_CLICK follows the same automatic button rules and notifies.
     SetFocus(control_edit);

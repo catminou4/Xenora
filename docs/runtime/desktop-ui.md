@@ -218,9 +218,10 @@ procedure with `WM_COMMAND` and bit 16 of `wParam` set; it does not post.
   `MB_*` values: `IDOK` 1, `IDCANCEL` 2, `IDABORT` 3, `IDRETRY` 4, `IDIGNORE` 5,
   `IDYES` 6, `IDNO` 7, `IDTRYAGAIN` 10, `IDCONTINUE` 11.
 - `IsDialogMessageA/W` implement the documented dialog keyboard interface
-  for `WM_KEYDOWN` and `WM_SYSCHAR`. A message must target the dialog or one
-  of its direct children. A handled key answers `TRUE`; every other message,
-  including `WM_KEYUP`, answers `FALSE`, so the caller must not dispatch it.
+  for `WM_KEYDOWN`, `WM_CHAR` and `WM_SYSCHAR`. A message must target the
+  dialog or one of its direct children. A handled key answers `TRUE`; every
+  other message, including `WM_KEYUP`, answers `FALSE`, so the caller must not
+  dispatch it.
 - Tab and Shift+Tab walk the enabled, visible `WS_TABSTOP` controls in
   creation order and wrap. Shift+Tab with the focus outside the control chain
   starts at the last stop; plain Tab starts at the first. Ctrl has no separate
@@ -230,8 +231,10 @@ procedure with `WM_COMMAND` and bit 16 of `wParam` set; it does not post.
   `WM_GETDLGCODE` with the key and the `MSG` pointer. A control answer with
   `DLGC_WANTALLKEYS`, or with the bit for that key (`DLGC_WANTTAB`,
   `DLGC_WANTARROWS`, `DLGC_WANTCHARS`), keeps the key and the manager answers
-  `FALSE`. `VK_RETURN`, `VK_ESCAPE` and `WM_SYSCHAR` only honour
-  `DLGC_WANTALLKEYS`. The predefined classes answer as documented: a button
+  `FALSE`. `WM_CHAR` also refuses a focused control that returns
+  `DLGC_HASSETSEL`, so an edit box keeps a plain character. `VK_RETURN`,
+  `VK_ESCAPE` and `WM_SYSCHAR` only honour `DLGC_WANTALLKEYS`. The predefined
+  classes answer as documented: a button
   returns `DLGC_BUTTON` plus `DLGC_DEFPUSHBUTTON`,
   `DLGC_UNDEFPUSHBUTTON` or `DLGC_RADIOBUTTON`; an edit returns
   `DLGC_WANTCHARS | DLGC_HASSETSEL`; a static returns `DLGC_STATIC`; a list
@@ -254,13 +257,17 @@ procedure with `WM_COMMAND` and bit 16 of `wParam` set; it does not post.
   its own notification. A guest `SendMessage` with `BM_CLICK` to a system
   button performs the same automatic check and option-button changes and
   sends the parent `BN_CLICKED`; a disabled or invisible button does nothing.
-- A `WM_SYSCHAR` mnemonic search scans enabled, visible child labels in
-  creation order. It reads the first unescaped `&` (`&&` is a literal
-  ampersand), ignores `SS_NOPREFIX` statics, and compares case-insensitively.
-  A static label moves the focus to the first tab stop after it; any other
-  control moves the focus to itself. The default push button then sends its
-  `BN_CLICKED` command; another button with a unique mnemonic gets
-  `BM_CLICK`; a duplicate mnemonic only moves the focus.
+- A `WM_SYSCHAR` mnemonic search, or an Alt-held `WM_CHAR` search, scans
+  enabled, visible child labels in creation order. It reads the first unescaped
+  `&` (`&&` is a literal ampersand), ignores `SS_NOPREFIX` statics, and compares
+  case-insensitively. A `WM_CHAR` without Alt is ignored. For `WM_CHAR`, the
+  focused control must not return `DLGC_WANTCHARS`, `DLGC_WANTALLKEYS` or
+  `DLGC_HASSETSEL`; for `WM_SYSCHAR` only `DLGC_WANTALLKEYS` blocks. A system
+  control that returns `DLGC_HASSETSEL` is refused as a target. A static label
+  moves the focus to the first tab stop after it; any other control moves the
+  focus to itself. The default push button then sends its `BN_CLICKED` command;
+  another button with a unique mnemonic gets `BM_CLICK`; a duplicate mnemonic
+  only moves the focus.
 - `VK_RETURN` commands the dialog's default identifier. The dialog starts
   with the first enabled, visible `BS_DEFPUSHBUTTON` identifier.
   `DM_GETDEFID` answers `MAKELONG(id, DC_HASDEFID)` or zero, and
@@ -271,6 +278,14 @@ procedure with `WM_COMMAND` and bit 16 of `wParam` set; it does not post.
   `WM_KILLFOCUS` to the losing child (its `wParam` is the gaining handle) and
   `WM_SETFOCUS` to the gaining child (its `wParam` is the losing handle). The
   direct `SetFocus` service still only records the focus.
+- Sending `WM_NEXTDLGCTL` to a dialog whose procedure returns zero runs the
+  `DefDlgProc` fallback. A TRUE low word in `lParam` focuses `wParam`, which
+  must be a direct child. A FALSE low word moves to the next tab stop when
+  `wParam` is zero and to the previous one for any other value, wrapping in
+  both directions. An invalid handle, a handle outside the dialog or a missing
+  tab stop changes neither focus nor the anchor. The move sends the same
+  `WM_KILLFOCUS`/`WM_SETFOCUS` pair; an edit target then receives
+  `EM_SETSEL(0, -1)`.
 
 ## Desktop DLLs
 
@@ -310,11 +325,15 @@ procedure with `WM_COMMAND` and bit 16 of `wParam` set; it does not post.
 - No host input: the pointer never moves, no key is down and the clipboard is
   process-local. A posted message is the only way to continue a modal dialog or
   to feed `IsDialogMessage`.
-- `IsDialogMessage` reads `WM_KEYDOWN` and `WM_SYSCHAR` only. It does not
-  synthesise `WM_CHAR`, so a plain letter mnemonic (without Alt) is not
-  handled; only the `WM_SYSCHAR` form is. `DLGC_HASSETSEL` does not filter a
-  key, `WM_NEXTDLGCTL` is not implemented, and a disabled default button is
-  still commanded by Enter.
+- `IsDialogMessage` reads `WM_KEYDOWN`, `WM_CHAR` and `WM_SYSCHAR`. It does
+  not translate a virtual key or synthesise `WM_CHAR`; the guest must post the
+  character and set `VK_MENU` through `SetKeyboardState` for a plain-letter
+  mnemonic.
+- `WM_NEXTDLGCTL` moves the focus and anchor but does not change the default
+  identifier or repaint a default-button border. `DLGC_HASSETSEL` is consulted
+  on the focused control and on a system target; a guest-class target is not
+  pre-queried before the move. A disabled default button is still commanded by
+  Enter.
 - `DM_SETDEFID` changes the identifier but does not repaint a default-button
   border; Windows itself documents that the old border can remain. A mouse
   double-click, default-button animation and IME interaction are absent
@@ -422,10 +441,10 @@ procedure with `WM_COMMAND` and bit 16 of `wParam` set; it does not post.
   controls. It runs at scheduler quanta 1, 64 and 1024.
 - `cargo test -p xenora-loader --test user32_dialog_manager`: 1 passed. The
   original compiled guest builds a 16-item dialog with a static mnemonic, an
-  edit, two push buttons, three automatic option buttons in one `WS_GROUP`
-  group, an automatic checkbox in a second group, an automatic three-state
-  button, a manual check box, a mnemonic button, three guest-class filters,
-  and disabled and invisible controls. For both
+  edit carrying the `&Select` text, two push buttons, three automatic option
+  buttons in one `WS_GROUP` group, an automatic checkbox in a second group, an
+  automatic three-state button, a manual check box, a mnemonic button, three
+  guest-class filters, and disabled and invisible controls. For both
   `CreateDialogIndirectParamA` and `CreateDialogIndirectParamW` it checks:
   plain Tab from outside focuses the first tab stop; Shift+Tab from outside
   wraps to the last tab stop; Tab wraps from the last to the first; the
@@ -442,11 +461,18 @@ procedure with `WM_COMMAND` and bit 16 of `wParam` set; it does not post.
   checkbox, cycles the three-state button through 1 and 2 back to 0, checks
   the option button, and notifies for a manual check box without changing its
   state, while disabled or invisible buttons do not notify; the parent
-  `WM_COMMAND` reads the already changed check state; the `&Apply` mnemonic
+  `WM_COMMAND` reads the already changed check state;   the `&Apply` mnemonic
   focuses and clicks the button; the `&OK` default mnemonic focuses and
   commands the default button;
   the `&Name` static mnemonic focuses the edit; `&Disabled` and `&Hidden` do
-  not match; `DM_GETDEFID` returns `0x534B0001`; `DM_SETDEFID` switches Enter
+  not match; `WM_NEXTDLGCTL` with an explicit handle and a TRUE `lParam`
+  focuses that child and records both focus notifications, and a following Tab
+  proves the anchor moved; `lParam` FALSE moves next for zero and previous for
+  nonzero, wrapping; invalid handles and the dialog handle leave focus and the
+  anchor unchanged; Alt-held `WM_CHAR` `a` focuses and clicks `&Apply`, the
+  edit keeps the same character through `DLGC_WANTCHARS`, `WM_CHAR` without
+  Alt is ignored, and the `&Select` edit is refused as a mnemonic target
+  through `DLGC_HASSETSEL`; `DM_GETDEFID` returns `0x534B0001`; `DM_SETDEFID` switches Enter
   to Cancel and to an identifier with no control; a cleared default makes
   Enter command `IDOK`; and Escape commands `IDCANCEL`. It runs at scheduler
   quanta 1, 64 and 1024 and checks clean teardown.
