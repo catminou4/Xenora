@@ -421,10 +421,11 @@ procedure with `WM_COMMAND` and bit 16 of `wParam` set; it does not post.
   0 and leaves the queue empty. `EndDialog` then removes the dialog and its
   controls. It runs at scheduler quanta 1, 64 and 1024.
 - `cargo test -p xenora-loader --test user32_dialog_manager`: 1 passed. The
-  original compiled guest builds a 14-item dialog with a static mnemonic, an
+  original compiled guest builds a 16-item dialog with a static mnemonic, an
   edit, two push buttons, three automatic option buttons in one `WS_GROUP`
-  group, an automatic checkbox in a second group, a mnemonic button, three
-  guest-class filters, and disabled and invisible controls. For both
+  group, an automatic checkbox in a second group, an automatic three-state
+  button, a manual check box, a mnemonic button, three guest-class filters,
+  and disabled and invisible controls. For both
   `CreateDialogIndirectParamA` and `CreateDialogIndirectParamW` it checks:
   plain Tab from outside focuses the first tab stop; Shift+Tab from outside
   wraps to the last tab stop; Tab wraps from the last to the first; the
@@ -436,11 +437,14 @@ procedure with `WM_COMMAND` and bit 16 of `wParam` set; it does not post.
   the arrows move and click the option buttons in both directions and wrap
   inside the group; `WS_TABSTOP` follows the reached option button; Space
   toggles the checkbox and clicks the option button; Space on the edit is
-  refused by `DLGC_WANTCHARS`; direct `BM_CLICK` clicks the push button,
-  toggles the checkbox and checks the option button with a notification, and
-  disabled or invisible buttons do not notify; the `&Apply` mnemonic focuses
-  and clicks the button; the `&OK` default mnemonic focuses and commands the
-  default button;
+  refused by `DLGC_WANTCHARS`; direct `BM_CLICK` through both
+  `SendMessageA` and `SendMessageW` clicks the push button, toggles the
+  checkbox, cycles the three-state button through 1 and 2 back to 0, checks
+  the option button, and notifies for a manual check box without changing its
+  state, while disabled or invisible buttons do not notify; the parent
+  `WM_COMMAND` reads the already changed check state; the `&Apply` mnemonic
+  focuses and clicks the button; the `&OK` default mnemonic focuses and
+  commands the default button;
   the `&Name` static mnemonic focuses the edit; `&Disabled` and `&Hidden` do
   not match; `DM_GETDEFID` returns `0x534B0001`; `DM_SETDEFID` switches Enter
   to Cancel and to an identifier with no control; a cleared default makes

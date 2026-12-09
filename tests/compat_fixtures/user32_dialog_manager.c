@@ -49,6 +49,7 @@ IMPORT handle __stdcall CreateDialogIndirectParamW(handle, const void *, handle,
 IMPORT int __stdcall IsDialogMessageA(handle, const struct message *);
 IMPORT int __stdcall IsDialogMessageW(handle, const struct message *);
 IMPORT lresult __stdcall SendMessageA(handle, u32, u64, lparam);
+IMPORT lresult __stdcall SendMessageW(handle, u32, u64, lparam);
 IMPORT int __stdcall PostMessageA(handle, u32, u64, lparam);
 IMPORT int __stdcall PostMessageW(handle, u32, u64, lparam);
 IMPORT int __stdcall GetMessageA(struct message *, handle, u32, u32);
@@ -97,7 +98,9 @@ IMPORT __declspec(noreturn) void __stdcall ExitProcess(u32);
 #define WS_BORDER 0x00800000u
 #define WS_TABSTOP 0x00010000u
 #define WS_GROUP 0x00020000u
+#define BS_CHECKBOX 0x00000002u
 #define BS_AUTOCHECKBOX 0x00000003u
+#define BS_AUTO3STATE 0x00000006u
 #define BS_AUTORADIOBUTTON 0x00000009u
 #define BS_DEFPUSHBUTTON 0x00000001u
 
@@ -117,6 +120,8 @@ IMPORT __declspec(noreturn) void __stdcall ExitProcess(u32);
 #define ID_FILTER1 15
 #define ID_FILTER2 16
 #define ID_FILTER3 19
+#define ID_TRISTATE 20
+#define ID_MANUAL 21
 #define ID_DISABLED 17
 #define ID_HIDDEN 18
 
@@ -134,6 +139,8 @@ static handle control_check;
 static handle control_apply;
 static handle control_disabled;
 static handle control_hidden;
+static handle control_tri;
+static handle control_manual;
 static handle filter1;
 static handle filter2;
 static handle filter3;
@@ -142,6 +149,7 @@ static int wide_mode;
 static struct message message;
 static u64 command_wparam[64];
 static handle command_control[64];
+static u64 command_state[64];
 static int command_count;
 
 struct focus_event {
@@ -211,7 +219,7 @@ static void build_template(void)
     template_length = 0;
     put32(WS_POPUP | WS_CAPTION | DS_MODALFRAME);
     put32(0);
-    put16(14);
+    put16(16);
     put16(0);
     put16(0);
     put16(140);
@@ -251,6 +259,16 @@ static void build_template(void)
     item_system(0x0080, "&Disabled");
     item_begin(WS_CHILD | WS_TABSTOP, 5, 90, 40, 14, ID_HIDDEN);
     item_system(0x0080, "&Hidden");
+    item_begin(WS_CHILD | WS_VISIBLE | BS_AUTO3STATE, 50, 90, 40, 10, ID_TRISTATE);
+    item_system(0x0080, "Tri");
+    item_begin(WS_CHILD | WS_VISIBLE | BS_CHECKBOX, 95, 90, 40, 10, ID_MANUAL);
+    item_system(0x0080, "Manual");
+}
+
+static lresult send_message(handle control, u32 id, u64 wparam, lparam parameter)
+{
+    return wide_mode ? SendMessageW(control, id, wparam, parameter)
+                     : SendMessageA(control, id, wparam, parameter);
 }
 
 static lresult __stdcall filter_procedure(handle hwnd, u32 id, u64 wparam,
@@ -290,6 +308,9 @@ static lresult __stdcall dialog_procedure(handle hwnd, u32 id, u64 wparam,
         if (command_count < 64) {
             command_wparam[command_count] = wparam;
             command_control[command_count] = (handle)parameter;
+            command_state[command_count] = parameter
+                ? (u64)send_message((handle)parameter, BM_GETCHECK, 0, 0)
+                : 0;
             ++command_count;
         }
         return 1;
@@ -358,10 +379,9 @@ static void expect_event(int index, u32 id, handle hwnd, handle wparam, u32 code
     CHECK(focus_events[index].wparam == (u64)wparam, code + 3);
 }
 
-static u64 check_state(handle control, u32 code)
+static u64 check_state(handle control)
 {
-    (void)code;
-    return (u64)SendMessageA(control, BM_GETCHECK, 0, 0);
+    return (u64)send_message(control, BM_GETCHECK, 0, 0);
 }
 
 static void expect_command(int index, u64 id, handle control, u32 code)
@@ -389,6 +409,8 @@ static void run_phase(int wide)
     control_apply = GetDlgItem(dialog, ID_APPLY);
     control_disabled = GetDlgItem(dialog, ID_DISABLED);
     control_hidden = GetDlgItem(dialog, ID_HIDDEN);
+    control_tri = GetDlgItem(dialog, ID_TRISTATE);
+    control_manual = GetDlgItem(dialog, ID_MANUAL);
     filter1 = GetDlgItem(dialog, ID_FILTER1);
     filter2 = GetDlgItem(dialog, ID_FILTER2);
     filter3 = GetDlgItem(dialog, ID_FILTER3);
@@ -400,6 +422,8 @@ static void run_phase(int wide)
     CHECK(control_disabled != 0, 501);
     CHECK(control_hidden != 0, 502);
     CHECK(filter3 != 0, 503);
+    CHECK(control_tri != 0, 504);
+    CHECK(control_manual != 0, 505);
 
     // Plain Tab with the focus outside starts at the first tab stop.
     SetFocus(0);
@@ -493,22 +517,22 @@ static void run_phase(int wide)
     check_focus(control_green, 161);
     expect_command(0, ID_GREEN, control_green, 162);
     CHECK(command_count == 1, 165);
-    CHECK(check_state(control_green, 0) == 1, 166);
-    CHECK(check_state(control_red, 0) == 0, 167);
+    CHECK(check_state(control_green) == 1, 166);
+    CHECK(check_state(control_red) == 0, 167);
 
     reset_records();
     key(VK_RIGHT, 1, 168);
     check_focus(control_blue, 169);
     expect_command(0, ID_BLUE, control_blue, 170);
-    CHECK(check_state(control_blue, 0) == 1, 173);
-    CHECK(check_state(control_green, 0) == 0, 174);
+    CHECK(check_state(control_blue) == 1, 173);
+    CHECK(check_state(control_green) == 0, 174);
 
     // The next control after Blue carries WS_GROUP, so the search wraps.
     reset_records();
     key(VK_RIGHT, 1, 175);
     check_focus(control_red, 176);
     expect_command(0, ID_RED, control_red, 177);
-    CHECK(check_state(control_red, 0) == 1, 180);
+    CHECK(check_state(control_red) == 1, 180);
 
     reset_records();
     key(VK_LEFT, 1, 181);
@@ -548,17 +572,17 @@ static void run_phase(int wide)
     key(VK_SPACE, 1, 190);
     check_focus(control_red, 191);
     expect_command(0, ID_RED, control_red, 192);
-    CHECK(check_state(control_red, 0) == 1, 195);
+    CHECK(check_state(control_red) == 1, 195);
 
     SetFocus(control_check);
     reset_records();
     key(VK_SPACE, 1, 196);
     expect_command(0, ID_CHECK, control_check, 197);
-    CHECK(check_state(control_check, 0) == 1, 200);
+    CHECK(check_state(control_check) == 1, 200);
     reset_records();
     key(VK_SPACE, 1, 201);
     expect_command(0, ID_CHECK, control_check, 202);
-    CHECK(check_state(control_check, 0) == 0, 205);
+    CHECK(check_state(control_check) == 0, 205);
 
     // An edit control keeps characters, so Space is not a dialog click.
     SetFocus(control_edit);
@@ -593,33 +617,60 @@ static void run_phase(int wide)
     // A direct BM_CLICK follows the same automatic button rules and notifies.
     SetFocus(control_edit);
     reset_records();
-    SendMessageA(control_ok, BM_CLICK, 0, 0);
+    send_message(control_ok, BM_CLICK, 0, 0);
     expect_command(0, IDOK, control_ok, 285);
     CHECK(command_count == 1, 288);
-    check_focus(control_edit, 289);
+    CHECK(command_state[0] == 0, 322);
+    check_focus(control_edit, 323);
 
     reset_records();
-    CHECK(check_state(control_check, 0) == 0, 290);
-    SendMessageA(control_check, BM_CLICK, 0, 0);
+    CHECK(check_state(control_check) == 0, 290);
+    send_message(control_check, BM_CLICK, 0, 0);
     expect_command(0, ID_CHECK, control_check, 291);
     CHECK(command_count == 1, 294);
-    CHECK(check_state(control_check, 0) == 1, 295);
+    CHECK(check_state(control_check) == 1, 295);
+    CHECK(command_state[0] == 1, 324);
     reset_records();
-    SendMessageA(control_check, BM_CLICK, 0, 0);
+    send_message(control_check, BM_CLICK, 0, 0);
     CHECK(command_count == 1, 296);
-    CHECK(check_state(control_check, 0) == 0, 297);
+    CHECK(check_state(control_check) == 0, 297);
+    CHECK(command_state[0] == 0, 325);
 
     reset_records();
-    SendMessageA(control_red, BM_CLICK, 0, 0);
+    send_message(control_red, BM_CLICK, 0, 0);
     expect_command(0, ID_RED, control_red, 298);
-    CHECK(check_state(control_red, 0) == 1, 301);
-    CHECK(check_state(control_green, 0) == 0, 302);
-    CHECK(check_state(control_blue, 0) == 0, 303);
+    CHECK(check_state(control_red) == 1, 301);
+    CHECK(check_state(control_green) == 0, 302);
+    CHECK(check_state(control_blue) == 0, 303);
+    CHECK(command_state[0] == 1, 326);
+
+    // The automatic three-state cycle and a manual check box.
+    reset_records();
+    CHECK(check_state(control_tri) == 0, 327);
+    send_message(control_tri, BM_CLICK, 0, 0);
+    expect_command(0, ID_TRISTATE, control_tri, 328);
+    CHECK(check_state(control_tri) == 1, 329);
+    CHECK(command_state[0] == 1, 330);
+    reset_records();
+    send_message(control_tri, BM_CLICK, 0, 0);
+    CHECK(check_state(control_tri) == 2, 331);
+    CHECK(command_state[0] == 2, 332);
+    reset_records();
+    send_message(control_tri, BM_CLICK, 0, 0);
+    CHECK(check_state(control_tri) == 0, 333);
+    CHECK(command_state[0] == 0, 334);
+
+    reset_records();
+    CHECK(check_state(control_manual) == 0, 335);
+    send_message(control_manual, BM_CLICK, 0, 0);
+    expect_command(0, ID_MANUAL, control_manual, 336);
+    CHECK(check_state(control_manual) == 0, 337);
+    CHECK(command_state[0] == 0, 338);
 
     // Disabled and invisible buttons do not answer a click.
     reset_records();
-    SendMessageA(control_disabled, BM_CLICK, 0, 0);
-    SendMessageA(control_hidden, BM_CLICK, 0, 0);
+    send_message(control_disabled, BM_CLICK, 0, 0);
+    send_message(control_hidden, BM_CLICK, 0, 0);
     CHECK(command_count == 0, 304);
 
     // Disabled and invisible labels do not match.

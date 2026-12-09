@@ -39,6 +39,7 @@ fn dialog_manager_follows_the_documented_keyboard_rules() {
         "IsDialogMessageA",
         "IsDialogMessageW",
         "SendMessageA",
+        "SendMessageW",
         "PostMessageA",
         "PostMessageW",
         "GetMessageA",

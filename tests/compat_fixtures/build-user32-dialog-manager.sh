@@ -43,6 +43,7 @@ EXPORTS
     IsDialogMessageA
     IsDialogMessageW
     SendMessageA
+    SendMessageW
     PostMessageA
     PostMessageW
     GetMessageA
