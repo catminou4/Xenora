@@ -396,6 +396,7 @@ impl ThreadTable {
                 Some(Pending::Sleep(_)) => "sleep",
                 Some(Pending::Objects(_)) => "objects",
                 Some(Pending::Srw { .. }) => "srw",
+                Some(Pending::NamedPipe { .. }) => "named_pipe",
                 Some(Pending::Condition(_)) => "condition",
                 Some(Pending::Address(_)) => "address",
                 Some(Pending::TaskQueue { .. }) => "taskqueue",

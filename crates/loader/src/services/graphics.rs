@@ -24,20 +24,16 @@ use crate::cpu::ExitReason;
 use crate::graphics::{
     CommandListType, D3D12_FILTER_MIN_MAG_MIP_POINT, D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
     D3D12_TEXTURE_ADDRESS_MODE_MIRROR, D3D12_TEXTURE_ADDRESS_MODE_MIRROR_ONCE,
-    DXGI_FORMAT_R8G8B8A8_UNORM, DescriptorRange, DescriptorRangeType, GraphicsBackendId,
-    GraphicsContext, GraphicsError, GraphicsHandle, IndexFormat, ResourceDesc, ResourceDimension,
-    ResourceStates, RootParameter, RootSignatureDesc, SamplerDesc, ShaderResourceViewDesc,
-    ShaderVisibility, SrvDimension,
+    DXGI_FORMAT_BC1_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM, DescriptorRange, DescriptorRangeType,
+    GraphicsBackendId, GraphicsContext, GraphicsError, GraphicsHandle, IndexFormat, ResourceDesc,
+    ResourceDimension, ResourceStates, RootParameter, RootSignatureDesc, SamplerDesc,
+    ShaderResourceViewDesc, ShaderVisibility, SrvDimension,
 };
 use crate::imports::{ImportRegistry, ServiceStatus, Win64Args};
 use crate::memory::{GuestMemory, MemoryError};
 use crate::runtime::HResult;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
-
-#[path = "graphics_compute.rs"]
-mod compute;
-mod translated_mrt;
 
 const MODULE: &str = "xenora_graphics.dll";
 const ERROR_TIMEOUT: u32 = 1460;
@@ -85,13 +81,17 @@ fn hresult(error: &GraphicsError) -> u64 {
         | GraphicsError::InvalidQueueHandle
         | GraphicsError::InvalidAllocatorHandle
         | GraphicsError::InvalidCommandListHandle
-        | GraphicsError::InvalidCommandSignatureHandle
         | GraphicsError::InvalidFenceHandle
         | GraphicsError::InvalidResourceHandle
         | GraphicsError::InvalidScissorRect
         | GraphicsError::CopyOutOfRange
-        | GraphicsError::CopyResourceMismatch => invalid_arg(),
-        GraphicsError::ResourceLifetimeViolation => access_denied(),
+        | GraphicsError::CopyResourceMismatch
+        | GraphicsError::InvalidGpuAddress
+        | GraphicsError::GpuAddressConflict
+        | GraphicsError::GpuAddressNotMapped => invalid_arg(),
+        GraphicsError::ResourceLifetimeViolation | GraphicsError::SubmissionFailed => {
+            access_denied()
+        }
         GraphicsError::FenceTimeout { .. } => HResult::from_win32(ERROR_TIMEOUT).guest_return(),
         _ => HResult::FAIL.guest_return(),
     }
@@ -106,7 +106,6 @@ fn is_invalid_handle(error: &GraphicsError) -> bool {
             | GraphicsError::InvalidQueueHandle
             | GraphicsError::InvalidAllocatorHandle
             | GraphicsError::InvalidCommandListHandle
-            | GraphicsError::InvalidCommandSignatureHandle
             | GraphicsError::InvalidFenceHandle
             | GraphicsError::InvalidResourceHandle
     )
@@ -117,9 +116,7 @@ fn is_invalid_handle(error: &GraphicsError) -> bool {
 /// violation is `E_ACCESSDENIED`, and any other error is `E_FAIL`.
 fn binding_hresult(error: &GraphicsError) -> u64 {
     match error {
-        GraphicsError::InvalidDescriptor
-        | GraphicsError::ShaderCompilation(_)
-        | GraphicsError::Unsupported(_) => invalid_arg(),
+        GraphicsError::InvalidDescriptor | GraphicsError::Unsupported(_) => invalid_arg(),
         GraphicsError::ResourceLifetimeViolation => access_denied(),
         _ => hresult(error),
     }
@@ -200,6 +197,15 @@ fn remember_heap(state: &Arc<ServicesState>, heap: GraphicsHandle, info: GuestHe
         return;
     };
     registry.insert(key, (Arc::downgrade(&state.graphics), info));
+}
+
+/// Forget a heap the guest destroyed.
+fn forget_heap(state: &Arc<ServicesState>, heap: GraphicsHandle) {
+    let key = (context_address(state), heap.to_u64());
+    let Ok(mut registry) = heap_registry().lock() else {
+        return;
+    };
+    registry.remove(&key);
 }
 
 /// What the guest created a descriptor heap as, if the handle names a heap
@@ -291,12 +297,7 @@ fn xenora_create_command_queue(
     let device = args.get(0, memory).map_err(ExitReason::MemoryFault)?;
     let list_type = args.get(1, memory).map_err(ExitReason::MemoryFault)? as u32;
     let out = args.get(2, memory).map_err(ExitReason::MemoryFault)?;
-    let list_type = match list_type {
-        0 => CommandListType::Direct,
-        2 => CommandListType::Compute,
-        _ => return Ok(invalid_arg()),
-    };
-    if out == 0 || !writable_out(memory, out) {
+    if list_type != 0 || out == 0 || !writable_out(memory, out) {
         return Ok(invalid_arg());
     }
     let mut graphics = lock_graphics(state)?;
@@ -304,20 +305,12 @@ fn xenora_create_command_queue(
         device,
         memory,
         GraphicsError::InvalidDeviceHandle,
-        |handle| graphics.create_command_queue(handle, list_type),
+        |handle| graphics.create_command_queue(handle, CommandListType::Direct),
     ) {
         Ok(queue) => queue,
         Err(error) => return Ok(hresult(&error)),
     };
-    if compute::publish_handle(
-        &mut graphics,
-        memory,
-        out,
-        queue,
-        GraphicsContext::destroy_command_queue,
-    )
-    .is_err()
-    {
+    if memory.write_u64(out, queue.to_u64()).is_err() {
         return Ok(invalid_arg());
     }
     Ok(ok())
@@ -460,12 +453,7 @@ fn xenora_create_command_allocator(
     let device = args.get(0, memory).map_err(ExitReason::MemoryFault)?;
     let list_type = args.get(1, memory).map_err(ExitReason::MemoryFault)? as u32;
     let out = args.get(2, memory).map_err(ExitReason::MemoryFault)?;
-    let list_type = match list_type {
-        0 => CommandListType::Direct,
-        2 => CommandListType::Compute,
-        _ => return Ok(invalid_arg()),
-    };
-    if out == 0 || !writable_out(memory, out) {
+    if list_type != 0 || out == 0 || !writable_out(memory, out) {
         return Ok(invalid_arg());
     }
     let mut graphics = lock_graphics(state)?;
@@ -473,20 +461,12 @@ fn xenora_create_command_allocator(
         device,
         memory,
         GraphicsError::InvalidDeviceHandle,
-        |handle| graphics.create_command_allocator(handle, list_type),
+        |handle| graphics.create_command_allocator(handle, CommandListType::Direct),
     ) {
         Ok(allocator) => allocator,
         Err(error) => return Ok(hresult(&error)),
     };
-    if compute::publish_handle(
-        &mut graphics,
-        memory,
-        out,
-        allocator,
-        GraphicsContext::destroy_command_allocator,
-    )
-    .is_err()
-    {
+    if memory.write_u64(out, allocator.to_u64()).is_err() {
         return Ok(invalid_arg());
     }
     Ok(ok())
@@ -502,12 +482,7 @@ fn xenora_create_command_list(
     let allocator = args.get(1, memory).map_err(ExitReason::MemoryFault)?;
     let list_type = args.get(2, memory).map_err(ExitReason::MemoryFault)? as u32;
     let out = args.get(3, memory).map_err(ExitReason::MemoryFault)?;
-    let list_type = match list_type {
-        0 => CommandListType::Direct,
-        2 => CommandListType::Compute,
-        _ => return Ok(invalid_arg()),
-    };
-    if out == 0 || !writable_out(memory, out) {
+    if list_type != 0 || out == 0 || !writable_out(memory, out) {
         return Ok(invalid_arg());
     }
     let mut graphics = lock_graphics(state)?;
@@ -521,7 +496,7 @@ fn xenora_create_command_list(
                 memory,
                 GraphicsError::InvalidAllocatorHandle,
                 |allocator_handle| {
-                    graphics.create_command_list(handle, allocator_handle, list_type)
+                    graphics.create_command_list(handle, allocator_handle, CommandListType::Direct)
                 },
             )
         },
@@ -529,15 +504,7 @@ fn xenora_create_command_list(
         Ok(list) => list,
         Err(error) => return Ok(hresult(&error)),
     };
-    if compute::publish_handle(
-        &mut graphics,
-        memory,
-        out,
-        list,
-        compute::destroy_unpublished_list,
-    )
-    .is_err()
-    {
+    if memory.write_u64(out, list.to_u64()).is_err() {
         return Ok(invalid_arg());
     }
     Ok(ok())
@@ -626,7 +593,7 @@ fn xenora_create_render_target(
 }
 
 fn guest_sampled_texture_format(format: u32) -> bool {
-    crate::graphics::TextureFormat::from_dxgi(format).is_some()
+    matches!(format, DXGI_FORMAT_R8G8B8A8_UNORM | DXGI_FORMAT_BC1_UNORM)
 }
 
 /// Create a sampled RGBA8 or BC1 texture whose tightly packed data are the
@@ -683,7 +650,6 @@ struct GuestTexture {
     width: u32,
     height: u32,
     mip_levels: u32,
-    layers: u32,
     format: u32,
     backing: u64,
 }
@@ -696,8 +662,8 @@ fn guest_texture_desc(bytes: &[u8; 64]) -> Option<GuestTexture> {
     let width = u32::try_from(wide(16)).ok()?;
     let supported = word(0) == D3D12_RESOURCE_DIMENSION_TEXTURE2D
         && (alignment == 0 || alignment == DEFAULT_PLACEMENT_ALIGNMENT)
-        // Bounded array layers, one sample, unknown layout and no flags.
-        && (1..=16).contains(&half(28))
+        // One slice, one sample, unknown layout and no flags.
+        && half(28) == 1
         && word(36) == 1
         && word(40) == 0
         && word(44) == 0
@@ -708,7 +674,6 @@ fn guest_texture_desc(bytes: &[u8; 64]) -> Option<GuestTexture> {
         height: word(24),
         // Zero asks D3D12 for the full chain, which is not supported.
         mip_levels: u32::from(half(30)),
-        layers: u32::from(half(28)),
         format: word(32),
         backing: wide(56),
     })
@@ -741,12 +706,11 @@ fn xenora_create_texture2d_from_desc(
         memory,
         GraphicsError::InvalidDeviceHandle,
         |handle| {
-            graphics.create_committed_texture2d_layers(
+            graphics.create_committed_texture2d_mips(
                 handle,
                 texture.width,
                 texture.height,
                 texture.mip_levels,
-                texture.layers,
                 texture.format,
                 ResourceStates::COMMON,
                 (texture.backing != 0).then_some(texture.backing),
@@ -807,13 +771,98 @@ fn xenora_create_descriptor_heap(
     Ok(ok())
 }
 
+/// Copy a contiguous range of descriptors between two guest heaps.
+fn xenora_copy_descriptors(
+    state: &Arc<ServicesState>,
+    args: &Win64Args,
+    memory: &mut GuestMemory,
+) -> Result<u64, ExitReason> {
+    let dst_heap = args.get(0, memory).map_err(ExitReason::MemoryFault)?;
+    let dst_slot = args.get(1, memory).map_err(ExitReason::MemoryFault)? as u32;
+    let src_heap = args.get(2, memory).map_err(ExitReason::MemoryFault)?;
+    let src_slot = args.get(3, memory).map_err(ExitReason::MemoryFault)? as u32;
+    let count = args.get(4, memory).map_err(ExitReason::MemoryFault)? as u32;
+    let Some((dst_handle, dst_info)) = named_heap(state, dst_heap, memory) else {
+        return Ok(invalid_arg());
+    };
+    let Some((src_handle, src_info)) = named_heap(state, src_heap, memory) else {
+        return Ok(invalid_arg());
+    };
+    if dst_info.heap_type != src_info.heap_type
+        || dst_info.device != src_info.device
+        || dst_slot
+            .checked_add(count)
+            .is_none_or(|end| end > dst_info.num_descriptors)
+        || src_slot
+            .checked_add(count)
+            .is_none_or(|end| end > src_info.num_descriptors)
+    {
+        return Ok(invalid_arg());
+    }
+    let mut graphics = lock_graphics(state)?;
+    match graphics.copy_descriptors(dst_handle, dst_slot, src_handle, src_slot, count) {
+        Ok(()) => Ok(ok()),
+        Err(error) => Ok(binding_hresult(&error)),
+    }
+}
+
+/// Copy descriptors within one heap, the `CopyDescriptorsSimple` shape.
+fn xenora_copy_descriptors_simple(
+    state: &Arc<ServicesState>,
+    args: &Win64Args,
+    memory: &mut GuestMemory,
+) -> Result<u64, ExitReason> {
+    let heap = args.get(0, memory).map_err(ExitReason::MemoryFault)?;
+    let dst_slot = args.get(1, memory).map_err(ExitReason::MemoryFault)? as u32;
+    let src_slot = args.get(2, memory).map_err(ExitReason::MemoryFault)? as u32;
+    let count = args.get(3, memory).map_err(ExitReason::MemoryFault)? as u32;
+    let Some((heap_handle, info)) = named_heap(state, heap, memory) else {
+        return Ok(invalid_arg());
+    };
+    if dst_slot
+        .checked_add(count)
+        .is_none_or(|end| end > info.num_descriptors)
+        || src_slot
+            .checked_add(count)
+            .is_none_or(|end| end > info.num_descriptors)
+    {
+        return Ok(invalid_arg());
+    }
+    let mut graphics = lock_graphics(state)?;
+    match graphics.copy_descriptors_simple(heap_handle, dst_slot, src_slot, count) {
+        Ok(()) => Ok(ok()),
+        Err(error) => Ok(binding_hresult(&error)),
+    }
+}
+
+/// Write the increment size for a `D3D12_DESCRIPTOR_HEAP_TYPE` to `pOut`.
+fn xenora_get_descriptor_handle_increment_size(
+    state: &Arc<ServicesState>,
+    args: &Win64Args,
+    memory: &mut GuestMemory,
+) -> Result<u64, ExitReason> {
+    let heap_type = args.get(0, memory).map_err(ExitReason::MemoryFault)? as u32;
+    let out = args.get(1, memory).map_err(ExitReason::MemoryFault)?;
+    if out == 0 || !memory.check_write(out, 4).is_ok() {
+        return Ok(invalid_arg());
+    }
+    let graphics = lock_graphics(state)?;
+    let increment = match graphics.descriptor_handle_increment_size(heap_type) {
+        Ok(increment) => increment,
+        Err(error) => return Ok(binding_hresult(&error)),
+    };
+    if memory.write_u32(out, increment).is_err() {
+        return Ok(invalid_arg());
+    }
+    Ok(ok())
+}
+
 /// Write a shader resource view into slot `slot` of a view heap of `device`.
 fn write_shader_resource_view(
     state: &Arc<ServicesState>,
     memory: &GuestMemory,
     (device, heap, slot, resource): (u64, u64, u32, u64),
     desc: ShaderResourceViewDesc,
-    layers: (u32, u32),
 ) -> Result<u64, ExitReason> {
     let Some((heap_handle, heap_info)) = named_heap(state, heap, memory) else {
         return Ok(invalid_arg());
@@ -837,15 +886,7 @@ fn write_shader_resource_view(
         resource,
         memory,
         GraphicsError::InvalidResourceHandle,
-        |resource_handle| {
-            graphics.create_shader_resource_view_layers(
-                resource_handle,
-                &desc,
-                layers.0,
-                layers.1,
-                dest,
-            )
-        },
+        |resource_handle| graphics.create_shader_resource_view(resource_handle, &desc, dest),
     );
     match result {
         Ok(()) => Ok(ok()),
@@ -873,7 +914,7 @@ fn xenora_create_shader_resource_view(
         most_detailed_mip: 0,
         mip_levels: 1,
     };
-    write_shader_resource_view(state, memory, (device, heap, slot, resource), desc, (0, 1))
+    write_shader_resource_view(state, memory, (device, heap, slot, resource), desc)
 }
 
 /// `D3D12_SRV_DIMENSION_TEXTURE2D`.
@@ -884,30 +925,19 @@ const DEFAULT_COMPONENT_MAPPING: u32 = 0x1688;
 /// A `Texture2D` view from a 40-byte Win64
 /// `D3D12_SHADER_RESOURCE_VIEW_DESC`: default component mapping, plane zero and
 /// no LOD clamp.
-fn guest_view_desc(bytes: &[u8; 40]) -> Option<(ShaderResourceViewDesc, (u32, u32))> {
+fn guest_view_desc(bytes: &[u8; 40]) -> Option<ShaderResourceViewDesc> {
     let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap_or_default());
-    if !guest_sampled_texture_format(word(0)) || word(8) != DEFAULT_COMPONENT_MAPPING {
-        return None;
-    }
-    let (view_dimension, layers) = match word(4) {
-        D3D12_SRV_DIMENSION_TEXTURE2D if word(24) == 0 && f32::from_bits(word(28)) == 0.0 => {
-            (SrvDimension::Texture2D, (0, 1))
-        }
-        5 if word(32) == 0 && f32::from_bits(word(36)) == 0.0 => {
-            (SrvDimension::Texture2DArray, (word(24), word(28)))
-        }
-        9 if f32::from_bits(word(24)) == 0.0 => (SrvDimension::TextureCube, (0, 6)),
-        _ => return None,
-    };
-    Some((
-        ShaderResourceViewDesc {
-            format: word(0),
-            view_dimension,
-            most_detailed_mip: word(16),
-            mip_levels: word(20),
-        },
-        layers,
-    ))
+    let supported = guest_sampled_texture_format(word(0))
+        && word(4) == D3D12_SRV_DIMENSION_TEXTURE2D
+        && word(8) == DEFAULT_COMPONENT_MAPPING
+        && word(24) == 0
+        && f32::from_bits(word(28)) == 0.0;
+    supported.then(|| ShaderResourceViewDesc {
+        format: word(0),
+        view_dimension: SrvDimension::Texture2D,
+        most_detailed_mip: word(16),
+        mip_levels: word(20),
+    })
 }
 
 /// Write a shader resource view with an explicit mip range from a guest
@@ -926,10 +956,10 @@ fn xenora_create_shader_resource_view_from_desc(
     if !address.is_multiple_of(8) || memory.read_bytes(address, &mut bytes).is_err() {
         return Ok(invalid_arg());
     }
-    let Some((desc, layers)) = guest_view_desc(&bytes) else {
+    let Some(desc) = guest_view_desc(&bytes) else {
         return Ok(invalid_arg());
     };
-    write_shader_resource_view(state, memory, (device, heap, slot, resource), desc, layers)
+    write_shader_resource_view(state, memory, (device, heap, slot, resource), desc)
 }
 
 /// Write a sampler into a heap slot.
@@ -957,7 +987,6 @@ fn xenora_create_sampler(
     };
     let desc = SamplerDesc {
         filter,
-        comparison: None,
         address_u,
         address_v,
         address_w: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
@@ -1007,30 +1036,13 @@ fn xenora_create_sampler_from_desc(
     ] = words;
     if address_w != D3D12_TEXTURE_ADDRESS_MODE_CLAMP
         || anisotropy != 1
-        || (filter & 0x80 == 0 && comparison != 1)
+        || comparison != 1
         || !f32::from_bits(max).is_finite()
     {
         return Ok(invalid_arg());
     }
-    let comparison = if filter & 0x80 != 0 {
-        use xenora_ref::depth::CompareFunction;
-        Some(match comparison {
-            1 => CompareFunction::Never,
-            2 => CompareFunction::Less,
-            3 => CompareFunction::Equal,
-            4 => CompareFunction::LessEqual,
-            5 => CompareFunction::Greater,
-            6 => CompareFunction::NotEqual,
-            7 => CompareFunction::GreaterEqual,
-            8 => CompareFunction::Always,
-            _ => return Ok(invalid_arg()),
-        })
-    } else {
-        None
-    };
     let desc = SamplerDesc {
         filter,
-        comparison,
         address_u,
         address_v,
         address_w,
@@ -1256,7 +1268,7 @@ fn xenora_set_graphics_root_descriptor_table(
     let root_parameter_index = args.get(1, memory).map_err(ExitReason::MemoryFault)? as u32;
     let heap = args.get(2, memory).map_err(ExitReason::MemoryFault)?;
     let slot = args.get(3, memory).map_err(ExitReason::MemoryFault)? as u32;
-    if root_parameter_index >= 64 {
+    if root_parameter_index > 1 {
         return Ok(invalid_arg());
     }
     let Some((heap_handle, heap_info)) = named_heap(state, heap, memory) else {
@@ -1299,10 +1311,7 @@ fn xenora_set_vertex_buffer(
     let resource = args.get(2, memory).map_err(ExitReason::MemoryFault)?;
     let offset = args.get(3, memory).map_err(ExitReason::MemoryFault)? as usize;
     let stride = args.get(4, memory).map_err(ExitReason::MemoryFault)? as usize;
-    if slot > 1
-        || (slot == 0 && stride < MIN_VERTEX_STRIDE)
-        || (slot == 1 && resource == 0 && (offset != 0 || stride != 0))
-    {
+    if slot != 0 || stride < MIN_VERTEX_STRIDE {
         return Ok(invalid_arg());
     }
     let mut graphics = lock_graphics(state)?;
@@ -1311,22 +1320,12 @@ fn xenora_set_vertex_buffer(
         memory,
         GraphicsError::InvalidCommandListHandle,
         |list_handle| {
-            if slot == 1 && resource == 0 {
-                return graphics.cmd_set_translated_instance_buffer(list_handle, None);
-            }
             with_handle(
                 resource,
                 memory,
                 GraphicsError::InvalidResourceHandle,
                 |resource_handle| {
-                    if slot == 0 {
-                        graphics.cmd_set_vertex_buffer(list_handle, resource_handle, offset, stride)
-                    } else {
-                        graphics.cmd_set_translated_instance_buffer(
-                            list_handle,
-                            Some((resource_handle, offset, stride)),
-                        )
-                    }
+                    graphics.cmd_set_vertex_buffer(list_handle, resource_handle, offset, stride)
                 },
             )
         },
@@ -1499,242 +1498,6 @@ fn xenora_draw_indexed(
     }
 }
 
-/// Create a bounded D32_FLOAT depth/stencil resource.
-fn xenora_create_depth_stencil(
-    state: &Arc<ServicesState>,
-    args: &Win64Args,
-    memory: &mut GuestMemory,
-) -> Result<u64, ExitReason> {
-    let device = args.get(0, memory).map_err(ExitReason::MemoryFault)?;
-    let width = args.get(1, memory).map_err(ExitReason::MemoryFault)? as u32;
-    let height = args.get(2, memory).map_err(ExitReason::MemoryFault)? as u32;
-    let out = args.get(3, memory).map_err(ExitReason::MemoryFault)?;
-    if out == 0 || !writable_out(memory, out) {
-        return Ok(invalid_arg());
-    }
-    let mut graphics = lock_graphics(state)?;
-    let resource = match with_handle(
-        device,
-        memory,
-        GraphicsError::InvalidDeviceHandle,
-        |handle| graphics.create_depth_stencil(handle, width, height),
-    ) {
-        Ok(resource) => resource,
-        Err(error) => return Ok(binding_hresult(&error)),
-    };
-    if memory.write_u64(out, resource.to_u64()).is_err() {
-        return Ok(invalid_arg());
-    }
-    Ok(ok())
-}
-
-/// Create a translated RDNA2 graphics PSO. ABI:
-/// `(device, rootSignature, vsAddress, vsBytes, psAddress, psBytes, out)`.
-fn xenora_create_graphics_pipeline_state(
-    state: &Arc<ServicesState>,
-    args: &Win64Args,
-    memory: &mut GuestMemory,
-) -> Result<u64, ExitReason> {
-    let device = args.get(0, memory).map_err(ExitReason::MemoryFault)?;
-    let root_signature = args.get(1, memory).map_err(ExitReason::MemoryFault)?;
-    let vs_address = args.get(2, memory).map_err(ExitReason::MemoryFault)?;
-    let vs_length = args.get(3, memory).map_err(ExitReason::MemoryFault)? as usize;
-    let ps_address = args.get(4, memory).map_err(ExitReason::MemoryFault)?;
-    let ps_length = args.get(5, memory).map_err(ExitReason::MemoryFault)? as usize;
-    let out = args.get(6, memory).map_err(ExitReason::MemoryFault)?;
-    let valid_code = |address: u64, length: usize| {
-        address != 0 && (4..=1024).contains(&length) && length.is_multiple_of(4)
-    };
-    if out == 0
-        || !writable_out(memory, out)
-        || !valid_code(vs_address, vs_length)
-        || !valid_code(ps_address, ps_length)
-    {
-        return Ok(invalid_arg());
-    }
-    let mut vertex = vec![0; vs_length];
-    let mut pixel = vec![0; ps_length];
-    if memory.read_bytes(vs_address, &mut vertex).is_err()
-        || memory.read_bytes(ps_address, &mut pixel).is_err()
-    {
-        return Ok(invalid_arg());
-    }
-    let mut graphics = lock_graphics(state)?;
-    let pipeline = with_handle(
-        device,
-        memory,
-        GraphicsError::InvalidDeviceHandle,
-        |device_handle| {
-            with_handle(
-                root_signature,
-                memory,
-                GraphicsError::InvalidDescriptor,
-                |root_handle| {
-                    graphics.create_graphics_pipeline_state(
-                        device_handle,
-                        root_handle,
-                        &vertex,
-                        &pixel,
-                    )
-                },
-            )
-        },
-    );
-    let pipeline = match pipeline {
-        Ok(pipeline) => pipeline,
-        Err(error) => return Ok(binding_hresult(&error)),
-    };
-    if memory.write_u64(out, pipeline.to_u64()).is_err() {
-        return Ok(invalid_arg());
-    }
-    Ok(ok())
-}
-
-fn two_handle_command(
-    state: &Arc<ServicesState>,
-    args: &Win64Args,
-    memory: &mut GuestMemory,
-    invalid_second: GraphicsError,
-    mut op: impl FnMut(
-        &mut GraphicsContext,
-        GraphicsHandle,
-        GraphicsHandle,
-    ) -> Result<(), GraphicsError>,
-) -> Result<u64, ExitReason> {
-    let first = args.get(0, memory).map_err(ExitReason::MemoryFault)?;
-    let second = args.get(1, memory).map_err(ExitReason::MemoryFault)?;
-    let mut graphics = lock_graphics(state)?;
-    let result = with_handle(
-        first,
-        memory,
-        GraphicsError::InvalidCommandListHandle,
-        |first_handle| {
-            with_handle(second, memory, invalid_second.clone(), |second_handle| {
-                op(&mut graphics, first_handle, second_handle)
-            })
-        },
-    );
-    match result {
-        Ok(()) => Ok(ok()),
-        Err(error) => Ok(binding_hresult(&error)),
-    }
-}
-
-fn xenora_set_pipeline_state(
-    state: &Arc<ServicesState>,
-    args: &Win64Args,
-    memory: &mut GuestMemory,
-) -> Result<u64, ExitReason> {
-    two_handle_command(
-        state,
-        args,
-        memory,
-        GraphicsError::InvalidDescriptor,
-        |graphics, list, pipeline| graphics.cmd_set_pipeline_state(list, pipeline),
-    )
-}
-
-fn xenora_set_graphics_root_constant_buffer_view(
-    state: &Arc<ServicesState>,
-    args: &Win64Args,
-    memory: &mut GuestMemory,
-) -> Result<u64, ExitReason> {
-    let list = args.get(0, memory).map_err(ExitReason::MemoryFault)?;
-    let parameter = args.get(1, memory).map_err(ExitReason::MemoryFault)? as u32;
-    let address = args.get(2, memory).map_err(ExitReason::MemoryFault)?;
-    let mut graphics = lock_graphics(state)?;
-    let result = with_handle(
-        list,
-        memory,
-        GraphicsError::InvalidCommandListHandle,
-        |list| graphics.cmd_set_graphics_root_constant_buffer_view(list, parameter, address),
-    );
-    match result {
-        Ok(()) => Ok(ok()),
-        Err(error) => Ok(binding_hresult(&error)),
-    }
-}
-
-fn xenora_set_depth_stencil_target(
-    state: &Arc<ServicesState>,
-    args: &Win64Args,
-    memory: &mut GuestMemory,
-) -> Result<u64, ExitReason> {
-    let list = args.get(0, memory).map_err(ExitReason::MemoryFault)?;
-    let resource = args.get(1, memory).map_err(ExitReason::MemoryFault)?;
-    let mut graphics = lock_graphics(state)?;
-    let result = with_handle(
-        list,
-        memory,
-        GraphicsError::InvalidCommandListHandle,
-        |list| {
-            if resource == 0 {
-                graphics.cmd_set_depth_stencil_target(list, None)
-            } else {
-                with_handle(
-                    resource,
-                    memory,
-                    GraphicsError::InvalidResourceHandle,
-                    |resource| graphics.cmd_set_depth_stencil_target(list, Some(resource)),
-                )
-            }
-        },
-    );
-    match result {
-        Ok(()) => Ok(ok()),
-        Err(error) => Ok(binding_hresult(&error)),
-    }
-}
-
-fn xenora_clear_depth_stencil_view(
-    state: &Arc<ServicesState>,
-    args: &Win64Args,
-    memory: &mut GuestMemory,
-) -> Result<u64, ExitReason> {
-    let list = args.get(0, memory).map_err(ExitReason::MemoryFault)?;
-    let target = args.get(1, memory).map_err(ExitReason::MemoryFault)?;
-    let depth = f32::from_bits(args.get(2, memory).map_err(ExitReason::MemoryFault)? as u32);
-    let mut graphics = lock_graphics(state)?;
-    let result = with_handle(
-        list,
-        memory,
-        GraphicsError::InvalidCommandListHandle,
-        |list| {
-            with_handle(
-                target,
-                memory,
-                GraphicsError::InvalidResourceHandle,
-                |target| graphics.cmd_clear_depth_stencil(list, target, depth),
-            )
-        },
-    );
-    match result {
-        Ok(()) => Ok(ok()),
-        Err(error) => Ok(binding_hresult(&error)),
-    }
-}
-
-fn xenora_set_depth_stencil_state(
-    state: &Arc<ServicesState>,
-    args: &Win64Args,
-    memory: &mut GuestMemory,
-) -> Result<u64, ExitReason> {
-    let list = args.get(0, memory).map_err(ExitReason::MemoryFault)?;
-    let test = args.get(1, memory).map_err(ExitReason::MemoryFault)? != 0;
-    let write = args.get(2, memory).map_err(ExitReason::MemoryFault)? != 0;
-    let mut graphics = lock_graphics(state)?;
-    let result = with_handle(
-        list,
-        memory,
-        GraphicsError::InvalidCommandListHandle,
-        |list| graphics.cmd_set_depth_stencil_state(list, test, write),
-    );
-    match result {
-        Ok(()) => Ok(ok()),
-        Err(error) => Ok(binding_hresult(&error)),
-    }
-}
-
 /// End recording so the list can be executed.
 fn xenora_close_command_list(
     state: &Arc<ServicesState>,
@@ -1748,6 +1511,54 @@ fn xenora_close_command_list(
         memory,
         GraphicsError::InvalidCommandListHandle,
         |list_handle| graphics.close_command_list(list_handle),
+    );
+    match result {
+        Ok(()) => Ok(ok()),
+        Err(error) => Ok(hresult(&error)),
+    }
+}
+
+/// Reset a closed or recording command list onto an allocator.
+fn xenora_reset_command_list(
+    state: &Arc<ServicesState>,
+    args: &Win64Args,
+    memory: &mut GuestMemory,
+) -> Result<u64, ExitReason> {
+    let list = args.get(0, memory).map_err(ExitReason::MemoryFault)?;
+    let allocator = args.get(1, memory).map_err(ExitReason::MemoryFault)?;
+    let mut graphics = lock_graphics(state)?;
+    let result = with_handle(
+        list,
+        memory,
+        GraphicsError::InvalidCommandListHandle,
+        |list_handle| {
+            with_handle(
+                allocator,
+                memory,
+                GraphicsError::InvalidAllocatorHandle,
+                |allocator_handle| graphics.reset_command_list(list_handle, allocator_handle),
+            )
+        },
+    );
+    match result {
+        Ok(()) => Ok(ok()),
+        Err(error) => Ok(hresult(&error)),
+    }
+}
+
+/// Reset a command allocator once every list that uses it is closed.
+fn xenora_reset_command_allocator(
+    state: &Arc<ServicesState>,
+    args: &Win64Args,
+    memory: &mut GuestMemory,
+) -> Result<u64, ExitReason> {
+    let allocator = args.get(0, memory).map_err(ExitReason::MemoryFault)?;
+    let mut graphics = lock_graphics(state)?;
+    let result = with_handle(
+        allocator,
+        memory,
+        GraphicsError::InvalidAllocatorHandle,
+        |allocator_handle| graphics.reset_command_allocator(allocator_handle),
     );
     match result {
         Ok(()) => Ok(ok()),
@@ -1846,6 +1657,181 @@ fn xenora_get_last_frame_info(
         return Ok(invalid_arg());
     }
     Ok(ok())
+}
+
+/// Reserve a guest GPU virtual address range on a device.
+fn xenora_reserve_gpu_address(
+    state: &Arc<ServicesState>,
+    args: &Win64Args,
+    memory: &mut GuestMemory,
+) -> Result<u64, ExitReason> {
+    let device = args.get(0, memory).map_err(ExitReason::MemoryFault)?;
+    let base = args.get(1, memory).map_err(ExitReason::MemoryFault)?;
+    let size = args.get(2, memory).map_err(ExitReason::MemoryFault)?;
+    let mut graphics = lock_graphics(state)?;
+    let result = with_handle(
+        device,
+        memory,
+        GraphicsError::InvalidDeviceHandle,
+        |device_handle| graphics.reserve_gpu_address(device_handle, base, size),
+    );
+    match result {
+        Ok(()) => Ok(ok()),
+        Err(error) => Ok(hresult(&error)),
+    }
+}
+
+/// Map a committed resource range into an existing reservation.
+fn xenora_map_gpu_address(
+    state: &Arc<ServicesState>,
+    args: &Win64Args,
+    memory: &mut GuestMemory,
+) -> Result<u64, ExitReason> {
+    let device = args.get(0, memory).map_err(ExitReason::MemoryFault)?;
+    let base = args.get(1, memory).map_err(ExitReason::MemoryFault)?;
+    let size = args.get(2, memory).map_err(ExitReason::MemoryFault)?;
+    let resource = args.get(3, memory).map_err(ExitReason::MemoryFault)?;
+    let offset = args.get(4, memory).map_err(ExitReason::MemoryFault)?;
+    let mut graphics = lock_graphics(state)?;
+    let result = with_handle(
+        device,
+        memory,
+        GraphicsError::InvalidDeviceHandle,
+        |device_handle| {
+            with_handle(
+                resource,
+                memory,
+                GraphicsError::InvalidResourceHandle,
+                |resource_handle| {
+                    graphics.map_gpu_address(device_handle, base, size, resource_handle, offset)
+                },
+            )
+        },
+    );
+    match result {
+        Ok(()) => Ok(ok()),
+        Err(error) => Ok(hresult(&error)),
+    }
+}
+
+/// Remove the resource from a reservation without releasing the range.
+fn xenora_unmap_gpu_address(
+    state: &Arc<ServicesState>,
+    args: &Win64Args,
+    memory: &mut GuestMemory,
+) -> Result<u64, ExitReason> {
+    let device = args.get(0, memory).map_err(ExitReason::MemoryFault)?;
+    let base = args.get(1, memory).map_err(ExitReason::MemoryFault)?;
+    let mut graphics = lock_graphics(state)?;
+    let result = with_handle(
+        device,
+        memory,
+        GraphicsError::InvalidDeviceHandle,
+        |device_handle| graphics.unmap_gpu_address(device_handle, base),
+    );
+    match result {
+        Ok(()) => Ok(ok()),
+        Err(error) => Ok(hresult(&error)),
+    }
+}
+
+/// Release an unmapped reservation.
+fn xenora_release_gpu_address(
+    state: &Arc<ServicesState>,
+    args: &Win64Args,
+    memory: &mut GuestMemory,
+) -> Result<u64, ExitReason> {
+    let device = args.get(0, memory).map_err(ExitReason::MemoryFault)?;
+    let base = args.get(1, memory).map_err(ExitReason::MemoryFault)?;
+    let mut graphics = lock_graphics(state)?;
+    let result = with_handle(
+        device,
+        memory,
+        GraphicsError::InvalidDeviceHandle,
+        |device_handle| graphics.release_gpu_address(device_handle, base),
+    );
+    match result {
+        Ok(()) => Ok(ok()),
+        Err(error) => Ok(hresult(&error)),
+    }
+}
+
+/// Translate a guest GPU virtual address to its resource and byte offset.
+fn xenora_translate_gpu_address(
+    state: &Arc<ServicesState>,
+    args: &Win64Args,
+    memory: &mut GuestMemory,
+) -> Result<u64, ExitReason> {
+    let device = args.get(0, memory).map_err(ExitReason::MemoryFault)?;
+    let address = args.get(1, memory).map_err(ExitReason::MemoryFault)?;
+    let len = args.get(2, memory).map_err(ExitReason::MemoryFault)?;
+    let out_resource = args.get(3, memory).map_err(ExitReason::MemoryFault)?;
+    let out_offset = args.get(4, memory).map_err(ExitReason::MemoryFault)?;
+    if out_resource == 0
+        || out_offset == 0
+        || !writable_out(memory, out_resource)
+        || !writable_out(memory, out_offset)
+    {
+        return Ok(invalid_arg());
+    }
+    let graphics = lock_graphics(state)?;
+    let (resource, offset) = match with_handle(
+        device,
+        memory,
+        GraphicsError::InvalidDeviceHandle,
+        |device_handle| graphics.translate_gpu_address(device_handle, address, len),
+    ) {
+        Ok(translated) => translated,
+        Err(error) => return Ok(hresult(&error)),
+    };
+    if memory.write_u64(out_resource, resource.to_u64()).is_err()
+        || memory
+            .write_u64(out_offset, u64::try_from(offset).unwrap_or(u64::MAX))
+            .is_err()
+    {
+        return Ok(invalid_arg());
+    }
+    Ok(ok())
+}
+
+/// Destroy a descriptor heap and forget its guest slot inventory.
+fn xenora_destroy_descriptor_heap(
+    state: &Arc<ServicesState>,
+    args: &Win64Args,
+    memory: &mut GuestMemory,
+) -> Result<u64, ExitReason> {
+    let raw = args.get(0, memory).map_err(ExitReason::MemoryFault)?;
+    let Some((heap, _)) = named_heap(state, raw, memory) else {
+        return Ok(invalid_arg());
+    };
+    let mut graphics = lock_graphics(state)?;
+    match graphics.destroy_descriptor_heap(heap) {
+        Ok(()) => {
+            forget_heap(state, heap);
+            Ok(ok())
+        }
+        Err(error) => Ok(hresult(&error)),
+    }
+}
+
+/// Destroy a root signature.
+fn xenora_destroy_root_signature(
+    state: &Arc<ServicesState>,
+    args: &Win64Args,
+    memory: &mut GuestMemory,
+) -> Result<u64, ExitReason> {
+    let root_signature = args.get(0, memory).map_err(ExitReason::MemoryFault)?;
+    let mut graphics = lock_graphics(state)?;
+    let result = with_handle(
+        root_signature,
+        memory,
+        GraphicsError::InvalidDescriptor,
+        |signature_handle| graphics.destroy_root_signature(signature_handle),
+    );
+    match result {
+        Ok(()) => Ok(ok()),
+        Err(error) => Ok(hresult(&error)),
+    }
 }
 
 /// Destroy a resource.
@@ -1976,7 +1962,6 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
     export!("XenoraCreateCommandList", xenora_create_command_list);
     export!("XenoraCreateBuffer", xenora_create_buffer);
     export!("XenoraCreateRenderTarget", xenora_create_render_target);
-    export!("XenoraCreateDepthStencil", xenora_create_depth_stencil);
     export!("XenoraCreateTexture2D", xenora_create_texture2d);
     export!(
         "XenoraCreateTexture2DFromDesc",
@@ -1987,6 +1972,15 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
         xenora_create_shader_resource_view_from_desc
     );
     export!("XenoraCreateDescriptorHeap", xenora_create_descriptor_heap);
+    export!("XenoraCopyDescriptors", xenora_copy_descriptors);
+    export!(
+        "XenoraCopyDescriptorsSimple",
+        xenora_copy_descriptors_simple
+    );
+    export!(
+        "XenoraGetDescriptorHandleIncrementSize",
+        xenora_get_descriptor_handle_increment_size
+    );
     export!(
         "XenoraCreateShaderResourceView",
         xenora_create_shader_resource_view
@@ -2010,81 +2004,31 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
         "XenoraSetGraphicsRootDescriptorTable",
         xenora_set_graphics_root_descriptor_table
     );
-    export!(
-        "XenoraCreateGraphicsPipelineState",
-        xenora_create_graphics_pipeline_state
-    );
-    export!(
-        "XenoraCreateTranslatedDepthStencil",
-        translated_mrt::create_depth_stencil
-    );
-    export!(
-        "XenoraCreateTranslatedPipelineState",
-        translated_mrt::create_pipeline
-    );
-    export!(
-        "XenoraCreateTranslatedPipelineStateEx",
-        translated_mrt::create_pipeline_ex
-    );
-    export!(
-        "XenoraSetTranslatedRenderTargets",
-        translated_mrt::set_render_targets
-    );
-    export!(
-        "XenoraSetTranslatedDepthStencil",
-        translated_mrt::set_depth_stencil
-    );
-    export!(
-        "XenoraSetTranslatedStencilReference",
-        translated_mrt::set_stencil_reference
-    );
-    export!(
-        "XenoraSetTranslatedConstantBuffer",
-        translated_mrt::set_constant_buffer
-    );
-    export!("XenoraSetScissorRect", translated_mrt::set_scissor_rect);
-    export!("XenoraSetPipelineState", xenora_set_pipeline_state);
-    export!(
-        "XenoraSetGraphicsRootConstantBufferView",
-        xenora_set_graphics_root_constant_buffer_view
-    );
-    export!(
-        "XenoraSetDepthStencilTarget",
-        xenora_set_depth_stencil_target
-    );
-    export!(
-        "XenoraClearDepthStencilView",
-        xenora_clear_depth_stencil_view
-    );
-    export!("XenoraSetDepthStencilState", xenora_set_depth_stencil_state);
     export!("XenoraSetVertexBuffer", xenora_set_vertex_buffer);
     export!("XenoraSetIndexBuffer", xenora_set_index_buffer);
     export!("XenoraSetRenderTarget", xenora_set_render_target);
     export!("XenoraSetViewport", xenora_set_viewport);
     export!("XenoraDraw", xenora_draw);
     export!("XenoraDrawIndexed", xenora_draw_indexed);
-    export!(
-        "XenoraDrawIndexedInstanced",
-        translated_mrt::draw_indexed_instanced
-    );
-    export!(
-        "XenoraSetTranslatedInputLayout",
-        translated_mrt::set_input_layout
-    );
-    export!(
-        "XenoraCreateCommandSignature",
-        translated_mrt::create_command_signature
-    );
-    export!("XenoraExecuteIndirect", translated_mrt::execute_indirect);
-    export!(
-        "XenoraDestroyCommandSignature",
-        translated_mrt::destroy_command_signature
-    );
-    export!("XenoraResourceBarrier", translated_mrt::resource_barrier);
     export!("XenoraCloseCommandList", xenora_close_command_list);
+    export!("XenoraResetCommandList", xenora_reset_command_list);
+    export!(
+        "XenoraResetCommandAllocator",
+        xenora_reset_command_allocator
+    );
     export!("XenoraExecuteCommandLists", xenora_execute_command_lists);
     export!("XenoraReadbackResource", xenora_readback_resource);
     export!("XenoraGetLastFrameInfo", xenora_get_last_frame_info);
+    export!("XenoraReserveGpuAddress", xenora_reserve_gpu_address);
+    export!("XenoraMapGpuAddress", xenora_map_gpu_address);
+    export!("XenoraUnmapGpuAddress", xenora_unmap_gpu_address);
+    export!("XenoraReleaseGpuAddress", xenora_release_gpu_address);
+    export!("XenoraTranslateGpuAddress", xenora_translate_gpu_address);
+    export!(
+        "XenoraDestroyDescriptorHeap",
+        xenora_destroy_descriptor_heap
+    );
+    export!("XenoraDestroyRootSignature", xenora_destroy_root_signature);
     export!("XenoraDestroyResource", xenora_destroy_resource);
     export!("XenoraDestroyCommandList", xenora_destroy_command_list);
     export!(
@@ -2093,7 +2037,6 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
     );
     export!("XenoraDestroyCommandQueue", xenora_destroy_command_queue);
     export!("XenoraDestroyDevice", xenora_destroy_device);
-    compute::register(registry, state);
 }
 
 #[cfg(test)]
@@ -2360,7 +2303,7 @@ mod tests {
             }]),
         };
         RootSignature {
-            version: 1,
+            static_samplers: vec![], version: 1,
             flags: 0,
             parameters: vec![table(0), table(3)],
         }
@@ -2416,7 +2359,7 @@ mod tests {
 
         use crate::root_signature_codec::{Binding, Parameter, RootSignature};
         let constants = RootSignature {
-            version: 1,
+            static_samplers: vec![], version: 1,
             flags: 0,
             parameters: vec![Parameter {
                 visibility: 0,
@@ -2481,7 +2424,7 @@ mod tests {
         // binding sits in the second, appended range of a multi-range table,
         // and visibility ALL makes the sampler visible to the pixel stage.
         let generalized = RootSignature {
-            version: 1,
+            static_samplers: vec![], version: 1,
             flags: 0,
             parameters: vec![
                 Parameter {
@@ -2508,7 +2451,7 @@ mod tests {
         // descriptors crosses that boundary and must not allocate a handle.
         let before = live_objects(&state);
         let overflowing = RootSignature {
-            version: 1,
+            static_samplers: vec![], version: 1,
             flags: 0,
             parameters: vec![
                 Parameter {
@@ -3075,48 +3018,20 @@ mod tests {
             rsp: 0,
         };
         let valid = [0u32, 1, 4, 3, 0, 1, 1, 0, 0, 0, 0, 0, 1.0f32.to_bits()];
-        // Translated mip sampling (#2914) made every non-comparison point or
-        // linear `D3D12_FILTER` (the bits of 0x15), a LOD bias in
-        // [-16, 15.99] and an ordered nonzero MinLOD legal descriptors. The
-        // authored legacy draw refuses such a sampler when it executes; see
-        // `tests/graphics_textures.rs`. Filter values:
-        // https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ne-d3d12-d3d12_filter
-        let accepted = [0x01, 0x04, 0x05, 0x10, 0x11, 0x14, 0x15]
-            .map(|filter| (0, filter, ok()))
-            .into_iter()
-            .chain(
-                [
-                    (4, 1.0f32.to_bits()),
-                    (4, (-16.0f32).to_bits()),
-                    (4, 15.99f32.to_bits()),
-                    (11, 1.0f32.to_bits()),
-                ]
-                .map(|(field, value)| (field, value, ok())),
-            );
-        let refused = [
-            (0, 0x02),  // no D3D12_FILTER uses this bit
-            (0, 0x55),  // ANISOTROPIC
-            (0, 0x95),  // COMPARISON_MIN_MAG_MIP_LINEAR
-            (0, 0x115), // MINIMUM_MIN_MAG_MIP_LINEAR
-            (0, 0x195), // MAXIMUM_MIN_MAG_MIP_LINEAR
+        for (field, value) in [
+            (0, 0x15),
             (1, 0),
             (2, 6),
             (3, 2),
-            (4, 16.0f32.to_bits()),
-            (4, (-16.5f32).to_bits()),
-            (4, f32::NAN.to_bits()),
+            (4, 1.0f32.to_bits()),
             (5, 2),
             (6, 2),
             (7, 0.5f32.to_bits()),
-            (11, 2.0f32.to_bits()), // above MaxLOD
-            (11, (-1.0f32).to_bits()),
-            (11, f32::NAN.to_bits()),
+            (11, 1.0f32.to_bits()),
             (12, f32::NAN.to_bits()),
             (12, f32::INFINITY.to_bits()),
             (12, (-1.0f32).to_bits()),
-        ]
-        .map(|(field, value)| (field, value, invalid_arg()));
-        for (field, value, expected) in accepted.chain(refused) {
+        ] {
             let mut words = valid;
             words[field] = value;
             memory
@@ -3130,8 +3045,8 @@ mod tests {
                 .unwrap();
             assert_eq!(
                 xenora_create_sampler_from_desc(&state, &args, &mut memory).unwrap(),
-                expected,
-                "field {field} value {value:#x}"
+                invalid_arg(),
+                "field {field}"
             );
         }
         memory
@@ -3216,7 +3131,7 @@ mod tests {
         let mut memory = memory();
         let device = create_device_handle(&state, &mut memory);
         let out = HANDLE_SLOT + 64;
-        for (width, height, format) in [(3, 4, 71), (4, 5, 71), (516, 4, 71), (4, 4, 72)] {
+        for (width, height, format) in [(3, 4, 71), (4, 5, 71), (68, 4, 71), (4, 4, 72)] {
             memory.write_u64(out, 0xface).unwrap();
             let args = call_args(
                 &mut memory,
@@ -3725,6 +3640,150 @@ mod tests {
         assert_eq!(
             u32::from_le_bytes(info[12..16].try_into().expect("draw count")),
             1
+        );
+    }
+
+    #[test]
+    fn gpu_address_exports_reserve_map_translate_and_release() {
+        let state = state();
+        let mut memory = memory();
+        let device = create_device_handle(&state, &mut memory);
+        let buffer_args = call_args(
+            &mut memory,
+            device,
+            VERTEX_ADDRESS,
+            64,
+            HANDLE_SLOT + 8,
+            &[],
+        );
+        assert_eq!(
+            xenora_create_buffer(&state, &buffer_args, &mut memory).expect("service call succeeds"),
+            ok()
+        );
+        let resource = memory.read_u64(HANDLE_SLOT + 8).expect("buffer handle");
+        let base = 0x2_0000_0000u64;
+
+        let reserve_args = Win64Args {
+            rcx: device,
+            rdx: base,
+            r8: 64,
+            r9: 0,
+            rsp: 0,
+        };
+        assert_eq!(
+            xenora_reserve_gpu_address(&state, &reserve_args, &mut memory)
+                .expect("service call succeeds"),
+            ok()
+        );
+        assert_eq!(
+            xenora_reserve_gpu_address(&state, &reserve_args, &mut memory)
+                .expect("service call succeeds"),
+            E_INVALIDARG_HRESULT
+        );
+
+        let map_args = call_args(&mut memory, device, base, 64, resource, &[0]);
+        assert_eq!(
+            xenora_map_gpu_address(&state, &map_args, &mut memory).expect("service call succeeds"),
+            ok()
+        );
+
+        // A mapped resource cannot be destroyed through the guest ABI.
+        let destroy_args = Win64Args {
+            rcx: resource,
+            rdx: 0,
+            r8: 0,
+            r9: 0,
+            rsp: 0,
+        };
+        assert_eq!(
+            xenora_destroy_resource(&state, &destroy_args, &mut memory)
+                .expect("service call succeeds"),
+            E_ACCESSDENIED_HRESULT
+        );
+
+        let out_resource = HANDLE_SLOT + 16;
+        let out_offset = HANDLE_SLOT + 24;
+        let translate_args = call_args(
+            &mut memory,
+            device,
+            base + 0x20,
+            4,
+            out_resource,
+            &[out_offset],
+        );
+        assert_eq!(
+            xenora_translate_gpu_address(&state, &translate_args, &mut memory)
+                .expect("service call succeeds"),
+            ok()
+        );
+        assert_eq!(
+            memory.read_u64(out_resource).expect("translated resource"),
+            resource
+        );
+        assert_eq!(
+            memory.read_u64(out_offset).expect("translated offset"),
+            0x20
+        );
+
+        // An unwritable output pointer is rejected before the translation.
+        let bad_args = call_args(
+            &mut memory,
+            device,
+            base,
+            4,
+            UNMAPPED_ADDRESS,
+            &[out_offset],
+        );
+        assert_eq!(
+            xenora_translate_gpu_address(&state, &bad_args, &mut memory)
+                .expect("service call succeeds"),
+            E_INVALIDARG_HRESULT
+        );
+
+        let unmap_args = Win64Args {
+            rcx: device,
+            rdx: base,
+            r8: 0,
+            r9: 0,
+            rsp: 0,
+        };
+        assert_eq!(
+            xenora_unmap_gpu_address(&state, &unmap_args, &mut memory)
+                .expect("service call succeeds"),
+            ok()
+        );
+        assert_eq!(
+            xenora_translate_gpu_address(&state, &translate_args, &mut memory)
+                .expect("service call succeeds"),
+            E_INVALIDARG_HRESULT
+        );
+        assert_eq!(
+            xenora_release_gpu_address(&state, &unmap_args, &mut memory)
+                .expect("service call succeeds"),
+            ok()
+        );
+        // The range is gone, so releasing it again is an invalid argument.
+        assert_eq!(
+            xenora_release_gpu_address(&state, &unmap_args, &mut memory)
+                .expect("service call succeeds"),
+            E_INVALIDARG_HRESULT
+        );
+        assert_eq!(
+            xenora_destroy_resource(&state, &destroy_args, &mut memory)
+                .expect("service call succeeds"),
+            ok()
+        );
+        let destroy_device_args = Win64Args {
+            rcx: device,
+            rdx: 0,
+            r8: 0,
+            r9: 0,
+            rsp: 0,
+        };
+        assert_eq!(
+            xenora_destroy_device(&state, &destroy_device_args, &mut memory)
+                .expect("service call succeeds"),
+            ok()
         );
     }
 }

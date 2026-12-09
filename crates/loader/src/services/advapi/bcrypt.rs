@@ -88,6 +88,7 @@ pub(crate) enum CngAlgorithm {
     Sha512,
     Aes,
     Asymmetric(xenora_cng::Algorithm),
+    EcdsaP256,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,6 +131,7 @@ impl CngAlgorithm {
             Self::Sha512 => "SHA512",
             Self::Aes => "AES",
             Self::Asymmetric(algorithm) => algorithm.name(),
+            Self::EcdsaP256 => "ECDSA_P256",
         }
     }
 
@@ -144,7 +146,7 @@ impl CngAlgorithm {
             Self::Sha384 => 4,
             Self::Sha512 => 5,
             Self::Aes => 6,
-            Self::Asymmetric(_) => 7,
+            Self::Asymmetric(_) | Self::EcdsaP256 => 7,
         }
     }
 
@@ -155,7 +157,7 @@ impl CngAlgorithm {
             Self::Sha256 => 32,
             Self::Sha384 => 48,
             Self::Sha512 => 64,
-            Self::Rng | Self::Aes | Self::Asymmetric(_) => 0,
+            Self::Rng | Self::Aes | Self::Asymmetric(_) | Self::EcdsaP256 => 0,
         }
     }
 
@@ -164,7 +166,7 @@ impl CngAlgorithm {
             Self::Md5 | Self::Sha1 | Self::Sha256 => 64,
             Self::Sha384 | Self::Sha512 => 128,
             Self::Aes => AES_BLOCK_BYTES,
-            Self::Rng | Self::Asymmetric(_) => 0,
+            Self::Rng | Self::Asymmetric(_) | Self::EcdsaP256 => 0,
         }
     }
 }
@@ -204,7 +206,7 @@ impl DigestState {
                 CngAlgorithm::Sha512 => {
                     Self::HmacSha512(<hmac::Hmac<sha2::Sha512> as Mac>::new_from_slice(key).ok()?)
                 }
-                CngAlgorithm::Rng | CngAlgorithm::Aes | CngAlgorithm::Asymmetric(_) => {
+                CngAlgorithm::Rng | CngAlgorithm::Aes | CngAlgorithm::Asymmetric(_) | CngAlgorithm::EcdsaP256 => {
                     unreachable!("RNG and AES have no hash digest")
                 }
             });
@@ -215,7 +217,7 @@ impl DigestState {
             CngAlgorithm::Sha256 => Self::Sha256(sha2::Sha256::new()),
             CngAlgorithm::Sha384 => Self::Sha384(sha2::Sha384::new()),
             CngAlgorithm::Sha512 => Self::Sha512(sha2::Sha512::new()),
-            CngAlgorithm::Rng | CngAlgorithm::Aes | CngAlgorithm::Asymmetric(_) => {
+            CngAlgorithm::Rng | CngAlgorithm::Aes | CngAlgorithm::Asymmetric(_) | CngAlgorithm::EcdsaP256 => {
                 unreachable!("RNG and AES have no hash digest")
             }
         })
@@ -290,6 +292,7 @@ pub(crate) struct CngState {
     keys: BTreeMap<u64, SymmetricKey>,
     pairs: BTreeMap<u64, asymmetric::Pair>,
     secrets: BTreeMap<u64, asymmetric::Agreed>,
+    keys209: BTreeMap<u64, asym209::Key209>,
 }
 
 fn status(code: u32) -> Result<u64, ExitReason> {
@@ -446,7 +449,7 @@ pub(crate) fn bcrypt_open_algorithm_provider_typed(
         if algorithm == CngAlgorithm::Rng && flags != 0 {
             return Err(STATUS_NOT_SUPPORTED);
         }
-        if matches!(algorithm, CngAlgorithm::Aes | CngAlgorithm::Asymmetric(_)) && flags != 0 {
+        if matches!(algorithm, CngAlgorithm::Aes | CngAlgorithm::Asymmetric(_) | CngAlgorithm::EcdsaP256) && flags != 0 {
             return Err(STATUS_NOT_SUPPORTED);
         }
         if cng.providers.len() >= MAX_PROVIDERS {
@@ -885,7 +888,7 @@ pub(crate) fn bcrypt_get_property_typed(
         let (algorithm, chaining) = if let Some(opened) = cng.providers.get(&object_handle) {
             (
                 opened.algorithm,
-                (!matches!(opened.algorithm, CngAlgorithm::Asymmetric(_)))
+                (!matches!(opened.algorithm, CngAlgorithm::Asymmetric(_) | CngAlgorithm::EcdsaP256))
                     .then_some(opened.chaining),
             )
         } else if let Some(object) = cng.hashes.get(&object_handle) {

@@ -106,7 +106,8 @@ pub(crate) fn bcrypt_derive_key_pbkdf2_typed(
             CngAlgorithm::Md5
             | CngAlgorithm::Rng
             | CngAlgorithm::Aes
-            | CngAlgorithm::Asymmetric(_) => {
+            | CngAlgorithm::Asymmetric(_)
+            | CngAlgorithm::EcdsaP256 => {
                 return Err(STATUS_NOT_SUPPORTED);
             }
         };

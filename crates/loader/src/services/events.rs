@@ -44,6 +44,7 @@ pub(super) enum Waitable {
     Semaphore {
         count: i32,
         maximum: i32,
+        name: Option<SemaphoreName>,
     },
     /// Owned by a process and guest TEB; the owner may acquire it recursively.
     Mutex {
@@ -64,7 +65,7 @@ pub(super) enum Waitable {
 }
 
 impl Waitable {
-    fn is_ready(&self, teb: (u32, u64)) -> bool {
+    pub(super) fn is_ready(&self, teb: (u32, u64)) -> bool {
         match self {
             Self::Event { signaled, .. } => *signaled,
             Self::Semaphore { count, .. } => *count > 0,
@@ -74,7 +75,7 @@ impl Waitable {
     }
 
     /// Take the signal; true if it was an abandoned mutex.
-    fn consume(&mut self, teb: (u32, u64)) -> bool {
+    pub(super) fn consume(&mut self, teb: (u32, u64)) -> bool {
         match self {
             Self::Event {
                 manual_reset,
@@ -149,7 +150,6 @@ fn insert_named_waitable(
     wide: bool,
     object: Waitable,
     access: u32,
-    address: u64,
 ) -> Result<u64, ExitReason> {
     create_named_waitable(state, memory, teb, name, wide, object, access, true)
 }
@@ -197,6 +197,12 @@ fn create_named_waitable(
     if !valid {
         return state.fail(teb, ERROR_INVALID_PARAMETER, 0);
     }
+    let tag = Some(SemaphoreName { owner: state.process_id, text: name.clone() });
+    let object = match object {
+        Waitable::Mutex { owner, recursion, abandoned, .. } => Waitable::Mutex { owner, recursion, abandoned, name: tag.clone() },
+        Waitable::Semaphore { count, maximum, .. } => Waitable::Semaphore { count, maximum, name: tag },
+        other => other,
+    };
     let object = Arc::new(Mutex::new(object));
     if let Err(error) = named.insert(name, NamedObject::Waitable(Arc::downgrade(&object))) {
         return state.fail(teb, error, 0);
@@ -737,7 +743,7 @@ fn create_semaphore_inner(
         teb,
         name,
         wide,
-        Waitable::Semaphore { count, maximum },
+        Waitable::Semaphore { count, maximum, name: None },
         access,
         maximum > 0 && count >= 0 && count <= maximum,
     )
@@ -1032,6 +1038,7 @@ pub(super) fn create_dxgi_latency_signal(
     let object = Arc::new(Mutex::new(Waitable::Semaphore {
         count: maximum as i32,
         maximum: maximum as i32,
+        name: None,
     }));
     let mut objects = state.objects.lock().expect("guest object state");
     let handle = insert_waitable_handle(&mut objects, state, teb, Arc::clone(&object), SYNCHRONIZE)
@@ -1117,6 +1124,7 @@ pub(super) fn create_mutex_ex_typed(
             owner: owned.then_some(owner_key(state, teb)),
             recursion: u32::from(owned),
             abandoned: false,
+            name: None,
         },
         access,
     )
@@ -1176,6 +1184,7 @@ pub(super) fn create_mutex_typed(
             owner: owned.then_some(owner_key(state, teb)),
             recursion: u32::from(owned),
             abandoned: false,
+            name: None,
         },
         MUTEX_ALL_ACCESS,
     )
@@ -1316,7 +1325,7 @@ fn find_named_event200(o:&ObjectState,s:&ServicesState,name:&str)->Option<Arc<Mu
     o.handles.values().any(|v|matches!(v,GuestObject::Waitable{state,..} if Arc::ptr_eq(state,&object))).then_some(object)
 }
 pub(super) fn create_named_event200(s:&ServicesState,m:&GuestMemory,teb:u64,attrs:u64,name:u64,flags:u32,access:u32)->Result<u64,ExitReason>{
-    if name==0{return create_event_ex_typed(s,teb,attrs,name,flags as u64,access as u64);}
+    if name==0{return create_event_ex_typed(s,m,teb,attrs,name,flags as u64,access as u64,true);}
     if attrs!=0||access&!EVENT_ALL_ACCESS!=0{return s.fail(teb,ERROR_NOT_SUPPORTED,0);}if flags&!3!=0{return s.fail(teb,ERROR_INVALID_PARAMETER,0);}
     if !m.can_read(name,2){return s.fail(teb,ERROR_NOT_SUPPORTED,0);}
     let name=match read_waitable_name(m,name,true,true){Ok(v)=>v,Err(e)=>return s.fail(teb,e,0)};let mut o=s.objects.lock().expect("guest object state");
@@ -1406,7 +1415,7 @@ pub(super) fn find_named_mutex(
         let waitable = state.lock().expect("guest waitable state");
         match &*waitable {
             Waitable::Mutex { name: Some(existing), .. }
-                if std::ptr::eq(existing.owner.as_ptr(), owner) && existing.text == name =>
+                if existing.owner == owner.process_id && existing.text == name =>
             {
                 Some(Arc::clone(state))
             }
@@ -1431,7 +1440,7 @@ pub(super) fn find_semaphore(
             Waitable::Semaphore {
                 name: Some(existing),
                 ..
-            } if std::ptr::eq(existing.owner.as_ptr(), owner) && existing.text == name => {
+            } if existing.owner == owner.process_id && existing.text == name => {
                 Some(Arc::clone(state))
             }
             _ => None,
@@ -1493,9 +1502,8 @@ pub(super) fn validate_event_handle(state: &ServicesState, handle: u64) -> bool 
 
 pub(crate) const MAX_SEMAPHORE_NAME_UNITS: usize = 260;
 
+#[derive(Clone)]
 pub(super) struct SemaphoreName {
-    // Spawned guests share the backing object table. Their namespaces are
-    // distinct, and a weak reference does not keep an ended guest alive.
-    owner: Weak<ServicesState>,
+    owner: u32,
     text: String,
 }

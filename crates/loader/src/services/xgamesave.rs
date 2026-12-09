@@ -108,6 +108,9 @@ fn save_error(error: SaveError) -> u64 {
         SaveError::HandleExpired => E_GS_HANDLE_EXPIRED,
         SaveError::ContainerInUse => E_UNEXPECTED,
         SaveError::CorruptContainer(_) | SaveError::Io(_) | SaveError::PoisonedLock => E_UNEXPECTED,
+        // wave101 publication-consistency failures are internal states, not
+        // guest-visible save data errors.
+        SaveError::PublicationNotSynced(_) | SaveError::HistoryNotFinalized(_) | SaveError::DeletionCleanupIncomplete(_) => E_UNEXPECTED,
     }
 }
 

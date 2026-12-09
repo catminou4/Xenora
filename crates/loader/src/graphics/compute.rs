@@ -270,13 +270,11 @@ impl GraphicsContext {
         let GraphicsCommand::Compute(ComputeCommand::SetTable { heap, slot }) = command else {
             return false;
         };
-        self.descriptor_heap(*heap)
-            .ok()
-            .and_then(|heap| heap.slots.get(*slot as usize..*slot as usize + TABLE_WIDTH))
-            .is_some_and(|slots| {
-                slots.iter().any(|descriptor|
-                matches!(descriptor, Some(Descriptor::Compute(view)) if view.resource == resource))
+        self.descriptor_heap(*heap).ok().is_some_and(|heap| {
+            (*slot as usize..*slot as usize + TABLE_WIDTH).any(|index| {
+                matches!(heap.slots.get(index), Some(Descriptor::Compute(view)) if view.resource == resource)
             })
+        })
     }
 
     fn record_compute(
@@ -385,14 +383,7 @@ impl GraphicsContext {
         Ok(())
     }
 
-    pub fn destroy_descriptor_heap(&mut self, handle: GraphicsHandle) -> Result<(), GraphicsError> {
-        self.descriptor_heap(handle)?;
-        if self.command_lists.values().any(|list| list.commands.iter().any(|command| matches!(command, GraphicsCommand::SetDescriptorHeaps { heaps } if heaps.contains(&handle)) || matches!(command, GraphicsCommand::Compute(ComputeCommand::SetTable { heap, .. }) if *heap == handle))) {
-            return Err(GraphicsError::ResourceLifetimeViolation);
-        }
-        self.descriptor_heaps.remove(&handle.id);
-        Ok(())
-    }
+
 
     pub(super) fn execute_compute_list(
         &mut self,
@@ -597,11 +588,10 @@ impl GraphicsContext {
         backend: GraphicsBackendId,
         staged: &mut HashMap<GraphicsHandle, GraphicsResource>,
     ) -> Result<(), GraphicsError> {
-        let descriptors = self
-            .descriptor_heap(heap)?
-            .slots
-            .get(slot as usize..slot as usize + TABLE_WIDTH)
-            .ok_or(GraphicsError::InvalidDescriptor)?;
+        let heap_ref = self.descriptor_heap(heap)?;
+        let descriptors: Vec<Option<Descriptor>> = (slot as usize..slot as usize + TABLE_WIDTH)
+            .map(|index| heap_ref.slots.get(index))
+            .collect();
         let mut dispatch = Dispatch {
             thread_group_count: groups,
             group_width: pipeline.width,

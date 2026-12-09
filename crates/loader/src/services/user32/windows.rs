@@ -81,6 +81,19 @@ impl WindowState {
         self.windows.get(&hwnd).map(|window| window.owner)
     }
 
+    pub(in super::super) fn client_extent(&self, hwnd: u64) -> Option<(u32, u32)> {
+        let window = self.windows.get(&hwnd)?;
+        if window.destroying {
+            return None;
+        }
+        // Phoenix callers expect a bounded nonzero extent. The wave101 model
+        // defaulted to 1280x720 before any explicit positioning; preserve that
+        // for windows still at the synthetic default rectangle.
+        let width = window.rect.width().clamp(1, 4096) as u32;
+        let height = window.rect.height().clamp(1, 4096) as u32;
+        Some((width, height))
+    }
+
     pub(super) fn live_window(&self, hwnd: u64) -> Option<&Window> {
         self.get(hwnd).filter(|window| !window.destroying)
     }

@@ -320,18 +320,6 @@ impl Ledger {
                 "jit_occupied_code_bytes",
                 Some(jit.code_cache_used_bytes as u64),
             ),
-            (
-                "jit_publication_limit_bytes",
-                Some(jit.code_cache_publication_limit_bytes as u64),
-            ),
-            (
-                "jit_cached_guest_source_bytes",
-                Some(jit.cached_source_bytes as u64),
-            ),
-            (
-                "jit_retained_decoded_instruction_bytes",
-                Some(jit.retained_instruction_bytes as u64),
-            ),
         ]);
     }
 

@@ -507,6 +507,9 @@ fn storage_failure(error: &StorageFailure) -> u64 {
         | StorageFailure::Zstd(_)
         | StorageFailure::SizeMismatch => E_DSTORAGE_DECOMPRESSION_ERROR,
         StorageFailure::Allocation => E_OUTOFMEMORY,
+        // A panicked worker completes no reads; surface a generic failure
+        // rather than pretending the queue data is coherent.
+        StorageFailure::WorkerPanicked => E_FAIL,
     }
 }
 

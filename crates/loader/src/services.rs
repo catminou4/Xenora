@@ -1014,7 +1014,6 @@ impl ServicesState {
             return false;
         }
         saves.root = root.into();
-        saves.root = Some(root.into());
         true
     }
 
@@ -2054,10 +2053,8 @@ pub fn register_standard_services(registry: &mut ImportRegistry, state: Arc<Serv
     audio_hal_fixture::register(registry);
     gameinput_v0::register(registry, &state);
     dinput8::register(registry, &state);
-    d3d12_xs_fixture::register(registry, &state);
     d3d_root_blob::register(registry);
     d3dcompiler::register(registry, &state);
-    d3d_root_blob::register(registry);
     let d3d_objects = d3d12_device::register_objects(registry, &state);
     d3d12_xs_fixture::register_with_objects(registry, &state, &d3d_objects);
     dxgi::register(registry, &state, &d3d_objects);
@@ -2274,7 +2271,6 @@ pub fn register_standard_services(registry: &mut ImportRegistry, state: Arc<Serv
     crt_callbacks::register(registry, &state);
     errors::register(registry, &state);
     user32::register(registry, &state);
-    dxgi::register(registry, &state);
     d3d11::register(registry, &state);
     d3d12::register(registry, &state);
     d3d9::register(registry, &state);
@@ -9193,7 +9189,6 @@ pub(crate) mod handlers {
     pub fn close_handle(context: &mut ServiceContext<'_>, handle: u64) -> Outcome<bool> {
         if context
             .state
-            .security_tokens
             .tokens208
             .lock()
             .expect("guest tokens")

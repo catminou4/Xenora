@@ -878,6 +878,7 @@ pub(super) fn create_file(
             path: key,
             position: Arc::new(AtomicU64::new(0)),
             open_access: access,
+            no_buffering: false,
             access,
             share,
             overlapped,
