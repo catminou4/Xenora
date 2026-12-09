@@ -12,12 +12,12 @@ independent acceptance or compatibility claims.
 
 | Measure | Count |
 | --- | --- |
-| Canonical services | 1680 |
+| Canonical services | 1681 |
 | Typed registry services | 1064 |
-| Manual code registrations | 616 |
+| Manual code registrations | 617 |
 | Canonical libraries | 40 |
 | Implemented | 309 |
-| Partial | 1356 |
+| Partial | 1357 |
 | Stub | 15 |
 | Data-import services | 20 |
 | Aliases of every kind | 1139 |
@@ -52,7 +52,7 @@ independent acceptance or compatibility claims.
 | <code>msvcrt.dll</code> | <code>c-runtime</code> | 39 | 30 | 9 | 7 | 13 | 26 | 0 | 7 |
 | <code>psapi.dll</code> | <code>windows-system</code> | 1 | 1 | 0 | 0 | 0 | 1 | 0 | 0 |
 | <code>ucrtbase.dll</code> | <code>c-runtime</code> | 351 | 326 | 25 | 0 | 116 | 235 | 0 | 2 |
-| <code>user32.dll</code> | <code>other</code> | 114 | 0 | 114 | 0 | 0 | 114 | 0 | 0 |
+| <code>user32.dll</code> | <code>other</code> | 115 | 0 | 115 | 0 | 0 | 115 | 0 | 0 |
 | <code>uxtheme.dll</code> | <code>other</code> | 21 | 0 | 21 | 0 | 0 | 21 | 0 | 0 |
 | <code>vcruntime140.dll</code> | <code>other</code> | 5 | 1 | 4 | 0 | 0 | 5 | 0 | 0 |
 | <code>version.dll</code> | <code>other</code> | 6 | 0 | 6 | 0 | 0 | 6 | 0 | 0 |

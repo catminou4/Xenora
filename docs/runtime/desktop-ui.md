@@ -168,8 +168,12 @@ is the only raster path.
 - Focus, active window, capture and caret are per thread; a window of another
   thread is refused with `ERROR_WINDOW_OF_OTHER_THREAD`. A caret belongs to the
   thread, so `CreateCaret` accepts a window of any thread.
-- Cursor position, cursor visibility count, `LoadCursorA` for `IDC_ARROW` and a
-  zeroed `GetKeyboardState`; no host pointer or keyboard is read.
+- Cursor position, cursor visibility count and `LoadCursorA` for `IDC_ARROW`;
+  no host pointer is read. Each thread owns a 256-byte key state:
+  `GetKeyboardState`, `SetKeyboardState`, `GetKeyState` and
+  `GetAsyncKeyState` read and write it, so a guest can press Shift before it
+  posts a Tab. No host key ever enters it, and the low toggle bit is not
+  modelled.
 - Clipboard: `OpenClipboard`, `CloseClipboard`, `EmptyClipboard`,
   `SetClipboardData`, `GetClipboardData`, `IsClipboardFormatAvailable`,
   `EnumClipboardFormats`, `RegisterClipboardFormatA`,
@@ -213,16 +217,58 @@ procedure with `WM_COMMAND` and bit 16 of `wParam` set; it does not post.
   `MB_DEFBUTTON2/3/4`). It shows nothing. The identifiers follow the public
   `MB_*` values: `IDOK` 1, `IDCANCEL` 2, `IDABORT` 3, `IDRETRY` 4, `IDIGNORE` 5,
   `IDYES` 6, `IDNO` 7, `IDTRYAGAIN` 10, `IDCONTINUE` 11.
-- `IsDialogMessageA/W` implement a documented keyboard subset for a dialog. A
-  `WM_KEYDOWN` for `VK_TAB` moves the calling thread's focus to the next
-  enabled, visible `WS_TABSTOP` child, wrapping after the last and starting at
-  the first when the focus is elsewhere; `VK_RETURN` sends `WM_COMMAND` with
-  the identifier of the enabled, visible `BS_DEFPUSHBUTTON` child (or `IDOK`
-  when there is none) and that child as `lParam`; `VK_ESCAPE` sends
-  `WM_COMMAND` with `IDCANCEL` and a null `lParam`. The message must target the
-  dialog or one of its direct children. A handled key answers `TRUE`; every
-  other message, including `WM_KEYUP`, answers `FALSE`. Because the answer is
-  `TRUE`, the caller must not also dispatch the key message.
+- `IsDialogMessageA/W` implement the documented dialog keyboard interface
+  for `WM_KEYDOWN` and `WM_SYSCHAR`. A message must target the dialog or one
+  of its direct children. A handled key answers `TRUE`; every other message,
+  including `WM_KEYUP`, answers `FALSE`, so the caller must not dispatch it.
+- Tab and Shift+Tab walk the enabled, visible `WS_TABSTOP` controls in
+  creation order and wrap. Shift+Tab with the focus outside the control chain
+  starts at the last stop; plain Tab starts at the first. Ctrl has no separate
+  dialog manager meaning, so Ctrl+Tab behaves as Tab. Shift comes from the
+  calling thread's key state, not from the message.
+- Before it handles a key, the manager sends the focused control
+  `WM_GETDLGCODE` with the key and the `MSG` pointer. A control answer with
+  `DLGC_WANTALLKEYS`, or with the bit for that key (`DLGC_WANTTAB`,
+  `DLGC_WANTARROWS`, `DLGC_WANTCHARS`), keeps the key and the manager answers
+  `FALSE`. `VK_RETURN`, `VK_ESCAPE` and `WM_SYSCHAR` only honour
+  `DLGC_WANTALLKEYS`. The predefined classes answer as documented: a button
+  returns `DLGC_BUTTON` plus `DLGC_DEFPUSHBUTTON`,
+  `DLGC_UNDEFPUSHBUTTON` or `DLGC_RADIOBUTTON`; an edit returns
+  `DLGC_WANTCHARS | DLGC_HASSETSEL`; a static returns `DLGC_STATIC`; a list
+  box or combo box returns `DLGC_WANTARROWS | DLGC_WANTCHARS`; a scrollbar
+  returns `DLGC_WANTARROWS`.
+- The direction keys move the focus inside the `WS_GROUP`-delimited group that
+  holds the focused control, skipping static, disabled and invisible
+  controls. The system moves `WS_TABSTOP` to the control reached, as MSDN
+  describes, so Tab later returns to it. When the focused control is an
+  option button (`BS_RADIOBUTTON` or `BS_AUTORADIOBUTTON`), the arrows move
+  only between the option buttons of that group and wrap inside it; the new
+  button is clicked. The click follows the `BM_CLICK` rules: an
+  `BS_AUTORADIOBUTTON` is checked and the other automatic option buttons of
+  the group are cleared, an `BS_AUTOCHECKBOX` or `BS_AUTO3STATE` changes its
+  check state, and a disabled or invisible control does nothing.
+- `VK_SPACE` clicks the focused button, checkbox or option button with the
+  same rules and sends the parent `WM_COMMAND` with the control identifier and
+  `BN_CLICKED` (zero) in the high word and the control handle in `lParam`.
+  A guest-class control receives `BM_CLICK` instead and is responsible for
+  its own notification.
+- A `WM_SYSCHAR` mnemonic search scans enabled, visible child labels in
+  creation order. It reads the first unescaped `&` (`&&` is a literal
+  ampersand), ignores `SS_NOPREFIX` statics, and compares case-insensitively.
+  A static label moves the focus to the first tab stop after it; any other
+  control moves the focus to itself. The default push button then sends its
+  `BN_CLICKED` command; another button with a unique mnemonic gets
+  `BM_CLICK`; a duplicate mnemonic only moves the focus.
+- `VK_RETURN` commands the dialog's default identifier. The dialog starts
+  with the first enabled, visible `BS_DEFPUSHBUTTON` identifier.
+  `DM_GETDEFID` answers `MAKELONG(id, DC_HASDEFID)` or zero, and
+  `DM_SETDEFID` sets any identifier, including one with no control, or clears
+  the default with zero. With no default identifier, Enter commands `IDOK`.
+  `VK_ESCAPE` always commands `IDCANCEL` with a null `lParam`.
+- Every focus move made by the manager sets the thread focus and then sends
+  `WM_KILLFOCUS` to the losing child (its `wParam` is the gaining handle) and
+  `WM_SETFOCUS` to the gaining child (its `wParam` is the losing handle). The
+  direct `SetFocus` service still only records the focus.
 
 ## Desktop DLLs
 
@@ -262,11 +308,15 @@ procedure with `WM_COMMAND` and bit 16 of `wParam` set; it does not post.
 - No host input: the pointer never moves, no key is down and the clipboard is
   process-local. A posted message is the only way to continue a modal dialog or
   to feed `IsDialogMessage`.
-- `IsDialogMessage` covers only `WM_KEYDOWN` with `VK_TAB`, `VK_RETURN` or
-  `VK_ESCAPE`. Shift+Tab, the arrow keys, mnemonics, `VK_SPACE` and
-  `WM_GETDLGCODE` filtering are not implemented, and a control cannot refuse a
-  key. Focus moves without `WM_KILLFOCUS`/`WM_SETFOCUS`, and `DM_SETDEFID` is
-  not applied.
+- `IsDialogMessage` reads `WM_KEYDOWN` and `WM_SYSCHAR` only. It does not
+  synthesise `WM_CHAR`, so a plain letter mnemonic (without Alt) is not
+  handled; only the `WM_SYSCHAR` form is. `DLGC_HASSETSEL` does not filter a
+  key, `WM_NEXTDLGCTL` is not implemented, and a disabled default button is
+  still commanded by Enter.
+- `DM_SETDEFID` changes the identifier but does not repaint a default-button
+  border; Windows itself documents that the old border can remain. A mouse
+  double-click, default-button animation and IME interaction are absent
+  because there is no host input or IME.
 - No resource lookup for menu or title ordinals: such a control starts with
   empty text.
 - No themed drawing, no compositor and no IME.
@@ -368,19 +418,43 @@ procedure with `WM_COMMAND` and bit 16 of `wParam` set; it does not post.
   `WM_COMMAND` with `IDCANCEL` and a null `lParam`. A posted `WM_KEYUP` answers
   0 and leaves the queue empty. `EndDialog` then removes the dialog and its
   controls. It runs at scheduler quanta 1, 64 and 1024.
-- `cargo clippy -p xenora-loader --lib -- -D warnings`: the campaign files
-  report no lint. In this working tree the run still stops on unrelated
-  in-progress `winmm` services, and the exact commit alone reports the
-  pre-existing `needless_borrow` lint at `crates/loader/src/dbt.rs:1072`;
-  neither file is part of this change. Strict loader clippy is therefore not
-  clean on the commit.
+- `cargo test -p xenora-loader --test user32_dialog_manager`: 1 passed. The
+  original compiled guest builds a 13-item dialog with a static mnemonic, an
+  edit, two push buttons, three automatic option buttons in one `WS_GROUP`
+  group, an automatic checkbox in a second group, a mnemonic button, two
+  guest-class filters, and disabled and invisible controls. For both
+  `CreateDialogIndirectParamA` and `CreateDialogIndirectParamW` it checks:
+  Shift+Tab from outside wraps to the last tab stop; Tab wraps from the last
+  to the first; the creation-order walk skips the disabled and invisible
+  controls; the first guest filter keeps Tab and Right with
+  `DLGC_WANTTAB | DLGC_WANTARROWS` and answers `FALSE`; Shift+Tab from the
+  second filter moves back and records `WM_KILLFOCUS`/`WM_SETFOCUS` with the
+  documented `wParam`; the arrows move and click the option buttons in both
+  directions and wrap inside the group; `WS_TABSTOP` follows the reached
+  option button; Space toggles the checkbox and clicks the option button;
+  Space on the edit is refused by `DLGC_WANTCHARS`; the `&Apply` mnemonic
+  focuses and clicks the button; the `&Name` static mnemonic focuses the edit;
+  `&Disabled` and `&Hidden` do not match; `DM_GETDEFID` returns
+  `0x534B0001`; `DM_SETDEFID` switches Enter to Cancel and to an identifier
+  with no control; a cleared default makes Enter command `IDOK`; and Escape
+  commands `IDCANCEL`. It runs at scheduler quanta 1, 64 and 1024 and checks
+  clean teardown.
+- `cargo clippy -p xenora-loader --lib -- -D warnings`: clean in this
+  working tree. The exact commit alone still reports the pre-existing
+  `needless_borrow` lint at `crates/loader/src/dbt.rs:1072`, which is not part
+  of this change, so strict loader clippy is not clean on the commit.
+- The focus messages are observable only on guest-class children, because a
+  predefined control does not call a guest procedure. The fixture uses two
+  guest-class filters to assert both directions; the focus handles of the
+  system controls are checked directly.
 - `python3 scripts/audit/runtime_inventory.py` regenerated
   `docs/runtime/inventory.md` and `inventory.json` in a clean worktree of this
-  commit, and `--check` passes there. The snapshot adds `IsDialogMessageA` and
-  `IsDialogMessageW` as manual partial `user32.dll` registrations: 1617
-  canonical services and 588 manual registrations, up from 1615 and 586. The
-  example builds no guest target and does not touch the broken
-  `xenora-shader` dev-dependency, so no manifest workaround was needed.
+  commit, and `--check` passes there. Compared with the base commit the
+  snapshot adds `SetKeyboardState` as a manual partial `user32.dll`
+  registration: 1681 canonical services, 617 manual registrations and 1357
+  partial services, each one more. The example builds no guest target and
+  does not touch the broken `xenora-shader` dev-dependency, so no manifest
+  workaround was needed.
 - The Rust renderer and the Python oracle were written separately from the same
   documented colour rules and font chart. Both implementations and the font
   chart come from this change, so this is an independent second implementation,

@@ -59,6 +59,19 @@ const WM_ENABLE: u64 = 0x000a;
 const WM_CHAR: u64 = 0x0102;
 const BM_GETCHECK: u64 = 0x00f0;
 const BM_SETCHECK: u64 = 0x00f1;
+const WM_GETDLGCODE: u64 = 0x0087;
+const DM_GETDEFID: u64 = 0x0400;
+const DM_SETDEFID: u64 = 0x0401;
+const DC_HASDEFID: u64 = 0x534b;
+const DLGC_WANTARROWS: u64 = 0x0001;
+const DLGC_HASSETSEL: u64 = 0x0008;
+const DLGC_DEFPUSHBUTTON: u64 = 0x0010;
+const DLGC_UNDEFPUSHBUTTON: u64 = 0x0020;
+const DLGC_RADIOBUTTON: u64 = 0x0040;
+const DLGC_WANTCHARS: u64 = 0x0080;
+const DLGC_STATIC: u64 = 0x0100;
+const DLGC_BUTTON: u64 = 0x2000;
+const BS_DEFPUSHBUTTON: u32 = 0x0000_0001;
 const EM_GETSEL: u64 = 0x00b0;
 const EM_SETSEL: u64 = 0x00b1;
 const LB_ADDSTRING: u64 = 0x0180;
@@ -150,6 +163,9 @@ pub(super) struct Window {
     /// The dialog procedure, for a dialog created from a template. Zero for
     /// every other window, which answers through its class or system model.
     pub dialog_proc: u64,
+    /// The identifier `DM_GETDEFID` answers and `DM_SETDEFID` changes. Zero
+    /// means the dialog has no default push button.
+    pub default_id: u64,
     pub enabled: bool,
     pub visible: bool,
     pub showing: bool,
@@ -183,6 +199,7 @@ impl Window {
             menu: 0,
             creation_data: Vec::new(),
             dialog_proc: 0,
+            default_id: 0,
             enabled: true,
             visible: false,
             showing: false,
@@ -528,6 +545,23 @@ pub(super) fn create_dialog(
     if let Err(error) = created {
         windows.remove_subtree(hwnd);
         return Err(error);
+    }
+    // The first enabled, visible default push button is the initial default.
+    // `DM_SETDEFID` can change it, including to an identifier with no control.
+    let default_id = windows
+        .windows
+        .get(&hwnd)
+        .and_then(|dialog| {
+            dialog.children.iter().copied().find_map(|child| {
+                windows.windows.get(&child).and_then(|window| {
+                    (window.enabled && window.visible && window.style & 0x000f == BS_DEFPUSHBUTTON)
+                        .then_some(u64::from(window.id))
+                })
+            })
+        })
+        .unwrap_or(0);
+    if let Some(dialog) = windows.windows.get_mut(&hwnd) {
+        dialog.default_id = default_id;
     }
     Ok(DialogCreation {
         hwnd,
@@ -1110,6 +1144,34 @@ impl CallbackTask for ShowTask {
     }
 }
 
+/// The documented default `WM_GETDLGCODE` answer of a predefined control.
+///
+/// A button asks for no navigation key, so the dialog manager owns Tab, the
+/// arrows, Space and Enter. An edit keeps characters and `EM_SETSEL`; a list
+/// box, combo box and scroll bar keep the arrow keys. A control that needs a
+/// different answer must be a guest class and answer itself.
+fn system_dialog_code(window: &Window) -> u64 {
+    match window.kind {
+        WindowKind::System(SystemClass::Button) => {
+            let mut code = DLGC_BUTTON;
+            match window.style & 0x000f {
+                0 => code |= DLGC_UNDEFPUSHBUTTON,
+                1 => code |= DLGC_DEFPUSHBUTTON,
+                4 | 9 => code |= DLGC_RADIOBUTTON,
+                _ => {}
+            }
+            code
+        }
+        WindowKind::System(SystemClass::Edit) => DLGC_WANTCHARS | DLGC_HASSETSEL,
+        WindowKind::System(SystemClass::Static) => DLGC_STATIC,
+        WindowKind::System(SystemClass::ListBox | SystemClass::ComboBox) => {
+            DLGC_WANTARROWS | DLGC_WANTCHARS
+        }
+        WindowKind::System(SystemClass::ScrollBar) => DLGC_WANTARROWS,
+        WindowKind::System(SystemClass::Dialog) | WindowKind::Guest(_) => 0,
+    }
+}
+
 /// Handle the documented control and window messages a system control owns.
 ///
 /// Returns `None` when the message is not part of the model, so the caller
@@ -1145,6 +1207,18 @@ pub(super) fn dispatch_system_message(
             Some(u64::from(copied))
         }
         WM_GETTEXTLENGTH => Some(window.text.len() as u64),
+        WM_GETDLGCODE => Some(system_dialog_code(window)),
+        DM_GETDEFID if window.kind == WindowKind::System(SystemClass::Dialog) => {
+            Some(if window.default_id == 0 {
+                0
+            } else {
+                (DC_HASDEFID << 16) | (window.default_id & 0xffff)
+            })
+        }
+        DM_SETDEFID if window.kind == WindowKind::System(SystemClass::Dialog) => {
+            window.default_id = wparam & 0xffff;
+            Some(1)
+        }
         WM_SETFONT => {
             window.dirty = true;
             Some(1)

@@ -21,15 +21,15 @@
 use super::desktop::DesktopState;
 use super::dialog_creation::{PreparedChild, prepare};
 use super::windows::{
-    Desktop, ERROR_INVALID_WINDOW_HANDLE, ERROR_WINDOW_OF_OTHER_THREAD, WindowState, create_dialog,
-    dispatch_to_window, read_ansi_text,
+    Desktop, ERROR_INVALID_WINDOW_HANDLE, ERROR_WINDOW_OF_OTHER_THREAD, SystemClass, Window,
+    WindowKind, WindowState, create_dialog, dispatch_to_window, read_ansi_text,
 };
 use super::{MODULE, MSG_SIZE, MessageQueues, WM_QUIT, prune_message_queues};
 use crate::cpu::ExitReason;
 use crate::imports::{CallbackStart, CallbackStep, CallbackTask, ImportRegistry, ServiceStatus};
 use crate::memory::GuestMemory;
 use crate::services::{ERROR_INVALID_PARAMETER, ERROR_NOACCESS, ServicesState};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use xenora_ui_controls::dialog::{BaseUnits, DialogRect, map_dialog_rect, parse_template};
 
@@ -37,14 +37,35 @@ const ERROR_INVALID_DATA: u32 = 13;
 const ERROR_NO_MORE_ITEMS: u32 = 259;
 const WM_CREATE: u64 = 0x0001;
 const WM_NCCREATE: u64 = 0x0081;
+const WM_SETFOCUS: u64 = 0x0007;
+const WM_KILLFOCUS: u64 = 0x0008;
 const WM_KEYDOWN: u64 = 0x0100;
+const WM_SYSCHAR: u64 = 0x0106;
+const WM_GETDLGCODE: u64 = 0x0087;
 const WM_COMMAND: u64 = 0x0111;
 const WM_INITDIALOG: u64 = 0x0110;
+const BM_CLICK: u64 = 0x00f5;
 const VK_TAB: u32 = 0x09;
+const VK_SHIFT: u32 = 0x10;
 const VK_RETURN: u32 = 0x0d;
 const VK_ESCAPE: u32 = 0x1b;
+const VK_SPACE: u32 = 0x20;
+const VK_LEFT: u32 = 0x25;
+const VK_UP: u32 = 0x26;
+const VK_RIGHT: u32 = 0x27;
+const VK_DOWN: u32 = 0x28;
 const WS_TABSTOP: u32 = 0x0001_0000;
-const BS_DEFPUSHBUTTON: u32 = 0x0000_0001;
+const WS_GROUP: u32 = 0x0002_0000;
+const SS_NOPREFIX: u32 = 0x0000_0080;
+const BS_TYPEMASK: u32 = 0x0000_000f;
+const BS_AUTOCHECKBOX: u32 = 0x0000_0003;
+const BS_RADIOBUTTON: u32 = 0x0000_0004;
+const BS_AUTO3STATE: u32 = 0x0000_0006;
+const BS_AUTORADIOBUTTON: u32 = 0x0000_0009;
+const DLGC_WANTARROWS: u32 = 0x0000_0001;
+const DLGC_WANTTAB: u32 = 0x0000_0002;
+const DLGC_WANTALLKEYS: u32 = 0x0000_0004;
+const DLGC_WANTCHARS: u32 = 0x0000_0080;
 const MAX_TEMPLATE_BYTES: usize = 65_536;
 const RECT_BYTES: u64 = 16;
 
@@ -509,75 +530,706 @@ fn start_modal(
     Ok(start_bootstrap(task))
 }
 
-/// A command dispatched by `IsDialogMessage` always answers TRUE, whatever
-/// the dialog procedure returned for `WM_COMMAND`.
-struct DialogCommandTask {
-    inner: Box<dyn CallbackTask>,
+/// One synchronous step of the dialog keyboard engine. A step that calls
+/// guest code resumes the same task after the guest procedure returns.
+enum DialogAction {
+    Send {
+        target: u64,
+        message: u64,
+        wparam: u64,
+        lparam: u64,
+    },
+    Focus {
+        from: u64,
+        to: u64,
+    },
+    ClickButton {
+        control: u64,
+    },
+    Finish(u64),
 }
 
-impl CallbackTask for DialogCommandTask {
-    fn resume(
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DialogKeyStage {
+    Query,
+    Run,
+}
+
+/// `IsDialogMessage` always answers TRUE for a key it handled, whatever the
+/// dialog procedure returned for the resulting `WM_COMMAND`.
+struct DialogKeyTask {
+    state: Arc<ServicesState>,
+    desktop: Desktop,
+    desktop_shared: Arc<Mutex<DesktopState>>,
+    hwnd: u64,
+    thread: u32,
+    teb: u64,
+    message: u64,
+    key: u32,
+    message_pointer: u64,
+    /// The focused direct child, or zero when the focus is outside the dialog.
+    focus: u64,
+    /// The `WM_GETDLGCODE` bit this key needs from the focused control.
+    required: u32,
+    stage: DialogKeyStage,
+    actions: VecDeque<DialogAction>,
+    /// The dispatcher task that finishes a guest call started by the current
+    /// action. It is resumed before the keyboard engine continues.
+    inner: Option<Box<dyn CallbackTask>>,
+}
+
+impl DialogKeyTask {
+    fn begin(&mut self, memory: &mut GuestMemory) -> Result<CallbackStep, ExitReason> {
+        if self.focus == 0 {
+            return self.plan_and_run(memory);
+        }
+        // The documented dialog manager asks the control that has the focus
+        // which keyboard input it keeps before it navigates.
+        let start = dispatch_to_window(
+            &self.desktop,
+            &self.state,
+            self.teb,
+            self.focus,
+            WM_GETDLGCODE,
+            u64::from(self.key),
+            self.message_pointer,
+            memory,
+        )?;
+        match start {
+            CallbackStart::Return(code) => self.after_query(code, memory),
+            CallbackStart::Call { task, entry, args } => {
+                self.inner = Some(task);
+                Ok(CallbackStep::Call { entry, args })
+            }
+        }
+    }
+
+    fn after_query(
         &mut self,
-        result: u64,
-        teb: u64,
+        code: u64,
         memory: &mut GuestMemory,
     ) -> Result<CallbackStep, ExitReason> {
-        match self.inner.resume(result, teb, memory)? {
-            CallbackStep::Call { entry, args } => Ok(CallbackStep::Call { entry, args }),
-            CallbackStep::Return(_) => Ok(CallbackStep::Return(1)),
+        if code & (u64::from(DLGC_WANTALLKEYS) | u64::from(self.required)) != 0 {
+            return Ok(CallbackStep::Return(0));
+        }
+        self.plan_and_run(memory)
+    }
+
+    fn plan_and_run(&mut self, memory: &mut GuestMemory) -> Result<CallbackStep, ExitReason> {
+        let mut windows = self.desktop.windows.lock().expect("guest windows");
+        self.actions = self.plan(&mut windows);
+        drop(windows);
+        self.stage = DialogKeyStage::Run;
+        self.run_actions(memory)
+    }
+
+    fn plan(&self, windows: &mut WindowState) -> VecDeque<DialogAction> {
+        let finish = |result: u64| VecDeque::from([DialogAction::Finish(result)]);
+        match self.message {
+            WM_KEYDOWN => match self.key {
+                VK_TAB => {
+                    let previous = self
+                        .desktop_shared
+                        .lock()
+                        .expect("desktop state")
+                        .key_state(self.thread, VK_SHIFT)
+                        & 0x80
+                        != 0;
+                    let Some(target) = tab_target(windows, self.hwnd, self.focus, previous) else {
+                        return finish(0);
+                    };
+                    VecDeque::from([
+                        DialogAction::Focus {
+                            from: self.focus,
+                            to: target,
+                        },
+                        DialogAction::Finish(1),
+                    ])
+                }
+                VK_LEFT | VK_UP | VK_RIGHT | VK_DOWN => {
+                    let previous = matches!(self.key, VK_LEFT | VK_UP);
+                    let radio = windows.windows.get(&self.focus).is_some_and(is_radiobutton);
+                    let target = if radio {
+                        radio_target(windows, self.hwnd, self.focus, previous)
+                    } else {
+                        group_target(windows, self.hwnd, self.focus, previous)
+                    };
+                    let Some(target) = target else {
+                        return finish(0);
+                    };
+                    // The system moves WS_TABSTOP to the most recently
+                    // selected control of the group.
+                    move_tab_stop(windows, self.focus, target);
+                    let mut plan = VecDeque::new();
+                    plan.push_back(DialogAction::Focus {
+                        from: self.focus,
+                        to: target,
+                    });
+                    if radio {
+                        // Moving between option buttons selects the new one.
+                        plan.push_back(DialogAction::ClickButton { control: target });
+                    }
+                    plan.push_back(DialogAction::Finish(1));
+                    plan
+                }
+                VK_SPACE => {
+                    let button = windows.windows.get(&self.focus).is_some_and(|window| {
+                        matches!(window.kind, WindowKind::System(SystemClass::Button))
+                    });
+                    if button {
+                        VecDeque::from([
+                            DialogAction::ClickButton {
+                                control: self.focus,
+                            },
+                            DialogAction::Finish(1),
+                        ])
+                    } else {
+                        finish(0)
+                    }
+                }
+                VK_RETURN => {
+                    let default_id = windows
+                        .windows
+                        .get(&self.hwnd)
+                        .map(|dialog| dialog.default_id)
+                        .unwrap_or(0);
+                    let id = if default_id == 0 { IDOK } else { default_id };
+                    let control = find_child_by_id(windows, self.hwnd, id).unwrap_or(0);
+                    VecDeque::from([
+                        DialogAction::Send {
+                            target: self.hwnd,
+                            message: WM_COMMAND,
+                            wparam: id,
+                            lparam: control,
+                        },
+                        DialogAction::Finish(1),
+                    ])
+                }
+                VK_ESCAPE => VecDeque::from([
+                    DialogAction::Send {
+                        target: self.hwnd,
+                        message: WM_COMMAND,
+                        wparam: IDCANCEL,
+                        lparam: 0,
+                    },
+                    DialogAction::Finish(1),
+                ]),
+                _ => finish(0),
+            },
+            WM_SYSCHAR => self.mnemonic_plan(windows),
+            _ => finish(0),
+        }
+    }
+
+    fn mnemonic_plan(&self, windows: &mut WindowState) -> VecDeque<DialogAction> {
+        let finish = |result: u64| VecDeque::from([DialogAction::Finish(result)]);
+        if self.key > 0xff {
+            return finish(0);
+        }
+        let character = self.key as u8;
+        let Some((index, target)) = find_mnemonic(windows, self.hwnd, character) else {
+            return finish(0);
+        };
+        let mut plan = VecDeque::new();
+        let is_static = windows
+            .windows
+            .get(&target)
+            .is_some_and(|window| matches!(window.kind, WindowKind::System(SystemClass::Static)));
+        if is_static {
+            // A static label sends the focus to the first tab stop after it.
+            let Some(focus) = tab_after(windows, self.hwnd, index) else {
+                return finish(0);
+            };
+            plan.push_back(DialogAction::Focus {
+                from: self.focus,
+                to: focus,
+            });
+            plan.push_back(DialogAction::Finish(1));
+            return plan;
+        }
+        let (id, is_button, is_default) = {
+            let window = windows.windows.get(&target).expect("mnemonic control");
+            let default_id = windows
+                .windows
+                .get(&self.hwnd)
+                .map(|dialog| dialog.default_id)
+                .unwrap_or(0);
+            (
+                u64::from(window.id),
+                matches!(window.kind, WindowKind::System(SystemClass::Button)),
+                u64::from(window.id) == default_id && default_id != 0,
+            )
+        };
+        plan.push_back(DialogAction::Focus {
+            from: self.focus,
+            to: target,
+        });
+        if is_default {
+            // The default push button answers with BN_CLICKED directly.
+            plan.push_back(DialogAction::Send {
+                target: self.hwnd,
+                message: WM_COMMAND,
+                wparam: id,
+                lparam: target,
+            });
+        } else if is_button && count_mnemonic(windows, self.hwnd, character) <= 1 {
+            plan.push_back(DialogAction::ClickButton { control: target });
+        }
+        plan.push_back(DialogAction::Finish(1));
+        plan
+    }
+
+    fn run_actions(&mut self, memory: &mut GuestMemory) -> Result<CallbackStep, ExitReason> {
+        loop {
+            let Some(action) = self.actions.pop_front() else {
+                return Ok(CallbackStep::Return(0));
+            };
+            match action {
+                DialogAction::Finish(result) => return Ok(CallbackStep::Return(result)),
+                DialogAction::Send {
+                    target,
+                    message,
+                    wparam,
+                    lparam,
+                } => {
+                    let alive = self
+                        .desktop
+                        .windows
+                        .lock()
+                        .expect("guest windows")
+                        .windows
+                        .contains_key(&target);
+                    if !alive {
+                        continue;
+                    }
+                    match dispatch_to_window(
+                        &self.desktop,
+                        &self.state,
+                        self.teb,
+                        target,
+                        message,
+                        wparam,
+                        lparam,
+                        memory,
+                    )? {
+                        CallbackStart::Return(_) => {}
+                        CallbackStart::Call { task, entry, args } => {
+                            self.inner = Some(task);
+                            return Ok(CallbackStep::Call { entry, args });
+                        }
+                    }
+                }
+                DialogAction::Focus { from, to } => {
+                    if from == to {
+                        continue;
+                    }
+                    self.desktop_shared
+                        .lock()
+                        .expect("desktop state")
+                        .set_focus(self.thread, to);
+                    let (kill, set) = {
+                        let windows = self.desktop.windows.lock().expect("guest windows");
+                        (
+                            from != 0 && windows.windows.contains_key(&from),
+                            to != 0 && windows.windows.contains_key(&to),
+                        )
+                    };
+                    // Sends run in this order: WM_KILLFOCUS, then WM_SETFOCUS.
+                    if set {
+                        self.actions.push_front(DialogAction::Send {
+                            target: to,
+                            message: WM_SETFOCUS,
+                            wparam: from,
+                            lparam: 0,
+                        });
+                    }
+                    if kill {
+                        self.actions.push_front(DialogAction::Send {
+                            target: from,
+                            message: WM_KILLFOCUS,
+                            wparam: to,
+                            lparam: 0,
+                        });
+                    }
+                }
+                DialogAction::ClickButton { control } => {
+                    if let Some(send) = self.click_button(control) {
+                        self.actions.push_front(send);
+                    }
+                }
+            }
+        }
+    }
+
+    fn click_button(&self, control: u64) -> Option<DialogAction> {
+        let (kind, style, id, parent, enabled, visible) = {
+            let windows = self.desktop.windows.lock().expect("guest windows");
+            let window = windows.windows.get(&control)?;
+            (
+                window.kind,
+                window.style,
+                window.id,
+                window.parent,
+                window.enabled,
+                window.visible,
+            )
+        };
+        if !enabled || !visible || parent != self.hwnd {
+            return None;
+        }
+        match kind {
+            WindowKind::Guest(_) => Some(DialogAction::Send {
+                target: control,
+                message: BM_CLICK,
+                wparam: 0,
+                lparam: 0,
+            }),
+            WindowKind::System(SystemClass::Button) => {
+                let mut windows = self.desktop.windows.lock().expect("guest windows");
+                match style & BS_TYPEMASK {
+                    BS_AUTOCHECKBOX => {
+                        if let Some(window) = windows.windows.get_mut(&control) {
+                            window.check = u32::from(window.check == 0);
+                        }
+                    }
+                    BS_AUTO3STATE => {
+                        if let Some(window) = windows.windows.get_mut(&control) {
+                            window.check = (window.check + 1) % 3;
+                        }
+                    }
+                    BS_AUTORADIOBUTTON => {
+                        let children = windows
+                            .windows
+                            .get(&self.hwnd)
+                            .map(|dialog| dialog.children.clone())?;
+                        let index = children.iter().position(|child| *child == control)?;
+                        let (start, end) = {
+                            let dialog = windows.windows.get(&self.hwnd)?;
+                            group_bounds(&windows, &dialog.children, index)
+                        };
+                        for child in &children[start..end] {
+                            if *child != control
+                                && windows.windows.get(child).is_some_and(is_auto_radiobutton)
+                                && let Some(window) = windows.windows.get_mut(child)
+                            {
+                                window.check = 0;
+                            }
+                        }
+                        if let Some(window) = windows.windows.get_mut(&control) {
+                            window.check = 1;
+                        }
+                    }
+                    _ => {}
+                }
+                drop(windows);
+                Some(DialogAction::Send {
+                    target: self.hwnd,
+                    message: WM_COMMAND,
+                    wparam: u64::from(id),
+                    lparam: control,
+                })
+            }
+            WindowKind::System(_) => None,
         }
     }
 }
 
-fn dialog_command(
-    desktop: &Desktop,
-    state: &ServicesState,
-    teb: u64,
-    hwnd: u64,
-    id: u64,
-    control: u64,
-    memory: &mut GuestMemory,
-) -> Result<CallbackStart, ExitReason> {
-    let start = dispatch_to_window(desktop, state, teb, hwnd, WM_COMMAND, id, control, memory)?;
-    Ok(match start {
-        CallbackStart::Return(_) => CallbackStart::Return(1),
-        CallbackStart::Call { task, entry, args } => CallbackStart::Call {
-            task: Box::new(DialogCommandTask { inner: task }),
-            entry,
-            args,
-        },
+impl CallbackTask for DialogKeyTask {
+    fn resume(
+        &mut self,
+        mut result: u64,
+        teb: u64,
+        memory: &mut GuestMemory,
+    ) -> Result<CallbackStep, ExitReason> {
+        if let Some(mut inner) = self.inner.take() {
+            match inner.resume(result, teb, memory)? {
+                CallbackStep::Call { entry, args } => {
+                    self.inner = Some(inner);
+                    return Ok(CallbackStep::Call { entry, args });
+                }
+                CallbackStep::Return(value) => result = value,
+            }
+            if self.stage == DialogKeyStage::Query {
+                return self.after_query(result, memory);
+            }
+            return self.run_actions(memory);
+        }
+        match self.stage {
+            DialogKeyStage::Query => self.after_query(result, memory),
+            DialogKeyStage::Run => self.run_actions(memory),
+        }
+    }
+}
+
+fn is_child(windows: &WindowState, dialog: u64, child: u64) -> bool {
+    windows
+        .windows
+        .get(&child)
+        .is_some_and(|window| window.parent == dialog)
+}
+
+fn is_tab_stop(windows: &WindowState, child: u64) -> bool {
+    windows
+        .windows
+        .get(&child)
+        .is_some_and(|window| window.enabled && window.visible && window.style & WS_TABSTOP != 0)
+}
+
+fn is_radiobutton(window: &Window) -> bool {
+    matches!(window.kind, WindowKind::System(SystemClass::Button))
+        && matches!(
+            window.style & BS_TYPEMASK,
+            BS_RADIOBUTTON | BS_AUTORADIOBUTTON
+        )
+}
+
+fn is_auto_radiobutton(window: &Window) -> bool {
+    matches!(window.kind, WindowKind::System(SystemClass::Button))
+        && window.style & BS_TYPEMASK == BS_AUTORADIOBUTTON
+}
+
+fn is_group_member(windows: &WindowState, child: u64) -> bool {
+    windows.windows.get(&child).is_some_and(|window| {
+        window.enabled
+            && window.visible
+            && !matches!(window.kind, WindowKind::System(SystemClass::Static))
     })
 }
 
-fn tab_stops(windows: &WindowState, dialog: u64) -> Vec<u64> {
-    let Some(parent) = windows.windows.get(&dialog) else {
-        return Vec::new();
+/// The next (or previous) visible, enabled `WS_TABSTOP` control in creation
+/// order. A focus outside the dialog starts at the first or last stop.
+fn tab_target(windows: &WindowState, dialog: u64, focus: u64, previous: bool) -> Option<u64> {
+    let children = windows.windows.get(&dialog)?.children.clone();
+    if children.is_empty() {
+        return None;
+    }
+    let Some(focus_index) = children.iter().position(|child| *child == focus) else {
+        return if previous {
+            children
+                .iter()
+                .rev()
+                .copied()
+                .find(|child| is_tab_stop(windows, *child))
+        } else {
+            children
+                .iter()
+                .copied()
+                .find(|child| is_tab_stop(windows, *child))
+        };
     };
-    parent
+    let count = children.len();
+    for offset in 1..=count {
+        let step = offset % count;
+        let index = if previous {
+            (focus_index + count - step) % count
+        } else {
+            (focus_index + step) % count
+        };
+        if is_tab_stop(windows, children[index]) {
+            return Some(children[index]);
+        }
+    }
+    None
+}
+
+/// The first visible, enabled `WS_TABSTOP` control after a static label,
+/// wrapping to the start of the dialog.
+fn tab_after(windows: &WindowState, dialog: u64, index: usize) -> Option<u64> {
+    let children = windows.windows.get(&dialog)?.children.clone();
+    if children.is_empty() {
+        return None;
+    }
+    for offset in 1..=children.len() {
+        let candidate = children[(index + offset) % children.len()];
+        if is_tab_stop(windows, candidate) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// The `WS_GROUP`-delimited group that contains `index`. The first control of
+/// a group carries `WS_GROUP`; the group ends before the next such control.
+fn group_bounds(windows: &WindowState, children: &[u64], index: usize) -> (usize, usize) {
+    let mut start = 0;
+    for position in (0..=index).rev() {
+        if windows
+            .windows
+            .get(&children[position])
+            .is_some_and(|window| window.style & WS_GROUP != 0)
+        {
+            start = position;
+            break;
+        }
+    }
+    let mut end = children.len();
+    for (position, child) in children.iter().enumerate().skip(index + 1) {
+        if windows
+            .windows
+            .get(child)
+            .is_some_and(|window| window.style & WS_GROUP != 0)
+        {
+            end = position;
+            break;
+        }
+    }
+    (start, end)
+}
+
+fn group_target(windows: &WindowState, dialog: u64, focus: u64, previous: bool) -> Option<u64> {
+    let children = windows.windows.get(&dialog)?.children.clone();
+    let focus_index = children.iter().position(|child| *child == focus)?;
+    let (start, end) = group_bounds(windows, &children, focus_index);
+    let length = end.saturating_sub(start);
+    if length <= 1 {
+        return is_group_member(windows, focus).then_some(focus);
+    }
+    let relative = focus_index - start;
+    for offset in 1..length {
+        let step = offset % length;
+        let index = if previous {
+            start + (relative + length - step) % length
+        } else {
+            start + (relative + step) % length
+        };
+        if is_group_member(windows, children[index]) {
+            return Some(children[index]);
+        }
+    }
+    is_group_member(windows, focus).then_some(focus)
+}
+
+fn radio_target(windows: &WindowState, dialog: u64, focus: u64, previous: bool) -> Option<u64> {
+    let children = windows.windows.get(&dialog)?.children.clone();
+    let focus_index = children.iter().position(|child| *child == focus)?;
+    let (start, end) = group_bounds(windows, &children, focus_index);
+    let length = end.saturating_sub(start);
+    if length == 0 {
+        return None;
+    }
+    let relative = focus_index - start;
+    for offset in 1..=length {
+        let step = offset % length;
+        let index = if previous {
+            start + (relative + length - step) % length
+        } else {
+            start + (relative + step) % length
+        };
+        let candidate = children[index];
+        if windows
+            .windows
+            .get(&candidate)
+            .is_some_and(|window| is_radiobutton(window) && window.enabled && window.visible)
+        {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// The documented behaviour of the shared dialog keyboard interface: the
+/// system moves `WS_TABSTOP` to the control last reached inside a group, so
+/// Tab returns to that control.
+fn move_tab_stop(windows: &mut WindowState, from: u64, to: u64) {
+    if from == 0 || to == 0 || from == to {
+        return;
+    }
+    let had = windows
+        .windows
+        .get(&from)
+        .is_some_and(|window| window.style & WS_TABSTOP != 0);
+    let needs = windows
+        .windows
+        .get(&to)
+        .is_some_and(|window| window.style & WS_TABSTOP == 0);
+    if !had || !needs {
+        return;
+    }
+    if let Some(window) = windows.windows.get_mut(&from) {
+        window.style &= !WS_TABSTOP;
+    }
+    if let Some(window) = windows.windows.get_mut(&to) {
+        window.style |= WS_TABSTOP;
+    }
+}
+
+/// The first unescaped `&`-prefixed character of a label, uppercased.
+fn mnemonic_of(text: &[u8]) -> Option<u8> {
+    let mut index = 0;
+    while index < text.len() {
+        if text[index] == b'&' {
+            if text.get(index + 1) == Some(&b'&') {
+                index += 2;
+                continue;
+            }
+            return text.get(index + 1).map(u8::to_ascii_uppercase);
+        }
+        index += 1;
+    }
+    None
+}
+
+fn mnemonic_matches(window: &Window, character: u8) -> bool {
+    if matches!(window.kind, WindowKind::System(SystemClass::Static))
+        && window.style & SS_NOPREFIX != 0
+    {
+        return false;
+    }
+    mnemonic_of(&window.text) == Some(character.to_ascii_uppercase())
+}
+
+fn find_mnemonic(windows: &WindowState, dialog: u64, character: u8) -> Option<(usize, u64)> {
+    let children = windows.windows.get(&dialog)?.children.clone();
+    for (index, child) in children.iter().enumerate() {
+        if windows.windows.get(child).is_some_and(|window| {
+            window.enabled && window.visible && mnemonic_matches(window, character)
+        }) {
+            return Some((index, *child));
+        }
+    }
+    None
+}
+
+fn count_mnemonic(windows: &WindowState, dialog: u64, character: u8) -> usize {
+    let Some(dialog_window) = windows.windows.get(&dialog) else {
+        return 0;
+    };
+    dialog_window
         .children
         .iter()
-        .copied()
         .filter(|child| {
             windows.windows.get(child).is_some_and(|window| {
-                window.enabled && window.visible && window.style & WS_TABSTOP != 0
+                window.enabled && window.visible && mnemonic_matches(window, character)
             })
         })
-        .collect()
+        .count()
 }
 
-fn default_push_button(windows: &WindowState, dialog: u64) -> Option<(u64, u64)> {
-    let parent = windows.windows.get(&dialog)?;
-    parent.children.iter().copied().find_map(|child| {
-        windows.windows.get(&child).and_then(|window| {
-            (window.enabled && window.visible && window.style & BS_DEFPUSHBUTTON != 0)
-                .then_some((u64::from(window.id), child))
-        })
+fn find_child_by_id(windows: &WindowState, dialog: u64, id: u64) -> Option<u64> {
+    let dialog_window = windows.windows.get(&dialog)?;
+    dialog_window.children.iter().copied().find(|child| {
+        windows
+            .windows
+            .get(child)
+            .is_some_and(|window| u64::from(window.id) == id)
     })
+}
+
+fn required_dlg_code(message: u64, key: u32) -> u32 {
+    if message == WM_SYSCHAR {
+        return DLGC_WANTALLKEYS;
+    }
+    match key {
+        VK_TAB => DLGC_WANTTAB,
+        VK_LEFT | VK_UP | VK_RIGHT | VK_DOWN => DLGC_WANTARROWS,
+        VK_SPACE => DLGC_WANTCHARS,
+        _ => DLGC_WANTALLKEYS,
+    }
 }
 
 fn is_dialog_message(
     desktop: &Desktop,
-    state: &ServicesState,
+    state: &Arc<ServicesState>,
     desktop_shared: &Arc<Mutex<DesktopState>>,
     args: &crate::imports::Win64Args,
     teb: u64,
@@ -627,37 +1279,55 @@ fn is_dialog_message(
             return Ok(CallbackStart::Return(0));
         }
     }
-    if message != WM_KEYDOWN {
+    if message != WM_KEYDOWN && message != WM_SYSCHAR {
         return Ok(CallbackStart::Return(0));
     }
-    match key {
-        VK_TAB => {
-            let stops = {
-                let windows = desktop.windows.lock().expect("guest windows");
-                tab_stops(&windows, hwnd)
-            };
-            if stops.is_empty() {
-                return Ok(CallbackStart::Return(0));
-            }
-            let mut shared = desktop_shared.lock().expect("desktop state");
-            let focus = shared.focus_of(thread);
-            let index = stops
-                .iter()
-                .position(|child| *child == focus)
-                .map_or(0, |index| (index + 1) % stops.len());
-            shared.set_focus(thread, stops[index]);
-            Ok(CallbackStart::Return(1))
-        }
-        VK_RETURN => {
-            let (id, control) = {
-                let windows = desktop.windows.lock().expect("guest windows");
-                default_push_button(&windows, hwnd).unwrap_or((IDOK, 0))
-            };
-            dialog_command(desktop, state, teb, hwnd, id, control, memory)
-        }
-        VK_ESCAPE => dialog_command(desktop, state, teb, hwnd, IDCANCEL, 0, memory),
-        _ => Ok(CallbackStart::Return(0)),
+    let handled = message == WM_SYSCHAR
+        || matches!(
+            key,
+            VK_TAB | VK_RETURN | VK_ESCAPE | VK_SPACE | VK_LEFT | VK_UP | VK_RIGHT | VK_DOWN
+        );
+    if !handled {
+        return Ok(CallbackStart::Return(0));
     }
+    let focus = {
+        let shared = desktop_shared.lock().expect("desktop state");
+        shared.focus_of(thread)
+    };
+    let focus = {
+        let windows = desktop.windows.lock().expect("guest windows");
+        if is_child(&windows, hwnd, focus) {
+            focus
+        } else {
+            0
+        }
+    };
+    let required = required_dlg_code(message, key);
+    let mut task = DialogKeyTask {
+        state: Arc::clone(state),
+        desktop: desktop.clone(),
+        desktop_shared: Arc::clone(desktop_shared),
+        hwnd,
+        thread,
+        teb,
+        message,
+        key,
+        message_pointer: args.rdx,
+        focus,
+        required,
+        stage: DialogKeyStage::Query,
+        actions: VecDeque::new(),
+        inner: None,
+    };
+    let step = task.begin(memory)?;
+    Ok(match step {
+        CallbackStep::Call { entry, args } => CallbackStart::Call {
+            task: Box::new(task),
+            entry,
+            args,
+        },
+        CallbackStep::Return(result) => CallbackStart::Return(result),
+    })
 }
 
 pub(super) fn register(

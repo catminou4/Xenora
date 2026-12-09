@@ -64,6 +64,9 @@ pub(super) struct DesktopState {
     caret: BTreeMap<u32, CaretState>,
     cursor: CursorState,
     clipboard: Clipboard,
+    /// The 256-byte key state of each thread's input queue. No host key ever
+    /// enters it; `SetKeyboardState` and posted input are the only writers.
+    key_state: BTreeMap<u32, [u8; 256]>,
 }
 
 impl DesktopState {
@@ -73,6 +76,22 @@ impl DesktopState {
 
     pub(super) fn set_focus(&mut self, thread: u32, hwnd: u64) -> u64 {
         self.focus.insert(thread, hwnd).unwrap_or(0)
+    }
+
+    /// The key state of one virtual key for a thread. Zero means up or absent.
+    pub(super) fn key_state(&self, thread: u32, key: u32) -> u8 {
+        self.key_state
+            .get(&thread)
+            .map(|state| state[(key & 0xff) as usize])
+            .unwrap_or(0)
+    }
+
+    pub(super) fn keyboard_state(&self, thread: u32) -> [u8; 256] {
+        self.key_state.get(&thread).copied().unwrap_or([0; 256])
+    }
+
+    pub(super) fn set_key_state(&mut self, thread: u32, state: [u8; 256]) {
+        self.key_state.insert(thread, state);
     }
 }
 
@@ -420,24 +439,64 @@ fn register_pointer(
     );
 
     for symbol in ["GetKeyState", "GetAsyncKeyState"] {
-        registry.register_with_status(MODULE, symbol, ServiceStatus::Partial, |_, _, _| Ok(0));
+        let key_state = Arc::clone(state);
+        let key_shared = Arc::clone(shared);
+        registry.register_with_status(
+            MODULE,
+            symbol,
+            ServiceStatus::Partial,
+            move |args, cpu, _| {
+                let thread = key_state.thread_id_of(cpu.gs_base);
+                if args.rcx > 0xff {
+                    return Ok(0);
+                }
+                let state = key_shared
+                    .lock()
+                    .expect("desktop state")
+                    .key_state(thread, args.rcx as u32);
+                // The high bit is the down state. The low toggle bit is not
+                // modelled, and no host key arrives asynchronously.
+                Ok(if state & 0x80 != 0 { 0x8000 } else { 0 })
+            },
+        );
     }
 
-    let keyboard_state = Arc::clone(state);
-    registry.register_with_status(
-        MODULE,
-        "GetKeyboardState",
-        ServiceStatus::Partial,
-        move |args, cpu, memory| {
-            let teb = cpu.gs_base;
-            if args.rcx == 0 || !memory.can_write(args.rcx, 256) {
-                return keyboard_state.fail(teb, ERROR_NOACCESS, 0);
-            }
-            let zeros = [0; 256];
-            let _ = memory.write_bytes(args.rcx, &zeros);
-            Ok(1)
-        },
-    );
+    for symbol in ["GetKeyboardState", "SetKeyboardState"] {
+        let keyboard_state = Arc::clone(state);
+        let keyboard_shared = Arc::clone(shared);
+        registry.register_with_status(
+            MODULE,
+            symbol,
+            ServiceStatus::Partial,
+            move |args, cpu, memory| {
+                let teb = cpu.gs_base;
+                if args.rcx == 0 {
+                    return keyboard_state.fail(teb, ERROR_NOACCESS, 0);
+                }
+                let thread = keyboard_state.thread_id_of(teb);
+                if symbol == "GetKeyboardState" {
+                    if !memory.can_write(args.rcx, 256) {
+                        return keyboard_state.fail(teb, ERROR_NOACCESS, 0);
+                    }
+                    let state = keyboard_shared
+                        .lock()
+                        .expect("desktop state")
+                        .keyboard_state(thread);
+                    let _ = memory.write_bytes(args.rcx, &state);
+                    return Ok(1);
+                }
+                let mut state = [0; 256];
+                if memory.read_bytes(args.rcx, &mut state).is_err() {
+                    return keyboard_state.fail(teb, ERROR_NOACCESS, 0);
+                }
+                keyboard_shared
+                    .lock()
+                    .expect("desktop state")
+                    .set_key_state(thread, state);
+                Ok(1)
+            },
+        );
+    }
 
     // Caret services. A caret belongs to the thread that created it.
     let create_state = Arc::clone(state);
