@@ -65,7 +65,7 @@ fn compare(rendered: &[i16], wanted: &[i16]) {
     }
     let rms = (total / rendered.len() as f64).sqrt();
     println!("peak difference {peak}, rms difference {rms:.3}");
-    assert!(peak <= 2, "peak difference {peak}");
+    assert!(peak <= 1, "peak difference {peak}");
     assert!(rms < 0.5, "rms difference {rms:.3}");
     let (oracle_peak, oracle_rms) = peak_and_rms(wanted);
     let (our_peak, our_rms) = peak_and_rms(rendered);

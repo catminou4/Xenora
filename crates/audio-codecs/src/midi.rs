@@ -543,6 +543,23 @@ mod tests {
     }
 
     #[test]
+    fn reads_the_other_smpte_frame_rates() {
+        for (raw, frames, one_second) in [(0xe81eu16, 24u8, 720u64), (0xe228, 30, 1200)] {
+            let mut data = header(0, 1, raw);
+            data.extend_from_slice(&track(&[0x00, 0xff, 0x2f, 0x00]));
+            let smf = parse(&data).expect("parsed");
+            assert_eq!(
+                smf.division,
+                TimeDivision::Smpte {
+                    frames_per_second: frames,
+                    ticks_per_frame: (raw & 0xff) as u8,
+                }
+            );
+            assert_eq!(samples_at(smf.division, &[], one_second, 48_000), 48_000);
+        }
+    }
+
+    #[test]
     fn smpte_drop_frame_is_30000_over_1001() {
         let division = TimeDivision::Smpte {
             frames_per_second: 29,

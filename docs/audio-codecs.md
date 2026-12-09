@@ -203,10 +203,9 @@ verified; above six channels the comparison uses `ogg123`, because `oggdec`
 ### MIDI files, SoundFont banks and synthesis (`midi`, `sf2`, `synth`)
 
 `midi::parse` reads a Standard MIDI File 1.0: the `MThd` header with format 0,
-1 or 2, the metrical or SMPTE tick division, and every `MTrk` chunk with its
-variable-length
-delta times, running status, channel messages, system exclusive payloads and
-meta events. `.tempo_map()` collects the tempo events and starts from 120 beats
+1 or 2, the metrical or SMPTE tick division, and every `MTrk` chunk with
+its variable-length delta times, running status, channel messages, system
+exclusive payloads and meta events. `.tempo_map()` collects the tempo events and starts from 120 beats
 per minute; `samples_at` turns a tick into a sample position for a rate;
 `.merged()` returns every track as one tick-ordered event list and places a
 release before a start on the same tick. The header division is either
@@ -218,8 +217,9 @@ per frame. SMPTE timing ignores the tempo map; -29 frames per second is the
 the `INFO` text, the `sdta` sample pool as 16-bit values with the optional
 `sm24` low bytes of 24-bit samples, and the `pdta` hydra `phdr`, `pbag`, `pgen`,
 `pmod`, `inst`, `ibag`, `igen`, `imod` and `shdr` records. It flattens the
-preset tree into playable regions and applies the documented rules: instrument generator values are the base, preset values add
-to the attenuation and pan and to the coarse and fine tune, preset values
+preset tree into playable regions and applies the documented rules:
+instrument generator values are the base, preset values add to the attenuation
+and pan and to the coarse and fine tune, preset values
 replace the envelope times, the sustain level and the scale tuning, and a
 region needs the key and the velocity to fall inside both the preset range and
 the instrument range. A pool sample is `smpl + sm24/256` in 16-bit units, so a
@@ -387,11 +387,12 @@ Local run on Apple Silicon (macOS, `aarch64-apple-darwin`) on 2026-12-08:
   the 16-bit bank. A third MIDI file uses the SMPTE division at 25 frames per
   second and 40 ticks per frame; its expected PCM ignores the tempo map, and
   the same test compares it and asserts that 1000 ticks are one second. A
-  fourth file uses -29 frames per second (30000/1001) with 25 ticks per frame,
-  and the same comparison covers it. The
-  Rust unit tests also cover the running status,
-  the tempo map, the release ordering, the SMPTE refusal, the RIFF walk, the
-  generator ranges and offsets, and the envelope and gain formulas.
+  fourth file uses -29 frames per second (30000/1001) with 25 ticks per frame
+  and its note off at tick 750, so the PCM itself distinguishes the drop-frame
+  rate from 30 frames per second. The Rust unit tests also cover the running
+  status, the tempo map, the release ordering, the SMPTE division and all four
+  frame rates, the RIFF walk, the generator ranges and offsets, and the
+  envelope and gain formulas.
 - `cargo clippy -p xenora-audio-codecs --all-targets -- -D warnings` and
   `cargo fmt -p xenora-audio-codecs -- --check`: no findings.
 - The test binaries are `Mach-O 64-bit executable arm64`; the crate has no
@@ -414,7 +415,7 @@ Not done and not claimed:
 - No comparison with libFLAC, FFmpeg or the `flac` tool was made, because none
   of them is installed and `afconvert` cannot write FLAC on this machine:
   its FLAC writer produces a file that it cannot reopen.
-- No MIDI or SoundFont support, and no RIFF reader in this crate.
+- No MIDI or SoundFont writer, and no RIFF reader in this crate.
 - The seven- and eight-channel reference streams come from `ogg123 -d wav`
   and are generated locally; none is committed.
 - Floor type 0 is refused, so a stream that uses it is not decoded.

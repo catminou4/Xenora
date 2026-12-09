@@ -2,15 +2,19 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Build the SoundFont, MIDI and expected-PCM vectors for the synthesiser test.
 
-The script writes three files into ``tests/vectors``:
+The script writes nine files into ``tests/vectors``:
 
-- ``synth.sf2``: a SoundFont 2.01 bank with one preset, one instrument and one
-  looping sample, built byte by byte from the SoundFont 2.01 specification;
+- ``synth.sf2``: a 2.01 bank with one preset, one instrument and one looping
+  sample, built byte by byte from the SoundFont specification;
+- ``synth24.sf2``: the same bank with 24-bit sample data (version 2.04);
 - ``synth.mid``: a format 0 Standard MIDI File with a tempo event, a program
   change, one note and an end-of-track event, built from the Standard MIDI File
   1.0 specification;
-- ``synth.txt``: the PCM the documented synthesiser design must produce for
-  that pair, computed here from the two files with this script's own parsers.
+- ``synth_smpte.mid`` and ``synth_smpte29.mid``: the same events under the SMPTE
+  division at 25 and at -29 (30000/1001 drop frame) frames per second;
+- ``synth.txt``, ``synth24.txt``, ``synth_smpte.txt`` and ``synth_smpte29.txt``:
+  the PCM the documented synthesiser design must produce for each pair,
+  computed here from those files with this script's own parsers.
 
 Nothing in this script calls the Rust code. Run it from the crate directory:
 ``python3 tests/synth_oracle.py``.
@@ -164,13 +168,13 @@ def variable(value):
     return bytes(reversed(out))
 
 
-def build_midi(division=96):
+def build_midi(division=96, off_tick=48):
     track = (
         b"\0\xff\x51\x03\x07\xa1\x20"  # tempo 500000
         + b"\0\xc0\x00"  # program 0 on channel 0
         + b"\0\x90\x3c\x64"  # note on, key 60, velocity 100
-        + variable(48)
-        + b"\x80\x3c\x40"  # note off at tick 48
+        + variable(off_tick)
+        + b"\x80\x3c\x40"  # note off
         + b"\0\xff\x2f\x00"  # end of track
     )
     header = b"MThd" + be32(6) + be16(0) + be16(1) + be16(division)
@@ -593,7 +597,7 @@ def main():
     sound_font_24 = build_sound_font(True, (2, 4))
     midi = build_midi(96)
     smpte = build_midi(0xE728)  # -25 frames per second, 40 ticks per frame
-    smpte29 = build_midi(0xE319)  # -29 frames per second, 25 ticks per frame
+    smpte29 = build_midi(0xE319, off_tick=750)  # -29 frames per second, 25 ticks per frame
     (VECTORS / "synth.sf2").write_bytes(sound_font)
     (VECTORS / "synth24.sf2").write_bytes(sound_font_24)
     (VECTORS / "synth.mid").write_bytes(midi)
