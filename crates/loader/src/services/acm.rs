@@ -302,7 +302,16 @@ impl Format {
             .map_err(|_| MMSYSERR_INVALPARAM)?;
         let ima = is_ima_tag(self.tag);
         memory
-            .write_u16(address + 16, if extensible { 22 } else if ima { 2 } else { 0 })
+            .write_u16(
+                address + 16,
+                if extensible {
+                    22
+                } else if ima {
+                    2
+                } else {
+                    0
+                },
+            )
             .map_err(|_| MMSYSERR_INVALPARAM)?;
         if ima {
             // An IMA ADPCM header carries `nSamplesPerBlock` in its extension.
