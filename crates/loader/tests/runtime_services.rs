@@ -28,8 +28,8 @@ use xenora_loader::services::{
 const BASE: u64 = 0x1_4000_0000;
 const CODE_RVA: u32 = 0x1000;
 const IDATA_RVA: u32 = 0x10000;
-/// One 16-byte call stub per import: room for 2048 imports.
-const CODE_LEN: usize = 0x8000;
+/// One 16-byte call stub per import: room for 3072 imports.
+const CODE_LEN: usize = 0xC000;
 const IDATA_RAW: usize = 0x200 + CODE_LEN;
 const IDATA_LEN: usize = 0x40000;
 const SCRATCH: u64 = 0x5_0000;
