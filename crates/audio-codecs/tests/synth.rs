@@ -14,9 +14,11 @@ const SOUND_FONT: &[u8] = include_bytes!("vectors/synth.sf2");
 const SOUND_FONT_24: &[u8] = include_bytes!("vectors/synth24.sf2");
 const MIDI: &[u8] = include_bytes!("vectors/synth.mid");
 const SMPTE_MIDI: &[u8] = include_bytes!("vectors/synth_smpte.mid");
+const SMPTE29_MIDI: &[u8] = include_bytes!("vectors/synth_smpte29.mid");
 const EXPECTED: &str = include_str!("vectors/synth.txt");
 const EXPECTED_24: &str = include_str!("vectors/synth24.txt");
 const EXPECTED_SMPTE: &str = include_str!("vectors/synth_smpte.txt");
+const EXPECTED_SMPTE29: &str = include_str!("vectors/synth_smpte29.txt");
 
 fn expected(text: &str) -> (u32, Vec<i16>) {
     let mut rate = 0u32;
@@ -138,6 +140,25 @@ fn rendered_smpte_pcm_matches_the_python_oracle() {
     let metrical = render(SOUND_FONT, rate);
     assert_ne!(smpte, metrical, "SMPTE timing must ignore the tempo map");
     compare(&smpte, &wanted);
+}
+
+#[test]
+fn rendered_drop_frame_pcm_matches_the_python_oracle() {
+    let (rate, wanted) = expected(EXPECTED_SMPTE29);
+    assert_eq!(rate, 4000);
+    let smf = midi::parse(SMPTE29_MIDI).expect("a MIDI file");
+    assert_eq!(
+        smf.division,
+        midi::TimeDivision::Smpte {
+            frames_per_second: 29,
+            ticks_per_frame: 25,
+        }
+    );
+    assert_eq!(
+        midi::samples_at(smf.division, &smf.tempo_map(), 750, 4000),
+        4004
+    );
+    compare(&render_with(SOUND_FONT, SMPTE29_MIDI, rate), &wanted);
 }
 
 #[test]

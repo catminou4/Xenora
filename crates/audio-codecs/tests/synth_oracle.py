@@ -593,10 +593,12 @@ def main():
     sound_font_24 = build_sound_font(True, (2, 4))
     midi = build_midi(96)
     smpte = build_midi(0xE728)  # -25 frames per second, 40 ticks per frame
+    smpte29 = build_midi(0xE319)  # -29 frames per second, 25 ticks per frame
     (VECTORS / "synth.sf2").write_bytes(sound_font)
     (VECTORS / "synth24.sf2").write_bytes(sound_font_24)
     (VECTORS / "synth.mid").write_bytes(midi)
     (VECTORS / "synth_smpte.mid").write_bytes(smpte)
+    (VECTORS / "synth_smpte29.mid").write_bytes(smpte29)
     parsed_midi = parse_midi(midi)
     pcm = render(parse_sound_font(sound_font), parsed_midi, RATE)
     peak, rms = write_pcm(VECTORS / "synth.txt", pcm)
@@ -604,11 +606,14 @@ def main():
     peak_24, rms_24 = write_pcm(VECTORS / "synth24.txt", pcm_24)
     pcm_smpte = render(parse_sound_font(sound_font), parse_midi(smpte), RATE)
     peak_s, rms_s = write_pcm(VECTORS / "synth_smpte.txt", pcm_smpte)
+    pcm_smpte29 = render(parse_sound_font(sound_font), parse_midi(smpte29), RATE)
+    peak_s29, rms_s29 = write_pcm(VECTORS / "synth_smpte29.txt", pcm_smpte29)
     differing = sum(1 for a, b in zip(pcm, pcm_24) if a != b)
     print(
-        f"wrote synth.sf2, synth24.sf2, synth.mid, synth_smpte.mid and three PCM files: "
+        f"wrote synth.sf2, synth24.sf2, synth.mid, synth_smpte.mid, synth_smpte29.mid and four PCM files: "
         f"16-bit peak {peak}, rms {rms:.1f}; 24-bit peak {peak_24}, rms {rms_24:.1f}; "
-        f"SMPTE peak {peak_s}, rms {rms_s:.1f}; {differing} samples differ"
+        f"SMPTE peak {peak_s}, rms {rms_s:.1f}; SMPTE -29 peak {peak_s29}, rms {rms_s29:.1f}; "
+        f"{differing} samples differ"
     )
 
 

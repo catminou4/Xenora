@@ -386,7 +386,9 @@ Local run on Apple Silicon (macOS, `aarch64-apple-darwin`) on 2026-12-08:
   samples; a copy that declares 2.01 ignores the chunk and renders exactly like
   the 16-bit bank. A third MIDI file uses the SMPTE division at 25 frames per
   second and 40 ticks per frame; its expected PCM ignores the tempo map, and
-  the same test compares it and asserts that 1000 ticks are one second. The
+  the same test compares it and asserts that 1000 ticks are one second. A
+  fourth file uses -29 frames per second (30000/1001) with 25 ticks per frame,
+  and the same comparison covers it. The
   Rust unit tests also cover the running status,
   the tempo map, the release ordering, the SMPTE refusal, the RIFF walk, the
   generator ranges and offsets, and the envelope and gain formulas.
