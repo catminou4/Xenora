@@ -15,6 +15,15 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 | Stub | 7 |
 | Conformance-tested through guest dispatch | 2042 |
 | API-set aliases (not services) | 1281 |
+| Services with a declared ABI | 1156 |
+| Data exports (variables, not functions) | 15 |
+| Generated adapters | 1141 |
+| Unique handler implementations | 1066 |
+| Implemented | 296 |
+| Partial | 855 |
+| Stub | 5 |
+| Conformance-tested through guest dispatch | 1156 |
+| API-set aliases (not services) | 975 |
 | Independently accepted | 0 |
 
 | Service | Signature | Status | Failure |
@@ -311,6 +320,9 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 | `combase.dll!CoInitialize` | `(reserved: ptr) -> i32` | partial | E_INVALIDARG for a non-null reserved pointer; RPC_E_CHANGED_MODE for an existing multithreaded apartment |
 | `combase.dll!CoInitializeEx` | `(reserved: ptr, model: u32) -> i32` | partial | E_INVALIDARG for a non-null reserved pointer or a COINIT bit outside the documented set; RPC_E_CHANGED_MODE when the thread already initialized the other apartment model |
 | `combase.dll!CoUninitialize` | `() -> void` | partial | never; a thread with no outstanding initialization is left unchanged |
+| `ole32.dll!CoGetCurrentProcess` | `() -> u32` | implemented | never; returns Xenora's never-reused guest thread identity and does not require COM initialization |
+| `combase.dll!CoSwitchCallContext` | `(new_context: ptr, old_context: ptr) -> i32` | partial | E_INVALIDARG for a null or unwritable old-context output, CO_E_NOTINITIALIZED for an uninitialized thread, and E_NOINTERFACE for a context object Xenora cannot validate as either a typed host object or executable guest IUnknown; no reference is added or removed by the switch |
+| `combase.dll!CoGetCallContext` | `(iid: ptr, object: ptr) -> i32` | partial | E_INVALIDARG for a null or inaccessible IID or output and E_NOINTERFACE when there is no context or the requested interface is unsupported; the output is nulled first, host-backed objects use typed interface lookup, and guest-owned objects enter their real QueryInterface through the callback task machinery |
 | `combase.dll!CoCreateGuid` | `(guid: out<16>) -> i32` | partial | E_UNEXPECTED when the host has no entropy; a guest fault for an address it cannot write |
 | `combase.dll!StringFromGUID2` | `(guid: ptr, text: ptr, capacity: i32) -> i32` | partial | 0 and no write when capacity is below 39 units; a guest fault for a GUID or buffer address it cannot access |
 | `combase.dll!CLSIDFromString` | `(text: ptr, clsid: out<16>) -> i32` | partial | CO_E_CLASSSTRING and no write for text that is not the braced or bare CLSID form; NULL produces GUID_NULL; a guest fault for an address it cannot read |
@@ -323,6 +335,9 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 | `combase.dll!CoCreateInstanceEx` | `(clsid: ptr, outer: ptr, class_context: u32, server_info: ptr, count: u32, results: ptr) -> i32` | partial | validates up to 64 MULTI_QI records; refuses remote or larger requests; ordinary runtime has no registered classes and output records remain unchanged on class lookup failure |
 | `combase.dll!PropVariantClear` | `(variant: ptr) -> i32` | partial | stops the guest for a null pointer, array and by-reference forms, vectors of element types outside the CA* set Xenora models, VT_UNKNOWN and VT_DISPATCH; faults the guest for a BSTR, string or element block the matching allocator does not own; E_INVALIDARG for a descriptor stored inside its own element block |
 | `combase.dll!PropVariantCopy` | `(destination: ptr, source: ptr) -> i32` | partial | E_INVALIDARG for a null pointer or a null string, GUID or element pointer; E_OUTOFMEMORY when an allocation fails, with the destination set to VT_EMPTY; stops the guest for array, by-reference and interface-valued forms and vectors of element types outside the CA* set; strings longer than 1048576 units and vectors longer than 1048576 elements stop the guest |
+| `combase.dll!CoRegisterPSClsid` | `(iid: ptr, clsid: ptr) -> i32` | partial | E_INVALIDARG for a null IID or CLSID pointer or E_OUTOFMEMORY beyond 1024 process-local registrations; unmapped input memory faults the guest |
+| `combase.dll!CoGetPSClsid` | `(iid: ptr, clsid: out<16>) -> i32` | partial | E_INVALIDARG for a null IID or output pointer and REGDB_E_IIDNOTREG when no process-local registration exists; host registry and type-library lookup are unsupported |
+| `combase.dll!PropVariantClear` | `(variant: ptr) -> i32` | partial | stops the guest for a null pointer, array, vector and by-reference forms, VT_BSTR, VT_UNKNOWN and VT_DISPATCH; their results or release paths are not modelled |
 | `libstdc++-6.dll!__cxa_guard_acquire` | `(guard: ptr) -> i32` | partial | stops the guest with the runtime-limit fault for a null, unaligned, unmapped, contended or reentrant guard |
 | `libstdc++-6.dll!__cxa_guard_release` | `(guard: ptr) -> void` | partial | stops the guest for a guard the calling thread did not acquire |
 | `libstdc++-6.dll!__cxa_guard_abort` | `(guard: ptr) -> void` | partial | stops the guest for a guard the calling thread did not acquire |
@@ -407,7 +422,7 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 | `msvcp140.dll!??_D?$basic_istream@DU?$char_traits@D@std@@@std@@QEAAXXZ` | `(object: ptr) -> u64` | partial | never of its own: the object arithmetic the contract documents is the whole behavior |
 | `msvcp140.dll!??0?$basic_iostream@DU?$char_traits@D@std@@@std@@QEAA@PEAV?$basic_streambuf@DU?$char_traits@D@std@@@1@@Z` | `(object: ptr, buffer: ptr) -> u64` | partial | never of its own: the object arithmetic the contract documents is the whole behavior |
 | `msvcp140.dll!??1?$basic_iostream@DU?$char_traits@D@std@@@std@@UEAA@XZ` | `(object: ptr) -> u64` | partial | never of its own: the object arithmetic the contract documents is the whole behavior |
-| `msvcp140.dll!??0?$basic_iostream@_WU?$char_traits@_W@std@@@std@@QEAA@PEAV?$basic_streambuf@_WU?$char_traits@_W@std@@@1@@Z` | `(object: ptr, buffer: ptr) -> u64` | partial | never of its own: the object arithmetic the contract documents is the whole behavior |
+| `msvcp140.dll!??0?$basic_iostream@_WU?$char_traits@_W@std@@@std@@QEAA@PEAV?$basic_streambuf@_WU?$char_traits@_W@std@@@1@@Z` | `(object: ptr, buffer: ptr, most_derived: u64) -> u64` | partial | never of its own: the object arithmetic the contract documents is the whole behavior |
 | `msvcp140.dll!??1?$basic_iostream@_WU?$char_traits@_W@std@@@std@@UEAA@XZ` | `(object: ptr) -> u64` | partial | never of its own: the object arithmetic the contract documents is the whole behavior |
 | `msvcp140.dll!?rdbuf@?$basic_ios@DU?$char_traits@D@std@@@std@@QEBAPEAV?$basic_streambuf@DU?$char_traits@D@std@@@2@XZ` | `(object: ptr) -> u64` | partial | never of its own: the object arithmetic the contract documents is the whole behavior |
 | `msvcp140.dll!?rdbuf@?$basic_ios@DU?$char_traits@D@std@@@std@@QEAAPEAV?$basic_streambuf@DU?$char_traits@D@std@@@2@PEAV32@@Z` | `(object: ptr, buffer: ptr) -> u64` | partial | never of its own: the object arithmetic the contract documents is the whole behavior |
@@ -739,7 +754,7 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 | `msvcp140.dll!?setbuf@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@MEAAPEAV12@PEA_W_J@Z` | `(object: ptr, buffer: ptr, count: u64) -> u64` | partial | never of its own: the wide base answers the object itself is the whole documented contract |
 | `msvcp140.dll!?xsputn@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@MEAA_JPEB_W_J@Z` | `(object: ptr, buffer: ptr, count: u64) -> u64` | partial | never of its own: the wide xsputn compatibility answer is the whole documented contract |
 | `msvcp140.dll!?_Pninc@?$basic_streambuf@_WU?$char_traits@_W@std@@@std@@IEAAPEA_WXZ` | `(object: ptr) -> u64` | partial | never of its own: the wide _Pninc internal operation is the whole documented contract |
-| `msvcp140.dll!?getloc@?$basic_streambuf@DU?$char_traits@D@std@@@std@@QEBA?AVlocale@2@XZ` | `(result: ptr, object: ptr) -> u64` | partial | never of its own: the getloc locale query is the whole documented contract |
+| `msvcp140.dll!?getloc@?$basic_streambuf@DU?$char_traits@D@std@@@std@@QEBA?AVlocale@2@XZ` | `(object: ptr, result: ptr) -> u64` | partial | never of its own: the getloc locale query is the whole documented contract |
 | `msvcp140.dll!?_Incref@facet@locale@std@@UEAAXXZ` | `(facet: ptr) -> u64` | partial | with the memory fault unmapped count storage answers |
 | `msvcp140.dll!?_Decref@facet@locale@std@@UEAAPEAV_Facet_base@3@XZ` | `(facet: ptr) -> u64` | partial | with the memory fault unmapped count storage answers |
 | `msvcp140.dll!?do_widen@?$ctype@D@std@@MEBADD@Z` | `(facet: ptr, narrow: u64) -> u64` | partial | never: the identity widening always answers |
@@ -1024,7 +1039,7 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 | `kernel32.dll!CreateNamedPipeA` | `(name: ptr, open_mode: u32, pipe_mode: u32, instances: u32, out_buffer: u32, in_buffer: u32, timeout: u32, security: ptr) -> u64` | partial | with the invalid handle value and ERROR_INVALID_NAME for an invalid local pipe name, ERROR_INVALID_PARAMETER for unsupported access, mode, instance or queue size, ERROR_ACCESS_DENIED for incompatible instances, ERROR_PIPE_BUSY at the instance limit, or ERROR_NOT_ENOUGH_MEMORY at the session quota |
 | `kernel32.dll!WaitNamedPipeW` | `(name: ptr, timeout: u32) -> bool32` | partial | 0 with ERROR_INVALID_NAME for an invalid local pipe name, ERROR_FILE_NOT_FOUND when no server exists, or ERROR_SEM_TIMEOUT when the wait expires |
 | `kernel32.dll!SetNamedPipeHandleState` | `(handle: ptr, mode: ptr, max_collection: ptr, collect_timeout: ptr) -> bool32` | partial | 0 with ERROR_INVALID_HANDLE for a handle that is not a pipe, ERROR_INVALID_PARAMETER for unknown mode bits, and ERROR_NOT_SUPPORTED for client-only collection parameters |
-| `kernel32.dll!UnhandledExceptionFilter` | `(exception_pointers: ptr) -> u64` | stub | never: the answer is the constant zero of a machine with no host unhandled-filter integration, the fail-safe answer documented for the filter that cannot act |
+| `kernel32.dll!UnhandledExceptionFilter` | `(exception_pointers: ptr) -> u64` | partial | invalid exception storage faults; registered application filters are explicitly unsupported here; the non-debugged headless path selects EXCEPTION_EXECUTE_HANDLER |
 | `kernel32.dll!CreateFileMappingW` | `(file: ptr, attrs: ptr, protect: u64, size_high: u64, size_low: u64, name: ptr) -> u64` | partial | 0 with ERROR_INVALID_PARAMETER for unknown protection bits, ERROR_INVALID_HANDLE for invalid handles, ERROR_ACCESS_DENIED when file access is insufficient, ERROR_FILE_INVALID for a zero size, and ERROR_NOT_ENOUGH_MEMORY beyond the anonymous backing budget or handle space |
 | `kernel32.dll!CreateFileMappingA` | `(file: ptr, attrs: ptr, protect: u64, size_high: u64, size_low: u64, name: ptr) -> u64` | partial | 0 with ERROR_INVALID_PARAMETER for unknown protection bits, ERROR_INVALID_HANDLE for invalid handles, ERROR_ACCESS_DENIED when file access is insufficient, ERROR_FILE_INVALID for a zero size, and ERROR_NOT_ENOUGH_MEMORY beyond the anonymous backing budget or handle space |
 | `kernel32.dll!MapViewOfFile` | `(object: ptr, access: u64, offset_high: u64, offset_low: u64, requested: u64) -> u64` | partial | 0 with ERROR_INVALID_HANDLE for a handle that is not a file mapping, ERROR_INVALID_PARAMETER for unaligned offsets or out-of-range sizes, ERROR_ACCESS_DENIED for incompatible access, and ERROR_NOT_ENOUGH_MEMORY when the view cannot be placed |
@@ -1227,6 +1242,7 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 | `combase.dll!CoUnmarshalInterface` | `(stream: ptr, iid: ptr, object: ptr) -> i32` | partial | E_INVALIDARG for malformed, consumed or foreign in-process marshal records and E_NOINTERFACE when the target lacks the requested interface; cross-apartment/wire unmarshaling is unsupported |
 | `combase.dll!CoGetInterfaceAndReleaseStream` | `(stream: ptr, iid: ptr, object: ptr) -> i32` | partial | E_INVALIDARG for malformed data and releases the stream even on failure; only Xenora in-proc marshal records are supported |
 | `combase.dll!CoReleaseMarshalData` | `(stream: ptr) -> i32` | partial | E_INVALIDARG for malformed or foreign marshal data; only Xenora in-proc marshal records are supported |
+| `combase.dll!CoDisconnectObject` | `(object: ptr, reserved: u32) -> i32` | partial | E_INVALIDARG for a null object, nonzero reserved value or foreign/unknown object and CO_E_NOTINITIALIZED before COM initialization; recognizes only Xenora-owned in-process objects and currently has zero remote-process connections to remove |
 | `combase.dll!RoGetAgileReference` | `(options: u32, iid: ptr, object: ptr, agile_reference: ptr) -> i32` | partial | E_POINTER for a null output, E_INVALIDARG for bad options or foreign objects, E_NOINTERFACE for an unsupported interface; INoMarshal and platform proxy behavior are not modelled |
 | `combase.dll!RoInitialize` | `(model: u32) -> i32` | implemented | E_INVALIDARG for an unknown RO_INIT_TYPE or RPC_E_CHANGED_MODE for the opposite model |
 | `combase.dll!RoUninitialize` | `() -> void` | implemented | never; unmatched calls are ignored as documented for balanced-use infrastructure |

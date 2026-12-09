@@ -45,6 +45,10 @@ const MAX_LOGICAL_FILE_SIZE: u64 = i64::MAX as u64;
 const MAX_TRANSFER: usize = 1024 * 1024;
 /// FILE_FLAG_OVERLAPPED in CreateFile's flags-and-attributes argument.
 const FILE_FLAG_OVERLAPPED: u32 = 0x4000_0000;
+// PHOENIX_CVIII_NO_BUFFERING: synthetic drive has no host disk cache.
+// The existing GetDiskFreeSpace contract advertises 4096-byte sectors.
+const CVIII_NO_BUFFERING: u32 = 0x2000_0000;
+const CVIII_SECTOR: u64 = 4096;
 
 #[derive(Clone)]
 pub(super) struct OpenFile {
@@ -58,6 +62,7 @@ pub(super) struct OpenFile {
     // is permanent once made and cloned with a duplicated handle, matching the
     // shared file object the duplicated Win32 handles name.
     pub(super) overlapped: bool,
+    no_buffering: bool,
     pub(super) completion: Option<FileCompletion>,
     // A directory opens only through the backup-semantics flag and supports
     // no read or write: the handle exists so callers can prove the entry is
@@ -90,6 +95,7 @@ impl OpenFile {
             access,
             share: 0,
             overlapped: false,
+            no_buffering: false,
             completion: None,
             directory: false,
             reparse: false,
@@ -235,6 +241,12 @@ fn resolve_bare_path_text(state: &ServicesState, name: &str) -> Option<String> {
         }
         streams.working_directory()
     };
+fn resolve_bare_path(state: &ServicesState, name: &str) -> Option<String> {
+    let cwd = state.crt_streams().working_directory();
+    resolve_bare_path_from(&cwd, name)
+}
+
+fn resolve_bare_path_from(cwd: &str, name: &str) -> Option<String> {
     // A drive prefix (`c:`) anchors at the volume; what remains resolves
     // against the working directory, dot segments included.
     let stripped = name.replace('/', "\\");
@@ -258,7 +270,7 @@ fn resolve_bare_path_text(state: &ServicesState, name: &str) -> Option<String> {
     if !shape_ok {
         return None;
     }
-    let resolved = super::crt::resolve_directory(&cwd, body);
+    let resolved = super::crt::resolve_directory(cwd, body);
     if resolved
         .split('\\')
         .all(|part| part.is_empty() || valid_component(part))
@@ -553,6 +565,10 @@ fn move_file(
             return Ok(());
         }
         return Err(FILE_NOT_FOUND);
+fn move_file(objects: &mut super::ObjectState, source: &str, target: &str) -> Result<(), u32> {
+    if [source, target].into_iter().any(|name| objects.cxiii_streams.contains_key(
+        objects.hardlinks.get(name).map_or(name, String::as_str))) {
+        return Err(ERROR_ACCESS_DENIED);
     }
     if [parent(source), parent(target)]
         .into_iter()
@@ -630,6 +646,10 @@ fn copy_file(
         return Err(ERROR_ACCESS_DENIED);
     }
     let canonical = objects.hardlinks.get(source).map_or(source, String::as_str);
+    let target_canonical = objects.hardlinks.get(target).map_or(target, String::as_str);
+    if objects.cxiii_streams.contains_key(canonical) || objects.cxiii_streams.contains_key(target_canonical) {
+        return Err(ERROR_NOT_SUPPORTED);
+    }
     let Some(data) = objects.files.get(canonical).cloned() else {
         return Err(FILE_NOT_FOUND);
     };
@@ -1282,6 +1302,82 @@ pub(super) fn get_volume_path_names_typed(
     Ok(1)
 }
 
+// Reads from an admitted descriptor or the ordinary synthetic drive. The
+// object-state mutex serializes host seeks/reads. Short host reads and I/O
+// errors are failures, not zero-filled successes. Guest offsets are 64-bit.
+fn cxiii_read_exact(
+    stream: Option<&std::fs::File>, storage: &SparsePageStorage,
+    position: u64, output: &mut [u8],
+) -> std::io::Result<()> {
+    if let Some(file) = stream {
+        let mut file = file;
+        std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(position))?;
+        std::io::Read::read_exact(&mut file, output)?;
+        if std::env::var_os("XENORA_CXIII_STREAM_TRACE").is_some() {
+            static LINES: AtomicU64 = AtomicU64::new(0);
+            let n = LINES.fetch_add(1, Ordering::Relaxed);
+            if n < 512 || n % 1024 == 0 {
+                eprintln!("[phoenix-cxiii] host-read offset={position:#x} bytes={} sequence={n}", output.len());
+            }
+        }
+    } else if storage.read_at(position, output) != output.len() {
+        return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof));
+    }
+    Ok(())
+}
+
+
+// PHOENIX_STREAM_BATCH_V1: pin an already admitted file's backing independently
+// of the guest handle, and read without disturbing its current file position.
+pub(super) struct PhoenixReadSource {
+    storage: Arc<Mutex<SparsePageStorage>>,
+    stream: Option<std::fs::File>,
+}
+
+impl PhoenixReadSource {
+    pub(super) fn read_at(&self, offset: u64, output: &mut [u8]) -> std::io::Result<()> {
+        let storage = self.storage.lock().expect("synthetic file");
+        let end = offset.checked_add(output.len() as u64)
+            .ok_or(std::io::ErrorKind::InvalidInput)?;
+        if end > storage.len() {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        if let Some(file) = &self.stream {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::FileExt;
+                return file.read_exact_at(output, offset);
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = file;
+                return Err(std::io::ErrorKind::Unsupported.into());
+            }
+        }
+        if storage.read_at(offset, output) != output.len() {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn phoenix_pin_read_source(state: &ServicesState, handle: u64)
+    -> std::io::Result<PhoenixReadSource>
+{
+    let objects = state.objects.lock().expect("guest object state");
+    let Some(GuestObject::File(file)) = objects.handles.get(&handle) else {
+        return Err(std::io::ErrorKind::NotFound.into());
+    };
+    if file.directory || file.reparse || file.access & READ == 0 {
+        return Err(std::io::ErrorKind::PermissionDenied.into());
+    }
+    let storage = objects.files.get(&file.path).cloned()
+        .ok_or(std::io::ErrorKind::NotFound)?;
+    let stream = objects.cxiii_streams.get(&file.path)
+        .map(std::fs::File::try_clone).transpose()?;
+    Ok(PhoenixReadSource { storage, stream })
+}
+
 fn storage_used_bytes(storage: &SparsePageStorage) -> usize {
     usize::try_from(storage.len().min(storage.allocated_bytes() as u64)).unwrap_or(usize::MAX)
 }
@@ -1430,13 +1526,20 @@ pub(super) fn create_file_typed(
     let backup_semantics = flags & 0x0200_0000 != 0;
     let open_reparse = flags & 0x0020_0000 != 0;
     let overlapped = flags & FILE_FLAG_OVERLAPPED != 0;
+    let no_buffering = flags & CVIII_NO_BUFFERING != 0;
+    // This bounded implementation serves only synchronous read-only existing
+    // regular files. Unsupported combinations remain explicit failures.
+    if no_buffering && (access != READ || disposition != 3 || overlapped
+        || backup_semantics || open_reparse) {
+        return state.fail(teb, ERROR_NOT_SUPPORTED, INVALID_HANDLE);
+    }
     if security != 0
         // BACKUP_SEMANTICS and OPEN_REPARSE_POINT are accepted beside
         // the zero and normal attribute flags: on a file the first is a
         // no-op on Windows itself, the machine models no backup
         // privilege, and directories refuse on their own path below.
         || template != 0
-        || !matches!(flags & !(0x0220_0000 | FILE_FLAG_OVERLAPPED), 0 | 0x80)
+        || !matches!(flags & !(0x0220_0000 | FILE_FLAG_OVERLAPPED | CVIII_NO_BUFFERING), 0 | 0x80)
         || access & !(READ | WRITE | WRITE_ATTRIBUTES) != 0
         || share & !3 != 0
     {
@@ -1518,6 +1621,9 @@ pub(super) fn create_file_typed(
     let Some(path) = read(memory, path_ptr).map_err(ExitReason::MemoryFault)? else {
         return state.fail(teb, INVALID_NAME, INVALID_HANDLE);
     };
+    if no_buffering && is_nul_path(&path) {
+        return state.fail(teb, ERROR_NOT_SUPPORTED, INVALID_HANDLE);
+    }
     // Relative names resolve against the working directory exactly as
     // the kernel32 paths of Windows do - the raw reparse chain of a
     // mingw guest depends on it - while the NUL device keeps its
@@ -1546,6 +1652,7 @@ pub(super) fn create_file_typed(
                 access,
                 share,
                 overlapped,
+                no_buffering,
                 completion: None,
                 directory: false,
                 reparse: false,
@@ -1585,6 +1692,7 @@ pub(super) fn create_file_typed(
                 access,
                 share,
                 overlapped,
+                no_buffering,
                 completion: None,
                 directory: false,
                 reparse: true,
@@ -1616,6 +1724,7 @@ pub(super) fn create_file_typed(
                 access,
                 share,
                 overlapped,
+                no_buffering,
                 completion: None,
                 directory: true,
                 reparse: false,
@@ -1628,6 +1737,10 @@ pub(super) fn create_file_typed(
     // name and the handle tracks the canonical name, exactly as the
     // object of Windows belongs to the file rather than the link.
     let path = objects.hardlinks.get(&path).cloned().unwrap_or(path);
+    if objects.cxiii_streams.contains_key(&path)
+        && (access & !READ != 0 || disposition != 3 || overlapped) {
+        return state.fail(teb, ERROR_ACCESS_DENIED, INVALID_HANDLE);
+    }
     let exists = objects.files.contains_key(&path);
     if exists && disposition == 1 {
         return state.fail(teb, FILE_EXISTS, INVALID_HANDLE);
@@ -1674,11 +1787,15 @@ pub(super) fn create_file_typed(
             access,
             share,
             overlapped,
+            no_buffering,
             completion: None,
             directory: false,
             reparse: false,
         }),
     );
+    if no_buffering && std::env::var_os("XENORA_MODULE_TRACE").is_some() {
+        eprintln!("[phoenix-cviii] OpenFile no-buffering handle={handle:#x} sector={CVIII_SECTOR}");
+    }
     Ok(handle)
 }
 
@@ -1946,6 +2063,7 @@ pub(super) fn read_write_file_typed(
     let super::ObjectState {
         handles,
         files,
+        cxiii_streams,
         file_times,
         hardlinks,
         package,
@@ -1954,6 +2072,10 @@ pub(super) fn read_write_file_typed(
     let Some(GuestObject::File(file)) = handles.get_mut(&handle) else {
         return state.fail(teb, ERROR_INVALID_HANDLE, 0);
     };
+    let stream = cxiii_streams.get(&file.path);
+    if stream.is_some() && (writing || file.overlapped) {
+        return state.fail(teb, ERROR_ACCESS_DENIED, 0);
+    }
     let required = if writing { WRITE } else { READ };
     if file.access & required == 0 {
         return state.fail(teb, ERROR_ACCESS_DENIED, 0);
@@ -1964,6 +2086,72 @@ pub(super) fn read_write_file_typed(
         // again, never to read or write through. A link opened as itself
         // has no content either; refusing it alike is Xenora's choice.
         return state.fail(teb, ERROR_ACCESS_DENIED, 0);
+    }
+    // PHOENIX_CXI_SYNC_OFFSET: a synchronous handle can use a non-null
+    // OVERLAPPED to specify a byte offset. It still completes before return.
+    // Restrict to regular reads without event/IOCP completion; do not pretend
+    // that an asynchronous request has completed.
+    if overlapped != 0 && !file.overlapped && !writing && !is_nul_path(&file.path) && !file.reparse {
+        if transferred_out != 0 {
+            if memory.check_write(transferred_out, 4).is_err() {
+                return state.fail(teb, ERROR_NOACCESS, 0);
+            }
+            memory.write_u32(transferred_out, 0).map_err(ExitReason::MemoryFault)?;
+        }
+        if overlapped.checked_add(32).is_none() || memory.check_write(overlapped, 24).is_err() {
+            return state.fail(teb, ERROR_NOACCESS, 0);
+        }
+        let Ok(event) = memory.read_u64(overlapped + 24) else {
+            return state.fail(teb, ERROR_NOACCESS, 0);
+        };
+        let Ok(position) = memory.read_u64(overlapped + 16) else {
+            return state.fail(teb, ERROR_NOACCESS, 0);
+        };
+        if event != 0 || file.completion.is_some() {
+            return state.fail(teb, ERROR_NOT_SUPPORTED, 0);
+        }
+        if file.no_buffering && count != 0 && (position % CVIII_SECTOR != 0
+            || count as u64 % CVIII_SECTOR != 0 || buffer % CVIII_SECTOR != 0) {
+            return state.fail(teb, ERROR_INVALID_PARAMETER, 0);
+        }
+        let data = files.get(&file.path).expect("open file exists");
+        let data = data.lock().expect("synthetic file");
+        let transferred = usize::try_from(data.len().saturating_sub(position))
+            .unwrap_or(usize::MAX).min(count);
+        if count != 0 && transferred == 0 {
+            memory.write_u64(overlapped, 0xc0000011).map_err(ExitReason::MemoryFault)?;
+            memory.write_u64(overlapped + 8, 0).map_err(ExitReason::MemoryFault)?;
+            if std::env::var_os("XENORA_CXI_IO_TRACE").is_some() {
+                eprintln!("[phoenix-cxi] ReadFile EOF handle={handle:#x} path={:?} offset={position:#x} requested={count}", file.path);
+            }
+            return state.fail(teb, 38, 0); // ERROR_HANDLE_EOF
+        }
+        if transferred != 0 {
+            if buffer == 0 || memory.check_write(buffer, transferred).is_err() {
+                return state.fail(teb, ERROR_NOACCESS, 0);
+            }
+            let mut output = vec![0; transferred];
+            if let Err(error) = cxiii_read_exact(stream, &data, position, &mut output) {
+                eprintln!("[phoenix-cxiii] host-read-failed path={:?} offset={position:#x} error={error}", file.path);
+                memory.write_u64(overlapped, 0xc0000185).map_err(ExitReason::MemoryFault)?;
+                memory.write_u64(overlapped + 8, 0).map_err(ExitReason::MemoryFault)?;
+                return state.fail(teb, 30, 0); // ERROR_READ_FAULT
+            }
+            memory.write_bytes(buffer, &output).map_err(ExitReason::MemoryFault)?;
+        }
+        let next = position.checked_add(transferred as u64)
+            .ok_or(ExitReason::MemoryFault(MemoryError::Overflow))?;
+        memory.write_u64(overlapped, 0).map_err(ExitReason::MemoryFault)?;
+        memory.write_u64(overlapped + 8, transferred as u64).map_err(ExitReason::MemoryFault)?;
+        memory.write_u64(overlapped + 16, next).map_err(ExitReason::MemoryFault)?;
+        if transferred_out != 0 {
+            memory.write_u32(transferred_out, transferred as u32).map_err(ExitReason::MemoryFault)?;
+        }
+        file.position.store(next, Ordering::Relaxed);
+        if std::env::var_os("XENORA_CXI_IO_TRACE").is_some() {
+            eprintln!("[phoenix-cxi] ReadFile handle={handle:#x} path={:?} offset={position:#x} requested={count} transferred={transferred} next={next:#x}", file.path);
+        }
+        return Ok(1);
     }
     let overlapped_transfer = if overlapped == 0 {
         if file.overlapped {
@@ -2050,6 +2238,14 @@ pub(super) fn read_write_file_typed(
         Arc::clone(existing)
     };
     let mut file_data = data.lock().expect("synthetic file");
+    if file.no_buffering && (writing || (count != 0 &&
+        (position % CVIII_SECTOR != 0 || count as u64 % CVIII_SECTOR != 0
+            || buffer % CVIII_SECTOR != 0))) {
+        if transferred_out != 0 {
+            memory.write_u32(transferred_out, 0).map_err(ExitReason::MemoryFault)?;
+        }
+        return state.fail(teb, ERROR_INVALID_PARAMETER, 0);
+    }
     let transferred = if writing {
         if count == 0 {
             0
@@ -2089,13 +2285,22 @@ pub(super) fn read_write_file_typed(
         let transferred = usize::try_from(available).unwrap_or(usize::MAX).min(count);
         if transferred != 0 {
             let mut output = vec![0; transferred];
-            file_data.read_at(position, &mut output);
+            if let Err(error) = cxiii_read_exact(stream, &file_data, position, &mut output) {
+                eprintln!("[phoenix-cxiii] host-read-failed path={:?} offset={position:#x} error={error}", file.path);
+                if transferred_out != 0 {
+                    memory.write_u32(transferred_out, 0).map_err(ExitReason::MemoryFault)?;
+                }
+                return state.fail(teb, 30, 0); // ERROR_READ_FAULT
+            }
             if buffer == 0 || memory.write_bytes(buffer, &output).is_err() {
                 return state.fail(teb, ERROR_NOACCESS, 0);
             }
         }
         transferred
     };
+    if file.no_buffering && std::env::var_os("XENORA_MODULE_TRACE").is_some() {
+        eprintln!("[phoenix-cviii] ReadFile handle={handle:#x} offset={position:#x} requested={count} transferred={transferred}");
+    }
     drop(file_data);
     if transferred_out != 0 {
         memory
@@ -2890,11 +3095,156 @@ pub(super) enum DriveEntry {
     },
 }
 
+
+impl ServicesState {
+    /// Admit a batch of owned file snapshots to the synthetic C: drive.
+    ///
+    /// Paths resolve from the drive root. Parents must already exist, and
+    /// aliases of existing or repeated names are refused. A rejected batch
+    /// leaves the drive unchanged.
+    pub fn install_startup_files(&self, files: Vec<(String, Vec<u8>)>) -> Result<(), &'static str> {
+        self.objects
+            .lock()
+            .expect("guest object state")
+            .drive_install_startup_files(files)
+    }
+
+    /// Copy one explicitly supplied authored data snapshot to the synthetic
+    /// drive root. No host path or package identity is attached to the bytes.
+    /// Intended for original fixture programs; the caller owns admission.
+    pub fn provision_fixture_data(&self, name: &str, bytes: &[u8]) -> Result<(), &'static str> {
+        if name.is_empty() || name.len() > 128 || name.starts_with('.')
+            || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+            || ![".txt", ".xml", ".json", ".config"].iter().any(|suffix| name.to_ascii_lowercase().ends_with(*suffix))
+            || bytes.len() > 1024 * 1024
+        {
+            return Err("invalid fixture data name or size");
+        }
+        self.provision_root_data_snapshot(name, bytes)
+    }
+
+    /// PHOENIX CVI: explicit asset snapshot. Host bytes are copied into the
+    /// guest's synthetic drive; no guest access to the host file is granted.
+    /// This does not mount a directory or parse any archive format.
+    // PHOENIX CXII: bounded multi-asset snapshots: retain the existing aggregate drive cap.
+    pub fn provision_asset_snapshot(&self, name: &str, bytes: &[u8]) -> Result<(), &'static str> {
+        if name.is_empty() || name.len() > 128 || name.starts_with('.')
+            || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+            || !name.to_ascii_lowercase().ends_with(".rpf")
+            || bytes.len() > 8 * 1024 * 1024
+        {
+            return Err("invalid binary asset snapshot name or size");
+        }
+        self.provision_root_data_snapshot(name, bytes)
+    }
+
+    /// PHOENIX_CXIII_STREAM: admit one already-opened read-only host archive.
+    /// Only explicit flat basenames are admitted. The guest never chooses
+    /// a host path. The sparse entry stores length only, not content.
+    pub fn provision_asset_stream(&self, name: &str, file: std::fs::File) -> Result<(), &'static str> {
+        if name.is_empty() || name.len() > 128 || name.starts_with('.')
+            || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) {
+            return Err("invalid stream archive basename");
+        }
+        let metadata = file.metadata().map_err(|_| "cannot inspect archive descriptor")?;
+        if !metadata.is_file() || metadata.len() > MAX_LOGICAL_FILE_SIZE {
+            return Err("invalid stream archive length or type");
+        }
+        let key = name.to_ascii_lowercase();
+        let mut objects = self.objects.lock().expect("guest object state");
+        if objects.cxiii_streams.len() >= 32 {
+            return Err("too many stream archives");
+        }
+        if !matches!(objects.drive_entry(&key), DriveEntry::Missing { parent: true }) {
+            return Err("stream archive name already exists");
+        }
+        if !objects.drive_create(&key) {
+            return Err("stream archive file count exceeded");
+        }
+        objects.files.get(&key).expect("new metadata entry")
+            .lock().expect("synthetic file").set_len(metadata.len());
+        objects.readonly.insert(key.clone());
+        objects.cxiii_streams.insert(key, file);
+        Ok(())
+    }
+
+    fn provision_root_data_snapshot(&self, name: &str, bytes: &[u8]) -> Result<(), &'static str> {
+        let key = name.to_ascii_lowercase();
+        let mut objects = self.objects.lock().expect("guest object state");
+        if !matches!(objects.drive_entry(&key), DriveEntry::Missing { parent: true }) {
+            return Err("fixture data name already exists");
+        }
+        if !objects.drive_create(&key) {
+            return Err("fixture data file count exceeded");
+        }
+        if objects.drive_write(&key, 0, bytes) != Some(true) {
+            objects.drive_remove(&key);
+            return Err("fixture data drive capacity exceeded");
+        }
+        Ok(())
+    }
+}
+
 /// The drive as the C runtime's file streams (`crt_files.rs`) use it. They read
 /// and write the same files as the handle services above. A stream is not a
 /// handle: it takes no part in sharing, and a file it has open can be deleted
 /// or moved, after which its operations fail.
 impl super::ObjectState {
+    fn drive_install_startup_files(
+        &mut self,
+        files: Vec<(String, Vec<u8>)>,
+    ) -> Result<(), &'static str> {
+        if files.len() > MAX_FILES.saturating_sub(self.files.len()) {
+            return Err("startup files exceed the drive file limit");
+        }
+
+        let mut submitted_bytes = MAX_BYTES;
+        let mut free_bytes = MAX_BYTES.saturating_sub(self.drive_used_bytes());
+        let mut staged = BTreeMap::new();
+        for (path, bytes) in files {
+            if path.is_empty() || path.encode_utf16().take(260).count() >= 260 || path.contains('\0')
+            {
+                return Err("invalid startup file path");
+            }
+            let folded = path.replace('/', "\\").to_lowercase();
+            let relative = folded.strip_prefix("c:\\").unwrap_or(&folded);
+            if relative.contains(':') {
+                return Err("invalid startup file drive");
+            }
+            let key = resolve_bare_path_from("", &folded).ok_or("invalid startup file path")?;
+            match self.drive_entry(&key) {
+                DriveEntry::Missing { parent: true } => {}
+                DriveEntry::Missing { parent: false } => return Err("startup file parent is absent"),
+                _ => return Err("startup file path already exists"),
+            }
+            if self.drive_follow(&key, false).as_deref() != Some(key.as_str()) {
+                return Err("startup file parent crosses a symbolic link");
+            }
+            if staged.contains_key(&key) {
+                return Err("duplicate startup file path");
+            }
+            submitted_bytes = submitted_bytes
+                .checked_sub(bytes.len())
+                .ok_or("startup files exceed the submitted byte limit")?;
+
+            let mut storage = SparsePageStorage::default();
+            free_bytes = free_bytes
+                .checked_sub(storage_write_growth(&storage, 0, &bytes))
+                .ok_or("startup files exceed the drive byte limit")?;
+            storage
+                .write_at(0, &bytes)
+                .map_err(|_| "could not allocate startup file bytes")?;
+            staged.insert(key, storage);
+        }
+
+        let now = self.stamp_now();
+        for (key, storage) in staged {
+            self.file_times.insert(key.clone(), [now; 3]);
+            self.files.insert(key, Arc::new(Mutex::new(storage)));
+        }
+        Ok(())
+    }
+
     /// A narrow file name as the drive stores it: UTF-8 of the process code
     /// page, either slash, case-folded, with or without `C:\`. `None` for a
     /// name the drive rejects. Folding is the Unicode lowercase, the drive's
@@ -3027,6 +3377,7 @@ impl super::ObjectState {
             return self.package_create(path);
         }
         if self.files.len() >= MAX_FILES {
+        if self.cxiii_streams.contains_key(path) || self.files.len() >= MAX_FILES {
             return false;
         }
         self.files.insert(
@@ -3049,6 +3400,11 @@ impl super::ObjectState {
             .hardlinks
             .get(&followed)
             .map_or(followed.as_str(), String::as_str);
+        // CRT byte reads and section mapping are not stream-aware yet.
+        // Refuse rather than expose metadata-only sparse pages as zeros.
+        if self.cxiii_streams.contains_key(canonical) {
+            return None;
+        }
         self.files.get(canonical).cloned()
     }
 
@@ -3058,6 +3414,9 @@ impl super::ObjectState {
         }
         self.drive_file_arc(path)
             .map(|data| data.lock().expect("synthetic file").len())
+        let followed = self.drive_follow(path, true).unwrap_or_else(|| path.to_owned());
+        let canonical = self.hardlinks.get(&followed).map_or(followed.as_str(), String::as_str);
+        self.files.get(canonical).map(|data| data.lock().expect("synthetic file").len())
     }
 
     /// Install complete bytes as one synthetic drive file, creating the
@@ -3096,7 +3455,7 @@ impl super::ObjectState {
             return !self.package_writable();
         }
         let canonical = self.hardlinks.get(path).map_or(path, String::as_str);
-        self.readonly.contains(canonical)
+        self.readonly.contains(canonical) || self.cxiii_streams.contains_key(canonical)
     }
 
     /// `_wchmod`: set or clear the read-only mark of a file the drive holds.
@@ -3109,7 +3468,7 @@ impl super::ObjectState {
             return self.package_chmod(path, readonly).is_ok();
         }
         let canonical = self.hardlinks.get(path).map_or(path, String::as_str);
-        if !self.files.contains_key(canonical) && !self.directories.contains(path) {
+        if self.cxiii_streams.contains_key(canonical) || (!self.files.contains_key(canonical) && !self.directories.contains(path)) {
             return false;
         }
         if readonly {
@@ -3211,6 +3570,7 @@ impl super::ObjectState {
     /// carries the aliases along, as they name the file rather than the
     /// directory entry.
     pub(super) fn drive_rename(&mut self, from: &str, to: &str) {
+        if self.cxiii_streams.contains_key(to) { return; }
         // Renaming a symlink renames the link - the target text travels
         // unchanged, exactly as the reparse point of Windows moves rather
         // than anything it names.
@@ -3221,6 +3581,9 @@ impl super::ObjectState {
         if let Some(canonical) = self.hardlinks.remove(from) {
             self.hardlinks.insert(to.to_owned(), canonical);
             return;
+        }
+        if let Some(stream) = self.cxiii_streams.remove(from) {
+            self.cxiii_streams.insert(to.to_owned(), stream);
         }
         if let Some(data) = self.files.remove(from) {
             self.files.insert(to.to_owned(), data);
@@ -3309,6 +3672,7 @@ impl super::ObjectState {
             .hardlinks
             .get(&followed)
             .map_or(followed.as_str(), String::as_str);
+        if self.cxiii_streams.contains_key(canonical) { return false; }
         if let Some(file) = self.files.get(canonical) {
             file.lock().expect("synthetic file").clear();
             let canonical = canonical.to_owned();
@@ -3336,6 +3700,7 @@ impl super::ObjectState {
             .hardlinks
             .get(&followed)
             .map_or(followed.as_str(), String::as_str);
+        if self.cxiii_streams.contains_key(canonical) { return Some(false); }
         let data = self.files.get(canonical)?;
         let Some(end) = position
             .checked_add(bytes.len() as u64)
@@ -3821,8 +4186,17 @@ pub(super) fn get_file_attributes_typed(
     let Some(path) = reader(state, memory, path_ptr).map_err(ExitReason::MemoryFault)? else {
         return state.fail(teb, INVALID_NAME, INVALID_ATTRIBUTES);
     };
+    let diagnostic = std::env::var_os("XENORA_MODULE_TRACE").is_some();
+    if diagnostic {
+        eprintln!(
+            "[file-attributes] normalized-path={path:?} wide={}",
+            !narrow
+        );
+    }
     let objects = state.objects.lock().expect("guest object state");
-    if objects.directories.contains(&path) {
+    // The empty drive key is the C: root. GetFileAttributesEx already
+    // recognizes it as a directory; the basic query must agree.
+    if path.is_empty() || objects.directories.contains(&path) {
         return Ok(0x10); // FILE_ATTRIBUTE_DIRECTORY
     }
     if objects.symlinks.contains_key(&path) {
@@ -3837,6 +4211,9 @@ pub(super) fn get_file_attributes_typed(
     } else {
         PATH_NOT_FOUND
     };
+    if diagnostic {
+        eprintln!("[file-attributes] result=missing last-error={error}");
+    }
     state.fail(teb, error, INVALID_ATTRIBUTES)
 }
 
@@ -4132,6 +4509,38 @@ pub(super) fn delete_file_typed(
     Ok(1)
 }
 
+
+// Narrow UTF-8 guest-drive counterpart of DeleteFileW.
+pub(super) fn delete_file_a_batch196(
+    state: &ServicesState,
+    memory: &mut GuestMemory,
+    teb: u64,
+    path_ptr: u64,
+) -> Result<u64, ExitReason> {
+    let Some(path) = guest_path_a(memory, path_ptr).map_err(ExitReason::MemoryFault)? else {
+        return state.fail(teb, INVALID_NAME, 0);
+    };
+    let mut objects = state.objects.lock().expect("guest object state");
+    if objects.directories.contains(&path) {
+        return state.fail(teb, ERROR_ACCESS_DENIED, 0);
+    }
+    let parent = parent(&path);
+    if !parent.is_empty() && !objects.directories.contains(parent) {
+        return state.fail(teb, PATH_NOT_FOUND, 0);
+    }
+    if objects
+        .handles
+        .values()
+        .any(|object| matches!(object, GuestObject::File(file) if file.path == path))
+    {
+        return state.fail(teb, SHARING_VIOLATION, 0);
+    }
+    if !objects.drive_remove(&path) {
+        return state.fail(teb, FILE_NOT_FOUND, 0);
+    }
+    Ok(1)
+}
+
 // Keep the documented ABI arguments explicit in the typed service bridge.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn lock_file_ex_typed(
@@ -4267,6 +4676,7 @@ pub(super) fn set_file_pointer_typed(
     // Without a high pointer the new position has to fit in 32 bits. The
     // documentation names no error code; this one is Xenora's choice.
     if high_ptr == 0 && new_position > i64::from(u32::MAX) {
+    if file.no_buffering && new_position as u64 % CVIII_SECTOR != 0 {
         return state.fail(teb, ERROR_INVALID_PARAMETER, u32::MAX as u64);
     }
     file.position.store(new_position as u64, Ordering::Relaxed);
@@ -4454,6 +4864,9 @@ pub(super) fn set_file_pointer_ex_typed(
             position
         }
     };
+    if file.no_buffering && position % CVIII_SECTOR != 0 {
+        return state.fail(teb, ERROR_INVALID_PARAMETER, 0);
+    }
     if output != 0 && memory.write_u64(output, position).is_err() {
         return state.fail(teb, ERROR_NOACCESS, 0);
     }
@@ -4686,9 +5099,95 @@ impl super::ObjectState {
 #[cfg(test)]
 mod tests {
     use super::super::ObjectState;
-    use super::{EPOCH_FILETIME3, read_guest_path, read_guest_path_a};
+    use super::{EPOCH_FILETIME3, get_file_attributes_typed, read_guest_path, read_guest_path_a};
     use crate::memory::GuestMemory;
-    use crate::services::Clock;
+    use crate::services::{Clock, MockClock, ServicesState};
+    use std::sync::Arc;
+
+    #[test]
+    fn phoenix_cxii_multiple_asset_snapshots() {
+        let state = ServicesState::new(Arc::new(MockClock::new(0)));
+        let a = vec![0x5a; 8880];
+        let b = vec![0xa5; 7 * 1024 * 1024];
+        assert!(state.provision_asset_snapshot("small.rpf", &a).is_ok());
+        assert!(state.provision_asset_snapshot("large.rpf", &b).is_ok());
+        assert_eq!(state.file_contents("small.rpf").as_deref(), Some(a.as_slice()));
+        assert_eq!(state.file_contents("large.rpf").as_deref(), Some(b.as_slice()));
+        assert!(state.provision_fixture_data("oversize.txt", &b).is_err());
+        assert!(state.provision_asset_snapshot("LARGE.RPF", b"replacement").is_err());
+        assert!(state.provision_asset_snapshot("../outside.rpf", &a).is_err());
+        // Nonzero bytes consume actual sparse page storage. The two extra
+        // 7 MiB admissions would exceed the unchanged 16 MiB drive limit.
+        assert!(state.provision_asset_snapshot("extra.rpf", &b).is_ok());
+        assert!(state.provision_asset_snapshot("excess.rpf", &b).is_err());
+        assert!(state.file_contents("excess.rpf").is_none());
+        assert_eq!(state.file_contents("large.rpf").as_deref(), Some(b.as_slice()));
+    }
+
+    #[test]
+    fn phoenix_cvi_asset_snapshot_contract() {
+        let state = ServicesState::new(Arc::new(MockClock::new(0)));
+        let mut memory = mapped_memory();
+        let bytes = b"\x00\x01\xffauthored-binary-test";
+        assert!(state.provision_fixture_data("sample.rpf", bytes).is_err());
+        assert!(state.provision_asset_snapshot("Sample.rpf", bytes).is_ok());
+        assert_eq!(state.file_contents("sample.rpf").as_deref(), Some(bytes.as_slice()));
+        assert!(state.provision_asset_snapshot("SAMPLE.RPF", b"replacement").is_err());
+        assert_eq!(state.file_contents("sample.rpf").as_deref(), Some(bytes.as_slice()));
+        for bad in ["", "../outside.rpf", "C:\\outside.rpf", "nested/file.rpf", "file.exe", ".hidden.rpf"] {
+            assert!(state.provision_asset_snapshot(bad, bytes).is_err());
+        }
+        assert!(state.provision_asset_snapshot("oversize.rpf", &vec![0; 8 * 1024 * 1024 + 1]).is_err());
+        narrow_at(&mut memory, 0x1000, "C:\\Sample.rpf");
+        assert_eq!(get_file_attributes_typed(&state, &mut memory, 0, 0x1000, true), Ok(0x80));
+        let wide: Vec<u8> = "sample.rpf\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        memory.write_bytes(0x1100, &wide).unwrap();
+        assert_eq!(get_file_attributes_typed(&state, &mut memory, 0, 0x1100, false), Ok(0x80));
+    }
+
+    #[test]
+    fn phoenix_xxx_fixture_data_snapshot() {
+        let state = ServicesState::new(Arc::new(MockClock::new(0)));
+        let mut memory = mapped_memory();
+        let bytes = b"<Fixture><Value>42</Value></Fixture>";
+        assert!(state.provision_fixture_data("Authored.xml", bytes).is_ok());
+        assert_eq!(state.file_contents("C:\\AUTHORED.XML").as_deref(), Some(bytes.as_slice()));
+        assert!(state.provision_fixture_data("authored.XML", b"overwrite").is_err());
+        for bad in ["", "..\\outside.xml", "C:\\outside.xml", "a/b.xml", "a.dll", "a.exe"] {
+            assert!(state.provision_fixture_data(bad, b"x").is_err());
+        }
+        assert!(state.provision_fixture_data("big.txt", &vec![0u8; 1024 * 1024 + 1]).is_err());
+        narrow_at(&mut memory, 0x1000, "C:\\Authored.xml");
+        assert_eq!(get_file_attributes_typed(&state, &mut memory, 0, 0x1000, true), Ok(0x80));
+        let wide: Vec<u8> = "C:\\Authored.xml\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        memory.write_bytes(0x1100, &wide).unwrap();
+        assert_eq!(get_file_attributes_typed(&state, &mut memory, 0, 0x1100, false), Ok(0x80));
+        assert_eq!(state.file_contents("authored.xml").as_deref(), Some(bytes.as_slice()));
+        let other = ServicesState::new(Arc::new(MockClock::new(0)));
+        assert!(other.file_contents("authored.xml").is_none());
+    }
+
+    #[test]
+    fn drive_root_has_directory_attributes_in_both_path_widths() {
+        let state = ServicesState::new(Arc::new(MockClock::new(0)));
+        let mut memory = mapped_memory();
+        narrow_at(&mut memory, 0x1000, "C:\\");
+        let wide: Vec<u8> = "C:\\\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        memory.write_bytes(0x1100, &wide).unwrap();
+        assert_eq!(
+            get_file_attributes_typed(&state, &mut memory, 0, 0x1000, true),
+            Ok(0x10)
+        );
+        assert_eq!(
+            get_file_attributes_typed(&state, &mut memory, 0, 0x1100, false),
+            Ok(0x10)
+        );
+        memory.write_u16(0x1100, 0).unwrap();
+        assert_eq!(
+            get_file_attributes_typed(&state, &mut memory, 0, 0x1100, false),
+            Ok(u32::MAX as u64)
+        );
+    }
 
     #[test]
     fn synthetic_dump_requires_writable_file_and_replaces_atomically() {
@@ -5125,5 +5624,203 @@ mod tests {
         let mut drive = ObjectState::default();
         drive.drive_mkdir("u").expect("first mkdir");
         assert_eq!(drive.drive_mkdir("u"), Err(super::super::crt_files::EEXIST));
+    }
+}
+
+pub(super) fn register_phoenix_search(registry:&mut crate::imports::ImportRegistry,state:&std::sync::Arc<ServicesState>){
+    use crate::imports::ServiceStatus;
+    let st=std::sync::Arc::clone(state);
+    registry.register_with_status("api-ms-win-core-processenvironment-l1-1-0.dll","SearchPathW",ServiceStatus::Partial,move |a,c,m|{
+        let buffer=a.get(4,m).map_err(ExitReason::MemoryFault)?;
+        let part=a.get(5,m).map_err(ExitReason::MemoryFault)?;
+        let Some(mut name)=read_guest_path(m,a.rdx).map_err(ExitReason::MemoryFault)? else{return st.fail(c.gs_base,87,0);};
+        if !name.rsplit('\\').next().unwrap_or("").contains('.') && a.r8!=0 {
+            let Some(ext)=read_guest_path(m,a.r8).map_err(ExitReason::MemoryFault)? else{return st.fail(c.gs_base,87,0);};
+            if !ext.starts_with('.')||ext.contains('\\'){return st.fail(c.gs_base,87,0);}
+            name.push_str(&ext);
+        }
+        let candidates=if name.contains('\\')||name.contains(':'){vec![name]}else{
+            if a.rcx==0 {return Err(ExitReason::IllegalInstruction(0xfe));}
+            let Some(dirs)=read_guest_path(m,a.rcx).map_err(ExitReason::MemoryFault)? else{return st.fail(c.gs_base,87,0);};
+            dirs.split(';').map(|d|if d.is_empty(){name.clone()}else{format!("{}\\{}",d.trim_end_matches('\\'),name)}).collect()
+        };
+        let mut found=None;
+        for p in candidates {
+            if let Some(key)=resolve_bare_path(&st,&p){
+                let objects=st.objects.lock().expect("guest object state");
+                if let Some(resolved)=objects.drive_follow(&key,true){
+                    if matches!(objects.drive_entry(&resolved),DriveEntry::File){found=Some(key);break;}
+                }
+            }
+        }
+        let Some(key)=found else{return st.fail(c.gs_base,2,0);};
+        let path=format!("c:\\{key}");
+        let units:Vec<u16>=path.encode_utf16().collect();
+        let size=units.len() as u64;
+        if a.r9<=size {return Ok(size+1);}
+        if buffer==0{return st.fail(c.gs_base,87,0);}
+        let mut bytes=Vec::with_capacity((units.len()+1)*2);
+        for v in units.iter().copied().chain([0]){bytes.extend(v.to_le_bytes());}
+        m.validate_access(buffer,bytes.len(),"write").map_err(ExitReason::MemoryFault)?;
+        if part!=0{m.validate_access(part,8,"write").map_err(ExitReason::MemoryFault)?;}
+        m.write_bytes(buffer,&bytes).map_err(ExitReason::MemoryFault)?;
+        if part!=0{
+            let index=units.iter().rposition(|u|*u==92).map_or(0,|i|i+1);
+            m.write_u64(part,buffer+2*index as u64).map_err(ExitReason::MemoryFault)?;
+        }
+        Ok(size)
+    });
+}
+
+
+#[cfg(test)]
+mod phoenix_cviii_tests {
+    use super::*;
+    use crate::services::MockClock;
+    use crate::memory::MemoryPermissions;
+
+    #[test]
+    fn cviii_aligned_reads_and_rejections() {
+        let state = Arc::new(ServicesState::new(Arc::new(MockClock::new(0))));
+        let mut mem = GuestMemory::new();
+        mem.map_region(0x1000, 0x4000, MemoryPermissions::READ_WRITE).unwrap();
+        let bytes: Vec<u8> = (0..8880).map(|i| (i % 251) as u8).collect();
+        state.provision_fixture_data("authored.txt", &bytes).unwrap();
+        let name: Vec<u8> = "C:\\authored.txt\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        mem.write_bytes(0x1000, &name).unwrap();
+        let ordinary = create_file_typed(&state, 0, &mut mem, 0x1000, READ, 1, 0, 3, 0, 0, false).unwrap();
+        assert_ne!(ordinary, INVALID_HANDLE);
+        let h = create_file_typed(&state, 0, &mut mem, 0x1000, READ, 1, 0, 3, CVIII_NO_BUFFERING, 0, false).unwrap();
+        assert_ne!(h, INVALID_HANDLE);
+        assert_ne!(h, ordinary);
+        assert_eq!(read_write_file_typed(&state, 0, &mut mem, h, 0x2001, 4096, 0x1100, 0, false), Ok(0));
+        assert_eq!(state.last_error(0), ERROR_INVALID_PARAMETER);
+        assert_eq!(read_write_file_typed(&state, 0, &mut mem, h, 0x2000, 4095, 0x1100, 0, false), Ok(0));
+        assert_eq!(set_file_pointer_ex_typed(&state, &mut mem, 0, h, 1, 0, 0), Ok(0));
+        assert_eq!(read_write_file_typed(&state, 0, &mut mem, h, 0x2000, 4096, 0x1100, 0, false), Ok(1));
+        assert_eq!(mem.read_u32(0x1100).unwrap(), 4096);
+        let mut actual = vec![0; 4096];
+        mem.read_bytes(0x2000, &mut actual).unwrap();
+        assert_eq!(&actual[..], &bytes[..4096]);
+        assert_eq!(set_file_pointer_ex_typed(&state, &mut mem, 0, h, 8192, 0, 0), Ok(1));
+        assert_eq!(read_write_file_typed(&state, 0, &mut mem, h, 0x2000, 4096, 0x1100, 0, false), Ok(1));
+        assert_eq!(mem.read_u32(0x1100).unwrap(), 688);
+        assert_eq!(create_file_typed(&state, 0, &mut mem, 0x1000, WRITE, 1, 0, 3, CVIII_NO_BUFFERING, 0, false), Ok(INVALID_HANDLE));
+        assert_eq!(read_write_file_typed(&state, 0, &mut mem, ordinary, 0x2001, 7, 0x1100, 0, false), Ok(1));
+        assert_eq!(mem.read_u32(0x1100).unwrap(), 7);
+    }
+}
+
+
+#[cfg(test)]
+mod phoenix_cxi_tests {
+    use super::*;
+    use crate::services::MockClock;
+    use crate::memory::MemoryPermissions;
+
+    #[test]
+    fn cxi_synchronous_offset_reads_and_eof() {
+        let state = Arc::new(ServicesState::new(Arc::new(MockClock::new(0))));
+        let mut mem = GuestMemory::new();
+        mem.map_region(0x1000, 0x4000, MemoryPermissions::READ_WRITE).unwrap();
+        let bytes: Vec<u8> = (0..8880).map(|i| (i % 251) as u8).collect();
+        state.provision_fixture_data("authored.txt", &bytes).unwrap();
+        let name: Vec<u8> = "C:\\authored.txt\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        mem.write_bytes(0x1000, &name).unwrap();
+        let h = create_file_typed(&state, 0, &mut mem, 0x1000, READ, 1, 0, 3, CVIII_NO_BUFFERING, 0, false).unwrap();
+        assert_ne!(h, INVALID_HANDLE);
+        let ov = 0x1200;
+        mem.write_bytes(ov, &[0;32]).unwrap();
+        mem.write_u64(ov + 16, 4096).unwrap();
+        assert_eq!(read_write_file_typed(&state, 0, &mut mem, h, 0x2000, 4096, 0x1100, ov, false), Ok(1));
+        assert_eq!(mem.read_u32(0x1100).unwrap(), 4096);
+        assert_eq!(mem.read_u64(ov+8).unwrap(), 4096);
+        assert_eq!(mem.read_u64(ov+16).unwrap(), 8192);
+        let mut actual = vec![0;4096];
+        mem.read_bytes(0x2000, &mut actual).unwrap();
+        assert_eq!(&actual[..], &bytes[4096..8192]);
+        assert_eq!(read_write_file_typed(&state, 0, &mut mem, h, 0x2000, 4096, 0x1100, ov, false), Ok(1));
+        assert_eq!(mem.read_u32(0x1100).unwrap(), 688);
+        assert_eq!(mem.read_u64(ov+16).unwrap(), 8880);
+        mem.write_u64(ov+16, 12288).unwrap();
+        assert_eq!(read_write_file_typed(&state, 0, &mut mem, h, 0x2000, 4096, 0x1100, ov, false), Ok(0));
+        assert_eq!(state.last_error(0), 38);
+        assert_eq!(mem.read_u32(0x1100).unwrap(), 0);
+        mem.write_u64(ov+16, 1).unwrap();
+        assert_eq!(read_write_file_typed(&state, 0, &mut mem, h, 0x2000, 4096, 0x1100, ov, false), Ok(0));
+        assert_eq!(state.last_error(0), ERROR_INVALID_PARAMETER);
+        // Eventful operations remain outside the immediate contract.
+        mem.write_u64(ov+16, 0).unwrap();
+        mem.write_u64(ov+24, 1).unwrap();
+        assert_eq!(read_write_file_typed(&state, 0, &mut mem, h, 0x2000, 4096, 0x1100, ov, false), Ok(0));
+        assert_eq!(state.last_error(0), ERROR_NOT_SUPPORTED);
+    }
+}
+
+
+#[cfg(test)]
+mod phoenix_cxiii_tests {
+    use super::*;
+    use crate::services::MockClock;
+    use crate::memory::MemoryPermissions;
+    use std::io::{Seek, SeekFrom, Write};
+
+    #[test]
+    fn cxiii_sparse_host_archive_reads_above_4gib() {
+        let path = std::env::temp_dir().join(format!("xenora-cxiii-{}-{}.rpf", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup { fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); } }
+        let mut host = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).unwrap();
+        let _cleanup = Cleanup(path.clone());
+        let offset = 0x1_0000_0000u64;
+        host.write_all(&[0x5a;4096]).unwrap();
+        host.seek(SeekFrom::Start(offset)).unwrap();
+        host.write_all(&[0xa7;4096]).unwrap();
+        host.write_all(&[0x36;37]).unwrap();
+        drop(host);
+        let state = Arc::new(ServicesState::new(Arc::new(MockClock::new(0))));
+        state.provision_asset_stream("Large.rpf", std::fs::File::open(&path).unwrap()).unwrap();
+        assert!(state.provision_asset_stream("LARGE.RPF", std::fs::File::open(&path).unwrap()).is_err());
+        assert!(state.provision_asset_stream("../bad.rpf", std::fs::File::open(&path).unwrap()).is_err());
+        {
+            let mut objects = state.objects.lock().unwrap();
+            assert_eq!(objects.drive_file_len("large.rpf"), Some(offset+4096+37));
+            assert_eq!(objects.drive_used_bytes(), 0);
+            assert!(objects.drive_file_arc("large.rpf").is_none());
+            assert!(!objects.drive_chmod("large.rpf", false));
+            assert_eq!(objects.drive_write("large.rpf", 0, b"bad"), Some(false));
+            assert!(!objects.drive_remove("large.rpf"));
+            assert!(!objects.drive_truncate("large.rpf"));
+        }
+        let mut mem=GuestMemory::new();
+        mem.map_region(0x1000,0x4000,MemoryPermissions::READ_WRITE).unwrap();
+        let name: Vec<u8> = "C:\\large.rpf\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        mem.write_bytes(0x1000,&name).unwrap();
+        assert_eq!(create_file_typed(&state,0,&mut mem,0x1000,WRITE,1,0,3,0,0,false),Ok(INVALID_HANDLE));
+        let h=create_file_typed(&state,0,&mut mem,0x1000,READ,1,0,3,CVIII_NO_BUFFERING,0,false).unwrap();
+        assert_ne!(h,INVALID_HANDLE);
+        assert_eq!(read_write_file_typed(&state,0,&mut mem,h,0x2000,4096,0x1100,0,false),Ok(1));
+        assert_eq!(mem.read_u8(0x2000).unwrap(),0x5a);
+        let ov=0x1200;
+        mem.write_bytes(ov,&[0;32]).unwrap();
+        mem.write_u64(ov+16,offset).unwrap();
+        assert_eq!(read_write_file_typed(&state,0,&mut mem,h,0x2000,4096,0x1100,ov,false),Ok(1));
+        assert_eq!(mem.read_u32(0x1100).unwrap(),4096);
+        assert_eq!(mem.read_u8(0x2000).unwrap(),0xa7);
+        assert_eq!(mem.read_u8(0x2fff).unwrap(),0xa7);
+        assert_eq!(mem.read_u64(ov+16).unwrap(),offset+4096);
+        assert_eq!(read_write_file_typed(&state,0,&mut mem,h,0x2000,4096,0x1100,ov,false),Ok(1));
+        assert_eq!(mem.read_u32(0x1100).unwrap(),37);
+        assert_eq!(mem.read_u8(0x2000).unwrap(),0x36);
+        assert_eq!(std::fs::metadata(&path).unwrap().len(),offset+4096+37);
+        // A host read failure is never reported as a zero-filled success.
+        std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(0).unwrap();
+        mem.write_u64(ov+16,offset).unwrap();
+        mem.write_u8(0x2000,0x99).unwrap();
+        assert_eq!(read_write_file_typed(&state,0,&mut mem,h,0x2000,4096,0x1100,ov,false),Ok(0));
+        assert_eq!(state.last_error(0),30);
+        assert_eq!(mem.read_u32(0x1100).unwrap(),0);
+        assert_eq!(mem.read_u8(0x2000).unwrap(),0x99);
     }
 }

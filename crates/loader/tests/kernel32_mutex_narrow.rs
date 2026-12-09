@@ -1,7 +1,7 @@
 //! Integration conformance for the narrow mutex creation forms.
 //!
 //! The narrow and wide forms share one implementation because names are
-//! honestly unsupported in either form; the compiled guests exercise only
+//! supported in either form; the compiled guests exercise only
 //! the wide forms. This witness pins the narrow forms' contract exactly as
 //! the generated integration harness would invoke them.
 
@@ -66,6 +66,23 @@ fn the_narrow_mutex_forms_validate_and_create_exactly_as_the_wide_ones() {
     assert_eq!(invoke(&mut harness, "GetLastError", [0, 0, 0, 0]), 183);
 
     // Security attributes remain unsupported.
+    // Named mutexes are now supported.
+    let first = invoke(&mut harness, "CreateMutexA", [0, 0, 0x2100, 0]);
+    assert_ne!(first, 0);
+    assert_eq!(invoke(&mut harness, "GetLastError", [0, 0, 0, 0]), 0);
+
+    let second = invoke(&mut harness, "CreateMutexA", [0, 0, 0x2100, 0]);
+    assert_ne!(second, 0);
+    assert_ne!(first, second);
+    assert_eq!(invoke(&mut harness, "GetLastError", [0, 0, 0, 0]), 183);
+
+    assert_eq!(invoke(&mut harness, "CloseHandle", [first, 0, 0, 0]), 1);
+    assert_eq!(invoke(&mut harness, "CloseHandle", [second, 0, 0, 0]), 1);
+
+    let third = invoke(&mut harness, "CreateMutexA", [0, 0, 0x2100, 0]);
+    assert_ne!(third, 0);
+    assert_eq!(invoke(&mut harness, "GetLastError", [0, 0, 0, 0]), 0);
+    assert_eq!(invoke(&mut harness, "CloseHandle", [third, 0, 0, 0]), 1);
     assert_eq!(invoke(&mut harness, "CreateMutexExA", [0x2000, 0, 0, 1]), 0);
     assert_eq!(
         invoke(&mut harness, "GetLastError", [0, 0, 0, 0]),

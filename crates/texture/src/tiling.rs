@@ -10,6 +10,74 @@
 
 use crate::{BcFormat, TextureError};
 
+/// Runtime `D3D12_TEXTURE_LAYOUT` / Xbox `XG_SWIZZLE_MODE` encoding, kept
+/// distinct from internal AMD [`SwizzleMode`] and DDS platform markers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RuntimeTextureLayout {
+    /// `D3D12_TEXTURE_LAYOUT_UNKNOWN` (`0`).
+    Unknown,
+    /// `D3D12_TEXTURE_LAYOUT_ROW_MAJOR` (`1`).
+    RowMajor,
+    /// Runtime swizzle layout carrying the public `0x100` prefix (`0x100` = linear).
+    RuntimeSwizzle(u32),
+}
+
+impl RuntimeTextureLayout {
+    pub const RUNTIME_SWIZZLE_PREFIX: u32 = 0x100;
+
+    #[must_use]
+    pub const fn from_raw(raw: u32) -> Self {
+        match raw {
+            0 => Self::Unknown,
+            1 => Self::RowMajor,
+            other => Self::RuntimeSwizzle(other),
+        }
+    }
+
+    #[must_use]
+    pub const fn raw(self) -> u32 {
+        match self {
+            Self::Unknown => 0,
+            Self::RowMajor => 1,
+            Self::RuntimeSwizzle(v) => v,
+        }
+    }
+
+    /// Returns `true` only when the layout is explicitly linear (`RowMajor` or `0x100`).
+    #[must_use]
+    pub const fn is_explicit_linear(self) -> bool {
+        matches!(self, Self::RowMajor | Self::RuntimeSwizzle(Self::RUNTIME_SWIZZLE_PREFIX))
+    }
+}
+
+/// Public DDS platform marker, separate from runtime texture layout flags.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DdsPlatformMarker {
+    XboxOne,
+    Scarlett,
+}
+
+impl DdsPlatformMarker {
+    #[must_use]
+    pub const fn fourcc(self) -> [u8; 4] {
+        match self {
+            Self::XboxOne => *b"XBOX",
+            Self::Scarlett => *b"XBSX",
+        }
+    }
+}
+
+/// Texture usage/bind flags separate from layout and swizzle encodings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TextureUsageFlags(pub u32);
+
+impl TextureUsageFlags {
+    pub const SHADER_RESOURCE: Self = Self(0x8);
+    pub const RENDER_TARGET: Self = Self(0x20);
+    pub const DEPTH_STENCIL: Self = Self(0x40);
+    pub const UNORDERED_ACCESS: Self = Self(0x80);
+}
+
 /// Bounded RDNA 2 2D surface swizzle mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SwizzleMode {
@@ -210,7 +278,7 @@ impl TiledSurfaceLayout {
         let local_y = y & (self.tile_height - 1);
         let in_tile_elem = match self.desc.swizzle {
             SwizzleMode::Micro256BS | SwizzleMode::Block4KBS | SwizzleMode::Block64KBS => {
-                morton_interleave(local_x, self.x_bits, local_y, self.y_bits, true)
+                standard_tile_index(self.desc.swizzle, self.desc.element, local_x, local_y)
             }
             SwizzleMode::Block64KBZ => {
                 morton_interleave(local_x, self.x_bits, local_y, self.y_bits, false)
@@ -285,6 +353,38 @@ pub fn detile_to_linear(tiled: &[u8], desc: TiledSurfaceDesc) -> Result<Vec<u8>,
 /// Validates `desc` and packs `linear` into the tiled representation.
 pub fn tile_from_linear(linear: &[u8], desc: TiledSurfaceDesc) -> Result<Vec<u8>, TextureError> {
     TiledSurfaceLayout::new(desc)?.tile_from_linear(linear)
+}
+
+// Standard GFX10 tile permutations measured using public AMD AddrLib.
+// Reference: Mesa aef7195d4f0eb45087c1d3c2baa596595efe6d96; FAMILY_NV, revision 0x28, GB_ADDR_CONFIG 0x444,
+// pipe_bank_xor=0, single mip/slice/sample. Not an Xbox layout mapping.
+fn standard_tile_index(swizzle: SwizzleMode, element: ElementLayout, x: usize, y: usize) -> usize {
+    let (xb, yb): (&[usize], &[usize]) = match (swizzle, element.bytes()) {
+        (SwizzleMode::Micro256BS, 1) => (&[1, 2, 4, 8], &[16, 32, 64, 128]),
+        (SwizzleMode::Micro256BS, 2) => (&[1, 2, 4, 64], &[8, 16, 32]),
+        (SwizzleMode::Micro256BS, 4) => (&[1, 2, 32], &[4, 8, 16]),
+        (SwizzleMode::Micro256BS, 8) => (&[1, 8, 16], &[2, 4]),
+        (SwizzleMode::Micro256BS, 16) => (&[4, 8], &[1, 2]),
+        (SwizzleMode::Block4KBS, 1) => (&[1, 2, 4, 8, 512, 2048], &[16, 32, 64, 128, 256, 1024]),
+        (SwizzleMode::Block4KBS, 2) => (&[1, 2, 4, 64, 256, 1024], &[8, 16, 32, 128, 512]),
+        (SwizzleMode::Block4KBS, 4) => (&[1, 2, 32, 128, 512], &[4, 8, 16, 64, 256]),
+        (SwizzleMode::Block4KBS, 8) => (&[1, 8, 16, 64, 256], &[2, 4, 32, 128]),
+        (SwizzleMode::Block4KBS, 16) => (&[4, 8, 32, 128], &[1, 2, 16, 64]),
+        (SwizzleMode::Block64KBS, 1) => (&[1, 2, 4, 8, 512, 2048, 8192, 32768], &[16, 32, 64, 128, 256, 1024, 4096, 16384]),
+        (SwizzleMode::Block64KBS, 2) => (&[1, 2, 4, 64, 256, 1024, 4096, 16384], &[8, 16, 32, 128, 512, 2048, 8192]),
+        (SwizzleMode::Block64KBS, 4) => (&[1, 2, 32, 128, 512, 2048, 8192], &[4, 8, 16, 64, 256, 1024, 4096]),
+        (SwizzleMode::Block64KBS, 8) => (&[1, 8, 16, 64, 256, 1024, 4096], &[2, 4, 32, 128, 512, 2048]),
+        (SwizzleMode::Block64KBS, 16) => (&[4, 8, 32, 128, 512, 2048], &[1, 2, 16, 64, 256, 1024]),
+        _ => unreachable!("standard tile mode and supported element size"),
+    };
+    let mut index = 0;
+    for (i, &mask) in xb.iter().enumerate() {
+        if (x >> i) & 1 != 0 { index |= mask; }
+    }
+    for (i, &mask) in yb.iter().enumerate() {
+        if (y >> i) & 1 != 0 { index |= mask; }
+    }
+    index
 }
 
 fn morton_interleave(
@@ -441,9 +541,9 @@ mod tests {
         })
         .expect("64KB Z layout");
 
-        // Standard (x-first) places (1, 0) at element index 1; Z-order (y-first) places (0, 1) at element index 1.
+        // Standard offsets are measured; the existing software-modeled Z layout remains separate.
         assert_eq!(s_layout.element_offset(1, 0), Ok(4));
-        assert_eq!(s_layout.element_offset(0, 1), Ok(8));
+        assert_eq!(s_layout.element_offset(0, 1), Ok(16));
         assert_eq!(z_layout.element_offset(0, 1), Ok(4));
         assert_eq!(z_layout.element_offset(1, 0), Ok(8));
     }
@@ -568,6 +668,24 @@ mod tests {
         assert_eq!(
             upload_bc7.subresource(0, 0).expect("subresource").bytes,
             &bc7_blocks
+        );
+    }
+
+    #[test]
+    fn runtime_layout_dds_marker_and_usage_flags_stay_distinct() {
+        assert_eq!(RuntimeTextureLayout::from_raw(0), RuntimeTextureLayout::Unknown);
+        assert_eq!(RuntimeTextureLayout::from_raw(1), RuntimeTextureLayout::RowMajor);
+        assert!(RuntimeTextureLayout::RowMajor.is_explicit_linear());
+        assert!(RuntimeTextureLayout::from_raw(0x100).is_explicit_linear());
+        assert!(!RuntimeTextureLayout::Unknown.is_explicit_linear());
+        assert!(!RuntimeTextureLayout::from_raw(0x105).is_explicit_linear());
+        assert_ne!(
+            u32::from_le_bytes(DdsPlatformMarker::Scarlett.fourcc()),
+            RuntimeTextureLayout::RUNTIME_SWIZZLE_PREFIX
+        );
+        assert_ne!(
+            TextureUsageFlags::SHADER_RESOURCE.0,
+            RuntimeTextureLayout::RUNTIME_SWIZZLE_PREFIX
         );
     }
 }

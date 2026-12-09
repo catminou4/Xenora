@@ -1287,6 +1287,31 @@ fn install(
 /// what each of its three results means. The filter is not called again for
 /// an exception raised while a filter of the same thread runs: that one gets
 /// the default action at once (a Xenora policy; the pages read are silent).
+// PHOENIX_V52_DIAGNOSE
+/// Registers, stack top and the code around RIP at the point of an exception,
+/// so the guest check that precedes a deliberate int3 can be read directly.
+fn phoenix_v52_exception_context(dispatch: &Dispatch, memory: &GuestMemory) {
+    if std::env::var_os("XENORA_EXCEPTION_TRACE").is_none() { return; }
+    let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<Vec<_>>().join(" ");
+    let code = memory.read_u32(dispatch.scratch + RECORD_AT).unwrap_or(0);
+    let o = &dispatch.origin;
+    let rip = o.rip;
+    let rsp = o.get(Register::Rsp);
+    let mut before = [0u8; 48];
+    let mut after = [0u8; 16];
+    let before_ok = memory.read_bytes(rip.saturating_sub(48), &mut before).is_ok();
+    let after_ok = memory.read_bytes(rip, &mut after).is_ok();
+    let stack: Vec<String> = (0..6u64)
+        .map(|i| memory.read_u64(rsp.wrapping_add(i * 8)).map_or("?".to_string(), |v| format!("{v:#x}")))
+        .collect();
+    eprintln!(
+        "[PHOENIX-V52-EXC] code={code:#010x} rip={rip:#x} rsp={rsp:#x} rax={:#x} rcx={:#x} rdx={:#x} r8={:#x} r9={:#x} frames={}",
+        o.get(Register::Rax), o.get(Register::Rcx), o.get(Register::Rdx), o.get(Register::R8), o.get(Register::R9), dispatch.frames);
+    eprintln!("[PHOENIX-V52-EXC] stack[rsp..]={}", stack.join(" "));
+    eprintln!("[PHOENIX-V52-EXC] code_before_rip({:#x})={}", rip.saturating_sub(48), if before_ok { hex(&before) } else { "unreadable".to_string() });
+    eprintln!("[PHOENIX-V52-EXC] code_at_rip={}", if after_ok { hex(&after) } else { "unreadable".to_string() });
+}
+
 fn unhandled(
     mut dispatch: Dispatch,
     cpu: &mut CpuState,
@@ -1294,6 +1319,7 @@ fn unhandled(
 ) -> Result<(), ExitReason> {
     let filter = memory.unhandled_filter;
     let teb = cpu.gs_base;
+    phoenix_v52_exception_context(&dispatch, &*memory);
     let filtering = memory
         .exception_frames
         .iter()
@@ -1375,7 +1401,11 @@ pub(crate) fn filter_resume(
             .expect("the pending filter"),
         _ => return Err(ExitReason::InvalidUnwind),
     };
-    match cpu.get(Register::Rax) as u32 as i32 {
+    let phoenix_lv_filter_result = cpu.get(Register::Rax) as u32 as i32;
+    if std::env::var_os("XENORA_CONFIG_TRACE").is_some() {
+        eprintln!("[phoenix-lv-filter] result={phoenix_lv_filter_result} origin={:#x}", dispatch.origin.rip);
+    }
+    match phoenix_lv_filter_result {
         // "Continue execution from the point of the exception", with the
         // filter's changes to the exception information.
         FILTER_CONTINUE_EXECUTION => continue_execution(dispatch, cpu, memory),
@@ -1945,6 +1975,12 @@ pub(crate) fn register(registry: &mut ImportRegistry) {
         raise_exception,
     );
     registry.register_context_service(KERNEL32, "RtlUnwindEx", ServiceStatus::Partial, unwind_ex);
+    // PHOENIX 211: the four-argument API captures its own caller context,
+    // exactly as this bounded RtlUnwindEx engine already does. No extra
+    // arguments are read. Exit unwinds remain explicitly unsupported.
+    registry.register_context_service(KERNEL32, "RtlUnwind", ServiceStatus::Partial, unwind_ex);
+    registry.alias("api-ms-win-core-rtlsupport-l1-1-0.dll", KERNEL32, "RtlUnwind");
+    registry.alias("ntdll.dll", KERNEL32, "RtlUnwind");
     scope::register(registry);
     msvc_eh3::register(registry);
     msvc_class_throw::register(registry);
@@ -2166,6 +2202,56 @@ mod tests {
         memory.write_u64(rsp + 0x28, 0xB0B0).unwrap();
         memory.write_u64(rsp + 0x30, 0xBEBE).unwrap();
         memory.write_u64(rsp + 0x38, 0xCA11E7).unwrap();
+    }
+
+    // PHOENIX 211: a real metadata-based unwind from a nonleaf callee to
+    // its leaf caller, through the same four-argument context handler.
+    #[test]
+    fn phoenix211_targeted_rtl_unwind_restores_caller() {
+        let mut memory = image(1, None);
+        let body_rsp = STACK + 0xF00;
+        let service_rsp = body_rsp - 8;
+        let caller_pc = BASE + 0x1200;
+        let target_ip = caller_pc + 0x10;
+        let target_rsp = body_rsp + 0x40;
+        stack(&mut memory, body_rsp);
+        memory.write_u64(service_rsp, BASE + BEGIN + 0x40).unwrap();
+        memory.write_u64(body_rsp + 0x38, caller_pc).unwrap();
+        memory.write_u64(target_rsp, ENTRY_RETURN).unwrap();
+        memory.write_bytes(target_ip, &[0x90]).unwrap();
+        let mut cpu = CpuState::new(0, service_rsp);
+        cpu.set(Register::Rcx, target_rsp);
+        cpu.set(Register::Rdx, target_ip);
+        cpu.set(Register::R8, 0);
+        cpu.set(Register::R9, 0x1234);
+        cpu.set(Register::Rbx, 0x1111);
+        cpu.set(Register::Rbp, 0x2222);
+        let args = Win64Args::new(&cpu);
+        unwind_ex(&args, &mut cpu, &mut memory).unwrap();
+        assert_eq!(cpu.rip, target_ip);
+        assert_eq!(cpu.get(Register::Rsp), target_rsp);
+        assert_eq!(cpu.get(Register::Rax), 0x1234);
+        assert_eq!(cpu.get(Register::Rbx), 0xB0B0);
+        assert_eq!(cpu.get(Register::Rbp), 0xBEBE);
+    }
+
+    #[test]
+    fn phoenix211_rejects_unmodelled_exit_unwind() {
+        let mut memory = image(1, None);
+        let mut cpu = CpuState::new(0, STACK + 0xF00);
+        cpu.set(Register::Rcx, 0);
+        let args = Win64Args::new(&cpu);
+        assert_eq!(unwind_ex(&args, &mut cpu, &mut memory), Err(ExitReason::InvalidUnwind));
+    }
+
+    #[test]
+    fn phoenix211_aliases_share_context_service() {
+        let mut registry = ImportRegistry::new();
+        register(&mut registry);
+        let id = registry.service_index(KERNEL32, "RtlUnwind").unwrap();
+        for module in ["ntdll.dll", "api-ms-win-core-rtlsupport-l1-1-0.dll"] {
+            assert_eq!(registry.service_index(module, "RtlUnwind"), Some(id));
+        }
     }
 
     fn unwind_at(memory: &GuestMemory, pc: u64, rsp: u64) -> Result<(CpuState, Frame), ExitReason> {

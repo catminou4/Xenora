@@ -5,19 +5,29 @@
 //! Provides PE32+ parsing, isolated guest virtual memory, bounded x86-64 CPU
 //! execution bootstrap, and read-only binary triage.
 
+pub mod pipeline_stream;
 pub mod arm64;
+pub mod cci;
 pub(crate) mod bvh_reference;
+pub mod com_wire;
+pub mod com_rpc;
+#[cfg(feature = "native-xsd")]
+pub mod xml_schema;
 pub mod compat_report;
 pub mod cpu;
 pub mod dbt;
 pub mod dbt_cache;
+mod dbt_pressure;
 pub(crate) mod exceptions;
 pub mod export_table;
 pub mod graphics;
+pub mod graphics_pipeline;
+mod host_memory;
 pub mod import_table;
 pub mod imports;
 pub mod jit;
 pub mod memory;
+pub mod memory_ledger;
 pub mod module_binding;
 pub mod module_exceptions;
 pub mod module_graph;
@@ -56,6 +66,7 @@ pub mod x86_simd;
 pub mod x86_strings;
 #[rustfmt::skip]
 pub mod x86_table;
+pub mod zlib;
 
 pub use arm64::Arm64Assembler;
 pub use compat_report::{

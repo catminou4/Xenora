@@ -18,6 +18,7 @@ mod tokens;
 
 pub(crate) use bcrypt::asymmetric;
 pub(crate) use bcrypt::asymmetric::{bcrypt_import_public_key, bcrypt_key_material};
+pub(crate) use bcrypt::register_asym209;
 
 pub(crate) use bcrypt::{
     CngState, bcrypt_close_algorithm_provider_typed, bcrypt_create_hash_typed,
@@ -193,6 +194,8 @@ const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
 // SAFER level handles remain bounded and process-local. Their computed
 // identity is represented by the same live guest token table as Advapi32.
 
+/// The machine's one token handle, shared with the token surface above.
+pub(super) const MACHINE_TOKEN: u64 = 0x70C0DE;
 /// The machine user's SID bytes: revision 1, one sub-authority, NT
 /// authority (5), RID 1000 - the layout GetTokenInformation answers.
 #[cfg(test)]
@@ -833,4 +836,278 @@ fn access_check_uses_a_descriptor_and_mapped_access_mask() {
     assert_eq!(call(&mut memory, &null_sd), 0);
     assert_eq!(invoke(&mut memory, "CloseHandle", &[token]), 1);
     assert_eq!(invoke(&mut memory, "CloseHandle", &[primary]), 1);
+}
+
+pub(super) fn check_token_membership_typed(
+    state: &ServicesState,
+    memory: &mut crate::memory::GuestMemory,
+    teb: u64,
+    token: u64,
+    sid: u64,
+    output: u64,
+) -> Result<u64, ExitReason> {
+    if token != 0 && token != MACHINE_TOKEN {
+        return super::win32_compat_batch208::membership(state,memory,teb,token,sid,output);
+    }
+    if sid == 0 || output == 0 {
+        return state.fail(teb, ERROR_INVALID_PARAMETER, 0);
+    }
+    let mut bytes = vec![0u8; MACHINE_SID.len()];
+    memory
+        .read_bytes(sid, &mut bytes)
+        .map_err(ExitReason::MemoryFault)?;
+    let member = u32::from(bytes[..] == MACHINE_SID[..]);
+    memory
+        .write_u32(output, member)
+        .map_err(ExitReason::MemoryFault)?;
+    Ok(1)
+}
+
+pub(super) fn set_token_information_typed(
+    state: &ServicesState,
+    teb: u64,
+    token: u64,
+) -> Result<u64, ExitReason> {
+    if token != MACHINE_TOKEN {
+        return state.fail(teb, ERROR_INVALID_HANDLE, 0);
+    }
+    state.fail(teb, ERROR_NOT_SUPPORTED, 0)
+}
+
+pub(super) fn equal_sid_typed(
+    memory: &mut crate::memory::GuestMemory,
+    left: u64,
+    right: u64,
+) -> Result<u64, ExitReason> {
+    let read_sid = |address: u64| -> Option<Vec<u8>> {
+        let revision = memory.read_u8(address).ok()?;
+        let count = memory.read_u8(address + 1).ok()? as u64;
+        if revision != 1 || count > 15 {
+            return None;
+        }
+        let length = 8 + count * 4;
+        let mut bytes = vec![0; length as usize];
+        memory.read_bytes(address, &mut bytes).ok()?;
+        Some(bytes)
+    };
+    let (Some(left), Some(right)) = (read_sid(left), read_sid(right)) else {
+        return Ok(0);
+    };
+    Ok(u64::from(left == right))
+}
+
+// Keep the documented ABI arguments explicit in the typed service bridge.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn access_check_typed(
+    state: &ServicesState,
+    memory: &mut crate::memory::GuestMemory,
+    teb: u64,
+    descriptor: u64,
+    token: u64,
+    desired: u64,
+    mapping: u64,
+    privilege_set: u64,
+    privilege_length: u64,
+    granted_out: u64,
+    status_out: u64,
+) -> Result<u64, ExitReason> {
+    if descriptor == 0
+        || mapping == 0
+        || privilege_length == 0
+        || granted_out == 0
+        || status_out == 0
+    {
+        return state.fail(teb, ERROR_INVALID_PARAMETER, 0);
+    }
+    if token != MACHINE_TOKEN {
+        return state.fail(teb, ERROR_INVALID_HANDLE, 0);
+    }
+    memory
+        .read_u32(descriptor)
+        .map_err(ExitReason::MemoryFault)?;
+    let length = memory
+        .read_u32(privilege_length)
+        .map_err(ExitReason::MemoryFault)?;
+    if privilege_set != 0 && length < 8 {
+        memory
+            .write_u32(privilege_length, 8)
+            .map_err(ExitReason::MemoryFault)?;
+        return state.fail(teb, ERROR_INSUFFICIENT_BUFFER, 0);
+    }
+    if privilege_set != 0 {
+        memory
+            .write_u32(privilege_set, 0)
+            .map_err(ExitReason::MemoryFault)?;
+        memory
+            .write_u32(privilege_set + 4, 0)
+            .map_err(ExitReason::MemoryFault)?;
+        memory
+            .write_u32(privilege_length, 8)
+            .map_err(ExitReason::MemoryFault)?;
+    }
+    let generic_read = memory.read_u32(mapping).map_err(ExitReason::MemoryFault)?;
+    let generic_write = memory
+        .read_u32(mapping + 4)
+        .map_err(ExitReason::MemoryFault)?;
+    let generic_execute = memory
+        .read_u32(mapping + 8)
+        .map_err(ExitReason::MemoryFault)?;
+    let generic_all = memory
+        .read_u32(mapping + 12)
+        .map_err(ExitReason::MemoryFault)?;
+    let mut granted = desired as u32 & !0xF000_0000;
+    if desired as u32 & 0x8000_0000 != 0 {
+        granted |= generic_read;
+    }
+    if desired as u32 & 0x4000_0000 != 0 {
+        granted |= generic_write;
+    }
+    if desired as u32 & 0x2000_0000 != 0 {
+        granted |= generic_execute;
+    }
+    if desired as u32 & 0x1000_0000 != 0 {
+        granted |= generic_all;
+    }
+    memory
+        .write_u32(granted_out, granted)
+        .map_err(ExitReason::MemoryFault)?;
+    memory
+        .write_u32(status_out, 1)
+        .map_err(ExitReason::MemoryFault)?;
+    Ok(1)
+}
+
+pub(super) fn open_process_token_typed(
+    state: &ServicesState,
+    memory: &mut crate::memory::GuestMemory,
+    teb: u64,
+    process: u64,
+    output: u64,
+) -> Result<u64, ExitReason> {
+    if process != u64::MAX {
+        return state.fail(teb, ERROR_INVALID_HANDLE, 0);
+    }
+    memory
+        .write_u64(output, MACHINE_TOKEN)
+        .map_err(ExitReason::MemoryFault)?;
+    Ok(1)
+}
+
+pub(super) fn duplicate_token_typed(
+    state: &ServicesState,
+    memory: &mut crate::memory::GuestMemory,
+    teb: u64,
+    token: u64,
+    output: u64,
+) -> Result<u64, ExitReason> {
+    if token != MACHINE_TOKEN {
+        return state.fail(teb, ERROR_INVALID_HANDLE, 0);
+    }
+    memory
+        .write_u64(output, MACHINE_TOKEN)
+        .map_err(ExitReason::MemoryFault)?;
+    Ok(1)
+}
+
+// Keep the documented ABI arguments explicit in the typed service bridge.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn get_token_information_typed(
+    state: &ServicesState,
+    memory: &mut crate::memory::GuestMemory,
+    teb: u64,
+    token: u64,
+    class: u64,
+    output: u64,
+    length: u64,
+    return_length: u64,
+) -> Result<u64, ExitReason> {
+    if token != MACHINE_TOKEN {
+        return super::win32_compat_batch208::information(state,memory,teb,token,class,output,length,return_length);
+    }
+    if class != 1 {
+        return state.fail(teb, ERROR_INVALID_PARAMETER, 0);
+    }
+    const HEADER_SIZE: usize = 16;
+    const RECORD_SIZE: usize = HEADER_SIZE + MACHINE_SID.len();
+    let short = (length as u32) < RECORD_SIZE as u32;
+    if !short {
+        memory
+            .check_write(output, RECORD_SIZE)
+            .map_err(ExitReason::MemoryFault)?;
+    }
+    memory
+        .write_u32(return_length, RECORD_SIZE as u32)
+        .map_err(ExitReason::MemoryFault)?;
+    if short {
+        return state.fail(teb, ERROR_INSUFFICIENT_BUFFER, 0);
+    }
+    let mut record = [0; RECORD_SIZE];
+    record[..8].copy_from_slice(&(output + HEADER_SIZE as u64).to_le_bytes());
+    record[HEADER_SIZE..].copy_from_slice(&MACHINE_SID);
+    memory
+        .write_bytes(output, &record)
+        .map_err(ExitReason::MemoryFault)?;
+    Ok(1)
+}
+
+fn phoenix_account_text(memory: &crate::memory::GuestMemory, p: u64)
+    -> Result<Option<String>, ExitReason> {
+    if p == 0 { return Ok(None); }
+    let mut units = Vec::new();
+    for i in 0..1024u64 {
+        let address = p.checked_add(2*i).ok_or(ExitReason::MemoryFault(crate::memory::MemoryError::Overflow))?;
+        let unit = memory.read_u16(address).map_err(ExitReason::MemoryFault)?;
+        if unit == 0 { return Ok(String::from_utf16(&units).ok()); }
+        units.push(unit);
+    }
+    Ok(None)
+}
+
+pub(super) fn register_phoenix_account_lookup(
+    registry: &mut crate::imports::ImportRegistry, state: &std::sync::Arc<ServicesState>,
+) {
+    use crate::imports::ServiceStatus;
+    let state = std::sync::Arc::clone(state);
+    registry.register_with_status(
+        "api-ms-win-security-lsalookup-l2-1-0.dll", "LookupAccountNameW",
+        ServiceStatus::Partial, move |a,c,m| {
+            let teb = c.gs_base;
+            if a.rdx == 0 || a.r9 == 0 {return state.fail(teb,87,0);}
+            let domain = a.get(4,m).map_err(ExitReason::MemoryFault)?;
+            let domain_len = a.get(5,m).map_err(ExitReason::MemoryFault)?;
+            let use_out = a.get(6,m).map_err(ExitReason::MemoryFault)?;
+            if domain_len == 0 || use_out == 0 {return state.fail(teb,87,0);}
+            if a.rcx != 0 {
+                let Some(system) = phoenix_account_text(m,a.rcx)? else {return state.fail(teb,87,0);};
+                if !system.is_empty() && system != "." && !system.eq_ignore_ascii_case("XENORA") {
+                    return state.fail(teb,50,0); // no remote domain lookup
+                }
+            }
+            let Some(account) = phoenix_account_text(m,a.rdx)? else {return state.fail(teb,87,0);};
+            if !["xenora","xenora\\xenora",".\\xenora"].iter().any(|n|account.eq_ignore_ascii_case(n)) {
+                return state.fail(teb,1332,0);
+            }
+            let cb = m.read_u32(a.r9).map_err(ExitReason::MemoryFault)?;
+            let cch = m.read_u32(domain_len).map_err(ExitReason::MemoryFault)?;
+            if (a.r8 == 0 && cb != 0) || (domain == 0 && cch != 0) {return state.fail(teb,87,0);}
+            m.validate_access(a.r9,4,"write").map_err(ExitReason::MemoryFault)?;
+            m.validate_access(domain_len,4,"write").map_err(ExitReason::MemoryFault)?;
+            let sid_len = MACHINE_SID.len() as u32;
+            let name = "XENORA".encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
+            let need = (name.len()/2) as u32;
+            if cb < sid_len || cch < need {
+                m.write_u32(a.r9,sid_len).map_err(ExitReason::MemoryFault)?;
+                m.write_u32(domain_len,need).map_err(ExitReason::MemoryFault)?;
+                return state.fail(teb,122,0);
+            }
+            m.validate_access(a.r8,sid_len as usize,"write").map_err(ExitReason::MemoryFault)?;
+            m.validate_access(domain,name.len(),"write").map_err(ExitReason::MemoryFault)?;
+            m.validate_access(use_out,4,"write").map_err(ExitReason::MemoryFault)?;
+            m.write_bytes(a.r8,&MACHINE_SID).map_err(ExitReason::MemoryFault)?;
+            m.write_bytes(domain,&name).map_err(ExitReason::MemoryFault)?;
+            m.write_u32(a.r9,sid_len).map_err(ExitReason::MemoryFault)?;
+            m.write_u32(domain_len,need-1).map_err(ExitReason::MemoryFault)?;
+            m.write_u32(use_out,1).map_err(ExitReason::MemoryFault)?; // SidTypeUser
+            Ok(1)
+        });
 }

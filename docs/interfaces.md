@@ -3149,6 +3149,42 @@ slots map to buffers 0–3. The merged four-slot byte extent remains available
 for callers with a common stage binding. A sampled pixel fixture explicitly
 waits for its image load before exporting. Both translated execution models
 handle that operation synchronously under the bounded fixture ABI.
+### Explicit graphics ABI
+
+`xenora_shader::GraphicsAbi` names every input the translated stages may read:
+vertex buffers with a slot, stride and input rate; vertex attributes with a
+VGPR, buffer, byte offset and `VertexFormat`; constant buffers; scalar
+constants; scalar buffers; and texture bindings. `compile_graphics_with_abi`
+lowers a `GraphicsAbi` into MSL and `validate_graphics_abi` rejects duplicate
+or out-of-range slots before lowering. The synthetic `compile_graphics` entry
+point is unchanged and does not use this metadata.
+
+The emitted vertex entry point takes `vertex_id`, `instance_id`, one
+`device const uint* vertex_buffer<slot> [[buffer(slot)]]` for each vertex
+buffer that has attributes, and one
+`constant uint* scalar_buffer<slot> [[buffer(slot)]]` for each constant
+buffer. The fragment entry point takes `VertexOutput input [[stage_in]]`, an
+optional `tex<index> [[texture(index)]]` and `samp<index> [[sampler(index)]]`
+pair for each declared texture binding, and the same constant buffers. Vertex
+buffers fill consecutive VGPRs in attribute declaration order. Constant-buffer
+contents and scalar constants come only from the caller; Xenora does not infer
+Xbox root-constant, descriptor or register assignments.
+
+`NativeCompute::render_geometry_rgba8` compiles this MSL, creates a render
+pipeline with binding reflection, checks every used vertex and fragment binding
+against the supplied streams, uploads the streams to shared Metal buffers,
+binds vertex buffers in the vertex stage and constant buffers in both stages,
+and records a triangle-list draw. Streams must be non-empty multiples of four
+bytes, slots must be unique and at most 30, and the vertex count must be a
+non-zero multiple of three up to 65,535. The result is tightly packed RGBA8
+readback from the cleared target.
+
+The loader's `GraphicsContext::create_rdna2_pipeline_from_native` creates a
+pipeline only when an explicit-ABI compiler and translator are installed, and
+`record_abi_geometry` requires exactly the declared vertex and constant
+streams with sizes matching the ABI's stride and element count. A second
+explicit-ABI draw in one frame is refused because the backend draw clears its
+whole image and has no coverage mask to compose with an earlier draw.
 
 ## Graphics draw and blend contracts
 
@@ -3435,9 +3471,106 @@ dependency and the deterministic software reference rasteriser remains the
 default on a host without a GPU.
 
 Destruction is ordered and enforced: a device outlives its queues, allocators,
-command lists and resources, an allocator outlives its command lists, a
-resource outlives the recording lists that reference it, and a recording list
-must be closed before it is destroyed. A refusal is an explicit error.
+command lists, resources, descriptor heaps, root signatures, fences and GPU
+address reservations; an allocator outlives its command lists; a resource
+outlives the recorded lists, descriptor views, mappings and failed submissions
+that reference it; and a recording list must be closed before it is destroyed.
+A descriptor heap or root signature still bound by a live list is held, and
+destroying a heap clears its slots so the views stop holding textures. A failed
+submission must be reset before the list runs again. A refusal is an explicit
+error.
+
+Descriptor heaps carry a monotonic revision. A descriptor rewritten or copied
+after a table is recorded is the descriptor the draw reads at execution, and a
+descriptor copied between heaps requires the same type and device. Guest GPU
+virtual addresses are an explicit reservation and mapping model with bounds,
+overlap, alignment and translation checks; no guest address is cast to a host
+pointer and the model makes no Xbox page-table claim.
+
+The separate `d3d12.dll` COM device path uses vtable slot 14 for
+`CreateDescriptorHeap` and slot 15 for `GetDescriptorHandleIncrementSize`.
+`XENORA_CXXX_HEAP_TRACE=1` logs the creation call with the selected input
+layout, the guest return address, the descriptor pointer, the requested
+interface ID in GUID text order, all eight descriptor words (the four after a
+standard descriptor are informational and never validated), the returned
+object, effective CPU base, HRESULT and rejection reason.
+The input layout is selected explicitly, never inferred from the descriptor
+bytes. `XENORA_CLXXII_HEAP_LAYOUT` chooses the session default:
+`standard` for the public 16-byte `D3D12_DESCRIPTOR_HEAP_DESC`, or
+`extended` for the experimental 32-byte candidate.
+`XENORA_CLXXII_STANDARD_HEAP_CALLERS` and
+`XENORA_CLXXII_EXTENDED_HEAP_CALLERS` take comma-separated guest return
+addresses (hexadecimal with the `0x` prefix, or decimal) and override the
+default per call site. Without these variables, the older
+`XENORA_CXXX_EXTENDED_HEAP` switch keeps its historical meaning as the
+session default. A caller that declares the standard layout owns exactly 16
+bytes: the four 32-bit words for type, count, flags and node mask. Bytes
+after the descriptor are not read to decide the layout and never widen
+validation. A caller that declares the extended layout owns all 32 bytes:
+those words followed by a 64-bit requested CPU address and 64-bit byte span.
+A nonzero address must name a writable mapped range aligned to the
+reported 32-byte increment, and the span must equal count times 32. A zero
+address with an exact nonzero span allocates writable guest memory, released
+with the heap. A malformed extended descriptor is rejected; it is never
+silently reread as a standard descriptor. Heap ranges cannot overlap. The
+descriptor contents remain in Xenora's checked
+host-side slots; the guest address is used as the CPU descriptor handle.
+Shader-visible heaps retain their existing GPU handle encoding. The
+handle-return ABI of the heap-start methods is selected separately through
+`XENORA_CLXXII_HEAP_HANDLE_ABI`: `rax` returns the eight-byte CPU and GPU
+handles in `RAX`, and `out-pointer` writes them through the caller's output
+pointer (the authored desktop fixture form). Without that variable, the older
+`XENORA_CXXX_EXTENDED_HEAP` switch keeps its historical meaning. One ABI
+serves every heap of the session, whichever input layout created it.
+The 32-byte
+layout is a candidate inferred from local traces, not a verified Xbox ABI.
+The standard layout is the documented desktop contract.
+COM heaps admit at most 2,097,152 descriptors, with sparse storage for large
+empty heaps; the public `xenora_graphics.dll`
+heap and root-table limits remain 64.
+
+The same COM device path uses vtable slot 86 for the console
+`CreatePipelineState` variant. `RCX` is the device, `RDX` points to a
+`{SIZE_T Size; const void *pPipelineStateSubobjectStream;}` descriptor, `R8`
+names the requested pipeline interface and `R9` receives the created object.
+Xenora validates the IID, the descriptor size (a multiple of eight, at most
+64 KiB), the stream's readable range and its non-overlap with the output
+pointer before reading it. The public D3D12 subobject records are parsed and
+duplicate or unknown records are rejected. The vertex and pixel bytecode
+containers are ingested by the bounded console frontend, the input layout and
+fixed-function state are validated, and the explicit graphics ABI is derived
+from the declared inputs and user SGPRs. A pipeline object and its handle are
+allocated only after the translator produced an executable pipeline; a
+container without a native program, an unsupported architecture/state or a
+missing translator returns an explicit unsupported result and leaves no
+object. A null output pointer is refused. `XENORA_SLOT86_TRACE=1` reports each
+descriptor, stream, container and creation decision.
+
+The console `XDAT`, `XBCH` and `FSSM` records are Xenora's own authored
+interpretation, not verified Xbox structures. See
+[console shader containers and the Slot 86 pipeline](runtime/console-pipeline.md)
+for their bounds, the explicit-ABI path and the current limits.
+
+Null descriptor support is typed, and descriptor creation is a separate
+capability from shader execution. A null SRV records its declared
+`D3D12_SRV_DIMENSION` and DXGI format. The executing pipeline performs a 2D
+float `Texture2D.Sample`, so a null view binds only when its dimension is
+`TEXTURE2D` and its format is a float sampling format. An integer format such
+as `R32_UINT` is rejected with an explicit unsupported binding error rather than
+being sampled as zero. `D3D12_SRV_DIMENSION` value 11 is the raytracing
+acceleration-structure view, not a buffer view; it is recognised and rejected
+explicitly. `XENORA_CXXXVI_NULL_HEADER=1` admits the experimentally observed
+all-zero null SRV/UAV union, and every union word defined by the view dimension
+must be zero. The UAV description is read with the documented per-dimension
+union size, so only the active `D3D12_*_UAV` member is compared; `BUFFER`
+dimension 1 is included in the experimental null admission, and a non-NULL
+resource keeps strict validation. A UAV destination must be an increment-aligned
+slot in a `CBV_SRV_UAV` heap owned by the calling device.
+Null render-target and depth-stencil descriptors can also be
+created; binding or clearing one is a no-op. `XENORA_CXXXIX_SHADER_TRACE=1`
+reports shader container magic, byte length, content fingerprint and pipeline
+rejection fields. The fingerprint is a local pipeline-cache identity diagnostic,
+not a signature or a security boundary.
 
 The exact exports, arguments and limits are in the
 [guest graphics command path](runtime/guest-graphics.md).
@@ -4229,6 +4362,34 @@ Xbox `IDStorage*X` ABI remain refused or unsupported. Exact layouts, bounds and 
 [Zstandard DirectStorage to D3D12](runtime/dstorage-zstd.md).
 
 The crate also decodes the public tiled GDeflate container on the CPU. The original scalar implementation validates the container and tile table, independent 64 KiB pages, 32-lane packet scheduling, stored/static/dynamic Huffman blocks and DEFLATE64 length and distance extensions. Input is limited to 128 MiB and output to 64 MiB. Test vectors are independently authored plaintext compressed out-of-tree by the public Microsoft/NVIDIA reference compressor. Focused negative stress covers exhaustive short prefixes, deterministic byte corruption and 10,000 repeated decode cycles. This is not guest registration, GPU decompression, an authentic Xbox ABI or commercial-title compatibility; GDeflate is wired into the DirectStorage host queue and guest COM adapter.
+A separate DirectStorage-style host model in the same crate reads bounded
+file or memory sources through `StorageFactory` queues. It supports
+priorities, capacity and byte budgets, automatic half-capacity request
+submission, cancellation tags, fence/event/status markers and first-failure
+records. The optional worker pool can dispatch consecutive requests in one
+queue in parallel and publishes all results in queue order. It decodes independent zlib, raw DEFLATE, raw LZ4 and
+LZ4-frame payloads. Focused tests include 10,000-cycle queue and request churn
+with post-cycle budget checks. The model is caller-driven and deterministic,
+has no COM or guest registration, no GPU destination and no authentic Xbox
+`IDStorage*X` ABI. Its exact boundary and unsupported contracts are documented
+in
+[DirectStorage-style host streaming](runtime/directstorage.md).
+
+The host queue accepts `Compression::GDeflate` and decodes the public tiled
+container on the CPU. The scalar decoder validates the container and tile
+table, the independent 64 KiB pages, 32-lane packet scheduling, Huffman
+blocks, and DEFLATE64 length and distance extensions. Input is limited to
+128 MiB and output to 64 MiB. The worker reserves the codec's full output
+bound and publishes only an exact-size result. Test vectors contain
+independently authored plaintext compressed with the public reference
+compressor. Negative tests cover short prefixes, corruption, and repeated
+decodes. GDeflate is exposed through the host queue. The guest DirectStorage
+request options use their separate console-oriented format.
+
+The experimental guest table also reports admitted queue descriptors,
+empty slots, and auto-submit counts through `QueueQuery` and `QueueQuery1`.
+The [guest queue inspection contract](runtime/directstorage.md#guest-queue-inspection)
+describes the reserved slot, current admission and supported fields.
 
 The optional `metal-staging` feature publishes an `UmaSharedBuffer` only upon
 successful CPU decode. The separate `metal-codecs` feature runs exact archive
@@ -4257,7 +4418,7 @@ and enforces a 16 MiB per-blob and per-update payload bound plus a default
 snapshot file replaced atomically. Its checksum covers the structural header
 fields as well as blob entries; failures leave the prior committed snapshot
 unchanged and corrupt snapshots fail closed. Concurrent commits for one
-provider are serialized.
+namespace are serialized across cooperating Unix processes.
 
 Providers can also be scoped to validated session keys below one shared host
 root. Each session owns an isolated container namespace and an independent
@@ -4295,6 +4456,22 @@ loader's standard registry keeps that lifecycle opt-in. See
 `docs/runtime/save.md`; run the host suite with
 `cargo test --locked -p xenora-save` and the guest witness with
 `cargo test --locked -p xenora-loader --test guest_xgamesave`.
+handle or update is open. The loader registers a partial offline
+`xgameruntime.dll` XGameSave surface backed by this model. It covers provider
+and container lifetime, blob updates and reads, enumeration, deletion, and
+quota. Hosts call `ServicesState::set_save_root` before opening a provider, or
+set `XENORA_SAVE_ROOT` to an absolute path for the CLI and its worker
+processes. Separate namespaces isolate the local user and configuration.
+Version-2 snapshots store the display name atomically with the blob data.
+Version-1 snapshots remain readable. The `xenora saves` commands can inspect
+a namespace, back up a validated snapshot, and restore it under a new name.
+
+The fixture uses the opt-in synthetic Gaming Runtime lifecycle and checks
+the stored bytes across fresh guest instances. The host can run the
+middleware suite with `cargo test --locked -p xenora-save` and the authored
+guest witness with `cargo test --locked -p xenora-loader --test guest_xgamesave`.
+Cloud synchronization, Connected Storage, and console save formats remain
+unsupported. See [Local save containers](runtime/save.md).
 
 ### Deterministic local user profiles
 
@@ -4324,6 +4501,15 @@ synchronized temporary file and an atomic rename; corrupt stored data fails
 closed and symlinked storage is refused. Bounds are 256 settings, 64 KiB per
 variable-size value and a 1 MiB serialized profile. This is not a guest
 `XUser` guest ABI and involves no account or network identity.
+The loader exposes a partial guest XUser interface for one selected offline
+profile. It supports add and result, local and synthetic user identifiers,
+gamertag reads, handle duplication and closure. A named profile is provisioned
+through the existing host settings format and selected by
+`XENORA_LOCAL_PROFILE` and `XENORA_PROFILE_ROOT`. The built-in
+`XenoraLocal`/`en-US`/`US` values are deterministic defaults. Xbox Live
+authentication, real Microsoft account identity, account UI and privileges
+remain unsupported. Run the host suite with `cargo test --locked -p
+xenora-profile`. See [Local profiles](runtime/profiles.md).
 
 ### Read-only package VFS
 
@@ -4705,7 +4891,108 @@ A null, unmapped or partially unwritable output pointer returns `HRESULT_FROM_WI
 
 Sources: [XNetworkingGetConnectivityHint](https://learn.microsoft.com/en-us/gaming/gdk/docs/reference/networking/xnetworking/functions/xnetworkinggetconnectivityhint), [XNetworkingConnectivityHint](https://learn.microsoft.com/en-us/gaming/gdk/docs/reference/networking/xnetworking/structs/xnetworkingconnectivityhint), [XNetworkingConnectivityLevelHint](https://learn.microsoft.com/en-us/gaming/gdk/docs/reference/networking/xnetworking/enums/xnetworkingconnectivitylevelhint), [XNetworkingQueryStatistics](https://learn.microsoft.com/en-us/gaming/gdk/docs/reference/networking/xnetworking/functions/xnetworkingquerystatistics), [XNetworkingStatisticsType](https://learn.microsoft.com/en-us/gaming/gdk/docs/reference/networking/xnetworking/enums/xnetworkingstatisticstype), [XNetworkingTcpQueuedReceivedBufferUsageStatistics](https://learn.microsoft.com/en-us/gaming/gdk/docs/reference/networking/xnetworking/structs/xnetworkingtcpqueuedreceivedbufferusagestatistics), [XNetworkingQueryConfigurationSetting](https://learn.microsoft.com/en-us/gaming/gdk/docs/reference/networking/xnetworking/functions/xnetworkingqueryconfigurationsetting), [XNetworkingConfigurationSetting](https://learn.microsoft.com/en-us/gaming/gdk/docs/reference/networking/xnetworking/enums/xnetworkingconfigurationsetting), [XNetworkingQueryPreferredLocalUdpMultiplayerPort](https://learn.microsoft.com/en-us/gaming/gdk/docs/reference/networking/xnetworking/functions/xnetworkingquerypreferredlocaludpmultiplayerport), and [network initialization and connectivity](https://docs.xbox.com/build/console-features/networking/initialization-connectivity-networking).
 
+## Runtime UTF-16 string handles
+
+The standard registry exposes ten bounded `combase.dll` HSTRING services and
+`api-ms-win-core-winrt-string-l1-1-0.dll` aliases: creation, duplication,
+deletion, length, raw buffer, emptiness, ordinal comparison, concatenation,
+and trimming at either end. Null represents the empty string. Owned strings
+preserve embedded NULs and UTF-16 code units, keep a terminating zero, and
+release guest backing storage after the final reference. Unknown handles
+stop the guest rather than aliasing reused storage. Limits are 4096 live
+strings and 1,048,576 UTF-16 units per string; exhaustion returns
+`E_OUTOFMEMORY`. A raw buffer is borrowed and must not be modified or retained
+past the string lifetime. Caller-owned string references and mutable
+preallocation buffers are not implemented. The opt-in COM fixture retains
+its separate runtime class and activation contract. Original PE tests provide
+local synthetic evidence only.
+
+Sources: [HSTRING](https://learn.microsoft.com/en-us/windows/win32/winrt/hstring),
+[WindowsCreateString](https://learn.microsoft.com/en-us/windows/win32/api/winstring/nf-winstring-windowscreatestring),
+[WindowsDuplicateString](https://learn.microsoft.com/en-us/windows/win32/api/winstring/nf-winstring-windowsduplicatestring),
+[WindowsCompareStringOrdinal](https://learn.microsoft.com/en-us/windows/win32/api/winstring/nf-winstring-windowscomparestringordinal),
+and [WindowsTrimStringStart](https://learn.microsoft.com/en-us/windows/win32/api/winstring/nf-winstring-windowstrimstringstart).
+
+## Dynamic module lookup diagnostics
+
+For dynamic module investigations, set `XENORA_MODULE_TRACE=1` on an
+experimental run. The diagnostic writes loader flags, the requested DLL name,
+its normalized lookup key, provisioned module locations, normalized
+`GetFileAttributesW` paths and missing-lookup error codes to standard error.
+It does not change service results. A module name in this trace records a
+guest request; it does not prove that the module was admitted or initialized.
+
+A local startup trace at 186,281,459 guest entry steps requests
+`xgameruntime.dll` with `LOAD_LIBRARY_SEARCH_SYSTEM32` (`0x800`). The
+provisioned store is empty, so lookup returns `ERROR_MOD_NOT_FOUND` (126);
+the preceding `GetFileAttributesW` returns `ERROR_FILE_NOT_FOUND` (2) for
+the same normalized name. These are local observations, not evidence of
+DLL initialization or Xbox execution. Xenora's standard registry already
+owns `xgameruntime.dll` service names.
+
+Ordinary `--module` and `--system-fixture` admission still rejects any
+same-name image. Explicit `--runtime-image` admission checks that the PE is a
+DLL and that its export-table module name matches the requested identity;
+only this path may overlap a synthetic service module. A dynamic load selects
+the provisioned image as the sole owner of its PE exports and gives it an
+image-base handle after successful dependency binding and initialization.
+`GetProcAddress` on that handle reads the image export table. A missing image
+export fails the load with `ERROR_PROC_NOT_FOUND` (127) even when a synthetic
+service has the same name and symbol. Earlier static imports remain bound to
+their synthetic services. Reference counting, dependency release, TLS and
+initializer rollback follow the ordinary runtime-module lifecycle. An empty
+store still cannot produce a module handle. This policy is verified with
+original byte-built PE fixtures, not with the supplied runtime DLL or Xbox
+hardware. The supplied DLL's wider dependency coverage remains unverified.
+
+## Serialized task-queue dispatch
+
+`XTaskQueueDispatchMode::SerializedThreadPool` (2) queues callbacks for a
+guest worker, with at most one active callback per port and queue owner.
+Nested submissions wait for the active callback to return. A sleeping worker
+does not let the nested callback's ready time pin the scheduler clock: the
+scheduler uses the actual sleeping thread deadline until the port is free.
+The prior failed fixture stopped at guest RIP `0x7f0003a10`, which resolves to
+`kernel32.dll!Sleep` in the standard registry (service index `0x3a1`). The
+authored PE fixture now exits zero at quanta 64, 1024 and 1,000,000 with the
+same 2,000,000-step budget. It verifies non-main-thread execution and that
+the second callback starts only after the first has released the port. It also
+checks XAsync provider and completion arguments on serialized and ordinary
+ThreadPool workers, followed by synchronous termination of both queues. This
+follows the public [dispatch-mode contract](https://docs.xbox.com/reference/system/xtaskqueue/enums/xtaskqueuedispatchmode).
+The ordinary `ThreadPool` mode remains parallel; Immediate mode and delayed
+ordinary ThreadPool callbacks remain unsupported.
+
+The local fixture run measured 1,031 guest instructions at quantum 64 and
+1,033 at quanta 1,024 and 1,000,000. These are synthetic guest counts, not
+performance or game-startup measurements.
+
+## XAsync terminal cleanup
+
+The bounded XAsync provider now calls `Cleanup` after cancellation, failed or
+payload-free completion, and after either successful or failed payload
+retrieval. A duplicate `XAsyncCancel` or `XAsyncComplete` after terminal
+completion does not call the provider again. Completion checks the active
+operation before reading the block callback and reserves callback delivery
+before publishing the result. This follows the public [XAsync operation
+codes](https://docs.xbox.com/reference/system/xasyncprovider/enums/xasyncop)
+and [completion contract](https://docs.xbox.com/reference/system/xasyncprovider/functions/xasynccomplete).
+The authored PE fixtures exercise the cancellation and no-payload paths and
+a provider-side GetResult failure. A successful payload-bearing operation
+that the caller never retrieves still retains its context; full cleanup of
+abandoned payloads remains unresolved.
+
 ## Opt-in synthetic Gaming Runtime lifecycle
+
+The opt-in synthetic runtime also binds `XSystemGetRuntimeInfo`. The public
+`XSystemRuntimeInfo` return value is 16 bytes: an 8-byte current version and
+an 8-byte available version. Native ARM64 Clang targeting MSVC x64 emits a
+hidden destination pointer in RCX for this aggregate return. Xenora writes
+zero to both fields and returns that pointer in RAX. The fixture represents
+no installed Gaming Runtime service version, even after its synthetic
+`XGameRuntimeInitialize` succeeds. An original PE guest calls the query both
+before and after initialization. This is not real service discovery.
+
 
 `services::gaming_runtime::register_synthetic_lifecycle` registers partial
 `XGameRuntimeInitialize` and `XGameRuntimeUninitialize` services separately
@@ -4714,11 +5001,16 @@ calls succeed without adding references, and teardown releases that library.
 Open GDK queue handles, live local XUser handles and open XGameSave provider,
 container or update handles make teardown terminal; future initialization
 returns `E_GAMERUNTIME_UNINITIALIZE_ACTIVEOBJECTS` (0x89240105).
+Open Gaming Runtime queue, local user, or save handles make teardown terminal.
+A later initialization returns `E_GAMERUNTIME_UNINITIALIZE_ACTIVEOBJECTS`
+(0x89240105).
 
 Microsoft documents two layers: library initialization is idempotent, while
 the underlying DLL counts references from libraries. Xenora does not load
-that DLL, implement multi-library reference counts, or expose
-InitializeWithOptions. Existing queue operations retain their separate
+that DLL or implement multi-library reference counts. Its
+`XGameRuntimeInitializeWithOptions` path accepts only default configuration;
+inline and file configuration remain explicitly unsupported. Existing queue
+operations retain their separate
 bounded contract. Leaked queue handles remain usable under that contract.
 Concurrent initialization and teardown remain unverified. The queue lock is
 held through teardown so the active-object snapshot stays consistent during
@@ -4734,6 +5026,122 @@ synthetic checks. Independent runtime acceptance remains pending.
 Sources: [Initialize](https://learn.microsoft.com/en-us/gaming/gdk/docs/reference/system/xgameruntimeinit/functions/xgameruntimeinitialize),
 [Uninitialize](https://learn.microsoft.com/en-us/gaming/gdk/docs/reference/system/xgameruntimeinit/functions/xgameruntimeuninitialize),
 [InitializeWithOptions](https://learn.microsoft.com/en-us/gaming/gdk/docs/reference/system/xgameruntimeinit/functions/xgameruntimeinitializewithoptions).
+
+### Session-local authored runtime interfaces
+
+`--gdk-runtime synthetic` selects the public lifecycle. The additional
+`--runtime-fixture diagnostics` option installs Xenora's own authored DLL
+contract and one session-local interface provider before backend selection.
+This is a validated fixture path, not a Microsoft interface provider:
+
+- The seven observed export names and ordinals (`DllCanUnloadNow`,
+  `InitializeApiImpl`, `InitializeApiImplEx`, `InitializeApiImplEx2`,
+  `QueryApiImpl`, `UninitializeApiImpl`, `XErrorReport`) resolve by name and
+  ordinal to one handler each.
+- `QueryApiImpl` admits only the exact `(class, interface)` identities that
+  the session registered. An unknown identity returns
+  `HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED)` and writes a null output. It never
+  invents a Microsoft GUID, provider, account or entitlement.
+- An acquired object is a guest-backed COM view. Its vtable contains Xenora
+  service trampolines, its reference count lives in guest memory, and
+  `AddRef`/`Release`/`QueryInterface` update that same count. `Release` to
+  zero frees the private guest heap allocation.
+- `GetActiveResources` reports the process's live GDK queue and XAsync
+  resources. `GetLifecycleState` reports live provider objects and
+  `GetModuleIdentity` returns Xenora's stable synthetic module identity.
+- `DllCanUnloadNow` returns `S_FALSE` while the contract has initialization
+  references, live objects or server locks.
+
+The class and interface identities in
+`services::gaming_runtime::provider` are original to Xenora and exist only for
+independently authored fixtures. The provider does not implement the private
+GDK interface GUIDs or their method tables. Authentication, licensing,
+purchase, entitlement and user-identity results remain explicitly unsupported.
+`--runtime-fixture` and `--refuse-private-runtime-exports` are mutually
+exclusive because both own the same export names.
+
+Original fixtures exercise the path through the real CLI: a static-import
+guest acquires and releases the object, and a dynamic guest loads
+`xgameruntime.dll`, resolves named and ordinal exports, initializes, acquires
+the interface, uninitializes and frees the module. A third fixture covers the
+public lifecycle only, loading the module dynamically, calling
+`XGameRuntimeInitialize`, checking that `XSystemGetRuntimeInfo` reports no
+installed service version, and unloading. All three return exit status zero
+locally. These checks validate Xenora's own contract only.
+
+This provider is original Xenora code. The locally inspected GPL-3.0
+reference runtimes were used to compare documented behavior; no source code
+from them was copied or translated.
+
+### Measured private runtime exports
+
+`--gdk-runtime synthetic --private-runtime-exports` serves the six private
+names that the static `xgameruntime.lib` looks up with `GetProcAddress`:
+`InitializeApiImpl`, `InitializeApiImplEx`, `InitializeApiImplEx2`,
+`QueryApiImpl`, `UninitializeApiImpl` and `XErrorReport`. The same flag also
+answers `DllCanUnloadNow` and the seven observed ordinals. It is exclusive
+with `--refuse-private-runtime-exports` and with `--runtime-fixture`, because
+all three own the same export names.
+
+The call shapes are the ones an independently written compatible
+implementation measured from retail executable calls, plus the layout of the
+public GDK headers. They are not taken from a leaked SDK, are not Microsoft's
+private ABI documentation, and have not been verified on Xbox hardware:
+
+- `InitializeApiImpl(u32 gdk, u32 services)`,
+  `InitializeApiImplEx(u32 gdk, u32 services, u8 mode)` and
+  `InitializeApiImplEx2(u32 gdk, u32 services, u8 mode, const ApiImplOptions*)`
+  increment a session reference count and answer `S_OK`. The first call
+  records the version pair; a later different pair is recorded and traced but
+  is not turned into an error the measured implementation does not return.
+  A version word wider than 32 bits is refused rather than truncated.
+- `QueryApiImpl(const GUID* class_id, REFIID iid, void** out)` writes null to
+  `out`, then dispatches on the class id only. A null or unknown class, or a
+  null output pointer, answers `HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED)`. For
+  a served class, a foreign interface id answers `E_NOINTERFACE`.
+- `UninitializeApiImpl()` decrements the reference count while it is positive
+  and answers `S_OK`, including when nothing was initialized.
+- `XErrorReport(HRESULT, const char*)` captures a bounded copy of the message
+  in local process memory. Nothing is sent anywhere. A non-null message that
+  cannot be read is refused with `E_INVALIDARG`; it is never replaced by an
+  empty string.
+- `DllCanUnloadNow` answers `S_OK` only when the reference count is zero and
+  no interface object is live.
+
+Only `XThreadingImpl` is served. Its object is a guest COM view whose vtable
+has 31 slots: `QueryInterface`, `AddRef`, `Release`, then the interface
+methods in declaration order. The reference count lives in guest memory and is
+authoritative. `QueryInterface` validates the interface id, `AddRef` and
+`Release` update the count, and `Release` to zero frees the private guest heap
+allocation.
+
+Twenty-seven slots reuse the named exports Xenora already registers, so a slot
+and its export run the same handler: `XAsyncGetStatus`, `XAsyncGetResultSize`,
+`XAsyncCancel`, `XAsyncRun`, `XAsyncBegin`, `XAsyncSchedule`, `XAsyncComplete`,
+`XAsyncGetResult`, `XTaskQueueCreate`, `XTaskQueueCreateComposite`,
+`XTaskQueueGetPort`, `XTaskQueueDuplicateHandle`, `XTaskQueueDispatch`,
+`XTaskQueueCloseHandle`, `XTaskQueueSubmitCallback`,
+`XTaskQueueSubmitDelayedCallback`, `XTaskQueueRegisterWaiter`,
+`XTaskQueueUnregisterWaiter`, `XTaskQueueTerminate`,
+`XTaskQueueRegisterMonitor`, `XTaskQueueUnregisterMonitor`,
+`XTaskQueueGetCurrentProcessTaskQueue`, `XTaskQueueSetCurrentProcessTaskQueue`,
+`XThreadSetTimeSensitive`, `XTaskQueueIsEmpty`, `XThreadAssertNotTimeSensitive`
+and `XThreadIsTimeSensitive`. Before the shared handler runs, the interface slot
+validates that the object belongs to this service and forwards the declared
+number of arguments. A call that passes fewer arguments than the handler needs
+faults instead of reading a zero-filled argument.
+
+Only `XAsyncBeginAlloc` remains `E_NOTIMPL` because it has no public Microsoft
+documentation or verified signature. No interface version, platform identity,
+account, entitlement, authentication or purchase result is invented. Every other
+class answers `HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED)`.
+
+An original PE32+ fixture exercises dynamic discovery of the six names, an
+ordinal alias, initialization, `QueryApiImpl`, task-queue creation, callback
+submission and dispatch, the refusal paths, release and unload through the
+real loader. Xenora's own regression tests also cover null and unreadable
+pointers, foreign interface ids, unknown classes, an unreadable required stack
+argument, an object from another service and reference-count teardown.
 
 ## XTRE application startup orchestration
 
@@ -4774,6 +5182,24 @@ select single-image or explicit-package startup, and stop at the first
 observable failure. A session is consumed by launch; a later attempt needs a
 fresh session, and one session cannot observe another's handles, task queues,
 command line or Gaming Runtime state.
+
+Call `RuntimeSession::with_startup_files` or `PersistentSession::with_startup_files`
+with a `Vec<(String, Vec<u8>)>` before launch to install explicit binary
+snapshots. The host can obtain the bytes from a producer session with
+`ServicesState::file_contents`. Paths are relative to the synthetic `C:`
+root, with an optional drive-root prefix. Parent directories must already
+exist. Normalized duplicate names, existing drive entries, invalid names and
+exhausted limits fail with the `config` phase and `startup-files` code
+before any file from that batch becomes visible. A batch supplies at most
+16 MiB of bytes and shares the existing file count and storage budget with
+the rest of that drive. The new files receive the drive's normal timestamps
+and are writable by the receiving guest. A snapshot carries bytes alone.
+Each session owns its drive independently of the host filesystem.
+`xenora-pe-session --startup-file <guest-path> <host-path>` reads up to 256
+explicitly selected regular files into that same bounded drive before
+guest execution. Separately, an interactive `stop` line requests the
+same verified shutdown as closing stdin. Replay plans retain their numeric
+line format.
 
 `xenora::persistent_session` owns the authored persistent-session ABI shared
 by the CLI worker and XTRE. It registers `XenoraSessionNextInput`,
@@ -4819,6 +5245,14 @@ single-image path reports
 all loader bindings, including host services. The package path adds host-service
 dispositions to the loader's package-export slot count because those bindings
 occupy the same import address table but are reported in a different list.
+
+`RuntimeSession::launch_with_diagnostics` and
+`PersistentSession::launch_with_diagnostics` return the existing report
+alongside a `LaunchDiagnostics` value. `entry_guest_steps` matches the
+report's `instructions_executed` field. `dbt` contains the loader's dynamic
+binary translation counters for the main engine during startup and entry.
+Package detach uses a separate engine. `LaunchDiagnostics::summary_json`
+provides the same values and a `dbt_scope` string for machine readers.
 
 `summary_json` is a compact machine-readable summary. Its `exit_reason` uses a
 fixed vocabulary such as `process-exit`; the loader's human-facing `ExitReason`
@@ -5085,6 +5519,10 @@ devices, 64 callbacks and 1,024 retained readings exist. The guest-facing COM
 subset is described in [GameInput v0 guest interface](#gameinput-v0-guest-interface).
 Physical HID capture outside the application input path, aggregate devices,
 keyboard-layout translation and commercial-title behavior remain unsupported.
+
+The guest loader has a separate [GameInput v0 polling slice](runtime/gameinput-host.md#guest-gameinput-v0-gamepad-polling)
+for host-published gamepad slots. A guest can obtain the logical device for a
+reading and filter future current-reading calls to that connection.
 
 ## Synthetic frame pipeline (`xenora_frame`)
 

@@ -64,10 +64,16 @@ const DEADLINE_GRACE: Duration = Duration::from_secs(2);
 const DEADLINE_CODE: u8 = 124;
 const FAILURE_CODE: u8 = 125;
 const USAGE: &str = "usage: xenora run --pe <executable> --experimental [--package <module>]... [--module <name>=<path>]... [--system-fixture <name>=<path>]... [--runtime-image <name>=<path>]... [--env <name>=<value>]... [--package-mount <dir> [--overlay-dir <dir>]] [--trace] [--startup-report] [--max-steps <n>] [--parallel-workers <1..=64>] [--wall-seconds <1..=3600>] [--sha256 <64 hex digits>] [--max-executable-bytes <n>] [--max-mapped-image-bytes <n>] [--graphics-backend <reference|metal>] [--save-root <directory>] [--export-guest-file <guest-path> <host-path>] [-- <program argument>...]
+const USAGE: &str = "usage: xenora run --pe <executable> --experimental [--microsoft-game-config <path>] [--package <module>]... [--module <name>=<path>]... [--system-fixture <name>=<path>]... [--runtime-image <name>=<path>]... [--com-inproc <CLSID>=<module.dll>]... [--fixture-data <name>=<path>]... [--gdk-runtime <none|synthetic|image>] [--runtime-fixture <none|diagnostics>] [--private-runtime-exports] [--env <name>=<value>]... [--trace] [--startup-report] [--max-steps <n>] [--wall-seconds <1..=3600>] [--sha256 <64 hex digits>] [--max-executable-bytes <n>] [--max-mapped-image-bytes <n>] [--graphics-backend <reference|metal>] [--present-window] [--resolution <1080p|1440p>] [--width <n>] [--height <n>] [--fullscreen] [--export-guest-file <guest-path> <host-path>] [-- <program argument>...]
+       --runtime-fixture diagnostics installs Xenora's own authored runtime interface provider for a validated fixture; it is not a Microsoft interface
+       --refuse-private-runtime-exports exposes the seven observed DLL names and ordinals but returns unsupported for private calls
+       --private-runtime-exports serves the six private names with the measured compatible ABI; it is not a Microsoft interface
        --package names another explicit image to load beside the entry executable; it may be repeated and is never searched for on the host
        --module admits a bounded logical name for a regular-file image held in the closed-world provisioned store; it is not loaded until a later runtime-load step
        --system-fixture admits an independently authored snapshot in the synthetic system location
-       --runtime-image admits an identity-checked DLL in that location; existing registry owners cannot be replaced
+       --runtime-image admits an identity-checked DLL in that location; its dynamic exports may share a name with synthetic services while already-bound static service imports stay intact
+       --gdk-runtime selects no Gaming Runtime, opt-in synthetic fixture services, or an explicitly provisioned xgameruntime.dll image; the default is none
+       --fixture-data admits explicit authored root data snapshots (not image runtime mode)
        --env supplies one variable to the isolated guest environment and may be repeated
        --package-mount puts a host directory on the guest drive P:, which is never written
        --overlay-dir names a separate directory, created if missing, that receives the guest's changes to P:; without it P: is read-only
@@ -115,12 +121,227 @@ fn parse_provisioned_module(argument: &OsString) -> Result<ProvisionedModuleArg,
     })
 }
 
+// Explicit logical-module mapping, not a host path or registry discovery.
+fn parse_com_inproc(
+    argument: &OsString,
+) -> Result<xenora_loader::services::com_provider::GuestInprocModule, String> {
+    let text = argument
+        .to_str()
+        .ok_or("--com-inproc needs UTF-8 CLSID=module.dll")?;
+    let (guid, module) = text
+        .split_once('=')
+        .ok_or("--com-inproc needs CLSID=module.dll")?;
+    let guid = if guid.starts_with('{') && guid.ends_with('}') {
+        &guid[1..guid.len() - 1]
+    } else {
+        guid
+    };
+    let b = guid.as_bytes();
+    if b.len() != 36
+        || [8, 13, 18, 23].iter().any(|&i| b[i] != b'-')
+        || b.iter()
+            .enumerate()
+            .any(|(i, c)| ![8, 13, 18, 23].contains(&i) && !c.is_ascii_hexdigit())
+    {
+        return Err("--com-inproc requires a canonical GUID".into());
+    }
+    let mut clsid = [0u8; 16];
+    let hex: Vec<u8> = b.iter().copied().filter(|&c| c != b'-').collect();
+    for (slot, pair) in clsid.iter_mut().zip(hex.chunks_exact(2)) {
+        let hi = (pair[0] as char).to_digit(16).ok_or("invalid GUID")?;
+        let lo = (pair[1] as char).to_digit(16).ok_or("invalid GUID")?;
+        *slot = (hi * 16 + lo) as u8;
+    }
+    // Windows GUID in-memory representation, not network byte order.
+    clsid[0..4].reverse();
+    clsid[4..6].reverse();
+    clsid[6..8].reverse();
+    let module = module.to_ascii_lowercase();
+    if clsid == [0; 16]
+        || module.len() < 5
+        || module.len() > 128
+        || !module.ends_with(".dll")
+        || !module
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
+    {
+        return Err("--com-inproc requires a nonzero CLSID and logical DLL basename".into());
+    }
+    Ok(xenora_loader::services::com_provider::GuestInprocModule { clsid, module })
+}
+
+fn com_inproc_arg(server: &xenora_loader::services::com_provider::GuestInprocModule) -> String {
+    let b = &server.clsid;
+    format!(
+        "{:08x}-{:04x}-{:04x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}={}",
+        u32::from_le_bytes([b[0], b[1], b[2], b[3]]),
+        u16::from_le_bytes([b[4], b[5]]),
+        u16::from_le_bytes([b[6], b[7]]),
+        b[8],
+        b[9],
+        b[10],
+        b[11],
+        b[12],
+        b[13],
+        b[14],
+        b[15],
+        server.module
+    )
+}
+
+// Phoenix XXXI: a bounded, explicit config launch path. The XML is supplied
+// by the caller; its declarative metadata confers no package authenticity.
+#[path = "microsoft_game_config.rs"]
+mod microsoft_game_config;
+
+const MAX_FIXTURE_DATA_FILES: usize = 16;
+const MAX_FIXTURE_DATA_BYTES: u64 = 4 * 1024 * 1024;
+
+#[derive(Debug)]
+struct FixtureDataArg {
+    name: String,
+    path: PathBuf,
+}
+
+fn parse_fixture_data(argument: &OsString) -> Result<FixtureDataArg, String> {
+    let (name, path) = argument
+        .to_str()
+        .and_then(|text| text.split_once('='))
+        .ok_or("--fixture-data needs UTF-8 name=path")?;
+    let lower = name.to_ascii_lowercase();
+    if name.is_empty()
+        || name.len() > 128
+        || name.starts_with('.')
+        || path.is_empty()
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        || ![".txt", ".xml", ".json", ".config"]
+            .iter()
+            .any(|suffix| lower.ends_with(*suffix))
+    {
+        return Err(
+            "--fixture-data requires an ordinary root data basename and a host path".into(),
+        );
+    }
+    Ok(FixtureDataArg {
+        name: lower,
+        path: PathBuf::from(path),
+    })
+}
+
+fn install_fixture_data(options: &Options, state: &ServicesState) -> Result<(), Box<dyn Error>> {
+    let mut remaining = MAX_FIXTURE_DATA_BYTES;
+    for data in &options.fixture_data {
+        let mut file = open_regular(&data.path, None, "fixture data must be a regular file")?;
+        let bytes = read_program_snapshot(&mut file, remaining.min(1024 * 1024))?;
+        remaining -= bytes.len() as u64;
+        state.provision_fixture_data(&data.name, &bytes)?;
+        if options.trace {
+            eprintln!(
+                "trace fixture-data name={} bytes={}",
+                data.name,
+                bytes.len()
+            );
+        }
+    }
+    Ok(())
+}
+
+// PHOENIX CXII: bounded multi-asset snapshots.
+// The original environment variable remains one literal path. EXTRA accepts
+// native OS path-list syntax. Only explicitly selected regular files are read.
+fn install_asset_snapshot(state: &ServicesState) -> Result<(), Box<dyn Error>> {
+    const PER_FILE: usize = 8 * 1024 * 1024;
+    const TOTAL: usize = 12 * 1024 * 1024;
+    let mut paths = Vec::<PathBuf>::new();
+    if let Some(source) = std::env::var_os("XENORA_ASSET_SNAPSHOT") {
+        paths.push(PathBuf::from(source));
+    }
+    if let Some(extra) = std::env::var_os("XENORA_ASSET_SNAPSHOT_EXTRA") {
+        for path in std::env::split_paths(&extra) {
+            if paths.len() >= 4 {
+                return Err("asset snapshot count exceeds four".into());
+            }
+            paths.push(path);
+        }
+    }
+    let mut names = std::collections::BTreeSet::new();
+    let mut total = 0usize;
+    for path in paths {
+        let name = path.file_name().and_then(|n| n.to_str())
+            .ok_or("asset snapshot requires a UTF-8 basename")?;
+        if name.is_empty() || name.len() > 128 || name.starts_with('.')
+            || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+            || !name.to_ascii_lowercase().ends_with(".rpf") {
+            return Err("asset snapshot requires an ordinary .rpf basename".into());
+        }
+        if !names.insert(name.to_ascii_lowercase()) {
+            return Err("duplicate asset snapshot basename".into());
+        }
+        let mut file = open_regular(&path, None, "asset snapshot must be a regular file")?;
+        let remaining = TOTAL.saturating_sub(total);
+        let bytes = read_program_snapshot(&mut file, PER_FILE.min(remaining) as _)?;
+        total = total.checked_add(bytes.len()).filter(|n| *n <= TOTAL)
+            .ok_or("asset snapshots exceed aggregate admission limit")?;
+        state.provision_asset_snapshot(name, &bytes)?;
+        eprintln!("[phoenix-cvi-asset] admitted name={name:?} bytes={} mode=snapshot", bytes.len());
+        eprintln!("[phoenix-cxii] admitted name={name:?} bytes={} total={total}", bytes.len());
+    }
+    Ok(())
+}
+
+// PHOENIX_CXIII_STREAM: host-selected directory, root regular RPFs only.
+// No guest path is ever concatenated with a host path. Descriptors are
+// opened once, read-only; data is fetched by the existing bounded ReadFile.
+fn install_asset_streams(state: &ServicesState) -> Result<(), Box<dyn Error>> {
+    let Some(root) = std::env::var_os("XENORA_ASSET_STREAM_ROOT") else { return Ok(()); };
+    if std::env::var_os("XENORA_ASSET_SNAPSHOT").is_some()
+        || std::env::var_os("XENORA_ASSET_SNAPSHOT_EXTRA").is_some() {
+        return Err("choose archive streams OR snapshots, not both".into());
+    }
+    let root = fs::canonicalize(PathBuf::from(root))?;
+    if !root.is_dir() { return Err("asset stream root must be a directory".into()); }
+    let mut archives = Vec::new();
+    for entry in fs::read_dir(&root)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue; };
+        if !name.to_ascii_lowercase().ends_with(".rpf") { continue; }
+        if !entry.file_type()?.is_file() { continue; }
+        if archives.len() >= 32 { return Err("too many root RPF archives".into()); }
+        archives.push((name.to_owned(), entry.path()));
+    }
+    archives.sort_by(|a, b| a.0.cmp(&b.0));
+    if archives.is_empty() { return Err("no regular RPF archives found at stream root".into()); }
+    let mut total = 0u64;
+    for (name, path) in archives {
+        let mut options = fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            // Darwin O_NOFOLLOW | O_NONBLOCK; reject replacement symlinks/FIFOs.
+            options.custom_flags(0x0100 | 0x0004);
+        }
+        let file = options.open(&path)?;
+        let bytes = file.metadata()?.len();
+        state.provision_asset_stream(&name, file)?;
+        total = total.checked_add(bytes).ok_or("archive total overflow")?;
+        eprintln!("[phoenix-cxiii] admitted name={name:?} bytes={bytes} total={total} mode=stream");
+    }
+    Ok(())
+}
+
 struct Options {
     path: PathBuf,
     /// Explicit package modules loaded beside the entry executable.
     package: Vec<PathBuf>,
     /// Authorized module snapshots admitted to the closed-world store.
     modules: Vec<ProvisionedModuleArg>,
+    com_inproc: Vec<xenora_loader::services::com_provider::GuestInprocModule>,
+    fixture_data: Vec<FixtureDataArg>,
+    microsoft_game_config: Option<PathBuf>,
     environment: EnvironmentOptions,
     /// The host directories behind the guest drive `P:`, if any.
     package_drive: PackageDriveOptions,
@@ -141,6 +362,15 @@ struct Options {
     export: Option<GuestExport>,
     graphics_backend: Option<graphics::Backend>,
     save_root: Option<PathBuf>,
+    present_window: bool,
+    resolution: Option<xenora_metal::PresentationPreset>,
+    width: Option<usize>,
+    height: Option<usize>,
+    fullscreen: bool,
+    gdk_runtime: xenora_loader::services::gaming_runtime::RuntimeBackend,
+    runtime_fixture: xenora_loader::services::gaming_runtime::RuntimeFixture,
+    refuse_private_runtime_exports: bool,
+    private_runtime_exports: bool,
     hud: bool,
     /// If given, the file runs only when its SHA-256 is this.
     digest: Option<[u8; 32]>,
@@ -172,6 +402,9 @@ impl Options {
         let mut path = None;
         let mut package = Vec::new();
         let mut modules = Vec::new();
+        let mut com_inproc = Vec::<xenora_loader::services::com_provider::GuestInprocModule>::new();
+        let mut fixture_data = Vec::<FixtureDataArg>::new();
+        let mut microsoft_game_config = None;
         let mut environment = EnvironmentOptions::default();
         let mut package_drive = PackageDriveOptions::default();
         let mut max_steps = None;
@@ -185,6 +418,15 @@ impl Options {
         let mut export = None;
         let mut graphics_backend = None;
         let mut save_root = None;
+        let mut present_window = false;
+        let mut resolution = None;
+        let mut width = None;
+        let mut height = None;
+        let mut fullscreen = false;
+        let mut gdk_runtime = None;
+        let mut runtime_fixture = None;
+        let mut refuse_private_runtime_exports = false;
+        let mut private_runtime_exports = false;
         let mut wall_seconds = None;
         let mut executable_budget = None;
         let mut mapped_image_budget = None;
@@ -210,6 +452,32 @@ impl Options {
                     module.system_fixture = arg.to_str() == Some("--system-fixture");
                     module.runtime_image = arg.to_str() == Some("--runtime-image");
                     modules.push(module);
+                }
+                Some("--microsoft-game-config") if microsoft_game_config.is_none() => {
+                    microsoft_game_config = Some(PathBuf::from(
+                        args.next().ok_or("missing --microsoft-game-config path")?,
+                    ));
+                }
+                Some("--fixture-data") => {
+                    let data = parse_fixture_data(
+                        &args.next().ok_or("missing --fixture-data name=path")?,
+                    )?;
+                    if fixture_data.len() >= MAX_FIXTURE_DATA_FILES
+                        || fixture_data.iter().any(|prior| prior.name == data.name)
+                    {
+                        return Err("--fixture-data allows at most 16 distinct root files".into());
+                    }
+                    fixture_data.push(data);
+                }
+                Some("--com-inproc") => {
+                    let server = parse_com_inproc(
+                        &args.next().ok_or("missing --com-inproc CLSID=module.dll")?,
+                    )?;
+                    if com_inproc.len() >= 64 || com_inproc.iter().any(|v| v.clsid == server.clsid)
+                    {
+                        return Err("--com-inproc allows at most 64 distinct CLSIDs".into());
+                    }
+                    com_inproc.push(server);
                 }
                 Some("--max-steps") if max_steps.is_none() => {
                     max_steps = Some(
@@ -275,6 +543,56 @@ impl Options {
                         return Err("--save-root needs a nonempty directory".into());
                     }
                     save_root = Some(PathBuf::from(root));
+                Some("--resolution") if resolution.is_none() => {
+                    resolution = Some(
+                        args.next()
+                            .and_then(|arg| xenora_metal::PresentationPreset::parse(arg.to_str()?))
+                            .ok_or("--resolution needs 1080p or 1440p")?,
+                    );
+                }
+                Some("--width") if width.is_none() => {
+                    let parsed = args
+                        .next()
+                        .and_then(|arg| arg.to_str()?.parse::<usize>().ok())
+                        .filter(|&w| (1..=xenora_metal::MAX_PRESENT_DIMENSION).contains(&w))
+                        .ok_or("--width needs an integer in 1..=4096")?;
+                    width = Some(parsed);
+                }
+                Some("--height") if height.is_none() => {
+                    let parsed = args
+                        .next()
+                        .and_then(|arg| arg.to_str()?.parse::<usize>().ok())
+                        .filter(|&h| (1..=xenora_metal::MAX_PRESENT_DIMENSION).contains(&h))
+                        .ok_or("--height needs an integer in 1..=4096")?;
+                    height = Some(parsed);
+                }
+                Some("--gdk-runtime") if gdk_runtime.is_none() => {
+                    gdk_runtime = Some(
+                        args.next()
+                            .and_then(|arg| {
+                                xenora_loader::services::gaming_runtime::RuntimeBackend::parse(
+                                    arg.to_str()?,
+                                )
+                            })
+                            .ok_or("--gdk-runtime needs none, synthetic or image")?,
+                    );
+                }
+                Some("--runtime-fixture") if runtime_fixture.is_none() => {
+                    runtime_fixture = Some(
+                        args.next()
+                            .and_then(|arg| {
+                                xenora_loader::services::gaming_runtime::RuntimeFixture::parse(
+                                    arg.to_str()?,
+                                )
+                            })
+                            .ok_or("--runtime-fixture needs none or diagnostics")?,
+                    );
+                }
+                Some("--refuse-private-runtime-exports") if !refuse_private_runtime_exports => {
+                    refuse_private_runtime_exports = true;
+                }
+                Some("--private-runtime-exports") if !private_runtime_exports => {
+                    private_runtime_exports = true;
                 }
                 Some("--guest-file-export-worker") if export.is_none() => {
                     export = Some(GuestExport::Worker {
@@ -306,6 +624,8 @@ impl Options {
                     );
                 }
                 Some("--metal-hud") if !hud => hud = true,
+                Some("--present-window") if !present_window => present_window = true,
+                Some("--fullscreen") if !fullscreen => fullscreen = true,
                 Some("--worker") if !worker => worker = true,
                 Some("--program") if !program => program = true,
                 _ => return Err(format!("unknown or repeated run argument {arg:?}")),
@@ -313,6 +633,43 @@ impl Options {
         }
         if !experimental {
             return Err("run requires --experimental".into());
+        }
+        let runtime_fixture = runtime_fixture.unwrap_or_default();
+        if refuse_private_runtime_exports
+            && gdk_runtime
+                != Some(xenora_loader::services::gaming_runtime::RuntimeBackend::Synthetic)
+        {
+            return Err("--refuse-private-runtime-exports requires --gdk-runtime synthetic".into());
+        }
+        if runtime_fixture != xenora_loader::services::gaming_runtime::RuntimeFixture::None
+            && gdk_runtime
+                != Some(xenora_loader::services::gaming_runtime::RuntimeBackend::Synthetic)
+        {
+            return Err("--runtime-fixture requires --gdk-runtime synthetic".into());
+        }
+        if runtime_fixture != xenora_loader::services::gaming_runtime::RuntimeFixture::None
+            && refuse_private_runtime_exports
+        {
+            return Err(
+                "--runtime-fixture and --refuse-private-runtime-exports are exclusive".into(),
+            );
+        }
+        if private_runtime_exports
+            && gdk_runtime
+                != Some(xenora_loader::services::gaming_runtime::RuntimeBackend::Synthetic)
+        {
+            return Err("--private-runtime-exports requires --gdk-runtime synthetic".into());
+        }
+        if private_runtime_exports && refuse_private_runtime_exports {
+            return Err(
+                "--private-runtime-exports and --refuse-private-runtime-exports are exclusive"
+                    .into(),
+            );
+        }
+        if private_runtime_exports
+            && runtime_fixture != xenora_loader::services::gaming_runtime::RuntimeFixture::None
+        {
+            return Err("--private-runtime-exports and --runtime-fixture are exclusive".into());
         }
         if program && !worker {
             return Err("unknown or repeated run argument \"--program\"".into());
@@ -322,6 +679,22 @@ impl Options {
         }
         if worker && !program && !environment.is_empty() {
             return Err("--env applies to a hosted program".into());
+        }
+        if worker && !program && !com_inproc.is_empty() {
+            return Err("--com-inproc applies to a hosted program".into());
+        }
+        if microsoft_game_config.is_some() && worker && !program {
+            return Err("--microsoft-game-config applies to a hosted authored program".into());
+        }
+        if !fixture_data.is_empty() {
+            if worker && !program {
+                return Err("--fixture-data applies to a hosted authored program".into());
+            }
+            if gdk_runtime
+                == Some(xenora_loader::services::gaming_runtime::RuntimeBackend::ProvisionedImage)
+            {
+                return Err("--fixture-data is limited to authored fixture runtime modes".into());
+            }
         }
         environment.validate()?;
         if worker && !program && !package_drive.is_empty() {
@@ -342,10 +715,19 @@ impl Options {
             }
             _ => {}
         }
+        if resolution.is_some() && (width.is_some() || height.is_some()) {
+            return Err("--resolution cannot be combined with --width or --height".into());
+        }
+        if width.is_some() != height.is_some() {
+            return Err("--width and --height must be specified together".into());
+        }
         Ok(Self {
             path: path.ok_or("missing --pe path")?,
             package,
             modules,
+            com_inproc,
+            fixture_data,
+            microsoft_game_config,
             environment,
             package_drive,
             max_steps,
@@ -362,6 +744,15 @@ impl Options {
             export,
             graphics_backend,
             save_root,
+            present_window,
+            resolution,
+            width,
+            height,
+            fullscreen,
+            gdk_runtime: gdk_runtime.unwrap_or_default(),
+            runtime_fixture,
+            refuse_private_runtime_exports,
+            private_runtime_exports,
             hud,
             digest,
             arguments,
@@ -373,6 +764,15 @@ impl Options {
     /// given: its wall deadline is what bounds it.
     fn limits(&self, program: bool) -> Result<(usize, Duration), String> {
         if !program {
+            if !self.fixture_data.is_empty() {
+                return Err("--fixture-data applies to a hosted authored program".into());
+            }
+            if self.microsoft_game_config.is_some() {
+                return Err("--microsoft-game-config applies to a hosted authored program".into());
+            }
+            if !self.com_inproc.is_empty() {
+                return Err("--com-inproc applies to a hosted program".into());
+            }
             let steps = self.max_steps.unwrap_or(DEFAULT_STEPS);
             if !(1..=MAX_STEPS).contains(&steps) {
                 return Err(format!("--max-steps must be in 1..={MAX_STEPS}"));
@@ -388,8 +788,30 @@ impl Options {
             }
             if self.save_root.is_some() {
                 return Err("--save-root applies to a hosted program".into());
+            if self.present_window {
+                return Err("--present-window applies to a hosted program".into());
+            }
+            if self.resolution.is_some() || self.width.is_some() || self.fullscreen {
+                return Err(
+                    "--resolution, --width, --height and --fullscreen apply to a hosted program"
+                        .into(),
+                );
             }
             return Ok((steps, WALL_LIMIT));
+        }
+        if self.present_window && !matches!(self.graphics_backend, Some(graphics::Backend::Metal)) {
+            return Err("--present-window requires --graphics-backend metal".into());
+        }
+        if (self.resolution.is_some() || self.width.is_some() || self.fullscreen)
+            && !matches!(self.graphics_backend, Some(graphics::Backend::Metal))
+        {
+            return Err(
+                "--resolution, --width, --height and --fullscreen require --graphics-backend metal"
+                    .into(),
+            );
+        }
+        if self.fullscreen && !self.present_window {
+            return Err("--fullscreen requires --present-window".into());
         }
         if self.max_steps == Some(0) {
             return Err("--max-steps must be at least 1".into());
@@ -427,6 +849,9 @@ pub fn command(args: impl IntoIterator<Item = OsString>) -> ExitCode {
             || !options.arguments.is_empty()
             || !options.package.is_empty()
             || !options.modules.is_empty()
+            || !options.com_inproc.is_empty()
+            || !options.fixture_data.is_empty()
+            || options.microsoft_game_config.is_some()
             || !options.environment.is_empty()
             || !options.package_drive.is_empty()
             || verify_fixture(&options.path).is_err()
@@ -464,7 +889,7 @@ pub fn command(args: impl IntoIterator<Item = OsString>) -> ExitCode {
         Reporter::default()
     };
     let result = match (options.worker, program) {
-        (true, true) => run_program(&options, steps, wall, &reporter),
+        (true, true) => run_program(options, steps, wall, &reporter),
         (true, false) => run_worker(&options, steps, &reporter).map(|()| ExitCode::SUCCESS),
         (false, _) => launch_worker(&options, program, steps, wall),
     };
@@ -518,6 +943,30 @@ fn launch_worker(
         }
         if let Some(root) = &options.save_root {
             command.arg("--save-root").arg(root);
+        if options.present_window {
+            command.arg("--present-window");
+        }
+        if let Some(resolution) = options.resolution {
+            command.arg("--resolution").arg(resolution.name());
+        }
+        if let Some(width) = options.width {
+            command.arg("--width").arg(width.to_string());
+        }
+        if let Some(height) = options.height {
+            command.arg("--height").arg(height.to_string());
+        }
+        if options.fullscreen {
+            command.arg("--fullscreen");
+        }
+        command.arg("--gdk-runtime").arg(options.gdk_runtime.name());
+        command
+            .arg("--runtime-fixture")
+            .arg(options.runtime_fixture.name());
+        if options.refuse_private_runtime_exports {
+            command.arg("--refuse-private-runtime-exports");
+        }
+        if options.private_runtime_exports {
+            command.arg("--private-runtime-exports");
         }
     } else {
         command.args(["--trace", "--metal-hud"]);
@@ -565,6 +1014,18 @@ fn launch_worker(
             argument.push(&module.path);
             command.arg(module.flag()).arg(argument);
         }
+        for server in &options.com_inproc {
+            command.arg("--com-inproc").arg(com_inproc_arg(server));
+        }
+        if let Some(config) = &options.microsoft_game_config {
+            command.arg("--microsoft-game-config").arg(config);
+        }
+        for data in &options.fixture_data {
+            let mut argument = OsString::from(&data.name);
+            argument.push("=");
+            argument.push(&data.path);
+            command.arg("--fixture-data").arg(argument);
+        }
         options.environment.forward(&mut command);
         options.package_drive.forward(&mut command);
         command.arg("--").args(&options.arguments);
@@ -577,6 +1038,23 @@ fn launch_worker(
         Ok((child, export)) => (wait_for_worker(child, started, limit), export),
         Err(error) => (Err(error), None),
     };
+    // Preserve the first trace record and terminal deadline diagnostic.
+    if program
+        && options.trace
+        && matches!(
+            &stopped,
+            Ok(Some(status))
+                if status.code().is_some_and(
+                    |code| code != i32::from(DEADLINE_CODE)
+                )
+        )
+    {
+        eprintln!(
+            "\ntrace session-config supervisor modules={} packages={}",
+            options.modules.len(),
+            options.package.len()
+        );
+    }
     let publication = match (&stopped, staged_export) {
         (Ok(Some(status)), Some(export)) if status.success() => export.publish(),
         _ => Ok(()),
@@ -863,10 +1341,45 @@ pub(crate) const MAX_STANDARD_INPUT: usize = 1 << 20;
 /// Run a file as a program: no embedded snapshot, no fixture draw service
 /// and no expected result. Its arguments, output and exit status are its own.
 fn run_program(
+    options: Options,
+    steps: usize,
+    wall: Duration,
+    reporter: &Reporter,
+) -> Result<ExitCode, Box<dyn Error>> {
+    if options.present_window {
+        let reporter = reporter.clone();
+        let config = options.presentation_config();
+        return crate::present_window::run_with_window_config(config, move |observer, _stop| {
+            run_program_inner(&options, steps, wall, &reporter, Some(observer))
+                .map_err(|error| error.to_string())
+        });
+    }
+    run_program_inner(&options, steps, wall, reporter, None)
+}
+
+impl Options {
+    fn presentation_config(&self) -> graphics::PresentationConfig {
+        let resolution = if let Some(preset) = self.resolution {
+            xenora_metal::PresentationResolution::Preset(preset)
+        } else if let (Some(width), Some(height)) = (self.width, self.height) {
+            xenora_metal::PresentationResolution::Custom { width, height }
+        } else {
+            xenora_metal::PresentationResolution::default()
+        };
+        graphics::PresentationConfig {
+            resolution,
+            fullscreen: self.fullscreen,
+            explicit_output_resolution: self.resolution.is_some() || self.width.is_some(),
+        }
+    }
+}
+
+fn run_program_inner(
     options: &Options,
     steps: usize,
     wall: Duration,
     reporter: &Reporter,
+    window_observer: Option<graphics::WindowFrameObserver>,
 ) -> Result<ExitCode, Box<dyn Error>> {
     check_module_counts(options)
         .inspect_err(|error| reporter.failed(FailurePhase::Admission, error))?;
@@ -938,6 +1451,33 @@ fn run_program(
     {
         let overlay = if writable { "yes" } else { "no" };
         eprintln!("trace package-drive=P: overlay={overlay}");
+    install_fixture_data(options, &state)
+        .inspect_err(|error| reporter.failed(FailurePhase::Admission, error))?;
+    install_asset_snapshot(&state)
+        .inspect_err(|error| reporter.failed(FailurePhase::Admission, error))?;
+    install_asset_streams(&state)
+        .inspect_err(|error| reporter.failed(FailurePhase::Admission, error))?;
+    if let Some(config) = &options.microsoft_game_config {
+        let mut file = open_regular(config, None, "MicrosoftGame.config must be a regular file")?;
+        let bytes = read_program_snapshot(&mut file, microsoft_game_config::MAX_BYTES as u64)?;
+        let manifest = microsoft_game_config::validate(&bytes, name)?;
+        // Do not overwrite a separately supplied fixture-data snapshot.
+        if options
+            .fixture_data
+            .iter()
+            .any(|entry| entry.name == "microsoftgame.config")
+        {
+            return Err("MicrosoftGame.config supplied twice".into());
+        }
+        state.provision_fixture_data("microsoftgame.config", &bytes)?;
+        if options.trace {
+            eprintln!(
+                "[microsoft-game-config] validated executable={} target={} bytes={} identity=unverified",
+                manifest.executable,
+                manifest.target.as_deref().unwrap_or("unspecified"),
+                bytes.len()
+            );
+        }
     }
     // The image stays available to the guest itself: a `_spawnve` of the
     // program's own path loads the child from these bytes, not the host disk.
@@ -962,18 +1502,111 @@ fn run_program(
     };
     state.set_standard_input(&input);
     let mut imports = ImportRegistry::new();
+    let mut private_runtime = None;
+    if options.gdk_runtime == xenora_loader::services::gaming_runtime::RuntimeBackend::Synthetic {
+        if options.runtime_fixture
+            == xenora_loader::services::gaming_runtime::RuntimeFixture::Diagnostics
+        {
+            xenora_loader::services::gaming_runtime::provider::install_runtime_diagnostics_provider(
+                &mut imports,
+                &state,
+            )?;
+        }
+        xenora_loader::services::gaming_runtime::select_runtime_backend(
+            &mut imports,
+            Arc::clone(&state),
+            &ProvisionedModuleStore::new(),
+            options.gdk_runtime,
+        )?;
+        if options.refuse_private_runtime_exports {
+            xenora_loader::services::gaming_runtime::register_refusing_runtime_exports(
+                &mut imports,
+            )?;
+        }
+        if options.private_runtime_exports {
+            // The six names must exist before the standard services snapshot
+            // the synthetic runtime module's export table.
+            private_runtime = Some(
+                xenora_loader::services::gaming_runtime::private_api::
+                    register_private_runtime_exports(&mut imports, &state)?,
+            );
+        }
+    }
     register_standard_services(&mut imports, Arc::clone(&state));
     // A program run is one synthetic linked Gaming Runtime library. This
     // explicit opt-in preserves the loader's default profile while allowing
     // ordinary GDK guests to initialize XUser/XGameSave and task queues.
     register_synthetic_lifecycle(&mut imports, Arc::clone(&state));
+    if let Some(private) = private_runtime {
+        // Interface slots forward to the named exports registered above.
+        private.bind_interface_slots(&mut imports)?;
+    }
 
     let ModuleSnapshots {
         companions,
         provisioned,
     } = read_modules(options, name, &imports)
         .inspect_err(|error| reporter.failed(FailurePhase::Admission, error))?;
-    if options.trace && !provisioned.is_empty() {
+    let packaged_runtime = companions
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("xgameruntime.dll"));
+    if let Some((_, bytes)) = packaged_runtime {
+        if options.gdk_runtime
+            != xenora_loader::services::gaming_runtime::RuntimeBackend::ProvisionedImage
+        {
+            return Err("a packaged Gaming Runtime requires --gdk-runtime image".into());
+        }
+        // Reuse the runtime-image admission rule for a statically imported
+        // package DLL; the temporary store is discarded after identity check.
+        let mut identity = ProvisionedModuleStore::new();
+        identity.insert_runtime_image("xgameruntime.dll".to_owned(), bytes.clone(), &imports)?;
+    } else {
+        xenora_loader::services::gaming_runtime::select_runtime_backend(
+            &mut imports,
+            Arc::clone(&state),
+            &provisioned,
+            options.gdk_runtime,
+        )
+        .inspect_err(|error| reporter.failed(FailurePhase::Admission, error))?;
+    }
+    // Each configured class must name an explicitly admitted image, never an
+    // implicit host DLL. Provisioned modules must still be loaded by the guest.
+    for server in &options.com_inproc {
+        let admitted = companions
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case(&server.module))
+            || options
+                .modules
+                .iter()
+                .any(|m| m.name.eq_ignore_ascii_case(&server.module));
+        if !admitted {
+            let error = format!(
+                "--com-inproc module {:?} must be admitted via --package or --module",
+                server.module
+            );
+            reporter.failed(FailurePhase::Admission, &error);
+            return Err(error.into());
+        }
+    }
+    if !options.com_inproc.is_empty() {
+        if !xenora_loader::services::com_provider::register_guest_inproc_modules(
+            &mut imports,
+            &state,
+            &options.com_inproc,
+        ) {
+            return Err("could not register explicit in-process COM mappings".into());
+        }
+        if options.trace {
+            eprintln!("trace com-inproc-configured={}", options.com_inproc.len());
+        }
+    }
+    if options.trace {
+        eprintln!(
+            "trace session-config worker modules={} packages={} admitted={}",
+            options.modules.len(),
+            options.package.len(),
+            provisioned.len()
+        );
         eprintln!(
             "trace provisioned-modules={} store-bytes={}",
             provisioned.len(),
@@ -982,11 +1615,76 @@ fn run_program(
     }
     state.set_provisioned_modules(provisioned);
 
+    // Phoenix XXXV: explicitly opt-in replay of a reference COM observation.
+    // This is a diagnostic experiment, not a verified service policy, and
+    // never enabled by default. The two method meanings remain unknown.
+    let _phoenix_reference_owner = match std::env::var("XENORA_EXPERIMENTAL_TELEMETRY_REFERENCE") {
+        Err(std::env::VarError::NotPresent) => None,
+        Err(error) => return Err(format!("invalid reference configuration: {error}").into()),
+        Ok(raw) => {
+            if options.gdk_runtime
+                != xenora_loader::services::gaming_runtime::RuntimeBackend::ProvisionedImage
+            {
+                return Err("COM reference experiment requires --gdk-runtime image".into());
+            }
+            let (a, b) = raw
+                .split_once(',')
+                .ok_or("expected two signed bytes: SLOT3,SLOT4")?;
+            let a: i8 = a.parse()?;
+            let b: i8 = b.parse()?;
+            // Windows GUID byte order. Only the observed class/interface is admitted.
+            let clsid = [
+                0xda, 0x66, 0x43, 0x83, 0x43, 0x2d, 0xe3, 0x4f, 0x8d, 0xcd, 0x42, 0xff, 0x22, 0x74,
+                0xbd, 0x0d,
+            ];
+            let iid = [
+                0xb3, 0xee, 0xad, 0xd8, 0x06, 0x9e, 0x68, 0x45, 0xa6, 0x34, 0xd5, 0xe8, 0xdd, 0x18,
+                0x43, 0xee,
+            ];
+            let proxy = [
+                0x5c, 0x35, 0x7f, 0xe5, 0x15, 0x77, 0xa6, 0x4b, 0x8d, 0x4a, 0x43, 0xf4, 0x91, 0x25,
+                0x5a, 0xdf,
+            ];
+            let owner = xenora_loader::services::com_local_server::install_byte_pair_server(
+                &mut imports,
+                &state,
+                clsid,
+                iid,
+                proxy,
+                xenora_loader::com_rpc::RpcTransportConfig::default(),
+                move |slot| {
+                    let value = match slot {
+                        3 => a,
+                        4 => b,
+                        _ => return Err(0x8000_4001u32 as i32),
+                    };
+                    eprintln!("[phoenix-com-reference] slot={slot} replayed-byte={value}");
+                    Ok(value)
+                },
+            )?;
+            eprintln!(
+                "[phoenix-com-reference] enabled observation replay; slot3={a} slot4={b}; local IPC only; semantics unverified"
+            );
+            Some(owner)
+        }
+    };
+
+    let presentation_config = options.presentation_config();
+    let presentation_stats = Arc::new(Mutex::new(None));
     if let Some(graphics::Backend::Metal) = options.graphics_backend {
-        graphics::install_metal(&state)
+        graphics::install_metal_with_config(
+            &state,
+            None,
+            window_observer,
+            presentation_config,
+            Some(Arc::clone(&presentation_stats)),
+        )
+        .inspect_err(|error| reporter.failed(FailurePhase::Startup, error))?;
+        graphics::install_phoenix_fixture_dxil(&state, &bytes)
             .inspect_err(|error| reporter.failed(FailurePhase::Startup, error))?;
     }
 
+    let phoenix_window_capture = phoenix_window_capture::Capture::start(&state);
     let packaged = !companions.is_empty();
     let mut entered = false;
     let mut left_entry = false;
@@ -1140,6 +1838,7 @@ fn run_program(
                 result.execution
             })
     };
+    drop(phoenix_window_capture);
     // Whatever the program wrote is shown, however the run ended. From here
     // the deadline no longer writes it.
     let _turn = finishing.lock();
@@ -1156,8 +1855,37 @@ fn run_program(
     stdout.write_all(&state.standard_output())?;
     stdout.flush()?;
     std::io::stderr().write_all(&state.standard_error())?;
+    if entered
+        && (!packaged || left_entry)
+        && execution.is_ok()
+        && graphics::native_draw_completed(&state)
+    {
+        reporter.stage(Stage::NativeGuestDrawCompleted);
+        if graphics::native_frame_presented(&state) {
+            reporter.stage(Stage::NativeGuestFramePresented);
+        }
+    }
     if options.trace && options.graphics_backend.is_some() {
         graphics::trace(&state);
+        if presentation_config.explicit_output_resolution
+            && !options.present_window
+            && let Ok(guard) = presentation_stats.lock()
+            && let Some(stats) = guard.as_ref()
+        {
+            let (out_w, out_h) = presentation_config.resolution.extent();
+            eprintln!(
+                "trace present output={}x{} source={}x{} frames={} tex_allocs={} tex_reuses={} staging_allocs={} avg_encode_us={:.1}",
+                out_w,
+                out_h,
+                stats.last_source_extent.0,
+                stats.last_source_extent.1,
+                stats.frames_submitted,
+                stats.source_texture_allocations,
+                stats.source_texture_reuses,
+                stats.staging_buffer_allocations,
+                stats.average_encode_ns() as f64 / 1000.0
+            );
+        }
     }
     // A change the package drive cannot write out fails the run, whatever the
     // guest reported.
@@ -1450,6 +2178,207 @@ mod tests {
     use std::ffi::OsString;
 
     #[test]
+    fn phoenix_xxii_com_cli_roundtrip_and_refusals() {
+        use super::{com_inproc_arg, parse_com_inproc};
+        let parse = |extra: &[&str]| {
+            Options::parse(
+                ["--pe", "authored.exe", "--experimental"]
+                    .into_iter()
+                    .chain(extra.iter().copied())
+                    .map(OsString::from),
+            )
+        };
+        let good = "12345678-1234-5678-90ab-cdef12345678=Authored.dll";
+        let parsed = parse_com_inproc(&OsString::from(good)).unwrap();
+        assert_eq!(
+            parsed.clsid,
+            [
+                0x78, 0x56, 0x34, 0x12, 0x34, 0x12, 0x78, 0x56, 0x90, 0xab, 0xcd, 0xef, 0x12, 0x34,
+                0x56, 0x78
+            ]
+        );
+        assert_eq!(
+            com_inproc_arg(&parsed),
+            "12345678-1234-5678-90ab-cdef12345678=authored.dll"
+        );
+        let forwarded = com_inproc_arg(&parsed);
+        let opts = parse(&["--com-inproc", &forwarded, "--package", "Authored.dll"]).unwrap();
+        assert_eq!(opts.com_inproc.len(), 1);
+        assert_eq!(opts.com_inproc[0].clsid, parsed.clsid);
+        assert!(parse(&["--com-inproc", good, "--com-inproc", good]).is_err());
+        for bad in [
+            "bad=Authored.dll",
+            "00000000-0000-0000-0000-000000000000=a.dll",
+            "12345678-1234-5678-90ab-cdef12345678=/tmp/a.dll",
+            "12345678-1234-5678-90ab-cdef12345678=a.exe",
+        ] {
+            assert!(parse(&["--com-inproc", bad]).is_err());
+        }
+        assert!(parse(&["--worker", "--com-inproc", good]).is_err());
+        assert!(
+            parse(&["--com-inproc", good])
+                .unwrap()
+                .limits(false)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn phoenix_xxx_fixture_data_cli() {
+        let parse = |extra: &[&str]| {
+            Options::parse(
+                ["--pe", "authored.exe", "--experimental"]
+                    .into_iter()
+                    .chain(extra.iter().copied())
+                    .map(OsString::from),
+            )
+        };
+        let opts = parse(&["--fixture-data", "Authored.xml=/tmp/authored.xml"]).unwrap();
+        assert_eq!(opts.fixture_data[0].name, "authored.xml");
+        assert_eq!(
+            opts.fixture_data[0].path,
+            std::path::PathBuf::from("/tmp/authored.xml")
+        );
+        assert!(opts.limits(false).is_err());
+        for bad in ["../a.xml=x", "a.exe=x", "a.xml=", "a/b.xml=x"] {
+            assert!(parse(&["--fixture-data", bad]).is_err());
+        }
+        assert!(parse(&["--fixture-data", "a.xml=x", "--fixture-data", "A.XML=y"]).is_err());
+        assert!(parse(&["--worker", "--fixture-data", "a.xml=x"]).is_err());
+        assert!(parse(&["--gdk-runtime", "image", "--fixture-data", "a.xml=x"]).is_err());
+        let mut many = Vec::new();
+        for i in 0..17 {
+            many.push(format!("f{i}.txt=x"));
+        }
+        let args: Vec<&str> = many
+            .iter()
+            .flat_map(|s| ["--fixture-data", s.as_str()])
+            .collect();
+        assert!(parse(&args).is_err());
+    }
+
+    #[test]
+    fn gdk_backend_requires_an_explicit_valid_choice() {
+        let parse = |extra: &[&str]| {
+            Options::parse(
+                ["--pe", "fixture.exe", "--experimental"]
+                    .into_iter()
+                    .chain(extra.iter().copied())
+                    .map(OsString::from),
+            )
+        };
+        assert_eq!(parse(&[]).unwrap().gdk_runtime.name(), "none");
+        assert_eq!(
+            parse(&["--gdk-runtime", "synthetic"])
+                .unwrap()
+                .gdk_runtime
+                .name(),
+            "synthetic"
+        );
+        assert_eq!(
+            parse(&["--gdk-runtime", "image"])
+                .unwrap()
+                .gdk_runtime
+                .name(),
+            "image"
+        );
+        assert!(parse(&["--gdk-runtime", "auto"]).is_err());
+        assert!(parse(&["--gdk-runtime", "image", "--gdk-runtime", "synthetic"]).is_err());
+        assert!(parse(&["--refuse-private-runtime-exports"]).is_err());
+        assert!(parse(&["--gdk-runtime", "image", "--refuse-private-runtime-exports"]).is_err());
+        assert!(
+            parse(&[
+                "--gdk-runtime",
+                "synthetic",
+                "--refuse-private-runtime-exports"
+            ])
+            .unwrap()
+            .refuse_private_runtime_exports
+        );
+    }
+
+    #[test]
+    fn private_runtime_exports_requires_synthetic_backend_and_is_exclusive() {
+        let parse = |extra: &[&str]| {
+            Options::parse(
+                ["--pe", "fixture.exe", "--experimental"]
+                    .into_iter()
+                    .chain(extra.iter().copied())
+                    .map(OsString::from),
+            )
+        };
+        assert!(!parse(&[]).unwrap().private_runtime_exports);
+        assert!(parse(&["--private-runtime-exports"]).is_err());
+        assert!(parse(&["--gdk-runtime", "image", "--private-runtime-exports"]).is_err());
+        assert!(
+            parse(&["--gdk-runtime", "synthetic", "--private-runtime-exports"])
+                .unwrap()
+                .private_runtime_exports
+        );
+        assert!(
+            parse(&[
+                "--gdk-runtime",
+                "synthetic",
+                "--private-runtime-exports",
+                "--refuse-private-runtime-exports"
+            ])
+            .is_err()
+        );
+        assert!(
+            parse(&[
+                "--gdk-runtime",
+                "synthetic",
+                "--private-runtime-exports",
+                "--runtime-fixture",
+                "diagnostics"
+            ])
+            .is_err()
+        );
+        assert!(parse(&["--private-runtime-exports", "--private-runtime-exports"]).is_err());
+    }
+
+    #[test]
+    fn runtime_fixture_requires_synthetic_backend_and_is_exclusive() {
+        let parse = |extra: &[&str]| {
+            Options::parse(
+                ["--pe", "fixture.exe", "--experimental"]
+                    .into_iter()
+                    .chain(extra.iter().copied())
+                    .map(OsString::from),
+            )
+        };
+        assert_eq!(
+            parse(&[]).unwrap().runtime_fixture,
+            xenora_loader::services::gaming_runtime::RuntimeFixture::None
+        );
+        assert_eq!(
+            parse(&[
+                "--gdk-runtime",
+                "synthetic",
+                "--runtime-fixture",
+                "diagnostics"
+            ])
+            .unwrap()
+            .runtime_fixture
+            .name(),
+            "diagnostics"
+        );
+        assert!(parse(&["--runtime-fixture", "diagnostics"]).is_err());
+        assert!(parse(&["--gdk-runtime", "image", "--runtime-fixture", "diagnostics"]).is_err());
+        assert!(parse(&["--runtime-fixture", "unknown"]).is_err());
+        assert!(
+            parse(&[
+                "--gdk-runtime",
+                "synthetic",
+                "--runtime-fixture",
+                "diagnostics",
+                "--refuse-private-runtime-exports"
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
     fn guest_export_options_keep_supervisor_worker_and_guest_arguments_distinct() {
         fn parse(extra: &[&str]) -> Result<Options, String> {
             Options::parse(
@@ -1662,5 +2591,119 @@ mod tests {
         ] {
             assert_eq!(parse_sha256(wrong), None, "{wrong:?}");
         }
+    }
+}
+
+// PHOENIX_PE_WINDOW_V1: opt-in host-only, bounded latest-draw transport.
+mod phoenix_window_capture {
+    use std::io::Write;
+    use std::path::{Path, PathBuf};
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    };
+    use std::thread::{self, JoinHandle};
+    use std::time::Duration;
+    use xenora_loader::{
+        ServicesState,
+        graphics::{FramePresentation, GraphicsBackendId},
+    };
+
+    pub(super) struct Capture {
+        stop: Arc<AtomicBool>,
+        thread: Option<JoinHandle<()>>,
+    }
+
+    impl Capture {
+        pub(super) fn start(state: &ServicesState) -> Option<Self> {
+            let directory = PathBuf::from(std::env::var_os("XENORA_HOST_FRAME_CAPTURE_DIR")?);
+            if !directory.is_absolute() || !directory.is_dir() {
+                return None;
+            }
+            let presentation = Arc::clone(&state.graphics.lock().ok()?.last_presentation);
+            let stop = Arc::new(AtomicBool::new(false));
+            let signal = Arc::clone(&stop);
+            let thread = thread::Builder::new()
+                .name("xenora-frame-capture".into())
+                .spawn(move || {
+                    let mut last = 0;
+                    loop {
+                        if let Err(error) = capture(&presentation, &directory, &mut last) {
+                            eprintln!("[phoenix-window] capture stopped: {error}");
+                            break;
+                        }
+                        if signal.load(Ordering::Acquire) {
+                            break;
+                        }
+                        thread::sleep(Duration::from_millis(33));
+                    }
+                })
+                .ok()?;
+            Some(Self {
+                stop,
+                thread: Some(thread),
+            })
+        }
+    }
+
+    impl Drop for Capture {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Release);
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+        }
+    }
+
+    fn capture(
+        source: &Mutex<FramePresentation>,
+        dir: &Path,
+        last: &mut u64,
+    ) -> std::io::Result<()> {
+        let frame = {
+            let Ok(frame) = source.lock() else {
+                return Ok(());
+            };
+            if frame.frame_index <= *last
+                || frame.draw_count == 0
+                || frame.backend != Some(GraphicsBackendId::MetalNative)
+                || frame.width == 0
+                || frame.height == 0
+                || frame.width > 4096
+                || frame.height > 4096
+            {
+                return Ok(());
+            }
+            let size = frame
+                .width
+                .checked_mul(frame.height)
+                .and_then(|n| n.checked_mul(4));
+            if size != Some(frame.pixels.len()) || frame.pixels.len() > 16 * 1024 * 1024 {
+                return Ok(());
+            }
+            frame.clone()
+        };
+        let temp = dir.join("frame.pending");
+        let final_path = dir.join("frame.rgba");
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)?;
+        let result = (|| -> std::io::Result<()> {
+            file.write_all(b"XFW1")?;
+            file.write_all(&frame.frame_index.to_le_bytes())?;
+            file.write_all(&(frame.width as u32).to_le_bytes())?;
+            file.write_all(&(frame.height as u32).to_le_bytes())?;
+            file.write_all(&frame.pixels)?;
+            drop(file);
+            std::fs::rename(&temp, &final_path)?;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_file(&temp);
+        }
+        result?;
+        *last = frame.frame_index;
+        Ok(())
     }
 }

@@ -12,6 +12,10 @@
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
+use std::fs::{self, DirBuilder, OpenOptions};
+use std::io::{self, Read, Write};
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -19,6 +23,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::{
     MAX_GAMERTAG_COMPONENT_BYTES, ProfileError, Result, valid_component, valid_fixture_key,
+    LocalUserFixture, MAX_GAMERTAG_COMPONENT_BYTES, ProfileError, Result, valid_component,
+    valid_fixture_key,
 };
 
 /// Maximum number of settings in one guest profile.
@@ -33,6 +39,9 @@ pub const DEFAULT_GUEST_DISPLAY_NAME: &str = "Guest";
 const PROFILE_MAGIC: &[u8; 8] = b"XNPROF01";
 const PROFILE_VERSION: u32 = 1;
 const PROFILE_FILE: &str = "guest-profile.xnpr";
+const DEFAULT_FIXTURE_KEY: &str = "local-fixture-user";
+const LOCALE_SETTING: &str = "locale";
+const REGION_SETTING: &str = "region";
 const TEMPORARY_PREFIX: &str = ".guest-profile-";
 const TEMPORARY_SUFFIX: &str = ".tmp";
 
@@ -112,6 +121,27 @@ impl ProfileState {
                 "display name must be non-empty bounded UTF-8 without control characters",
             ))
         }
+    }
+
+    fn local_user_fixture(&self, key: &str) -> Result<LocalUserFixture> {
+        fn locale_or_region(state: &ProfileState, key: &str, fallback: String) -> Result<String> {
+            match state.settings.get(key) {
+                Some(ProfileValue::Utf8(value)) => Ok(value.clone()),
+                None => Ok(fallback),
+                _ => Err(ProfileError::InvalidStore(
+                    "profile locale and region settings must be UTF-8 text",
+                )),
+            }
+        }
+
+        let mut fixture = LocalUserFixture::default_fixture();
+        fixture.fixture_key = key.to_owned();
+        fixture.classic_gamertag = self.display_name.clone();
+        fixture.modern_gamertag = self.display_name.clone();
+        fixture.locale = locale_or_region(self, LOCALE_SETTING, fixture.locale)?;
+        fixture.region = locale_or_region(self, REGION_SETTING, fixture.region)?;
+        fixture.validate()?;
+        Ok(fixture)
     }
 }
 
@@ -286,6 +316,87 @@ fn reject_symlink_tree(root: &Path) -> Result<()> {
 
 struct StoreInner {
     root: PathBuf,
+fn read_profile(root: &Path) -> Result<Option<ProfileState>> {
+    let path = root.join(PROFILE_FILE);
+    let invalid = || ProfileError::InvalidStore("stored profile is not a bounded regular file");
+    let metadata = match fs::symlink_metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(io_error(error)),
+    };
+    if !metadata.is_file() || metadata.len() > MAX_PROFILE_FILE_BYTES as u64 {
+        return Err(invalid());
+    }
+
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    let mut file = options.open(&path).map_err(io_error)?;
+    let opened = file.metadata().map_err(io_error)?;
+    if !opened.is_file() || opened.len() > MAX_PROFILE_FILE_BYTES as u64 {
+        return Err(invalid());
+    }
+
+    let length = opened.len() as usize;
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(length)
+        .map_err(|_| ProfileError::Io(io::ErrorKind::OutOfMemory))?;
+    bytes.resize(length, 0);
+    file.read_exact(&mut bytes).map_err(io_error)?;
+    if file.read(&mut [0]).map_err(io_error)? != 0 {
+        return Err(invalid());
+    }
+    parse_profile(&bytes).map(Some)
+}
+
+fn valid_local_key(key: &str) -> bool {
+    valid_fixture_key(key)
+        && key != DEFAULT_FIXTURE_KEY
+        && key.bytes().all(|byte| !byte.is_ascii_uppercase())
+}
+
+fn validate_local_key(key: &str) -> Result<()> {
+    if !valid_local_key(key) {
+        return Err(ProfileError::InvalidStore(
+            "profile key must be 1..=64 lowercase ASCII letters, digits, `_` or `-`, and not reserved",
+        ));
+    }
+    Ok(())
+}
+
+fn local_root_path(root: &Path) -> Result<PathBuf> {
+    if !root.is_absolute() {
+        return Err(ProfileError::InvalidStore("profile root must be absolute"));
+    }
+    // A trailing slash or dot must not hide a symlink at the root itself.
+    let root: PathBuf = root.components().collect();
+    reject_symlink(&root)?;
+    Ok(root)
+}
+
+fn require_directory(path: &Path) -> Result<()> {
+    let metadata = fs::symlink_metadata(path).map_err(io_error)?;
+    if !metadata.is_dir() {
+        return Err(ProfileError::InvalidStore(
+            "profile path is not a regular directory",
+        ));
+    }
+    Ok(())
+}
+
+fn private_directory(path: &Path, recursive: bool) -> Result<()> {
+    let mut builder = DirBuilder::new();
+    builder.recursive(recursive);
+    #[cfg(unix)]
+    builder.mode(0o700);
+    builder.create(path).map_err(io_error)
+}
+
+struct StoreInner {
+    root: PathBuf,
+    named_key: Option<String>,
     active: AtomicBool,
     state: Mutex<ProfileState>,
     temporary_sequence: AtomicU64,
@@ -354,11 +465,122 @@ impl GuestProfileStore {
         Ok(Self {
             inner: Arc::new(StoreInner {
                 root,
+        let state = read_profile(&root)?.unwrap_or_else(|| ProfileState {
+            display_name: DEFAULT_GUEST_DISPLAY_NAME.to_owned(),
+            settings: BTreeMap::new(),
+        });
+        remove_stale_temporary_files(&root)?;
+        Ok(Self::from_state(root, None, state))
+    }
+
+    /// Create a new named local profile beneath an absolute host root.
+    ///
+    /// The key must use lowercase ASCII letters, digits, underscores or
+    /// hyphens, and cannot be the built-in fixture key. An existing name is
+    /// refused. The supplied locale and region are persisted as UTF-8 settings.
+    pub fn create_local(
+        root: impl AsRef<Path>,
+        key: &str,
+        display_name: &str,
+        locale: Option<&str>,
+        region: Option<&str>,
+    ) -> Result<Self> {
+        validate_local_key(key)?;
+        let state = ProfileState {
+            display_name: display_name.to_owned(),
+            settings: [(LOCALE_SETTING, locale), (REGION_SETTING, region)]
+                .into_iter()
+                .filter_map(|(key, value)| {
+                    value.map(|value| (key.to_owned(), ProfileValue::Utf8(value.to_owned())))
+                })
+                .collect(),
+        };
+        state.local_user_fixture(key)?;
+        let root = local_root_path(root.as_ref())?;
+        private_directory(&root, true)?;
+        require_directory(&root)?;
+        let directory = root.canonicalize().map_err(io_error)?.join(key);
+        private_directory(&directory, false)?;
+        let store = Self::from_state(directory.clone(), Some(key.to_owned()), state);
+        if let Err(error) = store.publish(true) {
+            // The child was created by this call. Remove it only if empty.
+            let _ = fs::remove_dir(&directory);
+            return Err(error);
+        }
+        Ok(store)
+    }
+
+    /// Read one existing named local profile without changing its directory.
+    pub fn open_local(root: impl AsRef<Path>, key: &str) -> Result<Self> {
+        validate_local_key(key)?;
+        let root = local_root_path(root.as_ref())?;
+        require_directory(&root)?;
+        Self::open_named(root.canonicalize().map_err(io_error)?.join(key), key)
+    }
+
+    /// List provisioned named profiles in key order without changing storage.
+    ///
+    /// A missing root is empty. Entries outside the local-key grammar are
+    /// ignored. A matching entry that cannot open as a profile is an error.
+    pub fn list_local_profiles(root: impl AsRef<Path>) -> Result<Vec<String>> {
+        let root = local_root_path(root.as_ref())?;
+        match require_directory(&root) {
+            Ok(()) => {}
+            Err(ProfileError::Io(io::ErrorKind::NotFound)) => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        }
+        let root = root.canonicalize().map_err(io_error)?;
+        let mut keys = Vec::new();
+        for entry in fs::read_dir(&root).map_err(io_error)? {
+            let entry = entry.map_err(io_error)?;
+            let name = entry.file_name();
+            if let Some(key) = name.to_str().filter(|key| valid_local_key(key)) {
+                Self::open_named(entry.path(), key)?;
+                keys.push(key.to_owned());
+            }
+        }
+        keys.sort();
+        Ok(keys)
+    }
+
+    /// Convert this profile snapshot to a validated synthetic local user.
+    ///
+    /// Both gamertags use the profile display name. Missing locale and region
+    /// settings retain the built-in fixture defaults. The key stays separate
+    /// from the display name and is suitable for local save ownership.
+    pub fn local_user_fixture(&self, key: &str) -> Result<LocalUserFixture> {
+        validate_local_key(key)?;
+        if self
+            .inner
+            .named_key
+            .as_deref()
+            .is_some_and(|bound| bound != key)
+        {
+            return Err(ProfileError::InvalidStore(
+                "requested key differs from the opened profile key",
+            ));
+        }
+        self.state(|state| state.local_user_fixture(key))
+    }
+
+    fn open_named(directory: PathBuf, key: &str) -> Result<Self> {
+        require_directory(&directory)?;
+        let state = read_profile(&directory)?.ok_or(ProfileError::Io(io::ErrorKind::NotFound))?;
+        state.local_user_fixture(key)?;
+        Ok(Self::from_state(directory, Some(key.to_owned()), state))
+    }
+
+    fn from_state(root: PathBuf, named_key: Option<String>, state: ProfileState) -> Self {
+        Self {
+            inner: Arc::new(StoreInner {
+                root,
+                named_key,
                 active: AtomicBool::new(true),
                 state: Mutex::new(state),
                 temporary_sequence: AtomicU64::new(0),
             }),
         })
+        }
     }
 
     /// Closes the store. Unsaved changes are lost.
@@ -444,6 +666,20 @@ impl GuestProfileStore {
     pub fn save(&self) -> Result<()> {
         self.inner.active()?;
         let bytes = self.state(|state| serialize_profile(state))?;
+    /// save leaves the previously stored profile intact. Named stores also
+    /// validate the local user fixture before publishing.
+    pub fn save(&self) -> Result<()> {
+        self.publish(false)
+    }
+
+    fn publish(&self, create_only: bool) -> Result<()> {
+        self.inner.active()?;
+        let bytes = self.state(|state| {
+            if let Some(key) = &self.inner.named_key {
+                state.local_user_fixture(key)?;
+            }
+            serialize_profile(state)
+        })?;
         let sequence = self.inner.temporary_sequence.fetch_add(1, Ordering::SeqCst);
         let temporary = self.inner.root.join(format!(
             "{TEMPORARY_PREFIX}{}-{sequence}.{TEMPORARY_SUFFIX}",
@@ -465,6 +701,25 @@ impl GuestProfileStore {
             let _ = fs::remove_file(&temporary);
         }
         outcome
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        let mut file = options.open(&temporary).map_err(io_error)?;
+        let outcome = file.write_all(&bytes).and_then(|()| file.sync_all());
+        drop(file);
+        let destination = self.inner.root.join(PROFILE_FILE);
+        let outcome = outcome.and_then(|()| {
+            if create_only {
+                fs::hard_link(&temporary, destination)
+            } else {
+                fs::rename(&temporary, destination)
+            }
+        });
+        if create_only || outcome.is_err() {
+            let _ = fs::remove_file(&temporary);
+        }
+        outcome.map_err(io_error)
     }
 }
 

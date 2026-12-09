@@ -23,6 +23,7 @@ use super::{
 };
 use crate::graphics::{
     CommandListType, FenceOperation, GraphicsContext, GraphicsHandle, IndexFormat, ResourceStates,
+    FenceOperation, GraphicsContext, GraphicsHandle, IndexFormat, ResourceStates,
 };
 use crate::memory::GuestMemory;
 

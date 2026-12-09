@@ -8,10 +8,13 @@ use support::{Guest, SCRATCH, routine};
 
 const COM: &str = "combase.dll";
 const KERNEL32: &str = "kernel32.dll";
+const OLE32: &str = "ole32.dll";
 const IMPORTS: &[(&str, &str)] = &[
     (COM, "CoInitializeEx"),
+    (OLE32, "CoGetCurrentProcess"),
     (COM, "CoUninitialize"),
     (COM, "CoGetApartmentType"),
+    (COM, "CoCreateInstance"),
     (COM, "CoIncrementMTAUsage"),
     (COM, "CoDecrementMTAUsage"),
     (COM, "CoWaitForMultipleHandles"),
@@ -24,6 +27,7 @@ const IMPORTS: &[(&str, &str)] = &[
     (COM, "CoUnmarshalInterface"),
     (COM, "CoGetInterfaceAndReleaseStream"),
     (COM, "CoReleaseMarshalData"),
+    (COM, "CoDisconnectObject"),
     (COM, "RoGetAgileReference"),
     (KERNEL32, "CreateEventW"),
     (KERNEL32, "CloseHandle"),
@@ -127,6 +131,17 @@ fn create_stream(guest: &mut Guest) -> u64 {
         "newly allocated empty streams have zero logical size"
     );
     stream
+}
+
+#[test]
+fn co_get_current_process_is_stable_without_com_initialization() {
+    let mut guest = Guest::new(IMPORTS, &routines());
+    let first = guest.call("CoGetCurrentProcess", &[]);
+    assert_ne!(first, 0);
+    assert_eq!(guest.call("CoGetCurrentProcess", &[]), first);
+    // Xenora never reuses guest thread IDs, including after retirement, so the
+    // thread identity already satisfies this API's no-reuse purpose.
+    assert_eq!(first, 0x4104);
 }
 
 #[test]
@@ -348,6 +363,51 @@ fn agile_reference_resolves_host_objects_with_reference_lifetime() {
 }
 
 #[test]
+fn co_disconnect_object_is_bounded_to_zero_remote_connections() {
+    let mut guest = Guest::new(IMPORTS, &routines());
+    let stream = create_stream(&mut guest);
+
+    assert_eq!(
+        guest.call("CoDisconnectObject", &[stream, 0]),
+        CO_E_NOTINITIALIZED
+    );
+    assert_eq!(guest.call("CoInitializeEx", &[0, 0]), S_OK);
+    assert_eq!(guest.call("CoDisconnectObject", &[0, 0]), E_INVALIDARG);
+    assert_eq!(guest.call("CoDisconnectObject", &[stream, 1]), E_INVALIDARG);
+    assert_eq!(
+        guest.call("CoDisconnectObject", &[0xdead_beef, 0]),
+        E_INVALIDARG
+    );
+    // Xenora currently has no remote-process connections for any object. For a
+    // recognized object, deleting that empty connection set is therefore a
+    // truthful no-op rather than a claim that wire marshaling exists.
+    assert_eq!(guest.call("CoDisconnectObject", &[stream, 0]), S_OK);
+    // The no-op must not consume or manufacture object references.
+    assert_eq!(invoke(&mut guest, ADDREF, stream, 0, 0, 0), 2);
+    assert_eq!(invoke(&mut guest, RELEASE, stream, 0, 0, 0), 1);
+
+    // In-process marshal records are not remote-process connections. They
+    // remain governed by the normal marshal/unmarshal ownership rules.
+    guest.memory.write_bytes(IID, &iid_stream()).unwrap();
+    assert_eq!(
+        guest.call("CoMarshalInterface", &[stream, IID, stream, 3, 0, 0]),
+        S_OK
+    );
+    assert_eq!(invoke(&mut guest, SEEK, stream, 0, 0, 0), S_OK);
+    assert_eq!(guest.call("CoDisconnectObject", &[stream, 0]), S_OK);
+    assert_eq!(
+        guest.call("CoUnmarshalInterface", &[stream, IID, OUT]),
+        S_OK
+    );
+    assert_eq!(guest.u64_at(OUT), stream);
+
+    assert_eq!(invoke(&mut guest, RELEASE, stream, 0, 0, 0), 1);
+    assert_eq!(invoke(&mut guest, RELEASE, stream, 0, 0, 0), 0);
+    assert_eq!(guest.call("CoDisconnectObject", &[stream, 0]), E_INVALIDARG);
+    guest.call("CoUninitialize", &[]);
+}
+
+#[test]
 fn com_extension_rejects_foreign_objects_without_fabricating_marshaling() {
     let mut guest = Guest::new(IMPORTS, &routines());
     guest.memory.write_bytes(IID, &iid_stream()).unwrap();
@@ -366,4 +426,42 @@ fn com_extension_rejects_foreign_objects_without_fabricating_marshaling() {
     assert_eq!(invoke(&mut guest, RELEASE, stream, 0, 0, 0), 1);
     assert_eq!(invoke(&mut guest, RELEASE, stream, 0, 0, 0), 0);
     guest.call("CoUninitialize", &[]);
+}
+
+
+#[test]
+fn phoenix216_implicit_mta_activation_lifetime() {
+    let mut guest = Guest::new(IMPORTS, &routines());
+    let class = SCRATCH + 0x300;
+    let iid = SCRATCH + 0x320;
+    let object = OUT + 0x28;
+    let args = [class, 0, 1, iid, object];
+    guest.memory.write_bytes(class, &[0x7b; 16]).unwrap();
+    guest.memory.write_bytes(iid, &guid(0, 0, 0, [0xc0, 0, 0, 0, 0, 0, 0, 0x46])).unwrap();
+    assert_eq!(guest.call("CoCreateInstance", &args), CO_E_NOTINITIALIZED);
+    assert_eq!(guest.call("CoIncrementMTAUsage", &[OUT + 0x10]), S_OK);
+    let first = guest.u64_at(OUT + 0x10);
+    assert_eq!(guest.call("CoIncrementMTAUsage", &[OUT + 0x18]), S_OK);
+    let second = guest.u64_at(OUT + 0x18);
+    assert_ne!(first, second);
+    assert_eq!(guest.call("CoGetApartmentType", &[OUT, OUT + 8]), S_OK);
+    assert_eq!((guest.u32_at(OUT), guest.u32_at(OUT + 8)), (1, 1));
+    // Cookie participation never registers an unknown class or grants trust.
+    guest.memory.write_u64(object, 0x1234).unwrap();
+    assert_eq!(guest.call("CoCreateInstance", &args), 0x8004_0154);
+    assert_eq!(guest.u64_at(object), 0);
+    guest.call("CoUninitialize", &[]); // no explicit reference to release
+    assert_eq!(guest.call("CoDecrementMTAUsage", &[first]), S_OK);
+    assert_eq!(guest.call("CoDecrementMTAUsage", &[first]), E_INVALIDARG);
+    assert_eq!(guest.call("CoGetApartmentType", &[OUT, OUT + 8]), S_OK);
+    // Joining explicitly shares the live MTA and reports no implicit qualifier.
+    assert_eq!(guest.call("CoInitializeEx", &[0, 0]), S_OK);
+    assert_eq!(guest.call("CoGetApartmentType", &[OUT, OUT + 8]), S_OK);
+    assert_eq!(guest.u32_at(OUT + 8), 0);
+    guest.call("CoUninitialize", &[]);
+    assert_eq!(guest.call("CoGetApartmentType", &[OUT, OUT + 8]), S_OK);
+    assert_eq!(guest.u32_at(OUT + 8), 1);
+    assert_eq!(guest.call("CoDecrementMTAUsage", &[second]), S_OK);
+    assert_eq!(guest.call("CoGetApartmentType", &[OUT, OUT + 8]), CO_E_NOTINITIALIZED);
+    assert_eq!(guest.call("CoCreateInstance", &args), CO_E_NOTINITIALIZED);
 }

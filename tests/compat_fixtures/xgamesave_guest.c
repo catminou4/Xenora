@@ -6,6 +6,9 @@ typedef unsigned long long u64;
 
 #define IMPORT __declspec(dllimport)
 #define CHECK(condition, status) do { if (!(condition)) ExitProcess(status); } while (0)
+#define E_FILE_NOT_FOUND 0x80070002u
+#define E_INVALIDARG 0x80070057u
+#define E_INSUFFICIENT_BUFFER 0x8007007au
 #define E_GS_INVALID_CONTAINER_NAME 0x80830001u
 #define E_GS_PROVIDED_BUFFER_TOO_SMALL 0x80830007u
 #define E_GS_BLOB_NOT_FOUND 0x80830008u
@@ -53,6 +56,8 @@ _Static_assert(OFFSETOF(XGameSaveBlob, data) == 16, "blob data offset");
 
 IMPORT u32 XGameRuntimeInitialize(void);
 IMPORT void XGameRuntimeUninitialize(void);
+IMPORT u32 XTaskQueueCreate(u32 work_mode, u32 completion_mode, u64 *queue);
+IMPORT void XTaskQueueCloseHandle(u64 queue);
 IMPORT u32 XUserAddAsync(u64 options, XAsyncBlock *async);
 IMPORT u32 XUserAddResult(XAsyncBlock *async, u64 *user);
 IMPORT u32 XUserGetId(u64 user, u64 *id);
@@ -88,6 +93,18 @@ IMPORT u32 XGameSaveReadBlobDataResult(XAsyncBlock *async, u64 size, void *buffe
 IMPORT u32 XGameSaveDeleteContainerAsync(u64 provider, const char *name, XAsyncBlock *async);
 IMPORT u32 XGameSaveDeleteContainerResult(XAsyncBlock *async);
 IMPORT __declspec(noreturn) void ExitProcess(u32 status);
+#if XENORA_SAVE_HANDLE_WITNESS
+IMPORT u64 OpenHandleCount(void);
+#define CHECK_HANDLES(count, status) CHECK(OpenHandleCount() == (count), status)
+#else
+#define CHECK_HANDLES(count, status) ((void)0)
+#endif
+IMPORT __declspec(noreturn) void ExitProcess(u32 status);
+#if !XENORA_SAVE_HANDLE_WITNESS
+IMPORT u32 GetEnvironmentVariableA(const char *name, char *buffer, u32 capacity);
+IMPORT u64 GetStdHandle(u32 which);
+IMPORT int WriteConsoleA(u64 handle, const void *bytes, u32 count, u32 *written, void *reserved);
+#endif
 
 static const char slot_name[] = "slot1";
 static const char async_slot_name[] = "asyncslot";
@@ -101,6 +118,9 @@ static const char absent_name[] = "absent";
 static const char bad_name[] = "../escape";
 static const char obsolete_name[] = "obsolete";
 static const char config[] = "xenora-xgamesave-fixture";
+#if !XENORA_SAVE_HANDLE_WITNESS
+static char configuration_override[512];
+#endif
 static const u8 player_bytes[16] = {0x10,0x32,0x54,0x76,0x98,0xba,0xdc,0xfe,0,1,2,3,4,5,6,7};
 static const u8 inventory_bytes[13] = {0xa0,0x91,0x82,0x73,0x64,0x55,0x46,0x37,0x28,0x19,0x0a,0xfb,0xec};
 static XAsyncBlock user_block;
@@ -130,6 +150,7 @@ static u64 open_user(void) {
     CHECK(XUserGetId(user, &id) == 0 && id != 0, 12);
     CHECK(XUserGetLocalId(user, &local) == 0 && local != 0, 13);
     CHECK(XUserGetGamertag(user, 0, sizeof(gamertag), gamertag, &used) == 0 && used > 1 && used <= 16, 14);
+    CHECK(XUserGetGamertag(user, 0, sizeof(gamertag), gamertag, &used) == 0 && used > 1 && used <= sizeof(gamertag), 14);
     CHECK(XUserDuplicateHandle(user, &duplicate) == 0 && duplicate != user, 15);
     XUserCloseHandle(duplicate);
     return user;
@@ -139,15 +160,34 @@ static u64 open_provider(u64 user) {
     u64 provider = 0;
     CHECK(XGameRuntimeInitialize() == 0, 20);
     CHECK(XGameSaveInitializeProvider(user, config, 0, &provider) == 0 && provider != 0, 21);
+    const char *configuration = config;
+#if !XENORA_SAVE_HANDLE_WITNESS
+    u32 count = GetEnvironmentVariableA("XENORA_TEST_SAVE_SCID", configuration_override,
+                                       sizeof(configuration_override));
+    CHECK(count < sizeof(configuration_override), 22);
+    if (count != 0) configuration = configuration_override;
+#endif
+    CHECK(XGameRuntimeInitialize() == 0, 20);
+    CHECK(XGameSaveInitializeProvider(user, configuration, 0, &provider) == 0 && provider != 0, 21);
     return provider;
 }
 
 void write_entry(void) {
     u64 user = open_user();
+    // Use a manual queue for user sign-in so this handle-count witness does
+    // not initialize the runtime-owned process queue.
+    u64 queue = 0;
+    CHECK(XGameRuntimeInitialize() == 0, 42);
+    CHECK(XTaskQueueCreate(0, 0, &queue) == 0 && queue != 0, 43);
+    user_block.queue = queue;
+    u64 user = open_user();
+    XTaskQueueCloseHandle(queue);
+    CHECK_HANDLES(1, 44);
     u64 provider = open_provider(user);
     u64 container = 0, update = 0, quota_before = 0, quota_after = 0;
     CHECK(XGameSaveCreateContainer(provider, slot_name, &container) == 0 && container != 0, 30);
     CHECK(XGameSaveCreateUpdate(container, display_name, &update) == 0 && update != 0, 31);
+    CHECK_HANDLES(4, 37);
     CHECK(XGameSaveSubmitBlobWrite(update, player_name, player_bytes, sizeof(player_bytes)) == 0, 32);
     CHECK(XGameSaveSubmitBlobWrite(update, inventory_name, inventory_bytes, sizeof(inventory_bytes)) == 0, 33);
     CHECK(XGameSaveGetRemainingQuota(provider, &quota_before) == 0, 34);
@@ -156,6 +196,14 @@ void write_entry(void) {
     XGameSaveCloseContainer(container);
     XGameSaveCloseProvider(provider);
     XUserCloseHandle(user);
+    CHECK_HANDLES(3, 38);
+    CHECK(XGameSaveGetRemainingQuota(provider, &quota_after) == 0 && quota_after < quota_before, 36);
+    XGameSaveCloseContainer(container);
+    CHECK_HANDLES(2, 39);
+    XGameSaveCloseProvider(provider);
+    CHECK_HANDLES(1, 40);
+    XUserCloseHandle(user);
+    CHECK_HANDLES(0, 41);
     XGameRuntimeUninitialize();
     ExitProcess(0);
 }
@@ -288,3 +336,90 @@ void async_entry(void) {
     XGameRuntimeUninitialize();
     ExitProcess(0);
 }
+
+#if !XENORA_SAVE_HANDLE_WITNESS
+static XAsyncBlock bad_queue = {.queue = 0xdeadbeef};
+static XAsyncBlock bad_callback = {.callback = 1};
+static XAsyncBlock nonexec_callback = {.callback = (u64)player_bytes};
+
+void reject_async_entry(void) {
+    u64 user = open_user();
+    u64 provider = open_provider(user);
+    u64 container = 0, update = 0;
+    XAsyncBlock *const malformed[] = {0, &bad_queue, &bad_callback, &nonexec_callback};
+    const char *const after_rejection[] = {"after-null", "after-queue", "after-address", "after-data"};
+    CHECK(XGameSaveCreateContainer(provider, slot_name, &container) == 0 && container != 0, 120);
+    CHECK(XGameSaveCreateUpdate(container, "Uncommitted changes", &update) == 0 && update != 0, 121);
+    CHECK(XGameSaveSubmitBlobWrite(update, player_name, inventory_bytes, sizeof(inventory_bytes)) == 0, 122);
+    CHECK(XGameSaveSubmitBlobDelete(update, inventory_name) == 0, 123);
+
+    for (u32 i = 0; i < sizeof(malformed) / sizeof(malformed[0]); ++i) {
+        u32 rejected = XGameSaveSubmitUpdateAsync(update, malformed[i]);
+        // Check the handle before checking the HRESULT: rejecting start must
+        // leave its existing staged actions owned by this live update.
+        CHECK(XGameSaveSubmitBlobWrite(update, after_rejection[i], player_bytes, sizeof(player_bytes)) == 0, 124 + i);
+        CHECK(rejected == E_INVALIDARG, 128 + i);
+    }
+    XGameSaveCloseUpdate(update);
+    XGameSaveCloseContainer(container);
+
+    for (u32 i = 0; i < sizeof(malformed) / sizeof(malformed[0]); ++i) {
+        CHECK(XGameSaveDeleteContainerAsync(provider, slot_name, malformed[i]) == E_INVALIDARG, 132 + i);
+        CHECK(XGameSaveInitializeProviderAsync(user, config, 0, malformed[i]) == E_INVALIDARG, 136 + i);
+        if (malformed[i] != 0) {
+            u64 unexpected_provider = 0;
+            CHECK(XGameSaveInitializeProviderResult(malformed[i], &unexpected_provider) == E_INVALIDARG &&
+                  unexpected_provider == 0, 140 + i);
+        }
+    }
+
+    XGameSaveCloseProvider(provider);
+    XUserCloseHandle(user);
+    XGameRuntimeUninitialize();
+    ExitProcess(0);
+}
+
+void profile_entry(void) {
+    u64 user = 0, id = 0, local = 0, used = 0, small_used = 0;
+    char gamertag[97];
+    char small = '!';
+    u32 written = 0;
+    CHECK(XGameRuntimeInitialize() == 0, 108);
+    u32 started = XUserAddAsync(1, &user_block);
+    if (started != 0) {
+        CHECK(started == E_INVALIDARG, 109);
+        CHECK(XUserAddResult(&user_block, &user) == E_INVALIDARG && user == 0, 110);
+        XGameRuntimeUninitialize();
+        ExitProcess(10);
+    }
+    CHECK(XUserAddResult(&user_block, &user) == 0 && user != 0, 111);
+    CHECK(XUserGetId(user, &id) == 0 && id != 0, 112);
+    CHECK(XUserGetLocalId(user, &local) == 0 && local == 1, 113);
+    CHECK(XUserGetGamertag(user, 0, sizeof(gamertag), gamertag, &used) == 0 &&
+          used > 1 && used <= sizeof(gamertag) && gamertag[used - 1] == 0, 114);
+    CHECK(XUserGetGamertag(user, 0, 1, &small, &small_used) == E_INSUFFICIENT_BUFFER &&
+          small_used == used && small == '!', 115);
+    u64 output = GetStdHandle((u32)-11);
+    CHECK(WriteConsoleA(output, &id, sizeof(id), &written, 0) && written == sizeof(id), 116);
+    CHECK(WriteConsoleA(output, gamertag, (u32)used, &written, 0) && written == used, 117);
+    XUserCloseHandle(user);
+    XGameRuntimeUninitialize();
+    ExitProcess(0);
+}
+
+void missing_entry(void) {
+    u64 user = open_user();
+    u64 provider = open_provider(user);
+    u64 container = 0;
+    const char *names[] = {player_name};
+    u32 count = 1;
+    CHECK(XGameSaveCreateContainer(provider, slot_name, &container) == 0 && container != 0, 118);
+    CHECK(XGameSaveReadBlobData(container, names, &count, sizeof(blob_buffer), blob_buffer) ==
+          E_FILE_NOT_FOUND, 119);
+    XGameSaveCloseContainer(container);
+    XGameSaveCloseProvider(provider);
+    XUserCloseHandle(user);
+    XGameRuntimeUninitialize();
+    ExitProcess(0);
+}
+#endif

@@ -23,9 +23,20 @@ independent acceptance or compatibility claims.
 | Aliases of every kind | 1518 |
 | API-set aliases | 1225 |
 | Ordinal aliases | 36 |
+| Canonical services | 2611 |
+| Typed registry services | 1156 |
+| Manual code registrations | 1455 |
+| Canonical libraries | 122 |
+| Implemented | 447 |
+| Partial | 2050 |
+| Stub | 114 |
+| Data-import services | 25 |
+| Aliases of every kind | 1341 |
+| API-set aliases | 1051 |
+| Ordinal aliases | 47 |
 | Statuses never explicitly set | 19 |
 | Duplicate canonical registrations | 0 |
-| Structural consistency findings | 6 |
+| Structural consistency findings | 150 |
 
 ## Canonical services by library
 
@@ -33,11 +44,51 @@ independent acceptance or compatibility claims.
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | <code>acphal.dll</code> | <code>other</code> | 9 | 0 | 9 | 0 | 0 | 9 | 0 | 0 |
 | <code>advapi32.dll</code> | <code>windows-system</code> | 127 | 127 | 0 | 0 | 2 | 125 | 0 | 0 |
+| <code>advapi32.dll</code> | <code>windows-system</code> | 38 | 33 | 5 | 0 | 3 | 35 | 0 | 0 |
 | <code>amd_fidelityfx_loader_xbox.dll</code> | <code>other</code> | 4 | 0 | 4 | 0 | 0 | 4 | 0 | 0 |
+| <code>api-ms-win-appmodel-runtime-l1-1-0.dll</code> | <code>other</code> | 5 | 0 | 5 | 0 | 0 | 5 | 0 | 0 |
+| <code>api-ms-win-appmodel-runtime-l1-1-3.dll</code> | <code>other</code> | 1 | 0 | 1 | 0 | 0 | 1 | 0 | 0 |
+| <code>api-ms-win-core-com-l1-1-0.dll</code> | <code>windows-system</code> | 7 | 0 | 7 | 0 | 0 | 7 | 0 | 0 |
+| <code>api-ms-win-core-file-l1-1-0.dll</code> | <code>windows-system</code> | 2 | 0 | 2 | 0 | 0 | 2 | 0 | 0 |
+| <code>api-ms-win-core-handle-l1-1-0.dll</code> | <code>windows-system</code> | 1 | 0 | 1 | 0 | 0 | 1 | 0 | 0 |
+| <code>api-ms-win-core-kernel32-legacy-l1-1-1.dll</code> | <code>windows-system</code> | 3 | 0 | 3 | 0 | 0 | 3 | 0 | 0 |
+| <code>api-ms-win-core-libraryloader-l1-2-0.dll</code> | <code>windows-system</code> | 3 | 0 | 3 | 0 | 0 | 3 | 0 | 0 |
+| <code>api-ms-win-core-libraryloader-l1-2-1.dll</code> | <code>windows-system</code> | 1 | 0 | 1 | 0 | 0 | 1 | 0 | 0 |
+| <code>api-ms-win-core-localization-l1-2-0.dll</code> | <code>windows-system</code> | 3 | 0 | 3 | 0 | 0 | 3 | 0 | 0 |
+| <code>api-ms-win-core-processenvironment-l1-1-0.dll</code> | <code>windows-system</code> | 3 | 0 | 3 | 0 | 0 | 3 | 0 | 0 |
+| <code>api-ms-win-core-processthreads-l1-1-0.dll</code> | <code>windows-system</code> | 2 | 0 | 2 | 0 | 0 | 2 | 0 | 0 |
+| <code>api-ms-win-core-psapi-l1-1-0.dll</code> | <code>windows-system</code> | 2 | 0 | 2 | 0 | 0 | 2 | 0 | 0 |
 | <code>api-ms-win-core-psm-appnotify-l1-1-0.dll</code> | <code>windows-system</code> | 2 | 0 | 2 | 0 | 0 | 2 | 0 | 0 |
 | <code>api-ms-win-core-psm-appnotify-l1-1-1.dll</code> | <code>windows-system</code> | 2 | 0 | 2 | 0 | 0 | 2 | 0 | 0 |
 | <code>api-ms-win-crt-private-l1-1-0.dll</code> | <code>c-runtime</code> | 2 | 0 | 2 | 0 | 2 | 0 | 0 | 0 |
 | <code>bcrypt.dll</code> | <code>other</code> | 25 | 25 | 0 | 0 | 5 | 20 | 0 | 0 |
+| <code>api-ms-win-core-realtime-l1-1-1.dll</code> | <code>windows-system</code> | 1 | 0 | 1 | 0 | 0 | 1 | 0 | 0 |
+| <code>api-ms-win-core-registry-l1-1-0.dll</code> | <code>windows-system</code> | 3 | 0 | 3 | 0 | 0 | 3 | 0 | 0 |
+| <code>api-ms-win-core-registry-l1-1-1.dll</code> | <code>windows-system</code> | 1 | 0 | 1 | 0 | 0 | 1 | 0 | 0 |
+| <code>api-ms-win-core-registry-l1-1-2.dll</code> | <code>windows-system</code> | 1 | 0 | 1 | 0 | 0 | 1 | 0 | 0 |
+| <code>api-ms-win-core-registry-l2-1-0.dll</code> | <code>windows-system</code> | 1 | 0 | 1 | 0 | 0 | 1 | 0 | 0 |
+| <code>api-ms-win-core-shlwapi-legacy-l1-1-0.dll</code> | <code>windows-system</code> | 1 | 0 | 1 | 0 | 0 | 1 | 0 | 0 |
+| <code>api-ms-win-core-string-l1-1-0.dll</code> | <code>windows-system</code> | 2 | 0 | 2 | 0 | 0 | 2 | 0 | 0 |
+| <code>api-ms-win-core-synch-l1-1-0.dll</code> | <code>windows-system</code> | 2 | 0 | 2 | 0 | 0 | 2 | 0 | 0 |
+| <code>api-ms-win-core-url-l1-1-0.dll</code> | <code>windows-system</code> | 1 | 0 | 1 | 0 | 0 | 1 | 0 | 0 |
+| <code>api-ms-win-core-windowserrorreporting-l1-1-0.dll</code> | <code>windows-system</code> | 2 | 0 | 2 | 0 | 0 | 2 | 0 | 0 |
+| <code>api-ms-win-crt-convert-l1-1-0.dll</code> | <code>c-runtime</code> | 9 | 0 | 9 | 0 | 0 | 9 | 0 | 0 |
+| <code>api-ms-win-crt-heap-l1-1-0.dll</code> | <code>c-runtime</code> | 4 | 0 | 4 | 0 | 0 | 4 | 0 | 0 |
+| <code>api-ms-win-crt-locale-l1-1-0.dll</code> | <code>c-runtime</code> | 7 | 0 | 7 | 0 | 0 | 7 | 0 | 0 |
+| <code>api-ms-win-crt-math-l1-1-0.dll</code> | <code>c-runtime</code> | 3 | 0 | 3 | 0 | 0 | 3 | 0 | 0 |
+| <code>api-ms-win-crt-private-l1-1-0.dll</code> | <code>c-runtime</code> | 51 | 0 | 51 | 0 | 2 | 49 | 0 | 0 |
+| <code>api-ms-win-crt-runtime-l1-1-0.dll</code> | <code>c-runtime</code> | 1 | 0 | 1 | 0 | 0 | 1 | 0 | 0 |
+| <code>api-ms-win-crt-stdio-l1-1-0.dll</code> | <code>c-runtime</code> | 1 | 0 | 1 | 0 | 0 | 1 | 0 | 0 |
+| <code>api-ms-win-crt-string-l1-1-0.dll</code> | <code>c-runtime</code> | 7 | 0 | 7 | 0 | 0 | 7 | 0 | 0 |
+| <code>api-ms-win-eventing-classicprovider-l1-1-0.dll</code> | <code>other</code> | 5 | 0 | 5 | 0 | 0 | 5 | 0 | 0 |
+| <code>api-ms-win-eventing-provider-l1-1-0.dll</code> | <code>other</code> | 1 | 0 | 1 | 0 | 0 | 1 | 0 | 0 |
+| <code>api-ms-win-security-base-l1-1-0.dll</code> | <code>other</code> | 1 | 0 | 1 | 0 | 0 | 1 | 0 | 0 |
+| <code>api-ms-win-security-credentials-l1-1-0.dll</code> | <code>other</code> | 4 | 0 | 4 | 0 | 0 | 4 | 0 | 0 |
+| <code>api-ms-win-security-lsalookup-l2-1-0.dll</code> | <code>other</code> | 1 | 0 | 1 | 0 | 0 | 1 | 0 | 0 |
+| <code>api-ms-win-security-sddl-l1-1-0.dll</code> | <code>other</code> | 1 | 0 | 1 | 0 | 0 | 1 | 0 | 0 |
+| <code>api-ms-win-shcore-stream-l1-1-0.dll</code> | <code>other</code> | 1 | 0 | 1 | 0 | 0 | 1 | 0 | 0 |
+| <code>api-ms-win-shcore-unicodeansi-l1-1-0.dll</code> | <code>other</code> | 1 | 0 | 1 | 0 | 0 | 1 | 0 | 0 |
+| <code>bcrypt.dll</code> | <code>other</code> | 16 | 10 | 6 | 0 | 4 | 12 | 0 | 0 |
 | <code>bink2scarlett.dll</code> | <code>other</code> | 27 | 0 | 27 | 0 | 0 | 27 | 0 | 0 |
 | <code>cabinet.dll</code> | <code>other</code> | 16 | 16 | 0 | 0 | 0 | 16 | 0 | 0 |
 | <code>chad.dll</code> | <code>other</code> | 5 | 0 | 5 | 0 | 0 | 5 | 0 | 0 |
@@ -61,6 +112,16 @@ independent acceptance or compatibility claims.
 | <code>hid.dll</code> | <code>other</code> | 27 | 27 | 0 | 0 | 0 | 27 | 0 | 0 |
 | <code>iphlpapi.dll</code> | <code>other</code> | 27 | 27 | 0 | 0 | 20 | 7 | 0 | 0 |
 | <code>kernel32.dll</code> | <code>windows-system</code> | 560 | 502 | 58 | 0 | 36 | 518 | 6 | 4 |
+| <code>combase.dll</code> | <code>other</code> | 62 | 62 | 0 | 0 | 24 | 38 | 0 | 0 |
+| <code>crypt32.dll</code> | <code>other</code> | 15 | 0 | 15 | 0 | 0 | 15 | 0 | 0 |
+| <code>d3d12.dll</code> | <code>other</code> | 3 | 0 | 3 | 0 | 0 | 3 | 0 | 0 |
+| <code>d3d12_xs.dll</code> | <code>other</code> | 2 | 0 | 2 | 0 | 0 | 2 | 0 | 0 |
+| <code>dxgi.dll</code> | <code>other</code> | 2 | 0 | 2 | 0 | 0 | 2 | 0 | 0 |
+| <code>gameconfighelper.dll</code> | <code>other</code> | 1 | 0 | 1 | 0 | 0 | 1 | 0 | 0 |
+| <code>gameinput.dll</code> | <code>other</code> | 1 | 0 | 1 | 0 | 0 | 1 | 0 | 0 |
+| <code>gdiplus.dll</code> | <code>other</code> | 9 | 0 | 9 | 0 | 0 | 9 | 0 | 0 |
+| <code>iphlpapi.dll</code> | <code>other</code> | 27 | 27 | 0 | 0 | 20 | 7 | 0 | 0 |
+| <code>kernel32.dll</code> | <code>windows-system</code> | 387 | 322 | 65 | 0 | 20 | 362 | 5 | 4 |
 | <code>libgcc_s_seh-1.dll</code> | <code>c++-support</code> | 1 | 0 | 1 | 0 | 1 | 0 | 0 | 0 |
 | <code>libhttpclient.gdk.dll</code> | <code>other</code> | 58 | 0 | 58 | 0 | 0 | 58 | 0 | 0 |
 | <code>libstdc++-6.dll</code> | <code>c++-support</code> | 18 | 3 | 15 | 0 | 15 | 3 | 0 | 0 |
@@ -69,9 +130,13 @@ independent acceptance or compatibility claims.
 | <code>mfreadwrite.dll</code> | <code>other</code> | 3 | 2 | 1 | 0 | 0 | 3 | 0 | 0 |
 | <code>msimg32.dll</code> | <code>other</code> | 2 | 2 | 0 | 0 | 0 | 2 | 0 | 0 |
 | <code>msvcp140.dll</code> | <code>other</code> | 309 | 217 | 92 | 13 | 51 | 258 | 0 | 0 |
+| <code>mfplat.dll</code> | <code>other</code> | 6 | 0 | 6 | 0 | 0 | 6 | 0 | 0 |
+| <code>mfreadwrite.dll</code> | <code>other</code> | 1 | 0 | 1 | 0 | 0 | 1 | 0 | 0 |
+| <code>msvcp140.dll</code> | <code>other</code> | 303 | 217 | 86 | 12 | 51 | 252 | 0 | 0 |
 | <code>msvcp140_2.dll</code> | <code>other</code> | 12 | 2 | 10 | 0 | 2 | 10 | 0 | 0 |
 | <code>msvcp140_atomic_wait.dll</code> | <code>other</code> | 12 | 12 | 0 | 0 | 3 | 9 | 0 | 0 |
 | <code>msvcp140_codecvt_ids.dll</code> | <code>other</code> | 4 | 4 | 0 | 4 | 0 | 4 | 0 | 0 |
+| <code>msvcp_win.dll</code> | <code>other</code> | 15 | 0 | 15 | 2 | 0 | 15 | 0 | 0 |
 | <code>msvcrt.dll</code> | <code>c-runtime</code> | 39 | 30 | 9 | 7 | 13 | 26 | 0 | 7 |
 | <code>ncrypt.dll</code> | <code>other</code> | 23 | 23 | 0 | 0 | 0 | 22 | 1 | 0 |
 | <code>normaliz.dll</code> | <code>other</code> | 5 | 5 | 0 | 0 | 0 | 5 | 0 | 0 |
@@ -93,6 +158,20 @@ independent acceptance or compatibility claims.
 | <code>winhttp.dll</code> | <code>other</code> | 26 | 0 | 26 | 0 | 0 | 26 | 0 | 0 |
 | <code>winmm.dll</code> | <code>other</code> | 51 | 51 | 0 | 0 | 8 | 43 | 0 | 0 |
 | <code>wintrust.dll</code> | <code>other</code> | 1 | 1 | 0 | 0 | 0 | 1 | 0 | 0 |
+| <code>nsi.dll</code> | <code>other</code> | 1 | 0 | 1 | 0 | 0 | 1 | 0 | 0 |
+| <code>ntdll.dll</code> | <code>other</code> | 32 | 20 | 12 | 0 | 16 | 16 | 0 | 0 |
+| <code>ole32.dll</code> | <code>other</code> | 1 | 1 | 0 | 0 | 1 | 0 | 0 | 0 |
+| <code>oleaut32.dll</code> | <code>other</code> | 30 | 20 | 10 | 0 | 10 | 20 | 0 | 0 |
+| <code>psapi.dll</code> | <code>windows-system</code> | 1 | 1 | 0 | 0 | 0 | 1 | 0 | 0 |
+| <code>rpcrt4.dll</code> | <code>other</code> | 10 | 1 | 9 | 0 | 1 | 9 | 0 | 0 |
+| <code>shell32.dll</code> | <code>other</code> | 1 | 0 | 1 | 0 | 0 | 1 | 0 | 0 |
+| <code>ucrtbase.dll</code> | <code>c-runtime</code> | 359 | 331 | 28 | 0 | 116 | 243 | 0 | 2 |
+| <code>user32.dll</code> | <code>other</code> | 32 | 0 | 32 | 0 | 0 | 32 | 0 | 0 |
+| <code>userenv.dll</code> | <code>other</code> | 1 | 0 | 1 | 0 | 0 | 1 | 0 | 0 |
+| <code>vcruntime140.dll</code> | <code>other</code> | 17 | 1 | 16 | 0 | 0 | 17 | 0 | 0 |
+| <code>vcruntime140_1.dll</code> | <code>other</code> | 1 | 0 | 1 | 0 | 0 | 1 | 0 | 0 |
+| <code>winhttp.dll</code> | <code>other</code> | 21 | 0 | 21 | 0 | 0 | 21 | 0 | 0 |
+| <code>wintrust.dll</code> | <code>other</code> | 1 | 0 | 1 | 0 | 0 | 1 | 0 | 0 |
 | <code>wintypes.dll</code> | <code>other</code> | 1 | 1 | 0 | 0 | 0 | 1 | 0 | 0 |
 | <code>ws2_32.dll</code> | <code>windows-networking</code> | 71 | 8 | 63 | 0 | 7 | 64 | 0 | 6 |
 | <code>x3daudio1_7.dll</code> | <code>other</code> | 2 | 2 | 0 | 0 | 0 | 2 | 0 | 0 |
@@ -120,6 +199,16 @@ independent acceptance or compatibility claims.
 | <code>xenora_fixture.dll</code> | <code>xenora-fixture</code> | 23 | 21 | 2 | 0 | 22 | 1 | 0 | 0 |
 | <code>xenora_gameinput_v0.dll</code> | <code>xenora-fixture</code> | 74 | 0 | 74 | 0 | 0 | 74 | 0 | 0 |
 | <code>xenora_graphics.dll</code> | <code>xenora-fixture</code> | 121 | 0 | 121 | 0 | 121 | 0 | 0 | 0 |
+| <code>xenora_com_objects.dll</code> | <code>xenora-fixture</code> | 24 | 0 | 24 | 0 | 0 | 24 | 0 | 0 |
+| <code>xenora_d3d12_com.dll</code> | <code>xenora-fixture</code> | 102 | 0 | 102 | 0 | 0 | 102 | 0 | 0 |
+| <code>xenora_d3d12_xs_fixture.dll</code> | <code>xenora-fixture</code> | 14 | 0 | 14 | 0 | 0 | 14 | 0 | 0 |
+| <code>xenora_d3d_blob.dll</code> | <code>xenora-fixture</code> | 5 | 0 | 5 | 0 | 0 | 5 | 0 | 0 |
+| <code>xenora_dstorage_identity.dll</code> | <code>xenora-fixture</code> | 3 | 0 | 3 | 0 | 0 | 3 | 0 | 0 |
+| <code>xenora_dxgi_com.dll</code> | <code>xenora-fixture</code> | 28 | 0 | 28 | 0 | 0 | 28 | 0 | 0 |
+| <code>xenora_fixture.dll</code> | <code>xenora-fixture</code> | 22 | 20 | 2 | 0 | 22 | 0 | 0 | 0 |
+| <code>xenora_gameinput_v0.dll</code> | <code>xenora-fixture</code> | 69 | 0 | 69 | 0 | 11 | 22 | 36 | 0 |
+| <code>xenora_graphics.dll</code> | <code>xenora-fixture</code> | 93 | 0 | 93 | 0 | 93 | 0 | 0 | 0 |
+| <code>xenora_malloc201.dll</code> | <code>xenora-fixture</code> | 9 | 0 | 9 | 0 | 0 | 9 | 0 | 0 |
 | <code>xenora_mf_attributes.dll</code> | <code>xenora-fixture</code> | 38 | 0 | 38 | 0 | 0 | 16 | 22 | 0 |
 | <code>xenora_mf_pcm.dll</code> | <code>xenora-fixture</code> | 91 | 0 | 91 | 0 | 0 | 40 | 51 | 0 |
 | <code>xenora_mfreadwrite.dll</code> | <code>xenora-fixture</code> | 124 | 0 | 124 | 0 | 0 | 124 | 0 | 0 |
@@ -139,6 +228,18 @@ independent acceptance or compatibility claims.
 | <code>xenora_xg_linear_computer.dll</code> | <code>xenora-fixture</code> | 12 | 0 | 12 | 0 | 0 | 12 | 0 | 0 |
 | <code>xg_xs.dll</code> | <code>other</code> | 2 | 0 | 2 | 0 | 0 | 2 | 0 | 0 |
 | <code>xgameruntime.dll</code> | <code>xbox-gaming</code> | 56 | 11 | 45 | 0 | 7 | 49 | 0 | 0 |
+| <code>xenora_msvcp140_vtables.dll</code> | <code>xenora-fixture</code> | 9 | 0 | 9 | 0 | 0 | 9 | 0 | 0 |
+| <code>xenora_phoenix_codecvt_char.dll</code> | <code>xenora-fixture</code> | 7 | 0 | 7 | 0 | 0 | 7 | 0 | 0 |
+| <code>xenora_phoenix_facet.dll</code> | <code>xenora-fixture</code> | 3 | 0 | 3 | 0 | 0 | 3 | 0 | 0 |
+| <code>xenora_phoenix_wide_ctype.dll</code> | <code>xenora-fixture</code> | 12 | 0 | 12 | 0 | 0 | 12 | 0 | 0 |
+| <code>xenora_shape_fixture.dll</code> | <code>xenora-fixture</code> | 1 | 0 | 1 | 0 | 0 | 1 | 0 | 0 |
+| <code>xenora_texture_layout_fixture.dll</code> | <code>xenora-fixture</code> | 4 | 0 | 4 | 0 | 4 | 0 | 0 | 0 |
+| <code>xenora_wasapi.dll</code> | <code>xenora-fixture</code> | 35 | 0 | 35 | 0 | 0 | 35 | 0 | 0 |
+| <code>xenora_wnf.dll</code> | <code>xenora-fixture</code> | 1 | 0 | 1 | 0 | 0 | 1 | 0 | 0 |
+| <code>xenora_xaudio2.dll</code> | <code>xenora-fixture</code> | 44 | 0 | 44 | 0 | 0 | 44 | 0 | 0 |
+| <code>xenora_xg_linear_computer.dll</code> | <code>xenora-fixture</code> | 12 | 0 | 12 | 0 | 0 | 12 | 0 | 0 |
+| <code>xg_xs.dll</code> | <code>other</code> | 2 | 0 | 2 | 0 | 0 | 2 | 0 | 0 |
+| <code>xgameruntime.dll</code> | <code>xbox-gaming</code> | 65 | 11 | 54 | 0 | 7 | 58 | 0 | 0 |
 | <code>xinput1_3.dll</code> | <code>other</code> | 8 | 7 | 1 | 0 | 0 | 8 | 0 | 0 |
 | <code>xinput1_4.dll</code> | <code>other</code> | 8 | 7 | 1 | 0 | 0 | 8 | 0 | 0 |
 | <code>xinput9_1_0.dll</code> | <code>other</code> | 4 | 4 | 0 | 0 | 0 | 4 | 0 | 0 |
@@ -155,6 +256,9 @@ metadata, are in `inventory.json`.
 | API-set | 1225 |
 | Ordinal | 36 |
 | Other module | 257 |
+| API-set | 1051 |
+| Ordinal | 47 |
+| Other module | 243 |
 
 Every API-set, module and ordinal alias is listed in `inventory.json`.
 
@@ -228,12 +332,156 @@ None.
 
 | Row | Detail |
 | --- | --- |
-| 1 | <code>{"kind": "name", "library": "api-ms-win-core-psm-appnotify-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "RegisterAppStateChangeNotification"}</code> |
-| 2 | <code>{"kind": "name", "library": "api-ms-win-core-psm-appnotify-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "UnregisterAppStateChangeNotification"}</code> |
-| 3 | <code>{"kind": "name", "library": "api-ms-win-core-psm-appnotify-l1-1-1.dll", "source": "manual", "status": "partial", "symbol": "RegisterAppConstrainedChangeNotification"}</code> |
-| 4 | <code>{"kind": "name", "library": "api-ms-win-core-psm-appnotify-l1-1-1.dll", "source": "manual", "status": "partial", "symbol": "UnregisterAppConstrainedChangeNotification"}</code> |
-| 5 | <code>{"kind": "name", "library": "api-ms-win-crt-private-l1-1-0.dll", "source": "manual", "status": "implemented", "symbol": "wcschr"}</code> |
-| 6 | <code>{"kind": "name", "library": "api-ms-win-crt-private-l1-1-0.dll", "source": "manual", "status": "implemented", "symbol": "wcsstr"}</code> |
+| 1 | <code>{"kind": "name", "library": "api-ms-win-appmodel-runtime-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "GetCurrentPackageFamilyName"}</code> |
+| 2 | <code>{"kind": "name", "library": "api-ms-win-appmodel-runtime-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "GetCurrentPackageFullName"}</code> |
+| 3 | <code>{"kind": "name", "library": "api-ms-win-appmodel-runtime-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "GetCurrentPackagePath"}</code> |
+| 4 | <code>{"kind": "name", "library": "api-ms-win-appmodel-runtime-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "PackageFamilyNameFromFullName"}</code> |
+| 5 | <code>{"kind": "name", "library": "api-ms-win-appmodel-runtime-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "PackageNameAndPublisherIdFromFamilyName"}</code> |
+| 6 | <code>{"kind": "name", "library": "api-ms-win-appmodel-runtime-l1-1-3.dll", "source": "manual", "status": "partial", "symbol": "GetCurrentPackagePath2"}</code> |
+| 7 | <code>{"kind": "name", "library": "api-ms-win-core-com-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "CoCancelCall"}</code> |
+| 8 | <code>{"kind": "name", "library": "api-ms-win-core-com-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "CoDisableCallCancellation"}</code> |
+| 9 | <code>{"kind": "name", "library": "api-ms-win-core-com-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "CoEnableCallCancellation"}</code> |
+| 10 | <code>{"kind": "name", "library": "api-ms-win-core-com-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "CoGetMalloc"}</code> |
+| 11 | <code>{"kind": "name", "library": "api-ms-win-core-com-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "CoImpersonateClient"}</code> |
+| 12 | <code>{"kind": "name", "library": "api-ms-win-core-com-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "CoRevertToSelf"}</code> |
+| 13 | <code>{"kind": "name", "library": "api-ms-win-core-com-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "CoSetProxyBlanket"}</code> |
+| 14 | <code>{"kind": "name", "library": "api-ms-win-core-file-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "CompareFileTime"}</code> |
+| 15 | <code>{"kind": "name", "library": "api-ms-win-core-file-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "DeleteFileA"}</code> |
+| 16 | <code>{"kind": "name", "library": "api-ms-win-core-handle-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "CompareObjectHandles"}</code> |
+| 17 | <code>{"kind": "name", "library": "api-ms-win-core-kernel32-legacy-l1-1-1.dll", "source": "manual", "status": "partial", "symbol": "PowerClearRequest"}</code> |
+| 18 | <code>{"kind": "name", "library": "api-ms-win-core-kernel32-legacy-l1-1-1.dll", "source": "manual", "status": "partial", "symbol": "PowerCreateRequest"}</code> |
+| 19 | <code>{"kind": "name", "library": "api-ms-win-core-kernel32-legacy-l1-1-1.dll", "source": "manual", "status": "partial", "symbol": "PowerSetRequest"}</code> |
+| 20 | <code>{"kind": "name", "library": "api-ms-win-core-libraryloader-l1-2-0.dll", "source": "manual", "status": "partial", "symbol": "LoadResource"}</code> |
+| 21 | <code>{"kind": "name", "library": "api-ms-win-core-libraryloader-l1-2-0.dll", "source": "manual", "status": "partial", "symbol": "LockResource"}</code> |
+| 22 | <code>{"kind": "name", "library": "api-ms-win-core-libraryloader-l1-2-0.dll", "source": "manual", "status": "partial", "symbol": "SizeofResource"}</code> |
+| 23 | <code>{"kind": "name", "library": "api-ms-win-core-libraryloader-l1-2-1.dll", "source": "manual", "status": "partial", "symbol": "FindResourceW"}</code> |
+| 24 | <code>{"kind": "name", "library": "api-ms-win-core-localization-l1-2-0.dll", "source": "manual", "status": "partial", "symbol": "GetGeoInfoW"}</code> |
+| 25 | <code>{"kind": "name", "library": "api-ms-win-core-localization-l1-2-0.dll", "source": "manual", "status": "partial", "symbol": "GetUserGeoID"}</code> |
+| 26 | <code>{"kind": "name", "library": "api-ms-win-core-localization-l1-2-0.dll", "source": "manual", "status": "partial", "symbol": "LCMapStringEx"}</code> |
+| 27 | <code>{"kind": "name", "library": "api-ms-win-core-processenvironment-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "GetCurrentDirectoryW"}</code> |
+| 28 | <code>{"kind": "name", "library": "api-ms-win-core-processenvironment-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "SearchPathW"}</code> |
+| 29 | <code>{"kind": "name", "library": "api-ms-win-core-processenvironment-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "SetCurrentDirectoryW"}</code> |
+| 30 | <code>{"kind": "name", "library": "api-ms-win-core-processthreads-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "OpenThreadToken"}</code> |
+| 31 | <code>{"kind": "name", "library": "api-ms-win-core-processthreads-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "ProcessIdToSessionId"}</code> |
+| 32 | <code>{"kind": "name", "library": "api-ms-win-core-psapi-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "K32EnumProcesses"}</code> |
+| 33 | <code>{"kind": "name", "library": "api-ms-win-core-psapi-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "K32GetProcessImageFileNameW"}</code> |
+| 34 | <code>{"kind": "name", "library": "api-ms-win-core-psm-appnotify-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "RegisterAppStateChangeNotification"}</code> |
+| 35 | <code>{"kind": "name", "library": "api-ms-win-core-psm-appnotify-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "UnregisterAppStateChangeNotification"}</code> |
+| 36 | <code>{"kind": "name", "library": "api-ms-win-core-psm-appnotify-l1-1-1.dll", "source": "manual", "status": "partial", "symbol": "RegisterAppConstrainedChangeNotification"}</code> |
+| 37 | <code>{"kind": "name", "library": "api-ms-win-core-psm-appnotify-l1-1-1.dll", "source": "manual", "status": "partial", "symbol": "UnregisterAppConstrainedChangeNotification"}</code> |
+| 38 | <code>{"kind": "name", "library": "api-ms-win-core-realtime-l1-1-1.dll", "source": "manual", "status": "partial", "symbol": "QueryInterruptTimePrecise"}</code> |
+| 39 | <code>{"kind": "name", "library": "api-ms-win-core-registry-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "RegEnumKeyExW"}</code> |
+| 40 | <code>{"kind": "name", "library": "api-ms-win-core-registry-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "RegGetValueW"}</code> |
+| 41 | <code>{"kind": "name", "library": "api-ms-win-core-registry-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "RegOpenCurrentUser"}</code> |
+| 42 | <code>{"kind": "name", "library": "api-ms-win-core-registry-l1-1-1.dll", "source": "manual", "status": "partial", "symbol": "RegSetKeyValueW"}</code> |
+| 43 | <code>{"kind": "name", "library": "api-ms-win-core-registry-l1-1-2.dll", "source": "manual", "status": "partial", "symbol": "RegQueryMultipleValuesW"}</code> |
+| 44 | <code>{"kind": "name", "library": "api-ms-win-core-registry-l2-1-0.dll", "source": "manual", "status": "partial", "symbol": "RegDeleteKeyW"}</code> |
+| 45 | <code>{"kind": "name", "library": "api-ms-win-core-shlwapi-legacy-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "PathIsUNCW"}</code> |
+| 46 | <code>{"kind": "name", "library": "api-ms-win-core-string-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "CompareStringEx"}</code> |
+| 47 | <code>{"kind": "name", "library": "api-ms-win-core-string-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "CompareStringOrdinal"}</code> |
+| 48 | <code>{"kind": "name", "library": "api-ms-win-core-synch-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "OpenEventW"}</code> |
+| 49 | <code>{"kind": "name", "library": "api-ms-win-core-synch-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "OpenMutexW"}</code> |
+| 50 | <code>{"kind": "name", "library": "api-ms-win-core-url-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "UrlEscapeW"}</code> |
+| 51 | <code>{"kind": "name", "library": "api-ms-win-core-windowserrorreporting-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "WerRegisterMemoryBlock"}</code> |
+| 52 | <code>{"kind": "name", "library": "api-ms-win-core-windowserrorreporting-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "WerUnregisterMemoryBlock"}</code> |
+| 53 | <code>{"kind": "name", "library": "api-ms-win-crt-convert-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_itow_s"}</code> |
+| 54 | <code>{"kind": "name", "library": "api-ms-win-crt-convert-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_ui64tow"}</code> |
+| 55 | <code>{"kind": "name", "library": "api-ms-win-crt-convert-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_ui64tow_s"}</code> |
+| 56 | <code>{"kind": "name", "library": "api-ms-win-crt-convert-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_ultow_s"}</code> |
+| 57 | <code>{"kind": "name", "library": "api-ms-win-crt-convert-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_wcstod_l"}</code> |
+| 58 | <code>{"kind": "name", "library": "api-ms-win-crt-convert-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_wtoi"}</code> |
+| 59 | <code>{"kind": "name", "library": "api-ms-win-crt-convert-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_wtol"}</code> |
+| 60 | <code>{"kind": "name", "library": "api-ms-win-crt-convert-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "atol"}</code> |
+| 61 | <code>{"kind": "name", "library": "api-ms-win-crt-convert-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "mbstowcs_s"}</code> |
+| 62 | <code>{"kind": "name", "library": "api-ms-win-crt-heap-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_callnewh"}</code> |
+| 63 | <code>{"kind": "name", "library": "api-ms-win-crt-heap-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_calloc_base"}</code> |
+| 64 | <code>{"kind": "name", "library": "api-ms-win-crt-heap-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_free_base"}</code> |
+| 65 | <code>{"kind": "name", "library": "api-ms-win-crt-heap-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_malloc_base"}</code> |
+| 66 | <code>{"kind": "name", "library": "api-ms-win-crt-locale-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "___lc_codepage_func"}</code> |
+| 67 | <code>{"kind": "name", "library": "api-ms-win-crt-locale-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "___lc_collate_cp_func"}</code> |
+| 68 | <code>{"kind": "name", "library": "api-ms-win-crt-locale-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "___lc_locale_name_func"}</code> |
+| 69 | <code>{"kind": "name", "library": "api-ms-win-crt-locale-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "__pctype_func"}</code> |
+| 70 | <code>{"kind": "name", "library": "api-ms-win-crt-locale-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_create_locale"}</code> |
+| 71 | <code>{"kind": "name", "library": "api-ms-win-crt-locale-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_free_locale"}</code> |
+| 72 | <code>{"kind": "name", "library": "api-ms-win-crt-locale-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "setlocale"}</code> |
+| 73 | <code>{"kind": "name", "library": "api-ms-win-crt-math-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_dclass"}</code> |
+| 74 | <code>{"kind": "name", "library": "api-ms-win-crt-math-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_dsign"}</code> |
+| 75 | <code>{"kind": "name", "library": "api-ms-win-crt-math-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_ldclass"}</code> |
+| 76 | <code>{"kind": "name", "library": "api-ms-win-crt-private-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_o___std_exception_copy"}</code> |
+| 77 | <code>{"kind": "name", "library": "api-ms-win-crt-private-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_o___std_exception_destroy"}</code> |
+| 78 | <code>{"kind": "name", "library": "api-ms-win-crt-private-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_o___std_type_info_destroy_list"}</code> |
+| 79 | <code>{"kind": "name", "library": "api-ms-win-crt-private-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_o___stdio_common_vsnprintf_s"}</code> |
+| 80 | <code>{"kind": "name", "library": "api-ms-win-crt-private-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_o___stdio_common_vsprintf"}</code> |
+| 81 | <code>{"kind": "name", "library": "api-ms-win-crt-private-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_o___stdio_common_vsprintf_s"}</code> |
+| 82 | <code>{"kind": "name", "library": "api-ms-win-crt-private-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_o___stdio_common_vswprintf"}</code> |
+| 83 | <code>{"kind": "name", "library": "api-ms-win-crt-private-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_o___stdio_common_vswprintf_s"}</code> |
+| 84 | <code>{"kind": "name", "library": "api-ms-win-crt-private-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_o__aligned_free"}</code> |
+| 85 | <code>{"kind": "name", "library": "api-ms-win-crt-private-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_o__aligned_malloc"}</code> |
+| 86 | <code>{"kind": "name", "library": "api-ms-win-crt-private-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_o__callnewh"}</code> |
+| 87 | <code>{"kind": "name", "library": "api-ms-win-crt-private-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_o__cexit"}</code> |
+| 88 | <code>{"kind": "name", "library": "api-ms-win-crt-private-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_o__configure_narrow_argv"}</code> |
+| 89 | <code>{"kind": "name", "library": "api-ms-win-crt-private-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_o__crt_atexit"}</code> |
+| 90 | <code>{"kind": "name", "library": "api-ms-win-crt-private-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_o__errno"}</code> |
+| 91 | <code>{"kind": "name", "library": "api-ms-win-crt-private-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_o__execute_onexit_table"}</code> |
+| 92 | <code>{"kind": "name", "library": "api-ms-win-crt-private-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_o__initialize_narrow_environment"}</code> |
+| 93 | <code>{"kind": "name", "library": "api-ms-win-crt-private-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_o__initialize_onexit_table"}</code> |
+| 94 | <code>{"kind": "name", "library": "api-ms-win-crt-private-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_o__invalid_parameter_noinfo"}</code> |
+| 95 | <code>{"kind": "name", "library": "api-ms-win-crt-private-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_o__invalid_parameter_noinfo_noreturn"}</code> |
+| 96 | <code>{"kind": "name", "library": "api-ms-win-crt-private-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_o__mktime64"}</code> |
+| 97 | <code>{"kind": "name", "library": "api-ms-win-crt-private-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_o__purecall"}</code> |
+| 98 | <code>{"kind": "name", "library": "api-ms-win-crt-private-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_o__query_new_handler"}</code> |
+| 99 | <code>{"kind": "name", "library": "api-ms-win-crt-private-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_o__register_onexit_function"}</code> |
+| 100 | <code>{"kind": "name", "library": "api-ms-win-crt-private-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_o__seh_filter_dll"}</code> |
+| 101 | <code>{"kind": "name", "library": "api-ms-win-crt-private-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_o__set_errno"}</code> |
+| 102 | <code>{"kind": "name", "library": "api-ms-win-crt-private-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_o__set_new_handler"}</code> |
+| 103 | <code>{"kind": "name", "library": "api-ms-win-crt-private-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_o__stricmp"}</code> |
+| 104 | <code>{"kind": "name", "library": "api-ms-win-crt-private-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_o__ultow_s"}</code> |
+| 105 | <code>{"kind": "name", "library": "api-ms-win-crt-private-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_o__wcsicmp"}</code> |
+| 106 | <code>{"kind": "name", "library": "api-ms-win-crt-private-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_o__wcsnicmp"}</code> |
+| 107 | <code>{"kind": "name", "library": "api-ms-win-crt-private-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_o__wcstoi64"}</code> |
+| 108 | <code>{"kind": "name", "library": "api-ms-win-crt-private-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_o__wcstoui64"}</code> |
+| 109 | <code>{"kind": "name", "library": "api-ms-win-crt-private-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_o__wtoi"}</code> |
+| 110 | <code>{"kind": "name", "library": "api-ms-win-crt-private-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_o_atol"}</code> |
+| 111 | <code>{"kind": "name", "library": "api-ms-win-crt-private-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_o_free"}</code> |
+| 112 | <code>{"kind": "name", "library": "api-ms-win-crt-private-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_o_malloc"}</code> |
+| 113 | <code>{"kind": "name", "library": "api-ms-win-crt-private-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_o_mbstowcs_s"}</code> |
+| 114 | <code>{"kind": "name", "library": "api-ms-win-crt-private-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_o_rand"}</code> |
+| 115 | <code>{"kind": "name", "library": "api-ms-win-crt-private-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_o_realloc"}</code> |
+| 116 | <code>{"kind": "name", "library": "api-ms-win-crt-private-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_o_strcpy_s"}</code> |
+| 117 | <code>{"kind": "name", "library": "api-ms-win-crt-private-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_o_strncpy_s"}</code> |
+| 118 | <code>{"kind": "name", "library": "api-ms-win-crt-private-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_o_strtol"}</code> |
+| 119 | <code>{"kind": "name", "library": "api-ms-win-crt-private-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_o_terminate"}</code> |
+| 120 | <code>{"kind": "name", "library": "api-ms-win-crt-private-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_o_toupper"}</code> |
+| 121 | <code>{"kind": "name", "library": "api-ms-win-crt-private-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_o_wcscpy_s"}</code> |
+| 122 | <code>{"kind": "name", "library": "api-ms-win-crt-private-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_o_wcstod"}</code> |
+| 123 | <code>{"kind": "name", "library": "api-ms-win-crt-private-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_o_wcstoul"}</code> |
+| 124 | <code>{"kind": "name", "library": "api-ms-win-crt-private-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_o_wcstoull"}</code> |
+| 125 | <code>{"kind": "name", "library": "api-ms-win-crt-private-l1-1-0.dll", "source": "manual", "status": "implemented", "symbol": "wcschr"}</code> |
+| 126 | <code>{"kind": "name", "library": "api-ms-win-crt-private-l1-1-0.dll", "source": "manual", "status": "implemented", "symbol": "wcsstr"}</code> |
+| 127 | <code>{"kind": "name", "library": "api-ms-win-crt-runtime-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_seh_filter_dll"}</code> |
+| 128 | <code>{"kind": "name", "library": "api-ms-win-crt-stdio-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "__stdio_common_vsnprintf_s"}</code> |
+| 129 | <code>{"kind": "name", "library": "api-ms-win-crt-string-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "__strncnt"}</code> |
+| 130 | <code>{"kind": "name", "library": "api-ms-win-crt-string-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_wcsicmp"}</code> |
+| 131 | <code>{"kind": "name", "library": "api-ms-win-crt-string-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_wcslwr"}</code> |
+| 132 | <code>{"kind": "name", "library": "api-ms-win-crt-string-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "_wcsupr"}</code> |
+| 133 | <code>{"kind": "name", "library": "api-ms-win-crt-string-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "wcscpy_s"}</code> |
+| 134 | <code>{"kind": "name", "library": "api-ms-win-crt-string-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "wcscspn"}</code> |
+| 135 | <code>{"kind": "name", "library": "api-ms-win-crt-string-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "wcstok_s"}</code> |
+| 136 | <code>{"kind": "name", "library": "api-ms-win-eventing-classicprovider-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "GetTraceEnableFlags"}</code> |
+| 137 | <code>{"kind": "name", "library": "api-ms-win-eventing-classicprovider-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "GetTraceEnableLevel"}</code> |
+| 138 | <code>{"kind": "name", "library": "api-ms-win-eventing-classicprovider-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "GetTraceLoggerHandle"}</code> |
+| 139 | <code>{"kind": "name", "library": "api-ms-win-eventing-classicprovider-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "RegisterTraceGuidsW"}</code> |
+| 140 | <code>{"kind": "name", "library": "api-ms-win-eventing-classicprovider-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "UnregisterTraceGuids"}</code> |
+| 141 | <code>{"kind": "name", "library": "api-ms-win-eventing-provider-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "EventWriteEx"}</code> |
+| 142 | <code>{"kind": "name", "library": "api-ms-win-security-base-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "CreateWellKnownSid"}</code> |
+| 143 | <code>{"kind": "name", "library": "api-ms-win-security-credentials-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "CredDeleteW"}</code> |
+| 144 | <code>{"kind": "name", "library": "api-ms-win-security-credentials-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "CredEnumerateW"}</code> |
+| 145 | <code>{"kind": "name", "library": "api-ms-win-security-credentials-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "CredFree"}</code> |
+| 146 | <code>{"kind": "name", "library": "api-ms-win-security-credentials-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "CredWriteW"}</code> |
+| 147 | <code>{"kind": "name", "library": "api-ms-win-security-lsalookup-l2-1-0.dll", "source": "manual", "status": "partial", "symbol": "LookupAccountNameW"}</code> |
+| 148 | <code>{"kind": "name", "library": "api-ms-win-security-sddl-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "ConvertSidToStringSidW"}</code> |
+| 149 | <code>{"kind": "name", "library": "api-ms-win-shcore-stream-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "SHCreateStreamOnFileW"}</code> |
+| 150 | <code>{"kind": "name", "library": "api-ms-win-shcore-unicodeansi-l1-1-0.dll", "source": "manual", "status": "partial", "symbol": "SHUnicodeToAnsi"}</code> |
 
 ## Wanted imports
 

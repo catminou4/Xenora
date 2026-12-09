@@ -20,6 +20,14 @@ use objc2_metal::{
     MTLStencilOperation, MTLStorageMode, MTLStoreAction, MTLTexture, MTLTextureBinding,
     MTLTextureDescriptor, MTLTextureUsage, MTLTriangleFillMode, MTLViewport,
     MTLVisibilityResultMode, MTLWinding,
+    MTLAutoreleasedRenderPipelineReflection, MTLBinding, MTLBindingType, MTLBlendFactor,
+    MTLBlendOperation, MTLBuffer, MTLClearColor, MTLColorWriteMask, MTLCommandBuffer, MTLCommandEncoder,
+    MTLCommandQueue, MTLCompareFunction, MTLDepthStencilDescriptor, MTLDepthStencilState,
+    MTLDevice, MTLFunction, MTLIndexType, MTLLoadAction, MTLOrigin, MTLPipelineOption,
+    MTLPixelFormat, MTLPrimitiveType, MTLRegion, MTLRenderCommandEncoder, MTLRenderPassDescriptor,
+    MTLRenderPipelineDescriptor, MTLRenderPipelineState, MTLResidencySet, MTLSamplerState,
+    MTLShaderValidation, MTLSharedEvent, MTLSize, MTLStorageMode, MTLStoreAction, MTLTexture,
+    MTLTextureDescriptor, MTLTextureUsage, MTLViewport,
 };
 
 use xenora_ref::graphics::{
@@ -35,9 +43,58 @@ use crate::cache_key::{AttachmentKey, BindingLayout, PipelineKey, ShaderIdentity
 use crate::dxbc::{DXBC_ATTRIBUTE_BUFFER_START, NativeVertexLayout};
 
 const MAX_PIXELS: usize = 4096;
+/// Largest triangle-list vertex count a single geometry draw may submit.
+const MAX_GEOMETRY_VERTICES: u32 = 65_535;
+/// Largest Metal buffer index a geometry draw may bind.
+const MAX_GEOMETRY_SLOT: u8 = 30;
 const PIXEL_FORMAT: MTLPixelFormat = MTLPixelFormat::RGBA8Unorm;
 /// The cache-key identifier of an RGBA8 attachment, as graphics passes use.
 const RGBA8_FORMAT_ID: u16 = 1;
+
+/// One vertex or constant buffer bound by its Metal buffer index.
+///
+/// The caller names the bytes for each slot explicitly. The renderer does not
+/// interpret the bytes; the translated shader's declared ABI does.
+#[derive(Clone, Copy, Debug)]
+pub struct MetalBufferStream<'a> {
+    pub slot: u8,
+    pub bytes: &'a [u8],
+}
+
+// PHOENIX_V37_4_NATIVE_BINDINGS
+/// Explicit shader-stage resource namespace. Texture and sampler slots are
+/// separate, and the same slot number can legally be used in both stages.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum MetalResourceStage { Vertex, Fragment }
+
+#[derive(Clone, Copy)]
+pub struct MetalTextureBinding<'a> {
+    pub stage: MetalResourceStage,
+    pub slot: u8,
+    pub texture: &'a crate::texture_pipeline::MetalRgba8Texture,
+}
+#[derive(Clone, Copy)]
+pub struct MetalSamplerBinding<'a> {
+    pub stage: MetalResourceStage,
+    pub slot: u8,
+    pub sampler: &'a crate::sampler::MetalSampler,
+}
+
+fn phoenix_v374_slots<I>(actual:I, expected:&[u8], label:&str)->Result<(),MetalError>
+where I:IntoIterator<Item=u8> {
+    let mut actual:Vec<u8>=actual.into_iter().collect();
+    actual.sort_unstable();
+    if actual.iter().any(|&s|s>31)||actual.windows(2).any(|p|p[0]==p[1])||actual!=expected {
+        return Err(MetalError::new("multi-resource binding",format!("{label}: supplied {actual:?}, reflected {expected:?}")));
+    }
+    Ok(())
+}
+
+struct GeometryStreams<'a> {
+    vertex: &'a [MetalBufferStream<'a>],
+    constants: &'a [MetalBufferStream<'a>],
+    vertex_count: u32,
+}
 
 /// A GPU timeline on the render device. Signal commands use the render
 /// context's queue; queue waits use a separate Metal command queue.
@@ -110,13 +167,24 @@ impl MetalRenderFence {
     }
 
     /// Encode a wait on another Metal queue once a producer has been
-    /// committed. The caller may render after the wait buffer completes.
+    /// committed. The wait value is a signal the producer scheduled with
+    /// [`Self::signal`]. A value that was never enqueued is refused rather
+    /// than treated as complete, because the event will not reach it on its
+    /// own.
     pub fn queue_wait(&self, value: u64, timeout: Duration) -> Result<u64, MetalError> {
         autoreleasepool(|_| {
             let mut state = self.state()?;
             Self::retire_signal(&mut state)?;
             if value > state.enqueued_value {
-                return Ok(self.event.signaledValue());
+                return Err(MetalError::new(
+                    "render fence",
+                    "producer value has not been enqueued",
+                ));
+            }
+            // An already-reached value is complete even with a zero budget.
+            let completed = self.event.signaledValue();
+            if completed >= value {
+                return Ok(completed);
             }
             if timeout.is_zero() {
                 return Err(MetalError::new(
@@ -267,7 +335,7 @@ impl NativeCompute {
         clear: [u8; 4],
     ) -> Result<(Vec<u8>, Option<f64>), MetalError> {
         self.render_rgba8_internal(
-            source, entries, vertices, colors, extent, clear, None, None, 1,
+            source, entries, vertices, colors, extent, clear, None, None, 1, None,
         )
         .map(|(mut pixels, gpu_time)| (pixels.remove(0), gpu_time))
     }
@@ -305,6 +373,7 @@ impl NativeCompute {
             sampled.map(|(texture, sampler)| (texture.raw(), sampler)),
             None,
             1,
+            None,
         )
         .map(|(mut pixels, _)| pixels.remove(0))
     }
@@ -340,6 +409,7 @@ impl NativeCompute {
             Some((binding.texture, sampler)),
             Some(&binding.residency),
             1,
+            None,
         )
         .map(|(mut pixels, _)| pixels.remove(0))
     }
@@ -378,6 +448,7 @@ impl NativeCompute {
             Some((&bc1, sampler)),
             None,
             1,
+            None,
         )
         .map(|(mut pixels, _)| pixels.remove(0))
     }
@@ -412,8 +483,76 @@ impl NativeCompute {
             None,
             None,
             target_count,
+            None,
         )
         .map(|(pixels, _)| pixels)
+    }
+
+    /// Draw a triangle list with the caller's explicit buffer bindings into a
+    /// cleared RGBA8Unorm target.
+    ///
+    /// Vertex buffers are bound at their named vertex buffer indices and
+    /// constant buffers at their named indices in both the vertex and fragment
+    /// stages. Every bound stream must be a non-empty multiple of four bytes,
+    /// every slot must be unique across both sets and at most 30, and the
+    /// vertex count must be a nonzero multiple of three. The shader's used
+    /// bindings are checked against these slots before encoding, so a shader
+    /// that reads an unbound buffer is rejected instead of being given
+    /// undefined data.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid binding, count or extent, or for Metal
+    /// compilation, setup or completion failure.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_geometry_rgba8(
+        &self,
+        source: &str,
+        entries: [&str; 2],
+        vertex_buffers: &[MetalBufferStream<'_>],
+        constant_buffers: &[MetalBufferStream<'_>],
+        vertex_count: u32,
+        [width, height]: [usize; 2],
+        clear: [u8; 4],
+        sampled: Option<(
+            &crate::texture_pipeline::MetalRgba8Texture,
+            &crate::sampler::MetalSampler,
+        )>,
+    ) -> Result<Vec<u8>, MetalError> {
+        validate_geometry_streams(vertex_buffers, constant_buffers)?;
+        if vertex_count == 0 || vertex_count > MAX_GEOMETRY_VERTICES || vertex_count % 3 != 0 {
+            return Err(MetalError::new(
+                "geometry draw",
+                "expected a nonzero triangle-list vertex count",
+            ));
+        }
+        let streams = GeometryStreams {
+            vertex: vertex_buffers,
+            constants: constant_buffers,
+            vertex_count,
+        };
+        self.render_rgba8_internal(
+            source,
+            entries,
+            &[[0.0; 4]; 3],
+            &[[0.0; 4]; 3],
+            [width, height],
+            clear,
+            sampled.map(|(texture, sampler)| (texture.raw(), sampler)),
+            None,
+            1,
+            Some(&streams),
+        )
+        .map(|(mut pixels, _)| pixels.remove(0))
+    }
+
+    /// Upload one caller buffer as a shared Metal buffer of whole words.
+    fn new_stream_buffer(&self, bytes: &[u8]) -> Result<Retained<ProtocolObject<dyn MTLBuffer>>, MetalError> {
+        let words: Vec<u32> = bytes
+            .chunks_exact(4)
+            .map(|word| u32::from_le_bytes([word[0], word[1], word[2], word[3]]))
+            .collect();
+        self.new_buffer(&words)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -431,6 +570,7 @@ impl NativeCompute {
         )>,
         residency: Option<&ProtocolObject<dyn MTLResidencySet>>,
         target_count: usize,
+        geometry: Option<&GeometryStreams<'_>>,
     ) -> Result<(Vec<Vec<u8>>, Option<f64>), MetalError> {
         let pixels = width
             .checked_mul(height)
@@ -443,11 +583,12 @@ impl NativeCompute {
             ));
         }
         validate_source(source, &entries)?;
-        if vertices
-            .iter()
-            .chain(colors)
-            .flatten()
-            .any(|value| !value.is_finite())
+        if geometry.is_none()
+            && vertices
+                .iter()
+                .chain(colors)
+                .flatten()
+                .any(|value| !value.is_finite())
         {
             return Err(MetalError::new(
                 "render input",
@@ -519,6 +660,22 @@ impl NativeCompute {
             } else {
                 None
             };
+            let reflection = reflection.ok_or_else(|| {
+                MetalError::new(
+                    "newRenderPipelineStateWithDescriptor",
+                    "pipeline reflection was unavailable",
+                )
+            })?;
+            match geometry {
+                Some(streams) => validate_geometry_render_bindings(
+                    &reflection,
+                    streams.vertex,
+                    streams.constants,
+                    sampled.is_some(),
+                )?,
+                None => validate_sampled_render_bindings(&reflection, sampled.is_some())?,
+            }
+            verify_render_validation(&pipeline)?;
 
             // SAFETY: The nonzero dimensions are bounded by MAX_PIXELS, and
             // RGBA8Unorm is a renderable format on the selected Apple family.
@@ -560,13 +717,27 @@ impl NativeCompute {
                 attachment.setStoreAction(MTLStoreAction::Store);
             }
 
-            let positions = self.new_buffer(
-                vertices
-                    .map(|vertex| vertex.map(f32::to_bits))
-                    .as_flattened(),
-            )?;
-            let colors =
-                self.new_buffer(colors.map(|color| color.map(f32::to_bits)).as_flattened())?;
+            let mut fixed_buffers = None;
+            if geometry.is_none() {
+                let positions = self.new_buffer(
+                    vertices
+                        .map(|vertex| vertex.map(f32::to_bits))
+                        .as_flattened(),
+                )?;
+                let colors = self
+                    .new_buffer(colors.map(|color| color.map(f32::to_bits)).as_flattened())?;
+                fixed_buffers = Some((positions, colors));
+            }
+            let mut geometry_vertex = Vec::new();
+            let mut geometry_constants = Vec::new();
+            if let Some(streams) = geometry {
+                for stream in streams.vertex {
+                    geometry_vertex.push((stream.slot, self.new_stream_buffer(stream.bytes)?));
+                }
+                for stream in streams.constants {
+                    geometry_constants.push((stream.slot, self.new_stream_buffer(stream.bytes)?));
+                }
+            }
             let command = self.queue.commandBuffer().ok_or_else(|| {
                 MetalError::new("commandBuffer", "render command buffer creation failed")
             })?;
@@ -596,12 +767,22 @@ impl NativeCompute {
                 znear: 0.0,
                 zfar: 1.0,
             });
-            // SAFETY: Both buffers come from this device and each holds three
-            // float4s. The trusted vertex entry may read only these records.
-            // The render target format matches that of the pipeline.
+            // SAFETY: Every buffer is allocated by this device, and the caller
+            // validated that each bound stream is a non-empty multiple of four
+            // bytes. A fixed draw always supplies three float4 records, and a
+            // geometry draw binds only the slots the caller named.
             unsafe {
-                encoder.setVertexBuffer_offset_atIndex(Some(&positions), 0, 0);
-                encoder.setVertexBuffer_offset_atIndex(Some(&colors), 0, 1);
+                if let Some((positions, colors)) = &fixed_buffers {
+                    encoder.setVertexBuffer_offset_atIndex(Some(positions), 0, 0);
+                    encoder.setVertexBuffer_offset_atIndex(Some(colors), 0, 1);
+                }
+                for (slot, buffer) in &geometry_vertex {
+                    encoder.setVertexBuffer_offset_atIndex(Some(buffer), 0, usize::from(*slot));
+                }
+                for (slot, buffer) in &geometry_constants {
+                    encoder.setVertexBuffer_offset_atIndex(Some(buffer), 0, usize::from(*slot));
+                    encoder.setFragmentBuffer_offset_atIndex(Some(buffer), 0, usize::from(*slot));
+                }
                 if let Some((tex, samp)) = sampled {
                     encoder.setFragmentTexture_atIndex(Some(tex), 0);
                     encoder.setFragmentSamplerState_atIndex(Some(samp.raw()), 0);
@@ -616,6 +797,14 @@ impl NativeCompute {
                     encoder.setFragmentBuffer_offset_atIndex(Some(sampling_fault), 0, 5);
                 }
                 encoder.drawPrimitives_vertexStart_vertexCount(MTLPrimitiveType::Triangle, 0, 3);
+                let vertex_count = geometry
+                    .map(|streams| streams.vertex_count)
+                    .unwrap_or(3);
+                encoder.drawPrimitives_vertexStart_vertexCount(
+                    MTLPrimitiveType::Triangle,
+                    0,
+                    usize::try_from(vertex_count).unwrap_or(3),
+                );
             }
             encoder.endEncoding();
             complete_command(&command)?;
@@ -797,6 +986,91 @@ fn check_sampling_fault(fault: Option<&ProtocolObject<dyn MTLBuffer>>) -> Result
             return Err(MetalError::new(
                 "translated image sample domain",
                 "a fragment used invalid texture coordinates, LOD or gradients",
+/// Validate the caller's explicit buffer sets before any GPU work.
+///
+/// An empty stream cannot satisfy a declared constant buffer and is rejected
+/// rather than bound as a zero-length allocation. Slot collisions are rejected
+/// because the vertex stage shares one buffer index space between vertex and
+/// constant buffers.
+fn validate_geometry_streams(
+    vertex: &[MetalBufferStream<'_>],
+    constants: &[MetalBufferStream<'_>],
+) -> Result<(), MetalError> {
+    let mut slots = Vec::new();
+    for stream in vertex.iter().chain(constants) {
+        if stream.slot > MAX_GEOMETRY_SLOT {
+            return Err(MetalError::new(
+                "geometry binding",
+                format!("buffer slot {} exceeds the supported range", stream.slot),
+            ));
+        }
+        if stream.bytes.is_empty() || stream.bytes.len() % 4 != 0 {
+            return Err(MetalError::new(
+                "geometry binding",
+                format!(
+                    "buffer slot {} holds {} bytes; expected a nonzero multiple of four",
+                    stream.slot,
+                    stream.bytes.len()
+                ),
+            ));
+        }
+        if slots.contains(&stream.slot) {
+            return Err(MetalError::new(
+                "geometry binding",
+                format!("buffer slot {} is bound twice", stream.slot),
+            ));
+        }
+        slots.push(stream.slot);
+    }
+    Ok(())
+}
+
+/// Validate an explicit-ABI draw against the pipeline reflection.
+///
+/// Every used vertex binding must be a buffer the caller bound in either the
+/// vertex or constant set. Every used fragment binding must be a constant
+/// buffer, or the single sampled texture/sampler pair when it was supplied.
+fn validate_geometry_render_bindings(
+    reflection: &MTLAutoreleasedRenderPipelineReflection,
+    vertex: &[MetalBufferStream<'_>],
+    constants: &[MetalBufferStream<'_>],
+    sampled: bool,
+) -> Result<(), MetalError> {
+    let bound = |bindings: &[MetalBufferStream<'_>], index| {
+        bindings.iter().any(|stream| usize::from(stream.slot) == index)
+    };
+    let vertex_bindings = reflection.vertexBindings();
+    for index in 0..vertex_bindings.count() {
+        let binding = vertex_bindings.objectAtIndex(index);
+        if !binding.isUsed() {
+            continue;
+        }
+        let slot = binding.index();
+        if binding.r#type() != MTLBindingType::Buffer
+            || !(bound(vertex, slot) || bound(constants, slot))
+        {
+            return Err(MetalError::new(
+                "validate render reflection",
+                format!("vertex buffer {slot} is not bound by the caller"),
+            ));
+        }
+    }
+    let fragment_bindings = reflection.fragmentBindings();
+    for index in 0..fragment_bindings.count() {
+        let binding = fragment_bindings.objectAtIndex(index);
+        if !binding.isUsed() {
+            continue;
+        }
+        let slot = binding.index();
+        let supported = match binding.r#type() {
+            MTLBindingType::Buffer => bound(constants, slot),
+            MTLBindingType::Texture | MTLBindingType::Sampler => sampled && slot == 0,
+            _ => false,
+        };
+        if !supported {
+            return Err(MetalError::new(
+                "validate render reflection",
+                format!("fragment binding {slot} is not bound by the caller"),
             ));
         }
     }
@@ -3694,7 +3968,7 @@ fn whole(width: usize, height: usize) -> MTLRegion {
 }
 
 /// A blend factor, as Metal defines it for the RGB and the alpha channel.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum BlendFactor {
     Zero,
     One,
@@ -3727,7 +4001,7 @@ impl BlendFactor {
 
 /// A blend operation combining the weighted source and destination; `Min`
 /// and `Max` take the unweighted values and ignore the factors.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum BlendOperation {
     Add,
     Subtract,
@@ -3749,7 +4023,7 @@ impl BlendOperation {
 }
 
 /// Separate RGB and alpha blend equations of one draw.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct BlendState {
     pub source_rgb: BlendFactor,
     pub destination_rgb: BlendFactor,
@@ -3760,7 +4034,7 @@ pub struct BlendState {
 }
 
 /// The colour channels a draw writes; the others keep the stored value.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct ColorWriteMask {
     pub red: bool,
     pub green: bool,
@@ -4080,5 +4354,834 @@ mod translated_binding_tests {
                 "{source}"
             );
         }
+    }
+}
+
+/// Supported render-target pixel formats for prepared native Metal pipelines.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum PreparedRenderTargetFormat {
+    Rgba8Unorm,
+    Bgra8Unorm,
+    Rgba16Float,
+    R8Unorm,
+    Rgba8Srgb,
+    Bgra8Srgb,
+    Rgb10A2Unorm,
+    Rg11B10Float,
+}
+
+impl PreparedRenderTargetFormat {
+    pub const fn phoenix_v366_bpp(self)->usize{
+        match self {Self::Rgba16Float=>8,Self::R8Unorm=>1,_=>4}
+    }
+    /// Map a documented `DXGI_FORMAT` code to a Metal render-target format.
+    #[must_use]
+    pub const fn from_dxgi(format: u32) -> Option<Self> {
+        match format {
+            28 => Some(Self::Rgba8Unorm),
+            87 => Some(Self::Bgra8Unorm),
+            10 => Some(Self::Rgba16Float),
+            61 => Some(Self::R8Unorm),
+            29 => Some(Self::Rgba8Srgb),
+            91 => Some(Self::Bgra8Srgb),
+            24 => Some(Self::Rgb10A2Unorm),
+            26 => Some(Self::Rg11B10Float),
+            _ => None,
+        }
+    }
+
+    const fn metal(self) -> MTLPixelFormat {
+        match self {
+            Self::Rgba8Unorm => MTLPixelFormat::RGBA8Unorm,
+            Self::Bgra8Unorm => MTLPixelFormat::BGRA8Unorm,
+            Self::Rgba16Float => MTLPixelFormat::RGBA16Float,
+            Self::R8Unorm => MTLPixelFormat::R8Unorm,
+            Self::Rgba8Srgb => MTLPixelFormat::RGBA8Unorm_sRGB,
+            Self::Bgra8Srgb => MTLPixelFormat::BGRA8Unorm_sRGB,
+            Self::Rgb10A2Unorm => MTLPixelFormat::RGB10A2Unorm,
+            Self::Rg11B10Float => MTLPixelFormat::RG11B10Float,
+        }
+    }
+}
+
+/// Supported depth/stencil attachment formats for prepared native Metal pipelines.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum PreparedDepthFormat {
+    None,
+    Depth32Float,
+    Depth24UnormStencil8,
+    Depth32FloatStencil8,
+}
+
+impl PreparedDepthFormat {
+    /// Map a documented `DXGI_FORMAT` code to a Metal depth/stencil format.
+    #[must_use]
+    pub const fn from_dxgi(format: u32) -> Option<Self> {
+        match format {
+            0 => Some(Self::None),
+            40 => Some(Self::Depth32Float),
+            45 => Some(Self::Depth24UnormStencil8),
+            20 => Some(Self::Depth32FloatStencil8),
+            _ => None,
+        }
+    }
+
+    const fn metal(self) -> MTLPixelFormat {
+        match self {
+            Self::None => MTLPixelFormat::Invalid,
+            Self::Depth32Float => MTLPixelFormat::Depth32Float,
+            Self::Depth24UnormStencil8 => MTLPixelFormat::Depth24Unorm_Stencil8,
+            Self::Depth32FloatStencil8 => MTLPixelFormat::Depth32Float_Stencil8,
+        }
+    }
+}
+
+/// Per-attachment blend and write-mask state for a prepared Metal pipeline.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct PreparedBlendAttachment {
+    pub blend: Option<BlendState>,
+    pub write_mask: ColorWriteMask,
+}
+
+impl Default for PreparedBlendAttachment {
+    fn default() -> Self {
+        Self {
+            blend: None,
+            write_mask: ColorWriteMask::ALL,
+        }
+    }
+}
+
+/// Description used to compile, validate, and cache a native `MTLRenderPipelineState`.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct PreparedPipelineDesc {
+    pub msl: String,
+    pub entries: [String; 2],
+    pub color_formats: Vec<PreparedRenderTargetFormat>,
+    pub depth_format: PreparedDepthFormat,
+    pub sample_count: u32,
+    pub attachments: Vec<PreparedBlendAttachment>,
+}
+
+impl PreparedPipelineDesc {
+    /// Construct a default single-RGBA8Unorm pipeline description for compiled MSL.
+    #[must_use]
+    pub fn single_rgba8(msl: String, vertex_entry: &str, fragment_entry: &str) -> Self {
+        Self {
+            msl,
+            entries: [vertex_entry.to_string(), fragment_entry.to_string()],
+            color_formats: vec![PreparedRenderTargetFormat::Rgba8Unorm],
+            depth_format: PreparedDepthFormat::None,
+            sample_count: 1,
+            attachments: vec![PreparedBlendAttachment::default()],
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub(crate) struct PreparedPipelineKey {
+    msl: String,
+    entries: [String; 2],
+    color_formats: Vec<PreparedRenderTargetFormat>,
+    depth_format: PreparedDepthFormat,
+    sample_count: u32,
+    attachments: Vec<PreparedBlendAttachment>,
+}
+
+/// A compiled and validated native `MTLRenderPipelineState` with reflected binding slots.
+pub struct PreparedRenderPipeline {
+    pipeline: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    pub color_formats: Vec<PreparedRenderTargetFormat>,
+    pub depth_format: PreparedDepthFormat,
+    pub sample_count: u32,
+    pub vertex_buffer_slots: Vec<u8>,
+    pub fragment_buffer_slots: Vec<u8>,
+    pub vertex_texture_slots: Vec<u8>,
+    pub vertex_sampler_slots: Vec<u8>,
+    pub fragment_texture_slots: Vec<u8>,
+    pub fragment_sampler_slots: Vec<u8>,
+}
+
+// SAFETY: Metal pipeline state objects are immutable once created and safe to share across threads.
+unsafe impl Send for PreparedRenderPipeline {}
+// SAFETY: Metal pipeline state objects are immutable once created and safe to share across threads.
+unsafe impl Sync for PreparedRenderPipeline {}
+
+impl std::fmt::Debug for PreparedRenderPipeline {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreparedRenderPipeline")
+            .field("color_formats", &self.color_formats)
+            .field("depth_format", &self.depth_format)
+            .field("sample_count", &self.sample_count)
+            .field("vertex_buffer_slots", &self.vertex_buffer_slots)
+            .field("fragment_buffer_slots", &self.fragment_buffer_slots)
+            .field("fragment_texture_slots", &self.fragment_texture_slots)
+            .field("fragment_sampler_slots", &self.fragment_sampler_slots)
+            .finish()
+    }
+}
+
+fn collect_binding_slots(
+    bindings: &objc2_foundation::NSArray<ProtocolObject<dyn MTLBinding>>,
+    kind: MTLBindingType,
+) -> Vec<u8> {
+    let mut slots = Vec::new();
+    for binding in bindings {
+        if binding.r#type() == kind && binding.isUsed() {
+            if let Ok(slot) = u8::try_from(binding.index()) {
+                slots.push(slot);
+            }
+        }
+    }
+    slots.sort_unstable();
+    slots.dedup();
+    slots
+}
+
+impl NativeCompute {
+    /// Compile MSL, resolve entry points, build an `MTLRenderPipelineState` with
+    /// reflection, and cache it by full pipeline state identity.
+    pub fn prepare_render_pipeline(
+        &self,
+        desc: &PreparedPipelineDesc,
+    ) -> Result<std::sync::Arc<PreparedRenderPipeline>, MetalError> {
+        if !(1..=8).contains(&desc.color_formats.len()) {
+            return Err(MetalError::new(
+                "prepare_render_pipeline",
+                "expected 1..=8 color attachments",
+            ));
+        }
+        if !desc.attachments.is_empty() && desc.attachments.len() != desc.color_formats.len() {
+            return Err(MetalError::new(
+                "prepare_render_pipeline",
+                "attachment blend state count must match color format count",
+            ));
+        }
+        if desc.sample_count == 0
+            || !self
+                .device
+                .supportsTextureSampleCount(desc.sample_count as usize)
+        {
+            return Err(MetalError::new(
+                "prepare_render_pipeline",
+                format!("unsupported sample count {}", desc.sample_count),
+            ));
+        }
+        let entries_ref = [desc.entries[0].as_str(), desc.entries[1].as_str()];
+        validate_source(&desc.msl, &entries_ref)?;
+
+        let key = PreparedPipelineKey {
+            msl: desc.msl.clone(),
+            entries: desc.entries.clone(),
+            color_formats: desc.color_formats.clone(),
+            depth_format: desc.depth_format,
+            sample_count: desc.sample_count,
+            attachments: if desc.attachments.is_empty() {
+                vec![PreparedBlendAttachment::default(); desc.color_formats.len()]
+            } else {
+                desc.attachments.clone()
+            },
+        };
+
+        {
+            let cache = self
+                .render_pipelines
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(hit) = cache.get(&key) {
+                return Ok(std::sync::Arc::clone(hit));
+            }
+        }
+
+        let prepared = autoreleasepool(|_| -> Result<PreparedRenderPipeline, MetalError> {
+            let options = compile_options()?;
+            let library = self.compile_library(&desc.msl, &options)?;
+            let vertex = find_function(&library, &desc.entries[0])?;
+            let fragment = find_function(&library, &desc.entries[1])?;
+            let descriptor = MTLRenderPipelineDescriptor::new();
+            descriptor.setVertexFunction(Some(&vertex));
+            descriptor.setFragmentFunction(Some(&fragment));
+            descriptor.setRasterSampleCount(desc.sample_count as usize);
+
+            for (index, format) in desc.color_formats.iter().enumerate() {
+                // SAFETY: color_formats.len() is validated to be in 1..=8.
+                let attachment = unsafe {
+                    descriptor
+                        .colorAttachments()
+                        .objectAtIndexedSubscript(index)
+                };
+                attachment.setPixelFormat(format.metal());
+                let blend_cfg = key.attachments[index];
+                attachment.setWriteMask(blend_cfg.write_mask.metal());
+                attachment.setBlendingEnabled(blend_cfg.blend.is_some());
+                if let Some(blend) = blend_cfg.blend {
+                    attachment.setSourceRGBBlendFactor(blend.source_rgb.metal());
+                    attachment.setDestinationRGBBlendFactor(blend.destination_rgb.metal());
+                    attachment.setRgbBlendOperation(blend.rgb_operation.metal());
+                    attachment.setSourceAlphaBlendFactor(blend.source_alpha.metal());
+                    attachment.setDestinationAlphaBlendFactor(blend.destination_alpha.metal());
+                    attachment.setAlphaBlendOperation(blend.alpha_operation.metal());
+                }
+            }
+
+            if desc.depth_format != PreparedDepthFormat::None {
+                descriptor.setDepthAttachmentPixelFormat(desc.depth_format.metal());
+                if matches!(desc.depth_format,PreparedDepthFormat::Depth24UnormStencil8|PreparedDepthFormat::Depth32FloatStencil8) {
+                    descriptor.setStencilAttachmentPixelFormat(desc.depth_format.metal());
+                }
+            }
+
+            let mut reflection: Option<Retained<MTLAutoreleasedRenderPipelineReflection>> = None;
+            let pipeline = self
+                .device
+                .newRenderPipelineStateWithDescriptor_options_reflection_error(
+                    &descriptor,
+                    MTLPipelineOption::BindingInfo,
+                    Some(&mut reflection),
+                )
+                .map_err(|error| {
+                    MetalError::new(
+                        "newRenderPipelineStateWithDescriptor",
+                        error.localizedDescription().to_string(),
+                    )
+                })?;
+            let reflection = reflection.ok_or_else(|| {
+                MetalError::new(
+                    "newRenderPipelineStateWithDescriptor",
+                    "pipeline reflection was unavailable",
+                )
+            })?;
+            verify_render_validation(&pipeline)?;
+
+            let vertex_buffer_slots =
+                collect_binding_slots(&reflection.vertexBindings(), MTLBindingType::Buffer);
+            let fragment_buffer_slots =
+                collect_binding_slots(&reflection.fragmentBindings(), MTLBindingType::Buffer);
+            let vertex_texture_slots=collect_binding_slots(&reflection.vertexBindings(),MTLBindingType::Texture);
+            let vertex_sampler_slots=collect_binding_slots(&reflection.vertexBindings(),MTLBindingType::Sampler);
+            let fragment_texture_slots =
+                collect_binding_slots(&reflection.fragmentBindings(), MTLBindingType::Texture);
+            let fragment_sampler_slots =
+                collect_binding_slots(&reflection.fragmentBindings(), MTLBindingType::Sampler);
+
+            Ok(PreparedRenderPipeline {
+                pipeline,
+                color_formats: desc.color_formats.clone(),
+                depth_format: desc.depth_format,
+                sample_count: desc.sample_count,
+                vertex_buffer_slots,
+                fragment_buffer_slots,
+                vertex_texture_slots,
+                vertex_sampler_slots,
+                fragment_texture_slots,
+                fragment_sampler_slots,
+            })
+        })?;
+
+        let arc = std::sync::Arc::new(prepared);
+        let mut cache = self
+            .render_pipelines
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let entry = cache.entry(key).or_insert_with(|| std::sync::Arc::clone(&arc));
+        Ok(std::sync::Arc::clone(entry))
+    }
+
+    /// Number of cached prepared render pipelines.
+    #[must_use]
+    pub fn prepared_pipeline_cache_len(&self) -> usize {
+        self.render_pipelines
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len()
+    }
+
+    /// Clear all cached prepared render pipelines.
+    pub fn clear_prepared_pipeline_cache(&self) {
+        self.render_pipelines
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+    }
+
+    /// Draw geometry into an RGBA8Unorm target using an already-prepared native pipeline.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_with_prepared_pipeline(
+        &self,
+        prepared: &PreparedRenderPipeline,
+        vertex_buffers: &[MetalBufferStream<'_>],
+        constant_buffers: &[MetalBufferStream<'_>],
+        index_buffer: Option<(&[u32], u32)>,
+        vertex_count: u32,
+        instance_count: u32,
+        [width, height]: [usize; 2],
+        clear: [u8; 4],
+        initial_pixels: Option<&[u8]>,
+        sampled: Option<(
+            &crate::texture_pipeline::MetalRgba8Texture,
+            &crate::sampler::MetalSampler,
+        )>,
+    ) -> Result<Vec<u8>, MetalError> {
+        self.render_prepared_impl(prepared,vertex_buffers,constant_buffers,index_buffer,vertex_count,instance_count,[width,height],clear,initial_pixels,sampled,None,false,None,None)
+    }
+
+    /// Checked draw path for translated V36 shaders; the fault word is
+    /// owned by the renderer, not supplied by guest memory.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_with_prepared_pipeline_checked(
+        &self, prepared: &PreparedRenderPipeline,
+        root: MetalBufferStream<'_>, index_buffer: Option<(&[u32],u32)>,
+        vertex_count:u32, instance_count:u32, extent:[usize;2],
+        clear:[u8;4], initial_pixels:Option<&[u8]>, fault_slot:u8,
+    ) -> Result<Vec<u8>,MetalError> {
+        if root.bytes.len()<16 || root.bytes.len()%4!=0 {
+            return Err(MetalError::new("V36 root ABI","short or unaligned packet"));
+        }
+        let declared=u32::from_le_bytes(root.bytes[..4].try_into().expect("checked header")) as usize;
+        let expected=declared.checked_add(19).map(|n|n&!3);
+        if declared==0 || expected!=Some(root.bytes.len()) {
+            return Err(MetalError::new("V36 root ABI","declared extent disagrees with actual Metal buffer"));
+        }
+        self.render_prepared_impl(prepared,&[root],&[],index_buffer,vertex_count,instance_count,extent,clear,initial_pixels,None,Some(fault_slot),false,None,None)
+    }
+
+    /// Return native format bytes (not normalized RGBA8). Checked V36 root
+    /// and fault ABI is identical to the existing RGBA8 wrapper.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_with_prepared_pipeline_raw_checked(
+        &self,prepared:&PreparedRenderPipeline,root:MetalBufferStream<'_>,index_buffer:Option<(&[u32],u32)>,
+        vertex_count:u32,instance_count:u32,extent:[usize;2],clear:[u8;4],initial_pixels:Option<&[u8]>,fault_slot:u8
+    )->Result<Vec<u8>,MetalError>{
+        if root.bytes.len()<16||root.bytes.len()%4!=0{return Err(MetalError::new("V36.6 root ABI","invalid packet"));}
+        let declared=u32::from_le_bytes(root.bytes[..4].try_into().unwrap()) as usize;
+        if declared==0||declared.checked_add(19).map(|n|n&!3)!=Some(root.bytes.len()){return Err(MetalError::new("V36.6 root ABI","extent mismatch"));}
+        self.render_prepared_impl(prepared,&[root],&[],index_buffer,vertex_count,instance_count,extent,clear,initial_pixels,None,Some(fault_slot),true,None,None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn phoenix_v368_render_depth_checked(&self,prepared:&PreparedRenderPipeline,root:MetalBufferStream<'_>,indices:Option<(&[u32],u32)>,count:u32,extent:[usize;2],clear:[u8;4],initial:Option<&[u8]>,fault_slot:u8,depth:&crate::resources::PhoenixV16Msaa,state:DepthState)->Result<Vec<u8>,MetalError>{
+        if root.bytes.len()<16||root.bytes.len()%4!=0{return Err(MetalError::new("V36.8 root","bad packet"));}
+        let n=u32::from_le_bytes(root.bytes[..4].try_into().unwrap()) as usize;
+        if n==0||n.checked_add(19).map(|v|v&!3)!=Some(root.bytes.len()){return Err(MetalError::new("V36.8 root","extent mismatch"));}
+        self.render_prepared_impl(prepared,&[root],&[],indices,count,1,extent,clear,initial,None,Some(fault_slot),true,Some((depth,state)),None)
+    }
+
+
+    /// Same checked shader ABI, with explicit D3D12 symmetric stencil state.
+    #[allow(clippy::too_many_arguments)]
+    pub fn phoenix_v371_render_stencil_checked(&self,prepared:&PreparedRenderPipeline,root:MetalBufferStream<'_>,indices:Option<(&[u32],u32)>,count:u32,extent:[usize;2],clear:[u8;4],initial:Option<&[u8]>,fault_slot:u8,depth:&crate::resources::PhoenixV16Msaa,state:DepthState,stencil:[u32;7],reference:u32)->Result<Vec<u8>,MetalError>{
+        if root.bytes.len()<16||root.bytes.len()%4!=0{return Err(MetalError::new("V37.1 root","bad packet"));}
+        let n=u32::from_le_bytes(root.bytes[..4].try_into().unwrap())as usize;
+        if n==0||n.checked_add(19).map(|v|v&!3)!=Some(root.bytes.len()){return Err(MetalError::new("V37.1 root","extent mismatch"));}
+        self.render_prepared_impl(prepared,&[root],&[],indices,count,1,extent,clear,initial,None,Some(fault_slot),true,Some((depth,state)),Some((stencil,reference)))
+    }
+    fn phoenix_v371_depth_state(&self,state:DepthState,stencil:[u32;7])->Result<Retained<ProtocolObject<dyn MTLDepthStencilState>>,MetalError>{
+        use objc2_metal::{MTLStencilDescriptor,MTLStencilOperation as O};
+        if stencil[0]==0{return self.depth_state(state);}
+        let err=||MetalError::new("V37.1 stencil","invalid stencil state");
+        if stencil[0]!=1||stencil[1]>255||stencil[2]>255{return Err(err());}
+        let op=|n|Ok(match n{1=>O::Keep,2=>O::Zero,3=>O::Replace,4=>O::IncrementClamp,5=>O::DecrementClamp,6=>O::Invert,7=>O::IncrementWrap,8=>O::DecrementWrap,_=>return Err(err())});
+        let compare=match stencil[6]{1=>DepthCompare::Never,2=>DepthCompare::Less,3=>DepthCompare::Equal,4=>DepthCompare::LessEqual,5=>DepthCompare::Greater,6=>DepthCompare::NotEqual,7=>DepthCompare::GreaterEqual,8=>DepthCompare::Always,_=>return Err(err())};
+        let face=MTLStencilDescriptor::new();face.setStencilCompareFunction(compare.metal());face.setStencilFailureOperation(op(stencil[3])?);face.setDepthFailureOperation(op(stencil[4])?);face.setDepthStencilPassOperation(op(stencil[5])?);face.setReadMask(stencil[1]);face.setWriteMask(stencil[2]);
+        let d=MTLDepthStencilDescriptor::new();d.setDepthCompareFunction(state.compare.metal());d.setDepthWriteEnabled(state.write);d.setFrontFaceStencil(Some(&face));d.setBackFaceStencil(Some(&face));
+        self.device.newDepthStencilStateWithDescriptor(&d).ok_or_else(||MetalError::new("V37.1 stencil","native state creation failed"))
+    }
+
+    /// Draw independently authored, bounds-checked translated MSL with
+    /// multiple sampled resources. The caller must prove buffer extents and
+    /// texture initialization before calling. Returns native format bytes.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_with_resource_bindings(
+        &self, prepared:&PreparedRenderPipeline,
+        vertex_buffers:&[MetalBufferStream<'_>], constant_buffers:&[MetalBufferStream<'_>],
+        indices:Option<(&[u32],u32)>, vertex_count:u32, instance_count:u32,
+        extent:[usize;2], clear:[u8;4], initial:Option<&[u8]>,
+        textures:&[MetalTextureBinding<'_>], samplers:&[MetalSamplerBinding<'_>],
+        fault_slot:Option<u8>, depth:Option<(&crate::resources::PhoenixV16Msaa,DepthState)>,
+        stencil:Option<([u32;7],u32)>,
+    )->Result<Vec<u8>,MetalError>{
+        self.render_prepared_bindings_impl(prepared,vertex_buffers,constant_buffers,indices,vertex_count,instance_count,extent,clear,initial,textures,samplers,fault_slot,true,depth,stencil)
+    }
+
+    // Preserve the original single-sampler API for existing callers.
+    #[allow(clippy::too_many_arguments)]
+    fn render_prepared_impl(
+        &self, prepared:&PreparedRenderPipeline,
+        vertex_buffers:&[MetalBufferStream<'_>], constant_buffers:&[MetalBufferStream<'_>],
+        indices:Option<(&[u32],u32)>, vertex_count:u32, instance_count:u32,
+        extent:[usize;2], clear:[u8;4], initial:Option<&[u8]>,
+        sampled:Option<(&crate::texture_pipeline::MetalRgba8Texture,&crate::sampler::MetalSampler)>,
+        fault_slot:Option<u8>, raw_format:bool,
+        depth:Option<(&crate::resources::PhoenixV16Msaa,DepthState)>,
+        stencil:Option<([u32;7],u32)>,
+    )->Result<Vec<u8>,MetalError>{
+        let mut textures=Vec::new();let mut samplers=Vec::new();
+        if let Some((texture,sampler))=sampled {
+            // A legacy caller may supply a pair to a pipeline that uses only
+            // one of the two objects. Do not bind unused objects.
+            if prepared.fragment_texture_slots.contains(&0){textures.push(MetalTextureBinding{stage:MetalResourceStage::Fragment,slot:0,texture});}
+            if prepared.fragment_sampler_slots.contains(&0){samplers.push(MetalSamplerBinding{stage:MetalResourceStage::Fragment,slot:0,sampler});}
+        }
+        self.render_prepared_bindings_impl(prepared,vertex_buffers,constant_buffers,indices,vertex_count,instance_count,extent,clear,initial,&textures,&samplers,fault_slot,raw_format,depth,stencil)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_prepared_bindings_impl(
+        &self,
+        prepared: &PreparedRenderPipeline,
+        vertex_buffers: &[MetalBufferStream<'_>],
+        constant_buffers: &[MetalBufferStream<'_>],
+        index_buffer: Option<(&[u32], u32)>,
+        vertex_count: u32,
+        instance_count: u32,
+        [width, height]: [usize; 2],
+        clear: [u8; 4],
+        initial_pixels: Option<&[u8]>,
+        textures: &[MetalTextureBinding<'_>],
+        samplers: &[MetalSamplerBinding<'_>],
+        fault_slot: Option<u8>,
+        raw_format: bool,
+        depth:Option<(&crate::resources::PhoenixV16Msaa,DepthState)>,
+        stencil_state:Option<([u32;7],u32)>,
+    ) -> Result<Vec<u8>, MetalError> {
+        validate_geometry_streams(vertex_buffers, constant_buffers)?;
+        if let Some(slot)=fault_slot {
+            if slot>MAX_GEOMETRY_SLOT || vertex_buffers.iter().chain(constant_buffers).any(|s|s.slot==slot) ||
+                !prepared.vertex_buffer_slots.contains(&slot) {
+                return Err(MetalError::new("V36 fault ABI","invalid reflected fault binding"));
+            }
+        }
+        if prepared.color_formats.len()!=1||((depth.is_some()&&prepared.depth_format!=PreparedDepthFormat::Depth32FloatStencil8)||(depth.is_none()&&prepared.depth_format!=PreparedDepthFormat::None))||prepared.sample_count!=1||(!raw_format&&prepared.color_formats[0]!=PreparedRenderTargetFormat::Rgba8Unorm){
+            return Err(MetalError::new("render_with_prepared_pipeline","unsupported attachment configuration"));
+        }
+        let format=prepared.color_formats[0];let bpp=format.phoenix_v366_bpp();
+        if instance_count == 0 {
+            return Err(MetalError::new(
+                "render_with_prepared_pipeline",
+                "instance_count must be nonzero",
+            ));
+        }
+        if vertex_count == 0 || vertex_count > MAX_GEOMETRY_VERTICES || !vertex_count.is_multiple_of(3) {
+            return Err(MetalError::new(
+                "render_with_prepared_pipeline",
+                "expected a nonzero triangle-list vertex count",
+            ));
+        }
+        let limit=if fault_slot.is_some()||raw_format{4096usize*4096}else{MAX_PIXELS}; // PHOENIX_V44_EXPLICIT_NATIVE
+        let pixels=width.checked_mul(height).filter(|&n| n>0 && n<=limit && width<=4096 && height<=4096)
+            .ok_or_else(||MetalError::new("render bounds","unsupported render target extent"))?;
+        if let Some(existing) = initial_pixels
+            && existing.len() != pixels * bpp
+        {
+            return Err(MetalError::new(
+                "render_with_prepared_pipeline",
+                "initial_pixels length does not match viewport",
+            ));
+        }
+
+        for &slot in &prepared.vertex_buffer_slots {
+            let bound = vertex_buffers.iter().any(|s| s.slot == slot)
+                || constant_buffers.iter().any(|s| s.slot == slot);
+            if !bound && fault_slot!=Some(slot) {
+                return Err(MetalError::new(
+                    "render_with_prepared_pipeline",
+                    format!("missing required vertex buffer binding at slot {slot}"),
+                ));
+            }
+        }
+        for &slot in &prepared.fragment_buffer_slots {
+            let bound = constant_buffers.iter().any(|s| s.slot == slot);
+            if !bound && fault_slot!=Some(slot) {
+                return Err(MetalError::new(
+                    "render_with_prepared_pipeline",
+                    format!("missing required fragment constant buffer binding at slot {slot}"),
+                ));
+            }
+        }
+        for (stage,ts,ss) in [
+            (MetalResourceStage::Vertex,&prepared.vertex_texture_slots,&prepared.vertex_sampler_slots),
+            (MetalResourceStage::Fragment,&prepared.fragment_texture_slots,&prepared.fragment_sampler_slots),
+        ] {
+            phoenix_v374_slots(textures.iter().filter(|b|b.stage==stage).map(|b|b.slot),ts,"textures")?;
+            phoenix_v374_slots(samplers.iter().filter(|b|b.stage==stage).map(|b|b.slot),ss,"samplers")?;
+        }
+        if stencil_state.is_some()&&depth.is_none(){return Err(MetalError::new("multi-resource binding","stencil requires depth/stencil attachment"));}
+
+        autoreleasepool(|_| {
+            // SAFETY: The nonzero dimensions are bounded by MAX_PIXELS, and RGBA8Unorm is renderable.
+            let texture_descriptor = unsafe {
+                MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
+                    format.metal(),
+                    width,
+                    height,
+                    false,
+                )
+            };
+            texture_descriptor.setStorageMode(MTLStorageMode::Shared);
+            texture_descriptor.setUsage(MTLTextureUsage::RenderTarget);
+            let texture = self
+                .device
+                .newTextureWithDescriptor(&texture_descriptor)
+                .ok_or_else(|| {
+                    MetalError::new("newTextureWithDescriptor", "render target allocation failed")
+                })?;
+
+            let pass = MTLRenderPassDescriptor::renderPassDescriptor();
+            let [red, green, blue, alpha] = clear.map(|value| f64::from(value) / 255.0);
+            // SAFETY: Slot 0 is always present on MTLRenderPassDescriptor.
+            let color = unsafe { pass.colorAttachments().objectAtIndexedSubscript(0) };
+            color.setTexture(Some(&texture));
+            if let Some(existing) = initial_pixels {
+                let region = MTLRegion {
+                    origin: MTLOrigin { x: 0, y: 0, z: 0 },
+                    size: MTLSize {
+                        width,
+                        height,
+                        depth: 1,
+                    },
+                };
+                // SAFETY: existing has length width * height * 4 and texture is RGBA8Unorm Shared.
+                unsafe {
+                    texture.replaceRegion_mipmapLevel_withBytes_bytesPerRow(
+                        region,
+                        0,
+                        NonNull::new(existing.as_ptr().cast_mut().cast()).expect("non-null pixels"),
+                        width * bpp,
+                    );
+                }
+                color.setLoadAction(MTLLoadAction::Load);
+            } else {
+                color.setLoadAction(MTLLoadAction::Clear);
+                color.setClearColor(MTLClearColor {
+                    red,
+                    green,
+                    blue,
+                    alpha,
+                });
+            }
+            color.setStoreAction(MTLStoreAction::Store);
+            let zstate=if let Some((token,state))=depth{
+                let tex=token.phoenix_v368_depth_texture()?;
+                if tex.width()!=width||tex.height()!=height{return Err(MetalError::new("V36.8 DSV","extent mismatch"));}
+                let z=pass.depthAttachment();z.setTexture(Some(tex));z.setLoadAction(MTLLoadAction::Load);z.setStoreAction(MTLStoreAction::Store);
+                let stencil=pass.stencilAttachment();stencil.setTexture(Some(tex));stencil.setLoadAction(MTLLoadAction::Load);stencil.setStoreAction(MTLStoreAction::Store);
+                Some(if let Some((stencil,_))=stencil_state{self.phoenix_v371_depth_state(state,stencil)?}else{self.depth_state(state)?})
+            }else{None};
+
+            let command = self
+                .queue
+                .commandBuffer()
+                .ok_or_else(|| MetalError::new("commandBuffer", "command buffer creation failed"))?;
+            let encoder = command
+                .renderCommandEncoderWithDescriptor(&pass)
+                .ok_or_else(|| {
+                    MetalError::new("renderCommandEncoderWithDescriptor", "encoder creation failed")
+                })?;
+            encoder.setRenderPipelineState(&prepared.pipeline);
+            if let Some(z)=zstate.as_ref(){encoder.setDepthStencilState(Some(z));if let Some((_,reference))=stencil_state{encoder.setStencilReferenceValue(reference&255);}}
+            encoder.setViewport(MTLViewport {
+                originX: 0.0,
+                originY: 0.0,
+                width: width as f64,
+                height: height as f64,
+                znear: 0.0,
+                zfar: 1.0,
+            });
+
+            let fault_buffer=if let Some(slot)=fault_slot {
+                let buffer=self.new_buffer(&[0u32])?;
+                // SAFETY: slot is validated and storage is retained through completion.
+                unsafe {
+                    encoder.setVertexBuffer_offset_atIndex(Some(&buffer),0,usize::from(slot));
+                    encoder.setFragmentBuffer_offset_atIndex(Some(&buffer),0,usize::from(slot));
+                }
+                Some(buffer)
+            }else{None};
+            let mut retained_buffers = Vec::new();
+            for stream in vertex_buffers {
+                let buffer = self.new_stream_buffer(stream.bytes)?;
+                // SAFETY: stream.slot <= MAX_GEOMETRY_SLOT.
+                unsafe { encoder.setVertexBuffer_offset_atIndex(Some(&buffer), 0, usize::from(stream.slot)) };
+                retained_buffers.push(buffer);
+            }
+            for stream in constant_buffers {
+                let buffer = self.new_stream_buffer(stream.bytes)?;
+                // SAFETY: stream.slot <= MAX_GEOMETRY_SLOT.
+                unsafe { encoder.setVertexBuffer_offset_atIndex(Some(&buffer), 0, usize::from(stream.slot)) };
+                // SAFETY: stream.slot <= MAX_GEOMETRY_SLOT.
+                unsafe { encoder.setFragmentBuffer_offset_atIndex(Some(&buffer), 0, usize::from(stream.slot)) };
+                retained_buffers.push(buffer);
+            }
+            // SAFETY: every binding matches a unique reflected slot. The
+            // caller retains texture and sampler objects through completion.
+            unsafe {
+                for b in textures {
+                    match b.stage {
+                        MetalResourceStage::Vertex=>encoder.setVertexTexture_atIndex(Some(b.texture.raw()),usize::from(b.slot)),
+                        MetalResourceStage::Fragment=>encoder.setFragmentTexture_atIndex(Some(b.texture.raw()),usize::from(b.slot)),
+                    }
+                }
+                for b in samplers {
+                    match b.stage {
+                        MetalResourceStage::Vertex=>encoder.setVertexSamplerState_atIndex(Some(b.sampler.raw()),usize::from(b.slot)),
+                        MetalResourceStage::Fragment=>encoder.setFragmentSamplerState_atIndex(Some(b.sampler.raw()),usize::from(b.slot)),
+                    }
+                }
+            }
+
+            if let Some((indices, index_count)) = index_buffer {
+                if index_count == 0 || !index_count.is_multiple_of(3) || indices.len() < index_count as usize {
+                    return Err(MetalError::new(
+                        "render_with_prepared_pipeline",
+                        "invalid index buffer count",
+                    ));
+                }
+                let ib = self.new_buffer(&indices[..index_count as usize])?;
+                // SAFETY: index buffer is validated to hold at least index_count u32 indices.
+                unsafe {
+                    encoder.drawIndexedPrimitives_indexCount_indexType_indexBuffer_indexBufferOffset_instanceCount(
+                        MTLPrimitiveType::Triangle,
+                        index_count as usize,
+                        MTLIndexType::UInt32,
+                        &ib,
+                        0,
+                        instance_count as usize,
+                    );
+                }
+                retained_buffers.push(ib);
+            } else {
+                // SAFETY: vertex_count is a nonzero multiple of 3 and instance_count > 0.
+                unsafe {
+                    encoder.drawPrimitives_vertexStart_vertexCount_instanceCount(
+                        MTLPrimitiveType::Triangle,
+                        0,
+                        vertex_count as usize,
+                        instance_count as usize,
+                    );
+                }
+            }
+            encoder.endEncoding();
+            complete_command(&command)?;
+            if let Some(buffer)=fault_buffer {
+                // SAFETY: the renderer allocated one shared u32, initialized it,
+                // and waited for the command buffer to complete before reading.
+                let status=unsafe{buffer.contents().cast::<u32>().as_ptr().read()};
+                if status!=0 { return Err(MetalError::new("V36 shader execution",format!("translated graphics fault bits {status:#x}"))); }
+            }
+            drop(retained_buffers);
+
+            let mut out = vec![0u8; pixels * bpp];
+            let region = MTLRegion {
+                origin: MTLOrigin { x: 0, y: 0, z: 0 },
+                size: MTLSize {
+                    width,
+                    height,
+                    depth: 1,
+                },
+            };
+            // SAFETY: out has length width * height * 4 and texture is RGBA8Unorm Shared.
+            unsafe {
+                texture.getBytes_bytesPerRow_fromRegion_mipmapLevel(
+                    NonNull::new(out.as_mut_ptr().cast()).expect("non-null pixel buffer"),
+                    width * bpp,
+                    region,
+                    0,
+                );
+            }
+            Ok(out)
+        })
+    }
+}
+
+
+/// One draw in a prepared native attachment pass. The pipeline's color and
+/// depth formats must match the pass; buffer bindings are checked against
+/// Metal reflection. This is a bounded host API, not a console DSV contract.
+pub struct PhoenixV366DepthDraw<'a>{
+    pub pipeline:&'a PreparedRenderPipeline,
+    pub vertex_buffers:&'a [MetalBufferStream<'a>],
+    pub constants:&'a [MetalBufferStream<'a>],
+    pub vertex_count:u32,
+    pub depth:DepthState,
+}
+
+impl NativeCompute {
+    /// Execute explicit color clear in its actual native pixel format.
+    pub fn phoenix_v366_clear_color(&self,format:PreparedRenderTargetFormat,[w,h]:[usize;2],rgba:[f32;4])->Result<Vec<u8>,MetalError>{
+        if w==0||h==0||w>4096||h>4096||rgba.iter().any(|x|!x.is_finite()){return Err(MetalError::new("V36.6 clear","invalid extent or color"));}
+        autoreleasepool(|_|{
+            let texture=self.new_target(format.metal(),w,h,MTLStorageMode::Shared,MTLTextureUsage::RenderTarget)?;
+            let pass=MTLRenderPassDescriptor::renderPassDescriptor();
+            let color=unsafe{pass.colorAttachments().objectAtIndexedSubscript(0)};
+            color.setTexture(Some(&texture));color.setLoadAction(MTLLoadAction::Clear);color.setStoreAction(MTLStoreAction::Store);
+            let [red,green,blue,alpha]=rgba.map(f64::from);
+            color.setClearColor(MTLClearColor{red,green,blue,alpha});
+            let command=self.queue.commandBuffer().ok_or_else(||MetalError::new("V36.6 clear","command buffer"))?;
+            let encoder=command.renderCommandEncoderWithDescriptor(&pass).ok_or_else(||MetalError::new("V36.6 clear","encoder"))?;
+            encoder.endEncoding();complete_command(&command)?;
+            let bpp=format.phoenix_v366_bpp();let mut output=vec![0;w*h*bpp];
+            // SAFETY: shared texture, GPU completion observed, exact allocation.
+            unsafe{texture.getBytes_bytesPerRow_fromRegion_mipmapLevel(NonNull::from(output.as_mut_slice()).cast(),w*bpp,whole(w,h),0);}
+            Ok(output)
+        })
+    }
+
+    /// Native single-sample depth pass. Color is returned in its true storage
+    /// representation; D32 depth is read back through the existing compute
+    /// path. D32S8 uses an actual combined attachment, with stencil testing
+    /// disabled, and returns color only. No depth state is inferred from MSL.
+    pub fn phoenix_v366_depth_pass(&self,extent:[usize;2],format:PreparedRenderTargetFormat,depth_format:PreparedDepthFormat,
+        clear_color:[f32;4],clear_depth:f32,draws:&[PhoenixV366DepthDraw<'_>])->Result<(Vec<u8>,Option<Vec<f32>>),MetalError>{
+        let [w,h]=extent;
+        let pixels=w.checked_mul(h).filter(|n|*n>0&&*n<=MAX_PIXELS).ok_or_else(||MetalError::new("V36.6 depth pass","invalid extent"))?;
+        if !matches!(depth_format,PreparedDepthFormat::Depth32Float|PreparedDepthFormat::Depth32FloatStencil8)||!clear_depth.is_finite()||!(0.0..=1.0).contains(&clear_depth)||clear_color.iter().any(|x|!x.is_finite())||draws.is_empty()||draws.len()>16{return Err(MetalError::new("V36.6 depth pass","invalid attachment or draw count"));}
+        for d in draws {
+            let p=d.pipeline;
+            validate_geometry_streams(d.vertex_buffers,d.constants)?;
+            if p.color_formats.as_slice()!=[format]||p.depth_format!=depth_format||p.sample_count!=1||d.vertex_count==0||d.vertex_count>MAX_GEOMETRY_VERTICES||!d.vertex_count.is_multiple_of(3)||!p.fragment_texture_slots.is_empty()||!p.fragment_sampler_slots.is_empty()||
+                p.vertex_buffer_slots.iter().any(|slot|!d.vertex_buffers.iter().chain(d.constants.iter()).any(|s|s.slot==*slot))||
+                p.fragment_buffer_slots.iter().any(|slot|!d.constants.iter().any(|s|s.slot==*slot)){
+                return Err(MetalError::new("V36.6 depth pass","pipeline attachment or reflected binding mismatch"));
+            }
+        }
+        autoreleasepool(|_|{
+            let color=self.new_target(format.metal(),w,h,MTLStorageMode::Shared,MTLTextureUsage::RenderTarget)?;
+            let depth=self.new_target(depth_format.metal(),w,h,MTLStorageMode::Private,MTLTextureUsage::RenderTarget|MTLTextureUsage::ShaderRead)?;
+            let pass=MTLRenderPassDescriptor::renderPassDescriptor();
+            let attachment=unsafe{pass.colorAttachments().objectAtIndexedSubscript(0)};
+            attachment.setTexture(Some(&color));attachment.setLoadAction(MTLLoadAction::Clear);attachment.setStoreAction(MTLStoreAction::Store);
+            let [red,green,blue,alpha]=clear_color.map(f64::from);attachment.setClearColor(MTLClearColor{red,green,blue,alpha});
+            let z=pass.depthAttachment();z.setTexture(Some(&depth));z.setLoadAction(MTLLoadAction::Clear);z.setClearDepth(f64::from(clear_depth));z.setStoreAction(MTLStoreAction::Store);
+            if depth_format==PreparedDepthFormat::Depth32FloatStencil8 {
+                let stencil=pass.stencilAttachment();stencil.setTexture(Some(&depth));stencil.setLoadAction(MTLLoadAction::Clear);stencil.setClearStencil(0);stencil.setStoreAction(MTLStoreAction::Store);
+            }
+            // Build all fallible buffers and depth states before beginning an encoder.
+            let mut jobs=Vec::with_capacity(draws.len());
+            for d in draws {
+                let state=self.depth_state(d.depth)?;
+                let mut buffers=Vec::new();
+                for (stream,is_constant) in d.vertex_buffers.iter().map(|s|(s,false)).chain(d.constants.iter().map(|s|(s,true))){
+                    buffers.push((stream.slot,is_constant,self.new_stream_buffer(stream.bytes)?));
+                }
+                jobs.push((state,buffers));
+            }
+            let command=self.queue.commandBuffer().ok_or_else(||MetalError::new("V36.6 depth pass","command buffer"))?;
+            let encoder=command.renderCommandEncoderWithDescriptor(&pass).ok_or_else(||MetalError::new("V36.6 depth pass","encoder"))?;
+            encoder.setViewport(MTLViewport{originX:0.0,originY:0.0,width:w as f64,height:h as f64,znear:0.0,zfar:1.0});
+            for (draw,(state,buffers)) in draws.iter().zip(jobs.iter()){
+                encoder.setRenderPipelineState(&draw.pipeline.pipeline);encoder.setDepthStencilState(Some(state));
+                for (slot,both,buffer) in buffers {
+                    unsafe {encoder.setVertexBuffer_offset_atIndex(Some(buffer),0,usize::from(*slot));if *both{encoder.setFragmentBuffer_offset_atIndex(Some(buffer),0,usize::from(*slot));}}
+                }
+                unsafe{encoder.drawPrimitives_vertexStart_vertexCount_instanceCount(MTLPrimitiveType::Triangle,0,draw.vertex_count as usize,1);}
+            }
+            encoder.endEncoding();complete_command(&command)?;
+            let bpp=format.phoenix_v366_bpp();let mut output=vec![0;pixels*bpp];
+            unsafe{color.getBytes_bytesPerRow_fromRegion_mipmapLevel(NonNull::from(output.as_mut_slice()).cast(),w*bpp,whole(w,h),0);}
+            let depth=if depth_format==PreparedDepthFormat::Depth32Float{
+                Some(self.run(DEPTH_READBACK,"read_depth",ComputeInput::Texture(&depth,pixels))?.output.into_iter().map(f32::from_bits).collect())
+            }else{None};
+            Ok((output,depth))
+        })
     }
 }

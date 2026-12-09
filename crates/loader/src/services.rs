@@ -13,6 +13,7 @@ mod advapi;
 mod apu_memory;
 mod audio_hal_fixture;
 mod bink_allocator;
+mod phoenix_clxiv_xmem;
 mod bink_container;
 mod bink_playback_fixture;
 mod bink_workers;
@@ -23,6 +24,8 @@ mod codepages;
 mod com;
 mod com_ext;
 pub mod com_fixture;
+pub mod com_local_server;
+pub mod com_provider;
 mod compare;
 mod console;
 pub(crate) mod crt;
@@ -50,6 +53,7 @@ mod cxx_abi;
 pub mod d2d1;
 pub mod d3d11;
 mod d3d12;
+mod d3d12_device;
 mod d3d12_xs_fixture;
 pub mod d3d9;
 mod d3d_root_blob;
@@ -60,6 +64,8 @@ mod dinput8;
 pub mod dsound;
 mod dstorage;
 pub mod dwrite;
+mod datetime;
+mod dstorage_identity;
 mod dxgi;
 mod environment;
 mod errors;
@@ -73,6 +79,7 @@ mod gameinput_v0;
 pub mod gaming_runtime;
 pub mod gdi32;
 mod gdk_queue;
+pub(crate) mod gdk_queue;
 mod graphics;
 mod graphics_frame;
 mod graphics_raytracing;
@@ -118,6 +125,12 @@ mod nls;
 pub(crate) mod ntdll_abi;
 mod ole_storage;
 mod oleauto;
+mod phoenix_cert_wnf;
+mod phoenix_desktop_queries;
+mod phoenix_final_queries;
+mod phoenix_final_services;
+mod phoenix_private_crt;
+mod phoenix_provider_services;
 mod platform_fixture;
 mod pointer;
 mod process;
@@ -142,6 +155,19 @@ pub(crate) mod threads;
 mod user32;
 pub mod wasapi;
 mod wincodec;
+mod win32_compat_batch194;
+mod win32_compat_batch196;
+mod win32_compat_batch197;
+mod win32_compat_batch198;
+mod win32_compat_batch199;
+mod win32_compat_batch200;
+mod win32_compat_batch201;
+mod win32_compat_batch202;
+mod win32_compat_batch204;
+mod win32_compat_batch208;
+mod win32_compat_batch210;
+mod win32_compat_batch212;
+mod win32_compat_batch213;
 mod winhttp;
 mod winmm;
 mod winrt;
@@ -163,6 +189,7 @@ mod xgamesave;
 mod xinput;
 mod xnetworking;
 mod xuser;
+mod xsystem_runtime;
 
 use crate::runtime::HResult;
 pub use crt_arguments::{MAX_PROGRAM_ARGUMENT_BYTES, ProgramArgumentsError};
@@ -414,6 +441,15 @@ struct ObjectState {
     child_processes: BTreeMap<u32, Weak<ChildProcess>>,
     files: BTreeMap<String, Arc<Mutex<SparsePageStorage>>>,
     object_security: advapi::object_security::ObjectSecurity,
+    power_requests200: BTreeMap<u64, (u32, [u32; 4])>,
+    named_events200: BTreeMap<(u32, String), Weak<Mutex<events::Waitable>>>,
+    named_mappings203: BTreeMap<(u32, String), (u64, Weak<Mutex<SparsePageStorage>>, u32)>,
+    /// Pending launches and open handles own the process objects.
+    child_processes: BTreeMap<u32, Weak<ChildProcess>>,
+    files: BTreeMap<String, Arc<Mutex<SparsePageStorage>>>,
+    // PHOENIX_CXIII_STREAM: metadata entries share the existing name/handle
+    // model; actual bytes are obtained only through the admitted descriptor.
+    cxiii_streams: BTreeMap<String, std::fs::File>,
     /// Per-file times as Windows FILETIMEs: creation, access, write. An
     /// entry appears when the file does and moves with it; a file without
     /// one reports the fixed Unix epoch, the answer of a drive that does
@@ -579,7 +615,13 @@ impl ObjectState {
     }
 
     fn handle_after(&self, count: usize) -> Option<u64> {
-        if count > MAX_OBJECT_HANDLES.saturating_sub(self.handles.len()) {
+        if count
+            > MAX_OBJECT_HANDLES.saturating_sub(
+                self.handles
+                    .len()
+                    .saturating_add(self.power_requests200.len()),
+            )
+        {
             return None;
         }
         self.last_handle.checked_add(4 * count as u64)
@@ -686,6 +728,7 @@ pub struct ServicesState {
     pub(crate) managed_child: bool,
     child_interpreted: AtomicBool,
     child_quantum: AtomicUsize,
+    windows: Arc<Mutex<user32::WindowState>>,
     provisioned_modules: Mutex<Option<Arc<crate::module_store::ProvisionedModuleStore>>>,
     last_errors: Mutex<BTreeMap<u64, u32>>,
     error_mode: Mutex<u32>,
@@ -693,14 +736,18 @@ pub struct ServicesState {
     /// UTF-8 narrow paths in either mode.
     file_apis_ansi: AtomicBool,
     crt_arguments: Mutex<crt_arguments::CrtArguments>,
+    /// Live guest `_create_locale` handles and their bounded encoding choice.
+    pub(crate) crt_format_locales: Mutex<BTreeMap<u64, crt_format::GuestEncoding>>,
     console: Mutex<ConsoleState>,
     /// The COM apartment of each guest thread and the task allocator.
     com: Mutex<com::Com>,
+    com_providers: Mutex<std::collections::BTreeMap<[u8; 16], com_provider::Entry>>,
     com_fixture: Mutex<com_fixture::Fixture>,
     /// Process-local Media Foundation startup accounting and COM identities.
     mf_startup_count: Mutex<u32>,
     mf_readwrite: mfreadwrite::Shared,
     d3dcompiler: d3dcompiler::Shared,
+    runtime_dll_provider: Mutex<gaming_runtime::RuntimeDllProviderSlot>,
     pub(crate) com_ext: Mutex<com_ext::ComExt>,
     dbghelp: Mutex<dbghelp::DebugHelpState>,
     pub(crate) oleauto: Mutex<oleauto::OleAuto>,
@@ -725,6 +772,11 @@ pub struct ServicesState {
     pub(crate) wic: Mutex<wincodec::WicState>,
     user32_windows: Arc<Mutex<user32::WindowState>>,
     user32_messages: Arc<Mutex<user32::MessageState>>,
+    phoenix_wnf: Mutex<BTreeMap<u64, (u32, Vec<u8>)>>,
+    phoenix_providers: Mutex<phoenix_provider_services::Providers>,
+    phoenix_certificates: Mutex<phoenix_cert_wnf::Certificates>,
+    phoenix_wnf_subscriptions: Mutex<phoenix_cert_wnf::Subscriptions>,
+    phoenix_dialog: Mutex<Option<phoenix_final_services::DialogHandler>>,
     pub(crate) winrt: Mutex<winrt::WinRt>,
     winrt_system: Mutex<winrt_system::System>,
     startup: Mutex<startup_info::StartupState>,
@@ -866,6 +918,10 @@ pub struct ServicesState {
     winmm: Mutex<winmm::WinmmState>,
     dsound: Mutex<dsound::DirectSound>,
     legacy_audio: Mutex<legacy_audio::LegacyAudio>,
+    messages202: Mutex<win32_compat_batch202::Messages202>,
+    tokens208: Mutex<win32_compat_batch208::Tokens208>,
+    providers212: Mutex<win32_compat_batch212::Providers212>,
+    rpc213: Mutex<win32_compat_batch213::Rpc213>,
     xinput: Mutex<xinput::Slots>,
     pub(crate) xusers: Mutex<xuser::XUsers>,
     pub(crate) xgamesaves: Mutex<xgamesave::XGameSaves>,
@@ -950,12 +1006,18 @@ impl ServicesState {
     /// The root is host configuration, never a guest path. It may be changed
     /// only before any save provider, container or update exists. Returns
     /// whether the root was installed.
+    /// Select the host root below which local XGameSave providers persist.
+    ///
+    /// This overrides the host's `XENORA_SAVE_ROOT` setting and never reads
+    /// the guest environment. The root may be changed only while no save
+    /// provider, container or update exists. Returns whether it was installed.
     pub fn set_save_root(&self, root: impl Into<std::path::PathBuf>) -> bool {
         let mut saves = self.xgamesaves.lock().expect("XGameSave state");
         if saves.has_open_objects() {
             return false;
         }
         saves.root = root.into();
+        saves.root = Some(root.into());
         true
     }
 
@@ -1108,6 +1170,7 @@ impl ServicesState {
             error_mode: Mutex::new(0),
             file_apis_ansi: AtomicBool::new(true),
             crt_arguments: Mutex::default(),
+            crt_format_locales: Mutex::default(),
             startup: Mutex::default(),
             synch: Mutex::default(),
             fibers: Mutex::default(),
@@ -1127,11 +1190,13 @@ impl ServicesState {
             exit_notifications: Mutex::new(Vec::new()),
             console: Mutex::default(),
             com: Mutex::default(),
+            com_providers: Mutex::default(),
             com_fixture: Mutex::default(),
             mf_startup_count: Mutex::default(),
             mf_readwrite: Arc::default(),
             d3dcompiler: Arc::default(),
             dbghelp: Mutex::default(),
+            runtime_dll_provider: Mutex::default(),
             com_ext: Mutex::default(),
             oleauto: Mutex::default(),
             ole_storage: Mutex::default(),
@@ -1152,6 +1217,11 @@ impl ServicesState {
             wic: Mutex::default(),
             user32_windows: Arc::default(),
             user32_messages: Arc::default(),
+            phoenix_wnf: Mutex::default(),
+            phoenix_providers: Mutex::default(),
+            phoenix_certificates: Mutex::default(),
+            phoenix_wnf_subscriptions: Mutex::default(),
+            phoenix_dialog: Mutex::default(),
             winrt: Mutex::default(),
             winrt_system: Mutex::default(),
             threads: Mutex::default(),
@@ -1174,6 +1244,10 @@ impl ServicesState {
             winmm: Mutex::default(),
             dsound: Mutex::default(),
             legacy_audio: Mutex::default(),
+            messages202: Mutex::default(),
+            tokens208: Mutex::default(),
+            providers212: Mutex::default(),
+            rpc213: Mutex::default(),
             xinput: Mutex::default(),
             xusers: Mutex::default(),
             xgamesaves: Mutex::default(),
@@ -1192,6 +1266,7 @@ impl ServicesState {
             winsock_changed: Condvar::new(),
             threadpool: Mutex::default(),
             next_alloc_addr: AtomicU64::new(0x0000_0002_0000_0000), // 8GB guest heap
+            windows: Arc::default(),
             graphics: Arc::new(Mutex::new(crate::graphics::GraphicsContext::new())),
             wasapi: Mutex::default(),
             xaudio2: Mutex::default(),
@@ -1548,6 +1623,8 @@ impl ServicesState {
         peak
     }
 
+    /// How many guest handles are open across the kernel object, WinHTTP,
+    /// socket, task queue, local user and save tables.
     pub fn open_handle_count(&self) -> usize {
         let objects = self
             .objects
@@ -1570,7 +1647,17 @@ impl ServicesState {
             .lock()
             .expect("GDK queue handle table")
             .open_count();
-        objects + internet + sockets + queues
+        let users = self
+            .xusers
+            .lock()
+            .expect("XUser state")
+            .active_runtime_resources();
+        let saves = self
+            .xgamesaves
+            .lock()
+            .expect("XGameSave state")
+            .active_runtime_resources();
+        objects + internet + sockets + queues + users + saves
     }
 
     /// A file on the synthetic `C:` drive, named as the guest names it.
@@ -1973,8 +2060,12 @@ pub fn register_standard_services(registry: &mut ImportRegistry, state: Arc<Serv
     d3d12_xs_fixture::register(registry, &state);
     d3d_root_blob::register(registry);
     d3dcompiler::register(registry, &state);
+    d3d_root_blob::register(registry);
+    let d3d_objects = d3d12_device::register_objects(registry, &state);
+    d3d12_xs_fixture::register_with_objects(registry, &state, &d3d_objects);
+    dxgi::register(registry, &state, &d3d_objects);
     xg_linear_computer::register(registry);
-    bvh_fixture_bridge::register(registry);
+    bvh_fixture_bridge::register_with_device_context(registry, &state, &d3d_objects);
     if registry
         .service_index("d3d12_xs.dll", "D3D12SerializeVersionedRootSignature")
         .is_none()
@@ -2172,6 +2263,7 @@ pub fn register_standard_services(registry: &mut ImportRegistry, state: Arc<Serv
     graphics_raytracing::register(registry, &state);
     ffx_loader_public::register(registry);
     dstorage::register(registry, &state);
+    dstorage_identity::register(registry, &state);
     xg_linear::register(registry);
     texture_layout_fixture::register(registry);
     msvc_stl::register_vcruntime_memory(registry);
@@ -2321,10 +2413,33 @@ pub fn register_standard_services(registry: &mut ImportRegistry, state: Arc<Serv
             else {
                 return Ok(0);
             };
-            let alloc_addr = xmem_s
-                .next_alloc_addr
+            if std::env::var_os("XENORA_CLXVI_RESOURCE_ARENA").is_some_and(|v| v == "1") {
+                let usage = mem.usage();
+
+                let result = mem.map_xmem_allocation(
+                    0,
+                    aligned_size,
+                    MemoryPermissions::READ_WRITE,
+                );
+
+                return Ok(match result {
+                    Ok(base) => {
+                        eprintln!(
+                            "[CLXVII] XMemAllocDefault mapped base={base:#x} size={aligned_size:#x} attr={attr:#x} usage_before={usage:?}"
+                        );
+                        base
+                    }
+                    Err(error) => {
+                        eprintln!(
+                            "[CLXVII] XMemAllocDefault failed size={aligned_size:#x} attr={attr:#x} usage={usage:?} error={error:?}"
+                        );
+                        0
+                    }
+                });
+            }
+
+            let alloc_addr = xmem_s.next_alloc_addr
                 .fetch_add(aligned_size as u64, Ordering::SeqCst);
-            let _ = attr;
             Ok(mem
                 .map_xmem_allocation(alloc_addr, aligned_size, MemoryPermissions::READ_WRITE)
                 .unwrap_or(0))
@@ -2345,6 +2460,8 @@ pub fn register_standard_services(registry: &mut ImportRegistry, state: Arc<Serv
             Ok(0)
         },
     );
+    phoenix_clxiv_xmem::register(registry, &state);
+    d3d12_device::clxvi_register_arena(registry, &state, &d3d_objects);
     registry.register_with_status(
         "xmem.dll",
         "XMemIsToolsMemAvailable",
@@ -2376,14 +2493,116 @@ pub fn register_standard_services(registry: &mut ImportRegistry, state: Arc<Serv
             Ok(1)
         },
     );
-    for sym in [
-        "XMemAllocatePhysicalPages",
-        "XMemFreePhysicalPages",
-        "XMemMapPhysicalPages",
-        "XMemMapPhysicalPagesScatter",
-        "XMemTransferMemory",
-        "XMemVirtualAlloc",
-    ] {
+    // CXIV: opt-in, guest-owned physical-page descriptors. No native GPU mappings.
+    if std::env::var_os("XENORA_CXIV_PHYSICAL_PAGES").as_deref() == Some(std::ffi::OsStr::new("1"))
+    {
+        let s = state.clone();
+        registry.register_with_status(
+            "xmem.dll",
+            "XMemAllocatePhysicalPages",
+            ServiceStatus::Partial,
+            move |a, c, m| match m.cxiv_allocate_pages(a.rcx, a.rdx, a.r8) {
+                Ok(n) => {
+                    eprintln!(
+                        "[phoenix-cxiv] allocate flags={:#x} pages={} bytes={}",
+                        a.rcx,
+                        n,
+                        n * 65536
+                    );
+                    Ok(1)
+                }
+                Err(e) => {
+                    eprintln!(
+                        "[phoenix-cxiv] allocate rejected flags={:#x} error={}",
+                        a.rcx, e
+                    );
+                    s.fail(c.gs_base, e, 0)
+                }
+            },
+        );
+        let s = state.clone();
+        registry.register_with_status(
+            "xmem.dll",
+            "XMemFreePhysicalPages",
+            ServiceStatus::Partial,
+            move |a, c, m| match m.cxiv_free_pages(a.rcx, a.rdx) {
+                Ok(()) => {
+                    eprintln!("[phoenix-cxiv] free pages={}", a.rcx);
+                    Ok(1)
+                }
+                Err(e) => s.fail(c.gs_base, e, 0),
+            },
+        );
+    } else {
+        for sym in ["XMemAllocatePhysicalPages", "XMemFreePhysicalPages"] {
+            registry.register_with_status(
+                "xmem.dll",
+                sym,
+                ServiceStatus::Partial,
+                |_args, _cpu, _mem| Err(ExitReason::IllegalInstruction(0xFE)),
+            );
+        }
+    }
+    if std::env::var_os("XENORA_CXXVII_PHYSICAL_MAP").as_deref() == Some(std::ffi::OsStr::new("1"))
+    {
+        let s = state.clone();
+        registry.register_with_status("xmem.dll", "XMemMapPhysicalPages", ServiceStatus::Partial,
+            move |a, c, m| {
+                // Observed three-argument ABI: destination, 64 KiB page count,
+                // PFN array. R9 is not used by this call contract.
+                match m.cxxvii_map_physical_pages(a.rcx, a.rdx, a.r8) {
+                    Ok(base) => {
+                        let (logical, resident) = m.wave50_xmem_usage();
+                        eprintln!("[phoenix-cxxvii] mapped base={:#x} pages={} bytes={} logical={} resident={}",
+                            base, a.rdx, a.rdx * 65536, logical, resident);
+                        Ok(base)
+                    }
+                    Err(e) => {
+                        eprintln!("[phoenix-cxxvii] map rejected base={:#x} pages={} array={:#x} error={}",
+                            a.rcx, a.rdx, a.r8, e);
+                        s.fail(c.gs_base, e, 0)
+                    }
+                }
+            });
+    } else {
+        registry.register_with_status(
+            "xmem.dll",
+            "XMemMapPhysicalPages",
+            ServiceStatus::Partial,
+            |_args, _cpu, _mem| Err(ExitReason::IllegalInstruction(0xFE)),
+        );
+    }
+    {
+        let shared = state.clone();
+
+        registry.register_with_status(
+            "xmem.dll",
+            "XMemMapPhysicalPagesScatter",
+            ServiceStatus::Partial,
+            move |a, c, m| {
+                if std::env::var_os("XENORA_EXPERIMENTAL_SCATTER")
+                    .is_none_or(|v| v != "1")
+                {
+                    return Err(ExitReason::IllegalInstruction(0xFE));
+                }
+
+                eprintln!(
+                    "[XMEM-SCATTER] addresses={:#x} count={} pages={:#x}",
+                    a.rcx, a.rdx, a.r8
+                );
+
+                match m.phoenix_scatter_map(a.rcx, a.rdx, a.r8) {
+                    Ok(()) => Ok(1),
+                    Err(error) => {
+                        eprintln!("[XMEM-SCATTER] rejected error={error}");
+                        shared.fail(c.gs_base, error, 0)
+                    }
+                }
+            },
+        );
+    }
+
+    for sym in ["XMemTransferMemory"] {
         registry.register_with_status(
             "xmem.dll",
             sym,
@@ -2391,6 +2610,103 @@ pub fn register_standard_services(registry: &mut ImportRegistry, state: Arc<Serv
             |_args, _cpu, _mem| Err(ExitReason::IllegalInstruction(0xFE)),
         );
     }
+
+    registry.register_with_status(
+        "xmem.dll",
+        "XMemVirtualAlloc",
+        ServiceStatus::Partial,
+        |a, _, m| {
+            let fifth = a.get(4, m).map_err(ExitReason::MemoryFault)? as u32;
+            eprintln!(
+                "[xmem-alloc] addr={:#x} size={:#x} type={:#x} attr={:#x} protect={:#x}",
+                a.rcx, a.rdx, a.r8, a.r9, fifth
+            );
+
+            if std::env::var_os("XENORA_CXXVI_PLACEHOLDERS").is_some()
+                && a.r8 == 0x20406000 && a.r9 == 0x27
+                && matches!(fifth, 0x1004 | 0x1404 | 0x8404 | 0x2404 | 0x2004)
+            {
+                let result = m.cxxvi_replace_placeholder(a.rcx, a.rdx, fifth);
+                eprintln!("[phoenix-cxxvi] replace base={:#x} size={:#x} protect={:#x} result={:?}",
+                    a.rcx, a.rdx, fifth, result);
+                return Ok(result.unwrap_or(0));
+            }
+            if a.rcx != 0 {
+                return Err(ExitReason::IllegalInstruction(0xFE));
+            }
+            if let Some(result) = phoenix_cxvi_small_commit(
+                m, a.rcx, a.rdx, a.r8, a.r9, fifth,
+                std::env::var_os("XENORA_CXVI_SMALL_COMMIT").is_some(),
+            ) {
+                let (logical, resident) = m.wave50_xmem_usage();
+                eprintln!(
+                    "[phoenix-cxvi] small-commit size={:#x} result={:#x} logical={} resident={}",
+                    a.rdx, result, logical, resident
+                );
+                return Ok(result);
+            }
+            if let Some(result) = phoenix_cxxv_noaccess_reserve(
+                m, a.rcx, a.rdx, a.r8, a.r9, fifth,
+                std::env::var_os("XENORA_CXXV_NOACCESS_RESERVE").is_some(),
+            ) {
+                let (logical, resident) = m.wave50_xmem_usage();
+                eprintln!(
+                    "[phoenix-cxxv] noaccess-reserve size={:#x} result={:#x} logical={} resident={}",
+                    a.rdx, result, logical, resident
+                );
+                return Ok(result);
+            }
+
+            // CLXXXV: attributed physical-memory reservation.
+            if let Some(result) = phoenix_clxxxv_reserve(
+                m,
+                a.rcx,
+                a.rdx,
+                a.r8,
+                a.r9,
+                fifth,
+                std::env::var_os(
+                    "XENORA_CLXXXV_PHYSICAL_RESERVE"
+                ).is_some_and(|v| v == "1"),
+            ) {
+                let (logical, resident) =
+                    m.wave50_xmem_usage();
+
+                eprintln!(
+                    "[CLXXXV] physical reserve size={:#x} base={result:#x} attributes={:#x} protection={fifth:#x} logical={logical} resident={resident}",
+                    a.rdx,
+                    a.r9,
+                );
+
+                return Ok(result);
+            }
+
+            match (a.r8 as u32, a.r9 as u32, fifth) {
+                (0x20402000, 0x21, 4) | (0x20402000, 3, 0x801) => {
+                    Ok(m.wave48_reserve_gpu_va(0, a.rdx).unwrap_or(0))
+                }
+                (0x20003000, 0x183, 0x22004)
+                | (0x20003000, 0x283, 0x2404)
+                | (0x20403000, 0x181, 4) => {
+                    // Wave 52: the last tuple is a bounded reserve+commit
+                    // software compatibility mode. All three use the same
+                    // demand-backed allocator, alignment, logical budget and
+                    // resident-payload accounting. Native page attributes,
+                    // cache behavior and GPU visibility are not modeled.
+                    let result = m.wave49_commit_gpu_va(a.rdx).unwrap_or(0);
+                    if std::env::var_os("XENORA_MEMORY_TRACE").is_some() {
+                        let (logical, resident) = m.wave50_xmem_usage();
+                        eprintln!(
+                            "[xmem-budget] result={:#x} logical_bytes={} resident_payload_bytes={}",
+                            result, logical, resident
+                        );
+                    }
+                    Ok(result)
+                }
+                _ => Err(ExitReason::IllegalInstruction(0xFE)),
+            }
+        },
+    );
 
     if !registry.is_image_provider("xenora_fixture.dll") {
         // 10. Synthetic Test Graphics Device Creation (xenora_fixture.dll)
@@ -2536,7 +2852,464 @@ pub fn register_standard_services(registry: &mut ImportRegistry, state: Arc<Serv
     wave87_register_api_sets(registry);
     wave87b_crt::register(registry);
     dbghelp::register(registry, &state);
+    register_msvcp_win_aliases(registry);
+
+    // PHOENIX II: Wave 110 API-set recovery
+    registry.alias(
+        "api-ms-win-core-com-l1-1-0.dll",
+        "combase.dll",
+        "CoWaitForMultipleHandles",
+    );
+    registry.alias(
+        "api-ms-win-core-winrt-error-l1-1-0.dll",
+        "combase.dll",
+        "RoTransformError",
+    );
+    registry.alias(
+        "api-ms-win-core-winrt-error-l1-1-0.dll",
+        "combase.dll",
+        "RoOriginateError",
+    );
+    registry.alias(
+        "api-ms-win-core-winrt-error-l1-1-0.dll",
+        "combase.dll",
+        "SetRestrictedErrorInfo",
+    );
+    registry.alias(
+        "api-ms-win-core-winrt-error-l1-1-0.dll",
+        "combase.dll",
+        "GetRestrictedErrorInfo",
+    );
+    registry.alias(
+        "api-ms-win-core-winrt-error-l1-1-0.dll",
+        "combase.dll",
+        "RoOriginateErrorW",
+    );
+    registry.alias(
+        "api-ms-win-core-winrt-error-l1-1-1.dll",
+        "combase.dll",
+        "RoGetMatchingRestrictedErrorInfo",
+    );
+    registry.alias(
+        "api-ms-win-core-winrt-error-l1-1-1.dll",
+        "combase.dll",
+        "IsErrorPropagationEnabled",
+    );
+    registry.alias(
+        "api-ms-win-core-winrt-error-l1-1-1.dll",
+        "combase.dll",
+        "RoReportFailedDelegate",
+    );
+    registry.alias(
+        "api-ms-win-eventing-provider-l1-1-0.dll",
+        "advapi32.dll",
+        "EventUnregister",
+    );
+    registry.alias(
+        "api-ms-win-eventing-provider-l1-1-0.dll",
+        "advapi32.dll",
+        "EventSetInformation",
+    );
+    registry.alias(
+        "api-ms-win-eventing-provider-l1-1-0.dll",
+        "advapi32.dll",
+        "EventWriteTransfer",
+    );
+    registry.alias(
+        "api-ms-win-eventing-provider-l1-1-0.dll",
+        "advapi32.dll",
+        "EventRegister",
+    );
+    registry.alias(
+        "api-ms-win-eventing-provider-l1-1-0.dll",
+        "advapi32.dll",
+        "EventActivityIdControl",
+    );
+    registry.alias(
+        "api-ms-win-core-winrt-l1-1-0.dll",
+        "combase.dll",
+        "RoActivateInstance",
+    );
+    registry.alias(
+        "api-ms-win-core-winrt-l1-1-0.dll",
+        "combase.dll",
+        "RoGetActivationFactory",
+    );
+    registry.alias(
+        "api-ms-win-core-winrt-robuffer-l1-1-0.dll",
+        "wintypes.dll",
+        "RoGetBufferMarshaler",
+    );
+
+    // PHOENIX II: Wave 111 OLE ordinal recovery
+    registry
+        .try_ordinal_alias("oleaut32.dll", "SysAllocString", 2)
+        .expect("OLE ordinal 2");
+    registry
+        .try_ordinal_alias("oleaut32.dll", "SysAllocStringLen", 4)
+        .expect("OLE ordinal 4");
+    registry
+        .try_ordinal_alias("oleaut32.dll", "SysFreeString", 6)
+        .expect("OLE ordinal 6");
+    registry
+        .try_ordinal_alias("oleaut32.dll", "SysStringLen", 7)
+        .expect("OLE ordinal 7");
+    registry
+        .try_ordinal_alias("oleaut32.dll", "VariantInit", 8)
+        .expect("OLE ordinal 8");
+    registry
+        .try_ordinal_alias("oleaut32.dll", "VariantClear", 9)
+        .expect("OLE ordinal 9");
+    // PHOENIX: Wave 113 bounded scalar SAFEARRAY support.
+    com_fixture::register_standard_arrays(registry);
+    #[cfg(feature = "native-xsd")]
+    if std::env::var("XENORA_PUBLIC_MSXML").as_deref() == Ok("1") {
+        com_fixture::register_public_msxml(registry, &state);
+    }
+
+    for (ordinal, symbol) in [
+        (19, "SafeArrayGetUBound"),
+        (20, "SafeArrayGetLBound"),
+        (25, "SafeArrayGetElement"),
+        (26, "SafeArrayPutElement"),
+        (411, "SafeArrayCreateVector"),
+    ] {
+        registry
+            .try_ordinal_alias("oleaut32.dll", symbol, ordinal)
+            .expect("SAFEARRAY ordinal");
+    }
+
+    // PHOENIX: Wave 114 private CRT batch A
+    {
+        const PRIVATE: &str = "api-ms-win-crt-private-l1-1-0.dll";
+
+        registry.register_with_status(
+            PRIVATE,
+            "_o_toupper",
+            ServiceStatus::Partial,
+            |args, cpu, memory| crt_ctype::toupper(memory, cpu.gs_base, args.rcx),
+        );
+
+        registry.register_with_status(
+            PRIVATE,
+            "_o__stricmp",
+            ServiceStatus::Partial,
+            |args, _, memory| crt::crt_stricmp(memory, args.rcx, args.rdx, u64::MAX),
+        );
+
+        registry.register_with_status(
+            PRIVATE,
+            "_o__wcsnicmp",
+            ServiceStatus::Partial,
+            |args, _, memory| {
+                if args.r8 > 1_048_576 {
+                    return Err(ExitReason::IllegalInstruction(0xfe));
+                }
+                crt_wide::wcsnicmp(memory, args.rcx, args.rdx, args.r8)
+            },
+        );
+
+        let private_random = crt_legacy::RandState::default();
+        let private_state = Arc::clone(&state);
+
+        registry.register_with_status(
+            PRIVATE,
+            "_o_rand",
+            ServiceStatus::Partial,
+            move |_, cpu, _| crt_legacy::rand_typed(&private_state, &private_random, cpu.gs_base),
+        );
+    }
+
+    phoenix_private_crt::register(registry);
+
+    // PHOENIX: Mega Batch 116-118
+    crt::register_private_integer(registry);
+
+    // Preserve the existing context-aware C++ EH dispatcher.
+    for symbol in ["_CxxThrowException", "__CxxFrameHandler3"] {
+        registry
+            .try_alias(
+                "api-ms-win-crt-private-l1-1-0.dll",
+                "vcruntime140.dll",
+                symbol,
+            )
+            .expect("private CRT exception binding");
+    }
+
+    registry
+        .try_alias(
+            "msvcp_win.dll",
+            "msvcp140.dll",
+            "?snextc@?$basic_streambuf@DU?$char_traits@D@std@@@std@@QEAAHXZ",
+        )
+        .expect("MSVCP snextc");
+
+    // ios_base::operator bool is equivalent to !fail().
+    registry.register_with_status(
+        "msvcp_win.dll",
+        "??Bios_base@std@@QEBA_NXZ",
+        ServiceStatus::Partial,
+        |args, _, memory| {
+            let failed = msvc_stl::ios_fail_typed(memory, args.rcx)?;
+
+            Ok(u64::from(failed == 0))
+        },
+    );
+
+    // PHOENIX: Batch 119-124
+    phoenix_private_crt::register_batch(registry, &state);
+    for symbol in ["__std_type_info_compare", "__std_terminate"] {
+        registry
+            .try_alias(
+                "api-ms-win-crt-private-l1-1-0.dll",
+                "vcruntime140.dll",
+                symbol,
+            )
+            .expect("private CRT exact VCRT export");
+    }
+    // PHOENIX: Batch 125-130
+    crt_streams::register_phoenix_private_format(registry);
+    crt_callbacks::register_phoenix_private_cleanup(registry);
+    msvc_exception_data::register_phoenix_private_exception(registry);
+    crt_arguments::register_phoenix_private_startup(registry, &state);
+    // PHOENIX: Batch 131-136
+    phoenix_private_crt::register_phoenix_multibyte(registry, &state);
+    registry::register_phoenix_registry(registry, &state);
+    registry.register_with_status(
+        "msvcp_win.dll",
+        "??0_Locinfo@std@@QEAA@PEBD@Z",
+        ServiceStatus::Partial,
+        |a, _, m| {
+            if a.rcx == 0 || a.rdx == 0 {
+                return Err(ExitReason::IllegalInstruction(0xfe));
+            }
+            m.validate_access(a.rcx, 64, "write")
+                .map_err(ExitReason::MemoryFault)?;
+            let first = m.read_u8(a.rdx).map_err(ExitReason::MemoryFault)?;
+            if first != 0
+                && (first != b'C'
+                    || m.read_u8(a.rdx.checked_add(1).ok_or(ExitReason::MemoryFault(
+                        crate::memory::MemoryError::Overflow,
+                    ))?)
+                    .map_err(ExitReason::MemoryFault)?
+                        != 0)
+            {
+                return Err(ExitReason::IllegalInstruction(0xfe));
+            }
+            msvc_lockit::locinfo_ctor_typed(m, a.rcx, 0, a.rdx)
+        },
+    );
+    let once_state = Arc::clone(&state);
+    registry.register_callback_task(
+        "msvcp_win.dll",
+        "?_Execute_once@std@@YAHAEAUonce_flag@1@P6AHPEAX1PEAPEAX@Z1@Z",
+        ServiceStatus::Partial,
+        move |a, teb, m, scratch| {
+            synch::init_once_execute_once(&once_state, m, teb, scratch, a.rcx, a.rdx, a.r8, 0)
+        },
+    );
+    // PHOENIX: Batch 137-142
+    msvc_locale::register_phoenix_collation(registry);
+    msvc_ctype::register_phoenix_ctype(registry);
+    files::register_phoenix_search(registry, &state);
+    phoenix_private_crt::register_phoenix_new_handler(registry);
+    {
+        let st = Arc::clone(&state);
+        registry.register_with_status(
+            "api-ms-win-security-sddl-l1-1-0.dll",
+            "ConvertSidToStringSidW",
+            ServiceStatus::Partial,
+            move |a, c, m| {
+                if a.rcx == 0 || a.rdx == 0 {
+                    return st.fail(c.gs_base, 87, 0);
+                }
+                let mut head = [0u8; 8];
+                m.read_bytes(a.rcx, &mut head)
+                    .map_err(ExitReason::MemoryFault)?;
+                if head[0] != 1 || head[1] > 15 {
+                    return st.fail(c.gs_base, 1337, 0);
+                }
+                let authority = head[2..8]
+                    .iter()
+                    .fold(0u64, |v, b| (v << 8) | u64::from(*b));
+                let auth = if authority > u32::MAX as u64 {
+                    format!("0x{authority:012x}")
+                } else {
+                    authority.to_string()
+                };
+                let mut text = format!("S-1-{auth}");
+                for i in 0..u64::from(head[1]) {
+                    let p = a.rcx.checked_add(8 + i * 4).ok_or(ExitReason::MemoryFault(
+                        crate::memory::MemoryError::Overflow,
+                    ))?;
+                    let value = m.read_u32(p).map_err(ExitReason::MemoryFault)?;
+                    text.push_str(&format!("-{value}"));
+                }
+                let mut bytes = Vec::new();
+                for v in text.encode_utf16().chain([0]) {
+                    bytes.extend(v.to_le_bytes());
+                }
+                m.validate_access(a.rdx, 8, "write")
+                    .map_err(ExitReason::MemoryFault)?;
+                let Ok(p) = m.map_heap_allocation(crate::memory::PROCESS_HEAP, bytes.len()) else {
+                    return st.fail(c.gs_base, 8, 0);
+                };
+                if let Err(e) = m.write_bytes(p, &bytes).and_then(|_| m.write_u64(a.rdx, p)) {
+                    m.release_heap_allocation(crate::memory::PROCESS_HEAP, p);
+                    return Err(ExitReason::MemoryFault(e));
+                }
+                Ok(1)
+            },
+        );
+        registry.register_with_status(
+            "api-ms-win-shcore-unicodeansi-l1-1-0.dll",
+            "SHUnicodeToAnsi",
+            ServiceStatus::Partial,
+            |a, _, m| {
+                let cap = a.r8 as u32 as i32;
+                if cap <= 0 || a.rcx == 0 || a.rdx == 0 {
+                    return Ok(0);
+                }
+                if cap > 1_048_576 {
+                    return Err(ExitReason::IllegalInstruction(0xfe));
+                }
+                let mut units = Vec::new();
+                let mut ended = false;
+                for i in 0..1_048_576u64 {
+                    let p = a.rcx.checked_add(i * 2).ok_or(ExitReason::MemoryFault(
+                        crate::memory::MemoryError::Overflow,
+                    ))?;
+                    let v = m.read_u16(p).map_err(ExitReason::MemoryFault)?;
+                    if v == 0 {
+                        ended = true;
+                        break;
+                    }
+                    units.push(v);
+                }
+                if !ended {
+                    return Err(ExitReason::IllegalInstruction(0xfe));
+                }
+                // Existing Xenora ACP is UTF-8; preserve complete scalar sequences.
+                let text = String::from_utf16_lossy(&units);
+                let mut n = text.len().min(cap as usize - 1);
+                while !text.is_char_boundary(n) {
+                    n -= 1;
+                }
+                let mut bytes = text.as_bytes()[..n].to_vec();
+                bytes.push(0);
+                m.write_bytes(a.rdx, &bytes)
+                    .map_err(ExitReason::MemoryFault)?;
+                Ok(bytes.len() as u64)
+            },
+        );
+    }
+    // PHOENIX: Batch 143-148
+    phoenix_final_queries::register(registry, &state);
+    advapi::register_phoenix_account_lookup(registry, &state);
+    // PHOENIX: Batch 149-154
+    phoenix_desktop_queries::register(registry);
+    // PHOENIX: Batch 155-160
+    phoenix_final_services::register(registry, &state);
+    // PHOENIX: Batch 161-172 provider-backed desktop services.
+    phoenix_provider_services::register(registry, &state);
+    // PHOENIX: Batch 173-179
+    phoenix_cert_wnf::register(registry, &state);
     modules::register(registry, &state);
+    win32_compat_batch194::register(registry, &state);
+    win32_compat_batch196::register(registry, &state);
+    win32_compat_batch197::register(registry, &state);
+    registry::register_batch197(registry, &state);
+    win32_compat_batch198::register(registry, &state);
+    win32_compat_batch199::register(registry, &state);
+    win32_compat_batch200::register(registry, &state);
+    phoenix_cert_wnf::register_stores200(registry, &state);
+    events::register_named_event200(registry, &state);
+    win32_compat_batch201::register(registry, &state);
+    phoenix_cert_wnf::register_metadata201(registry, &state);
+    win32_compat_batch202::register(registry, &state);
+    com_ext::register_file_stream202(registry, &state);
+    file_mapping::register_named_mapping203(registry, &state);
+    win32_compat_batch204::register(registry, &state);
+    eventing::register_batch199(registry, &state);
+    crt_streams::register_batch199(registry);
+    phoenix_cert_wnf::register_batch198(registry, &state);
+    advapi::register_asym209(registry, &state);
+    win32_compat_batch208::register(registry, &state);
+    phoenix_cert_wnf::register_find208(registry, &state);
+    win32_compat_batch212::register(registry, &state);
+    win32_compat_batch213::register(registry, &state);
+    win32_compat_batch210::register(registry, &state);
+    // PHOENIX_PUBLIC_RTL_DISOWN: Application Verifier is not modeled.
+    // Microsoft documents this notification as a no-op without Verifier.
+    // Do not free, transfer, or modify any guest heap allocation here.
+    if !registry.has_binding("ntdll.dll", "RtlDisownModuleHeapAllocation") {
+        registry.register_with_status(
+            "ntdll.dll",
+            "RtlDisownModuleHeapAllocation",
+            crate::imports::ServiceStatus::Partial,
+            |_, _, _| Ok(0),
+        );
+    }
+    modules::finalize_catalog214(registry);
+}
+
+// msvcp_win.dll is the Windows-shipped import name for the same documented
+// MSVC STL ABI implemented by the existing msvcp140 services.  Alias only
+// symbols with a concrete implementation; unsupported exports remain errors.
+fn register_msvcp_win_aliases(registry: &mut ImportRegistry) {
+    let symbols = [
+        // PHOENIX: Wave 112 MSVCP recovery
+        "?sgetc@?$basic_streambuf@DU?$char_traits@D@std@@@std@@QEAAHXZ",
+        "?sbumpc@?$basic_streambuf@DU?$char_traits@D@std@@@std@@QEAAHXZ",
+        "??1?$basic_streambuf@DU?$char_traits@D@std@@@std@@UEAA@XZ",
+        "??0?$basic_streambuf@DU?$char_traits@D@std@@@std@@IEAA@XZ",
+        "?uflow@?$basic_streambuf@DU?$char_traits@D@std@@@std@@MEAAHXZ",
+        "?xsgetn@?$basic_streambuf@DU?$char_traits@D@std@@@std@@MEAA_JPEAD_J@Z",
+        "?xsputn@?$basic_streambuf@DU?$char_traits@D@std@@@std@@MEAA_JPEBD_J@Z",
+        "?_Xout_of_range@std@@YAXPEBD@Z",
+        "?_Xinvalid_argument@std@@YAXPEBD@Z",
+        "?_Xbad_function_call@std@@YAXXZ",
+        "?_Xbad_alloc@std@@YAXXZ",
+        "?_Throw_C_error@std@@YAXH@Z",
+        "?_Xlength_error@std@@YAXPEBD@Z",
+        "?_Getgloballocale@locale@std@@CAPEAV_Locimp@12@XZ",
+        "?_Init@locale@std@@CAPEAV_Locimp@12@_N@Z",
+        "??Bid@locale@std@@QEAA_KXZ",
+        "?_Ipfx@?$basic_istream@DU?$char_traits@D@std@@@std@@QEAA_N_N@Z",
+        "?_Syserror_map@std@@YAPEBDH@Z",
+        "?setstate@?$basic_ios@DU?$char_traits@D@std@@@std@@QEAAXH_N@Z",
+        "??1?$basic_ios@DU?$char_traits@D@std@@@std@@UEAA@XZ",
+        "?_Pninc@?$basic_streambuf@DU?$char_traits@D@std@@@std@@IEAAPEADXZ",
+        "?gbump@?$basic_streambuf@DU?$char_traits@D@std@@@std@@IEAAXH@Z",
+        "?pptr@?$basic_streambuf@DU?$char_traits@D@std@@@std@@IEBAPEADXZ",
+        "?gptr@?$basic_streambuf@DU?$char_traits@D@std@@@std@@IEBAPEADXZ",
+        "??0?$basic_ios@DU?$char_traits@D@std@@@std@@IEAA@XZ",
+        "??0?$basic_istream@DU?$char_traits@D@std@@@std@@QEAA@PEAV?$basic_streambuf@DU?$char_traits@D@std@@@1@_N@Z",
+        "?_Incref@facet@locale@std@@UEAAXXZ",
+        "?sync@?$basic_streambuf@DU?$char_traits@D@std@@@std@@MEAAHXZ",
+        "?showmanyc@?$basic_streambuf@DU?$char_traits@D@std@@@std@@MEAA_JXZ",
+        "?c_str@?$_Yarn@D@std@@QEBAPEBDXZ",
+        "??1?$basic_istream@DU?$char_traits@D@std@@@std@@UEAA@XZ",
+        "?_Lock@?$basic_streambuf@DU?$char_traits@D@std@@@std@@UEAAXXZ",
+        "??1_Locinfo@std@@QEAA@XZ",
+        "?_Unlock@?$basic_streambuf@DU?$char_traits@D@std@@@std@@UEAAXXZ",
+        "?imbue@?$basic_streambuf@DU?$char_traits@D@std@@@std@@MEAAXAEBVlocale@2@@Z",
+        "??1_Lockit@std@@QEAA@XZ",
+        "??0_Lockit@std@@QEAA@H@Z",
+        "_Cnd_broadcast",
+        "_Cnd_wait",
+        "_Cnd_destroy_in_situ",
+        "_Cnd_init_in_situ",
+        "_Mtx_unlock",
+        "_Mtx_lock",
+        "_Mtx_destroy_in_situ",
+        "?_Decref@facet@locale@std@@UEAAPEAV_Facet_base@3@XZ",
+        "_Mtx_init_in_situ",
+        "?setbuf@?$basic_streambuf@DU?$char_traits@D@std@@@std@@MEAAPEAV12@PEAD_J@Z",
+    ];
+    for symbol in symbols {
+        registry.alias("msvcp_win.dll", "msvcp140.dll", symbol);
+    }
 }
 
 /// Implementations behind the generated adapters. A failure the guest can
@@ -3929,6 +4702,10 @@ pub(crate) mod handlers {
         clsid_from_string, co_create_guid, co_create_instance, co_create_instance_ex,
         co_get_class_object, co_initialize, co_initialize_ex, co_task_mem_alloc, co_task_mem_free,
         co_task_mem_realloc, co_uninitialize, iid_from_string, string_from_guid2,
+        co_get_class_object, co_get_current_process, co_get_ps_clsid, co_initialize,
+        co_initialize_ex, co_register_ps_clsid, co_task_mem_alloc, co_task_mem_free,
+        co_task_mem_realloc, co_uninitialize, iid_from_string, prop_variant_clear,
+        string_from_guid2,
     };
 
     // The property system: `PROPERTYKEY` text, `PROPVARIANT` helpers, the
@@ -4022,12 +4799,16 @@ pub(crate) mod handlers {
 
     // Extended COM infrastructure services.
     pub(crate) use super::com_ext::{
-        co_create_free_threaded_marshaler, co_decrement_mta_usage, co_get_apartment_type,
-        co_get_interface_and_release_stream, co_get_marshal_size_max, co_increment_mta_usage,
-        co_marshal_inter_thread_interface_in_stream, co_marshal_interface, co_release_marshal_data,
-        co_unmarshal_interface, co_wait_for_multiple_handles, create_stream_on_hglobal,
-        ro_get_agile_reference,
+        co_create_free_threaded_marshaler, co_decrement_mta_usage, co_disconnect_object,
+        co_get_apartment_type, co_get_interface_and_release_stream, co_get_marshal_size_max,
+        co_increment_mta_usage, co_marshal_inter_thread_interface_in_stream, co_marshal_interface,
+        co_release_marshal_data, co_unmarshal_interface, co_wait_for_multiple_handles,
+        create_stream_on_hglobal, ro_get_agile_reference,
     };
+
+    // COM call-context services. Their guest-object paths use the existing
+    // Phoenix callback task machinery rather than a fabricated security token.
+    pub(crate) use super::win32_compat_batch210::{co_get_call_context, co_switch_call_context};
 
     // WinRT activation and restricted-error services.
     pub(crate) use super::winrt_activation::{
@@ -4158,18 +4939,29 @@ pub(crate) mod handlers {
         context: &mut ServiceContext<'_>,
         object: u64,
         buffer: u64,
+        most_derived: u64,
     ) -> Outcome<u64> {
         super::msvc_ios_lifecycle::wide_basic_iostream_ctor_typed(
             context.state,
             context.memory,
             object,
             buffer,
+            most_derived,
         )
     }
 
     /// basic_iostream destructor, narrow and wide spellings.
     pub fn basic_iostream_dtor(context: &mut ServiceContext<'_>, object: u64) -> Outcome<u64> {
         super::msvc_ios_lifecycle::basic_iostream_dtor_typed(context.state, context.memory, object)
+    }
+
+    /// Wide basic_iostream destructor: optional compiler-adjusted base ABI.
+    pub fn wide_basic_iostream_dtor(context: &mut ServiceContext<'_>, object: u64) -> Outcome<u64> {
+        super::msvc_ios_lifecycle::wide_basic_iostream_dtor_typed(
+            context.state,
+            context.memory,
+            object,
+        )
     }
 
     /// rdbuf query.
@@ -5251,13 +6043,41 @@ pub(crate) mod handlers {
         set_named_pipe_handle_state, wait_named_pipe_a, wait_named_pipe_w,
     };
 
-    /// UnhandledExceptionFilter answers the fail-safe zero.
+    /// Bounded non-debugged unhandled filter; registered callbacks are refused.
     pub fn unhandled_exception_filter(
         context: &mut ServiceContext<'_>,
         exception_pointers: u64,
     ) -> Outcome<u64> {
-        let _ = (context, exception_pointers);
-        super::errors::unhandled_exception_filter_typed()
+        let record = context
+            .memory
+            .read_u64(exception_pointers)
+            .map_err(ExitReason::MemoryFault)?;
+        let registers = context
+            .memory
+            .read_u64(
+                exception_pointers
+                    .checked_add(8)
+                    .ok_or(ExitReason::MemoryFault(
+                        crate::memory::MemoryError::Overflow,
+                    ))?,
+            )
+            .map_err(ExitReason::MemoryFault)?;
+        let mut record_bytes = [0u8; 152];
+        context
+            .memory
+            .read_bytes(record, &mut record_bytes)
+            .map_err(ExitReason::MemoryFault)?;
+        let mut context_bytes = [0u8; 1232];
+        context
+            .memory
+            .read_bytes(registers, &mut context_bytes)
+            .map_err(ExitReason::MemoryFault)?;
+        if context.memory.unhandled_filter != 0 {
+            return Err(ExitReason::IllegalInstruction(0xfe));
+        }
+        // No guest debugger or host error dialog is attached. Select the
+        // enclosing exception handler; this does not resume faulting code.
+        Ok(1)
     }
 
     /// CreateFileMappingW creates a paging-file-backed mapping object.
@@ -5274,6 +6094,21 @@ pub(crate) mod handlers {
         if attrs != 0 {
             return context.state.fail(teb, ERROR_NOT_SUPPORTED, 0);
         }
+        if name != 0 {
+            return super::file_mapping::create_named_mapping203(
+                context.state,
+                context.memory,
+                teb,
+                file,
+                attrs,
+                protect,
+                size_high,
+                size_low,
+                name,
+                true,
+            );
+        }
+        let _ = attrs;
         super::file_mapping::create_file_mapping_typed(
             context.state,
             context.memory,
@@ -5301,6 +6136,21 @@ pub(crate) mod handlers {
         if attrs != 0 {
             return context.state.fail(teb, ERROR_NOT_SUPPORTED, 0);
         }
+        if name != 0 {
+            return super::file_mapping::create_named_mapping203(
+                context.state,
+                context.memory,
+                teb,
+                file,
+                attrs,
+                protect,
+                size_high,
+                size_low,
+                name,
+                false,
+            );
+        }
+        let _ = attrs;
         super::file_mapping::create_file_mapping_typed(
             context.state,
             context.memory,
@@ -8350,6 +9200,7 @@ pub(crate) mod handlers {
         if context
             .state
             .security_tokens
+            .tokens208
             .lock()
             .expect("guest tokens")
             .close(handle)
@@ -8363,6 +9214,12 @@ pub(crate) mod handlers {
                 .is_none()
         {
             return context.state.fail(context.teb, ERROR_INVALID_HANDLE, false);
+        if let Some((owner, _)) = objects.power_requests200.get(&handle) {
+            if *owner != context.state.process_id {
+                return context.state.fail(context.teb, ERROR_INVALID_HANDLE, false);
+            }
+            objects.power_requests200.remove(&handle);
+            return Ok(true);
         }
         if matches!(objects.handles.get(&handle), Some(GuestObject::Search(_))) {
             return context.state.fail(context.teb, ERROR_INVALID_HANDLE, false);
@@ -8644,15 +9501,38 @@ pub(crate) mod handlers {
         locale: u64,
         arguments: u64,
     ) -> Outcome<i32> {
-        let outcome = crt_streams::print_to_buffer(
-            context.memory,
-            options,
-            buffer,
-            count,
-            format,
-            locale,
-            arguments,
-        );
+        let encoding = if locale == 0 {
+            Some(crt_format::GuestEncoding::Windows1252)
+        } else {
+            context
+                .state
+                .crt_format_locales
+                .lock()
+                .expect("format locales")
+                .get(&locale)
+                .copied()
+        };
+        let outcome = match encoding {
+            Some(encoding) => crt_streams::print_to_buffer_with_encoding(
+                context.memory,
+                options,
+                buffer,
+                count,
+                format,
+                0, // The locale handle was validated against this process state.
+                arguments,
+                encoding,
+            ),
+            None => crt_streams::print_to_buffer(
+                context.memory,
+                options,
+                buffer,
+                count,
+                format,
+                locale,
+                arguments,
+            ),
+        };
         or_errno(context, outcome)
     }
 
@@ -10788,6 +11668,14 @@ pub(crate) mod handlers {
     ) -> Outcome<bool> {
         let state = context.state;
         let result = match kind {
+            0x8002 if std::env::var_os("XENORA_CXXVI_PLACEHOLDERS").is_some() => {
+                let result = context.memory.cxxvi_split_placeholder(address, size);
+                eprintln!(
+                    "[phoenix-cxxvi] split base={:#x} size={:#x} result={:?}",
+                    address, size, result
+                );
+                result
+            }
             MEM_RELEASE => context.memory.virtual_release(address, size),
             MEM_DECOMMIT => context.memory.virtual_decommit(address, size),
             _ => return state.fail(context.teb, ERROR_INVALID_PARAMETER, false),
@@ -11873,10 +12761,10 @@ pub(crate) mod handlers {
 
     pub fn sb_narrow_getloc(
         context: &mut ServiceContext<'_>,
-        result: u64,
         object: u64,
+        result: u64,
     ) -> Outcome<u64> {
-        super::msvc_streambuf::sb_narrow_getloc_typed(context.state, context.memory, result, object)
+        super::msvc_streambuf::sb_narrow_getloc_typed(context.state, context.memory, object, result)
     }
 
     pub fn sb_overflow(context: &mut ServiceContext<'_>, object: u64) -> Outcome<u64> {
@@ -12936,6 +13824,43 @@ pub(crate) mod handlers {
     }
 
     pub fn create_event_a(
+    pub fn create_event_w200(
+        context: &mut ServiceContext<'_>,
+        attributes: u64,
+        manual_reset: u64,
+        signaled: u64,
+        name: u64,
+    ) -> Outcome<u64> {
+        let flags = u32::from(manual_reset as u32 != 0) | 2 * u32::from(signaled as u32 != 0);
+        super::events::create_named_event200(
+            context.state,
+            context.memory,
+            context.teb,
+            attributes,
+            name,
+            flags,
+            super::events::EVENT_ALL_ACCESS,
+        )
+    }
+    pub fn create_event_ex_w200(
+        context: &mut ServiceContext<'_>,
+        attributes: u64,
+        name: u64,
+        flags: u64,
+        access: u64,
+    ) -> Outcome<u64> {
+        super::events::create_named_event200(
+            context.state,
+            context.memory,
+            context.teb,
+            attributes,
+            name,
+            flags as u32,
+            access as u32,
+        )
+    }
+
+    pub fn create_event(
         context: &mut ServiceContext<'_>,
         attributes: u64,
         manual_reset: u64,
@@ -14712,6 +15637,31 @@ pub(crate) mod handlers {
 
 const WAVE87_API_SETS: &[(&str, &str, &str)] = &[
     (
+        "api-ms-win-core-processthreads-l1-1-0.dll",
+        "advapi32.dll",
+        "OpenProcessToken",
+    ),
+    (
+        "api-ms-win-core-processthreads-l1-1-1.dll",
+        "kernel32.dll",
+        "OpenProcess",
+    ),
+    (
+        "api-ms-win-security-base-l1-1-0.dll",
+        "advapi32.dll",
+        "GetTokenInformation",
+    ),
+    (
+        "api-ms-win-core-registry-l1-1-0.dll",
+        "advapi32.dll",
+        "RegCreateKeyExW",
+    ),
+    (
+        "api-ms-win-core-registry-l1-1-0.dll",
+        "advapi32.dll",
+        "RegSetValueExW",
+    ),
+    (
         "api-ms-win-core-synch-ansi-l1-1-0.dll",
         "kernel32.dll",
         "CreateSemaphoreA",
@@ -14939,5 +15889,401 @@ mod wave87b_crt {
             put(&mut memory, 0x1100, "");
             assert_eq!(wcsstr(&memory, 0x1000, 0x1100), Ok(0x1000));
         }
+    }
+}
+
+// CXVI: observed null-address 64 KiB commit request.
+// CPU-accessible guest software memory only. No native Xbox cache,
+// GPU visibility, physical-page alias or full protection contract implied.
+fn phoenix_cxvi_small_commit(
+    memory: &mut GuestMemory,
+    address: u64,
+    size: u64,
+    kind: u64,
+    attributes: u64,
+    protection: u32,
+    enabled: bool,
+) -> Option<u64> {
+    if !enabled
+        || (address, size, kind, attributes, protection) != (0, 0x10000, 0x20401000, 0x283, 0x42404)
+    {
+        return None;
+    }
+    Some(memory.wave49_commit_gpu_va(size).unwrap_or(0))
+}
+
+#[cfg(test)]
+mod phoenix_cxvi_tests {
+    use super::*;
+
+    #[test]
+    fn cxvi_observed_small_commit() {
+        let mut m = GuestMemory::new();
+        let call = |m: &mut GuestMemory| {
+            phoenix_cxvi_small_commit(m, 0, 0x10000, 0x20401000, 0x283, 0x42404, true)
+        };
+        // No aperture configured: an honest allocation failure.
+        assert_eq!(call(&mut m), Some(0));
+        m.wave48_configure_gpu_va(4).unwrap();
+        let before = m.wave50_xmem_usage();
+        assert_eq!(
+            phoenix_cxvi_small_commit(&mut m, 0, 0x10000, 0x20401000, 0x283, 0x42404, false),
+            None
+        );
+        assert_eq!(
+            phoenix_cxvi_small_commit(&mut m, 0, 0x20000, 0x20401000, 0x283, 0x42404, true),
+            None
+        );
+        assert_eq!(
+            phoenix_cxvi_small_commit(&mut m, 0, 0x10000, 0x20401000, 0x283, 0x42400, true),
+            None
+        );
+        assert_eq!(m.wave50_xmem_usage(), before);
+        let p = call(&mut m).unwrap();
+        assert_ne!(p, 0);
+        assert_eq!(p % 65536, 0);
+        assert_eq!(m.read_u64(p), Ok(0));
+        assert_eq!(m.read_u64(p + 65528), Ok(0));
+        assert_eq!(m.wave50_xmem_usage().0, before.0 + 65536);
+        m.write_u64(p, 0x12345678).unwrap();
+        assert_eq!(m.read_u64(p), Ok(0x12345678));
+        let q = call(&mut m).unwrap();
+        assert_ne!(q, 0);
+        assert_ne!(q, p);
+        assert_eq!(m.read_u64(q), Ok(0));
+        assert!(m.wave49_release_gpu_va(p));
+        assert!(m.wave49_release_gpu_va(q));
+        assert_eq!(m.wave50_xmem_usage(), before);
+    }
+}
+
+// CXXV: bounded guest-only reservation for the observed exact tuple.
+// No committed pages, native cache semantics or physical mapping implied.
+fn phoenix_cxxv_noaccess_reserve(
+    memory: &mut GuestMemory,
+    address: u64,
+    size: u64,
+    kind: u64,
+    attributes: u64,
+    protection: u32,
+    enabled: bool,
+) -> Option<u64> {
+    if !enabled
+        || (address, size, kind, attributes, protection) != (0, 0xb900000, 0x42000, 0x7, 0x1)
+    {
+        return None;
+    }
+    Some(if std::env::var_os("XENORA_CXXVI_PLACEHOLDERS").is_some() {
+        memory.cxxvi_reserve_placeholder(size).unwrap_or(0)
+    } else {
+        memory.wave48_reserve_gpu_va(0, size).unwrap_or(0)
+    })
+}
+
+#[cfg(test)]
+mod phoenix_cxxv_tests {
+    use super::*;
+
+    #[test]
+    fn cxxv_observed_noaccess_reserve() {
+        let mut m = GuestMemory::new();
+        let call = |m: &mut GuestMemory| {
+            phoenix_cxxv_noaccess_reserve(m, 0, 0xb900000, 0x42000, 7, 1, true)
+        };
+        assert_eq!(call(&mut m), Some(0));
+        m.wave48_configure_gpu_va(4).unwrap();
+        let before = m.wave50_xmem_usage();
+        assert_eq!(
+            phoenix_cxxv_noaccess_reserve(&mut m, 0, 0xb900000, 0x42000, 7, 1, false),
+            None
+        );
+        assert_eq!(
+            phoenix_cxxv_noaccess_reserve(&mut m, 0, 0xb900000, 0x42000, 7, 4, true),
+            None
+        );
+        let p = call(&mut m).unwrap();
+        assert_ne!(p, 0);
+        assert_eq!(p % 65536, 0);
+        assert!(!m.can_read(p, 1));
+        assert!(!m.can_write(p, 1));
+        assert!(!m.can_read(p + 0xb900000 - 1, 1));
+        assert_eq!(m.wave50_xmem_usage(), before);
+        assert!(m.wave48_reserve_gpu_va(p, 65536).is_err());
+        let q = call(&mut m).unwrap();
+        assert_ne!(q, 0);
+        assert!(q >= p + 0xb900000 || p >= q + 0xb900000);
+        assert!(m.wave48_release_gpu_va(p));
+        assert!(m.wave48_release_gpu_va(q));
+        assert_eq!(m.wave50_xmem_usage(), before);
+    }
+}
+
+
+// CLXXXV: experimental attributed reservation.
+//
+// Reserve guest virtual addresses only. Physical pages
+// are installed separately by XMemMapPhysicalPages.
+//
+// The native console cache semantics remain unverified.
+
+const CLXXXV_RESERVATION_SIZE: u64 = 0x185c00000;
+
+fn phoenix_clxxxv_reserve(
+    memory: &mut GuestMemory,
+    address: u64,
+    size: u64,
+    kind: u64,
+    attributes: u64,
+    protection: u32,
+    enabled: bool,
+) -> Option<u64> {
+    if !enabled
+        || (address, size, kind, attributes, protection)
+            != (
+                0,
+                CLXXXV_RESERVATION_SIZE,
+                0x20402000,
+                0x23,
+                0x2004,
+            )
+    {
+        return None;
+    }
+
+    let base = match memory.cxxvi_reserve_placeholder(size) {
+        Ok(base) => base,
+
+        Err(error) => {
+            eprintln!(
+                "[CLXXXV] reservation failed size={size:#x} error={error:?}"
+            );
+
+            return Some(0);
+        }
+    };
+
+    match memory.cxxvi_replace_placeholder(
+        base,
+        size,
+        protection,
+    ) {
+        Ok(result) => Some(result),
+
+        Err(error) => {
+            let rolled_back =
+                memory.wave48_release_gpu_va(base);
+
+            eprintln!(
+                "[CLXXXV] attribute installation failed base={base:#x} error={error:?} rollback={rolled_back}"
+            );
+
+            Some(0)
+        }
+    }
+}
+
+#[cfg(test)]
+mod phoenix_clxxxv_tests {
+    use super::*;
+
+    fn reserve(
+        memory: &mut GuestMemory,
+        enabled: bool,
+    ) -> Option<u64> {
+        phoenix_clxxxv_reserve(
+            memory,
+            0,
+            CLXXXV_RESERVATION_SIZE,
+            0x20402000,
+            0x23,
+            0x2004,
+            enabled,
+        )
+    }
+
+    #[test]
+    fn phoenix_clxxxv_exact_contract() {
+        let mut m = GuestMemory::new();
+
+        // No configured aperture: fail without mutation.
+        assert_eq!(reserve(&mut m, true), Some(0));
+
+        m.wave48_configure_gpu_va(4).unwrap();
+
+        assert_eq!(reserve(&mut m, false), None);
+
+        for (kind, attr, protect) in [
+            (0x20402001, 0x23, 0x2004),
+            (0x20402000, 0x24, 0x2004),
+            (0x20402000, 0x23, 4),
+        ] {
+            assert_eq!(
+                phoenix_clxxxv_reserve(
+                    &mut m,
+                    0,
+                    CLXXXV_RESERVATION_SIZE,
+                    kind,
+                    attr,
+                    protect,
+                    true,
+                ),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn phoenix_clxxxv_sparse_reservation() {
+        let mut m = GuestMemory::new();
+
+        m.wave48_configure_gpu_va(4).unwrap();
+
+        let before = m.wave50_xmem_usage();
+        let base = reserve(&mut m, true).unwrap();
+
+        assert_ne!(base, 0);
+        assert_eq!(base % 65536, 0);
+
+        // Reservation alone must not expose accessible bytes.
+        assert!(!m.can_read(base, 1));
+        assert!(!m.can_write(base, 1));
+
+        assert!(!m.can_read(
+            base + CLXXXV_RESERVATION_SIZE - 1,
+            1,
+        ));
+
+        // No logical commit or resident backing yet.
+        assert_eq!(m.wave50_xmem_usage(), before);
+
+        // Prevent overlapping allocations.
+        assert!(
+            m.wave48_reserve_gpu_va(
+                base,
+                65536,
+            ).is_err()
+        );
+
+        assert!(m.wave48_release_gpu_va(base));
+        assert_eq!(m.wave50_xmem_usage(), before);
+    }
+
+    #[test]
+    fn phoenix_clxxxv_full_physical_mapping() {
+        let mut m = GuestMemory::new();
+
+        m.wave48_configure_gpu_va(4).unwrap();
+
+        m.map_region(
+            0x100000,
+            0x100000,
+            MemoryPermissions::READ_WRITE,
+        ).unwrap();
+
+        let count_ptr = 0x100000;
+        let array = 0x100008;
+
+        let pages = CLXXXV_RESERVATION_SIZE / 65536;
+
+        assert_eq!(pages, 99776);
+
+        m.write_u64(count_ptr, pages).unwrap();
+
+        // Exercise the actual extended allocation when enabled,
+        // otherwise verify the shared physical backing mechanism.
+        let flags =
+            if std::env::var_os(
+                "XENORA_CLXXXIV_PHYSICAL_FLAGS"
+            ).is_some_and(|v| v == "1") {
+                0x380
+            } else {
+                0x280
+            };
+
+        assert_eq!(
+            m.cxiv_allocate_pages(
+                flags,
+                count_ptr,
+                array,
+            ),
+            Ok(pages)
+        );
+
+        let before = m.wave50_xmem_usage();
+        let base = reserve(&mut m, true).unwrap();
+
+        assert_ne!(base, 0);
+
+        // Reject duplicate page tokens before mapping.
+        let first = m.read_u64(array).unwrap();
+        let second = m.read_u64(array + 8).unwrap();
+
+        m.write_u64(array + 8, first).unwrap();
+
+        assert!(
+            m.cxxvii_map_physical_pages(
+                base,
+                pages,
+                array,
+            ).is_err()
+        );
+
+        assert_eq!(m.wave50_xmem_usage(), before);
+
+        m.write_u64(array + 8, second).unwrap();
+
+        // Install the complete physical mapping.
+        assert_eq!(
+            m.cxxvii_map_physical_pages(
+                base,
+                pages,
+                array,
+            ),
+            Ok(base)
+        );
+
+        let last = base + CLXXXV_RESERVATION_SIZE - 1;
+
+        assert_eq!(m.read_u8(base), Ok(0));
+        assert_eq!(m.read_u8(last), Ok(0));
+
+        let mapped = m.wave50_xmem_usage();
+
+        assert_eq!(
+            mapped.0,
+            before.0 + CLXXXV_RESERVATION_SIZE
+        );
+
+        // No dense allocation.
+        assert_eq!(mapped.1, before.1);
+
+        m.write_u8(base, 0x5a).unwrap();
+        m.write_u8(last, 0xa5).unwrap();
+
+        assert_eq!(m.read_u8(base), Ok(0x5a));
+        assert_eq!(m.read_u8(last), Ok(0xa5));
+
+        assert!(
+            m.cxxviii_is_physical_span(
+                base,
+                CLXXXV_RESERVATION_SIZE,
+            )
+        );
+
+        // Reject duplicate mapping and freeing mapped pages.
+        assert!(
+            m.cxxvii_map_physical_pages(
+                base,
+                pages,
+                array,
+            ).is_err()
+        );
+
+        assert!(
+            m.cxiv_free_pages(
+                pages,
+                array,
+            ).is_err()
+        );
     }
 }

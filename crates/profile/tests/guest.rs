@@ -282,3 +282,265 @@ fn symlinked_profile_storage_is_refused() {
         ProfileError::InvalidStore("symlinked profile storage")
     );
 }
+
+mod named {
+    use super::{GuestProfileStore, PROFILE_FILE, ProfileError, ProfileValue, TempRoot};
+    use std::{fs, io::ErrorKind, path::Path};
+
+    #[test]
+    fn named_profiles_reopen_with_typed_settings_and_legacy_format() {
+        let area = TempRoot::new();
+        let root = area.0.join("profiles");
+        let user =
+            GuestProfileStore::create_local(&root, "z-player", "Étoile", Some("fr-FR"), Some("FR"))
+                .unwrap();
+        user.set_setting("volume", ProfileValue::U32(7)).unwrap();
+        user.save().unwrap();
+        GuestProfileStore::create_local(&root, "a-player", "Player A", None, None).unwrap();
+
+        assert_eq!(
+            GuestProfileStore::list_local_profiles(&root).unwrap(),
+            ["a-player", "z-player"]
+        );
+        let reopened = GuestProfileStore::open_local(&root, "z-player").unwrap();
+        let fixture = reopened.local_user_fixture("z-player").unwrap();
+        assert_eq!(fixture.fixture_key, "z-player");
+        assert_eq!(fixture.modern_gamertag, "Étoile");
+        assert_eq!(fixture.classic_gamertag, "Étoile");
+        assert_eq!(
+            (fixture.locale.as_str(), fixture.region.as_str()),
+            ("fr-FR", "FR")
+        );
+        assert_eq!(
+            reopened.setting("volume").unwrap(),
+            Some(ProfileValue::U32(7))
+        );
+        let defaults = GuestProfileStore::open_local(&root, "a-player")
+            .unwrap()
+            .local_user_fixture("a-player")
+            .unwrap();
+        assert_eq!(
+            (defaults.locale.as_str(), defaults.region.as_str()),
+            ("en-US", "US")
+        );
+
+        let directory = root.join("z-player");
+        assert_eq!(
+            &fs::read(directory.join(PROFILE_FILE)).unwrap()[..8],
+            b"XNPROF01"
+        );
+        assert_eq!(
+            GuestProfileStore::open(directory)
+                .unwrap()
+                .display_name()
+                .unwrap(),
+            "Étoile"
+        );
+        reopened.close();
+        assert_eq!(
+            reopened.local_user_fixture("z-player").unwrap_err(),
+            ProfileError::HandleExpired
+        );
+    }
+
+    #[test]
+    fn named_creation_validates_before_writes_and_refuses_existing_names() {
+        let area = TempRoot::new();
+        let root = area.0.join("missing");
+        assert!(
+            GuestProfileStore::list_local_profiles(&root)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            GuestProfileStore::open_local(&root, "player")
+                .err()
+                .unwrap(),
+            ProfileError::Io(ErrorKind::NotFound)
+        );
+
+        for key in [
+            "",
+            "local-fixture-user",
+            "UPPER",
+            "../escape",
+            "a/b",
+            &"x".repeat(65),
+        ] {
+            assert!(GuestProfileStore::create_local(&root, key, "Name", None, None).is_err());
+        }
+        for (name, locale, region) in [
+            ("", None, None),
+            ("Name", Some("bad locale"), None),
+            ("Name", None, Some("us")),
+        ] {
+            assert!(GuestProfileStore::create_local(&root, "valid", name, locale, region).is_err());
+        }
+        assert!(
+            GuestProfileStore::create_local(Path::new("relative"), "valid", "Name", None, None)
+                .is_err()
+        );
+        assert!(!root.exists());
+
+        GuestProfileStore::create_local(&root, "player", "Original", None, None).unwrap();
+        let archive = root.join("player").join(PROFILE_FILE);
+        let original = fs::read(&archive).unwrap();
+        assert_eq!(
+            GuestProfileStore::create_local(&root, "player", "Replacement", None, None)
+                .err()
+                .unwrap(),
+            ProfileError::Io(ErrorKind::AlreadyExists)
+        );
+        assert_eq!(fs::read(archive).unwrap(), original);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(root.join("player"))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o077,
+                0
+            );
+            assert_eq!(
+                fs::metadata(root.join("player").join(PROFILE_FILE))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o077,
+                0
+            );
+        }
+    }
+
+    #[test]
+    fn named_reads_preserve_temporary_files_and_refuse_broken_entries() {
+        let root = TempRoot::new();
+        GuestProfileStore::create_local(&root.0, "valid", "Valid", None, None).unwrap();
+        let stale = root.0.join("valid/.guest-profile-crashed.tmp");
+        fs::write(&stale, b"preserve").unwrap();
+        fs::write(root.0.join(".noise"), b"ignored").unwrap();
+        assert!(GuestProfileStore::open_local(&root.0, "valid").is_ok());
+        assert_eq!(
+            GuestProfileStore::list_local_profiles(&root.0).unwrap(),
+            ["valid"]
+        );
+        assert_eq!(fs::read(&stale).unwrap(), b"preserve");
+
+        let broken = root.0.join("broken");
+        fs::create_dir(&broken).unwrap();
+        assert_eq!(
+            GuestProfileStore::list_local_profiles(&root.0).unwrap_err(),
+            ProfileError::Io(ErrorKind::NotFound)
+        );
+        fs::write(broken.join(PROFILE_FILE), b"corrupt").unwrap();
+        assert!(matches!(
+            GuestProfileStore::list_local_profiles(&root.0),
+            Err(ProfileError::InvalidStore(_))
+        ));
+    }
+
+    #[test]
+    fn named_store_prevents_rebinding_or_publishing_invalid_fixture_settings() {
+        let root = TempRoot::new();
+        let profile =
+            GuestProfileStore::create_local(&root.0, "player", "Name", Some("fr-CA"), Some("CA"))
+                .unwrap();
+        let path = root.0.join("player").join(PROFILE_FILE);
+        let original = fs::read(&path).unwrap();
+        assert!(profile.local_user_fixture("other").is_err());
+
+        profile.set_setting("locale", ProfileValue::U32(7)).unwrap();
+        assert!(matches!(profile.save(), Err(ProfileError::InvalidStore(_))));
+        assert_eq!(fs::read(&path).unwrap(), original);
+        profile
+            .set_setting("locale", ProfileValue::Utf8("en-GB".to_owned()))
+            .unwrap();
+        profile
+            .set_setting("region", ProfileValue::Utf8("gb".to_owned()))
+            .unwrap();
+        assert!(matches!(
+            profile.save(),
+            Err(ProfileError::InvalidFixture(_))
+        ));
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+        let reopened = GuestProfileStore::open_local(&root.0, "player").unwrap();
+        let fixture = reopened.local_user_fixture("player").unwrap();
+        assert_eq!(
+            (fixture.locale.as_str(), fixture.region.as_str()),
+            ("fr-CA", "CA")
+        );
+        assert!(reopened.local_user_fixture("other").is_err());
+
+        profile
+            .set_setting("region", ProfileValue::Utf8("GB".to_owned()))
+            .unwrap();
+        profile.save().unwrap();
+        let repaired = GuestProfileStore::open_local(&root.0, "player")
+            .unwrap()
+            .local_user_fixture("player")
+            .unwrap();
+        assert_eq!(
+            (repaired.locale.as_str(), repaired.region.as_str()),
+            ("en-GB", "GB")
+        );
+    }
+
+    #[test]
+    fn legacy_store_keeps_locale_and_region_as_generic_settings() {
+        let root = TempRoot::new();
+        let profile = GuestProfileStore::open(&root.0).unwrap();
+        profile.set_setting("locale", ProfileValue::U32(7)).unwrap();
+        profile
+            .set_setting("region", ProfileValue::Bool(true))
+            .unwrap();
+        profile.save().unwrap();
+        let reopened = GuestProfileStore::open(&root.0).unwrap();
+        assert_eq!(
+            reopened.setting("locale").unwrap(),
+            Some(ProfileValue::U32(7))
+        );
+        assert_eq!(
+            reopened.setting("region").unwrap(),
+            Some(ProfileValue::Bool(true))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn named_reads_refuse_symlinked_roots_children_and_snapshot_leaves() {
+        use std::os::unix::fs::symlink;
+
+        let area = TempRoot::new();
+        let root = area.0.join("profiles");
+        GuestProfileStore::create_local(&root, "player", "Player", None, None).unwrap();
+        let linked_root = area.0.join("linked-root");
+        symlink(&root, &linked_root).unwrap();
+        assert!(GuestProfileStore::open_local(linked_root.join("."), "player").is_err());
+        assert!(
+            GuestProfileStore::create_local(&linked_root, "imposter", "Name", None, None).is_err()
+        );
+        assert!(!root.join("imposter").exists());
+
+        symlink(root.join("player"), root.join("linked")).unwrap();
+        assert!(GuestProfileStore::open_local(&root, "linked").is_err());
+        assert!(GuestProfileStore::list_local_profiles(&root).is_err());
+
+        let leaf = root.join("player").join(PROFILE_FILE);
+        let outside = area.0.join("snapshot");
+        fs::rename(&leaf, &outside).unwrap();
+        symlink(&outside, &leaf).unwrap();
+        assert!(GuestProfileStore::open_local(&root, "player").is_err());
+        assert!(!fs::read(outside).unwrap().is_empty());
+
+        fs::remove_file(&leaf).unwrap();
+        let status = std::process::Command::new("mkfifo")
+            .arg(&leaf)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(GuestProfileStore::open_local(&root, "player").is_err());
+    }
+}

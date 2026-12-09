@@ -466,6 +466,13 @@ impl GraphicsSampleMode {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[allow(missing_docs)]
 pub enum Instruction {
+    // PHOENIX_NATIVE_BATCH_V9: preserve instruction boundaries for no-ops.
+    /// Scalar delay/no-op. No architectural register or memory writes.
+    ScalarNop { cycles: u16 },
+    /// Vector no-op, including VOP3 encodings carrying an unused literal.
+    VectorNop,
+    // PHOENIX_NATIVE_BATCH_V10: instruction-cache hint, not a register write.
+    InstructionPrefetch { hint: u16 },
     /// Indexed buffer read into a VGPR, zero- or sign-extended for sub-dword widths.
     BufferLoad {
         data: u8,
@@ -605,6 +612,14 @@ pub enum Instruction {
     },
     /// Native VOP3 three-input integer operation: three VGPR sources and no
     /// input or output modifiers.
+    // PHOENIX_FIRST_LIGHT_V11: explicit mixed-class integer operands.
+    VectorIntegerMixedVop3 {
+        op: VectorIntegerTernaryVop3Op,
+        dst: u8,
+        src0: VectorSource,
+        src1: VectorSource,
+        src2: VectorSource,
+    },
     VectorIntegerTernaryVop3 {
         op: VectorIntegerTernaryVop3Op,
         dst: u8,
@@ -622,6 +637,43 @@ pub enum Instruction {
     },
     /// VOP3 standalone two-VGPR integer binary operation (operand rule
     /// `vop3_int2_vgpr`): two VGPR sources, unused SRC2 zero and no modifiers.
+    // PHOENIX_FIRST_LIGHT_V12: typed operands, raw SMEM pointer and VINTRP selector.
+    VectorBinaryMixedVop3 { op: VectorBinaryVop3Op, dst: u8, src0: VectorSource, src1: VectorSource },
+    ScalarPointerLoad { dst: u8, base: u8, offset: u32, dwords: u8 },
+    InterpolateMove { dst: u8, parameter: u8, attribute: u8, component: u8 },
+    // PHOENIX_FIRST_LIGHT_V14: preserve native operands instead of collapsing
+    // them into incompatible fixture instructions.
+    // PHOENIX_FIRST_LIGHT_V15: distinguish offset, NSA and arithmetic semantics.
+    NativeScalarAddF32 { dst: u8, src0: u8, src1: u8 },
+    NativeCndmaskImmediate { dst: u8, src0: u32, src1: u32 },
+    NativeReadLane { dst: u8, src: u8, lane: u8 },
+    NativeCmpxEqU32 { src: u8 },
+    // PHOENIX_V55_OPERANDS: preserve the second operand, NSA coordinates and scalar offset.
+    NativeCmpxEqU32Mixed { src0: VectorSource, src1: u8 },
+    NativeImageSample2d { dst: u8, coords: [u8;2], resource: u8, sampler: u8, dmask: u8 },
+    NativeScalarPointerLoadReg { dst: u8, base: u8, offset: u32, soffset: u8, dwords: u8 },
+    NativeNullMove,
+    NativeFmacF32 { dst: u8, src0: VectorSource, src1: u8 },
+    // PHOENIX_V50_SHADER_RESOURCE_RECOVERY: VOP3 FP32 FMA, distinct addend.
+    NativeFmaF32 { dst: u8, sources: [VectorSource;3], abs: u8, neg: u8 },
+    // PHOENIX_V62_MIXED_F32
+    NativeBinaryF32Vop3 { op: VectorAluVop3Op, dst: u8, src0: VectorSource, src1: VectorSource, abs: u8, neg: u8 },
+    // PHOENIX_V51_MASK_RESOURCE
+    NativeMaskPair { dst: u8, src: u8, wqm: bool },
+    // PHOENIX_V53_EXEC_RESTORE
+    NativeMaskLogic { dst:u8, src0:u8, src1:u8, op:u8 },
+    NativeFloatTripleMixed { dst: u8, sources: [VectorSource;3], mode: u8, abs: u8, neg: u8 },
+    NativeFloatTriple { dst: u8, sources: [u8;3], mode: u8 },
+    NativeExpF32 { dst: u8, src: VectorSource },
+    NativeBufferLoad4Offset { dst: u8, address: u8, resource: u8 },
+    NativeImageStore { data: u8, coords: [u8;3], array: bool, resource: u8, dmask: u8 },
+    NativeWaitCounts { vm: u8, exp: u8, lgkm: u8 },
+    NativeSampleArrayL { dst: u8, coord: u8, resource: u8, sampler: u8, dmask: u8 },
+    NativeGather4Lz { dst: u8, coord: u8, resource: u8, sampler: u8, dmask: u8 },
+    NativeBufferLoad3 { dst: u8, address: u8, resource: u8 },
+    NativeCompressedExport { target: u8, sources: [u8;2], done: bool, valid_mask: bool },
+    NativeLogF32 { dst: u8, src: VectorSource },
+    NativeRcpF32 { dst: u8, src: VectorSource }, // PHOENIX_V59_RCP
     VectorBinaryVop3 {
         op: VectorBinaryVop3Op,
         dst: u8,
@@ -992,6 +1044,7 @@ pub enum Instruction {
     Barrier,
     /// SOPP jump to a stream byte offset when SCC is clear.
     BranchSccZero { target: usize },
+    BranchSccNonzero { target: usize },
     /// SOPP jump when the Wave32 execution mask is empty.
     BranchExecZero { target: usize },
     /// SOPP jump when the Wave32 execution mask is nonempty.
@@ -1282,6 +1335,8 @@ impl Instruction {
             Self::WaitLoad | Self::WaitScalarLoad => "s_waitcnt",
             Self::ScalarBufferLoad { dwords: 1, .. } => "s_buffer_load_dword",
             Self::ScalarBufferLoad { dwords: 2, .. } => "s_buffer_load_dwordx2",
+            Self::ScalarBufferLoad { dwords: 8, .. } => "s_buffer_load_dwordx8",
+            Self::ScalarBufferLoad { dwords: 16, .. } => "s_buffer_load_dwordx16",
             Self::ScalarBufferLoad { .. } => "s_buffer_load_dwordx4",
             Self::ScalarMemoryLoad { dwords: 1, .. } => "s_load_dword",
             Self::ScalarMemoryLoad { dwords: 2, .. } => "s_load_dwordx2",
@@ -1291,9 +1346,53 @@ impl Instruction {
             Self::VectorUnary { op, .. } => op.assembly_name(),
             Self::VectorSwap { op, .. } => op.assembly_name(),
             Self::VectorUnaryVop3 { op, .. } => op.assembly_name(),
-            Self::VectorIntegerTernaryVop3 { op, .. } => op.assembly_name(),
+            Self::VectorIntegerTernaryVop3 { op, .. } | Self::VectorIntegerMixedVop3 { op, .. } => op.assembly_name(),
             Self::VectorAluVop3 { op, .. } => op.assembly_name(),
-            Self::VectorBinaryVop3 { op, .. } => op.assembly_name(),
+            Self::VectorBinaryVop3 { op, .. } | Self::VectorBinaryMixedVop3 { op, .. } => op.assembly_name(),
+            Self::NativeScalarAddF32 { .. } => "v_add_f32_e64",
+            Self::NativeCndmaskImmediate { .. } => "v_cndmask_b32_e64",
+            Self::NativeReadLane { .. } => "v_readlane_b32",
+            Self::NativeCmpxEqU32 { .. } => "v_cmpx_eq_u32_e32",
+            Self::NativeCmpxEqU32Mixed { .. } => "v_cmpx_eq_u32_e32",
+            Self::NativeImageSample2d { .. } => "image_sample",
+            Self::NativeScalarPointerLoadReg { dwords: 1, .. } => "s_load_dword",
+            Self::NativeScalarPointerLoadReg { dwords: 2, .. } => "s_load_dwordx2",
+            Self::NativeScalarPointerLoadReg { dwords: 4, .. } => "s_load_dwordx4",
+            Self::NativeScalarPointerLoadReg { dwords: 8, .. } => "s_load_dwordx8",
+            Self::NativeScalarPointerLoadReg { .. } => "s_load_dwordx16",
+            Self::NativeNullMove => "s_mov_b32",
+            Self::NativeFmacF32 { .. } => "v_fmac_f32_e32",
+            Self::NativeFmaF32 { .. } => "v_fma_f32_e64",
+            Self::NativeBinaryF32Vop3 { op, .. } => op.assembly_name(),
+            Self::NativeMaskPair { wqm:false,.. } => "s_mov_b64",
+            Self::NativeMaskLogic { op:0,.. } => "s_and_b64",
+            Self::NativeMaskLogic { op:1,.. } => "s_or_b64",
+            Self::NativeMaskLogic { op:2,.. } => "s_xor_b64",
+            Self::NativeMaskLogic { op:3,.. } => "s_andn2_b64",
+            Self::NativeMaskLogic { .. } => "invalid_mask_logic",
+            Self::NativeMaskPair { wqm:true,.. } => "s_wqm_b64",
+            Self::NativeFloatTripleMixed { mode:0,.. } => "v_min3_f32",
+            Self::NativeFloatTripleMixed { mode:1,.. } => "v_max3_f32",
+            Self::NativeFloatTripleMixed { .. } => "v_med3_f32",
+            Self::NativeFloatTriple { mode: 0, .. } => "v_min3_f32",
+            Self::NativeFloatTriple { mode: 1, .. } => "v_max3_f32",
+            Self::NativeFloatTriple { .. } => "v_med3_f32",
+            Self::NativeExpF32 { .. } => "v_exp_f32_e32",
+            Self::NativeBufferLoad4Offset { .. } => "buffer_load_dwordx4",
+            Self::NativeImageStore { .. } => "image_store",
+            Self::NativeWaitCounts { .. } => "s_waitcnt",
+            Self::NativeSampleArrayL { .. } => "image_sample_l",
+            Self::NativeGather4Lz { .. } => "image_gather4_lz",
+            Self::NativeBufferLoad3 { .. } => "buffer_load_dwordx3",
+            Self::NativeCompressedExport { .. } => "exp",
+            Self::NativeLogF32 { .. } => "v_log_f32_e32",
+            Self::NativeRcpF32 { .. } => "v_rcp_f32_e32",
+            Self::ScalarPointerLoad { dwords: 1, .. } => "s_load_dword",
+            Self::ScalarPointerLoad { dwords: 2, .. } => "s_load_dwordx2",
+            Self::ScalarPointerLoad { dwords: 4, .. } => "s_load_dwordx4",
+            Self::ScalarPointerLoad { dwords: 8, .. } => "s_load_dwordx8",
+            Self::ScalarPointerLoad { .. } => "s_load_dwordx16",
+            Self::InterpolateMove { .. } => "v_interp_mov_f32_e32",
             Self::VectorCndmaskVop3 { op, .. } => op.assembly_name(),
             Self::VectorCarryVop3 { op, .. } => op.assembly_name(),
             Self::VectorFloatAluVop3 { op, .. } => op.assembly_name(),
@@ -1423,6 +1522,7 @@ impl Instruction {
             },
             Self::Barrier => "s_barrier",
             Self::BranchSccZero { .. } => "s_cbranch_scc0",
+            Self::BranchSccNonzero { .. } => "s_cbranch_scc1",
             Self::BranchExecZero { .. } => "s_cbranch_execz",
             Self::BranchExecNonzero { .. } => "s_cbranch_execnz",
             Self::BranchVccZero { .. } => "s_cbranch_vccz",
@@ -1458,6 +1558,9 @@ impl Instruction {
             Self::ImageSampleB { .. } => "image_sample_b",
             Self::ImageSampleD { .. } => "image_sample_d",
             Self::ImageGather4 { .. } => "image_gather4",
+            Self::ScalarNop { .. } => "s_nop",
+            Self::VectorNop => "v_nop",
+            Self::InstructionPrefetch { .. } => "s_inst_prefetch",
             Self::EndProgram => "s_endpgm",
         }
     }
@@ -1964,6 +2067,36 @@ impl fmt::Display for Instruction {
             }
             Self::WaitLoad => formatter.write_str(" vmcnt(0)"),
             Self::WaitScalarLoad => formatter.write_str(" lgkmcnt(0)"),
+            Self::NativeScalarAddF32 { dst,src0,src1 } => write!(formatter," v{dst}, s{src0}, s{src1}"),
+            Self::NativeCndmaskImmediate { dst,src0,src1 } => write!(formatter," v{dst}, {src0}, {src1}, vcc"),
+            Self::NativeReadLane { dst,src,lane } => write!(formatter," s{dst}, v{src}, {lane}"),
+            Self::NativeCmpxEqU32 { src } => write!(formatter," 0, v{src}"),
+            Self::NativeCmpxEqU32Mixed { src0,src1 } => write!(formatter," {src0}, v{src1}"),
+            Self::NativeImageSample2d { dst,coords,resource,sampler,dmask } => write!(formatter," v{dst}, {coords:?}, s{resource}, s{sampler} dmask:{dmask:#x}"),
+            Self::NativeScalarPointerLoadReg { dst,base,offset,soffset,dwords } => write!(formatter," s[{dst}:{}], s[{base}:{}], s{soffset} offset:{offset:#x}",u16::from(dst)+u16::from(dwords)-1,u16::from(base)+1),
+            Self::NativeNullMove => write!(formatter," null, 0"),
+            Self::NativeFmacF32 { dst,src0,src1 } => write!(formatter," v{dst}, {src0}, v{src1}"),
+            Self::NativeFmaF32 { dst,sources,abs,neg } => write!(formatter," v{dst}, {}, {}, {} abs:{abs:#x} neg:{neg:#x}",sources[0],sources[1],sources[2]),
+            Self::NativeBinaryF32Vop3 { dst,src0,src1,abs,neg,.. } => write!(formatter," v{dst}, {src0}, {src1} abs:{abs:#x} neg:{neg:#x}"),
+            Self::NativeMaskPair { dst,src,.. } => write!(formatter," s[{dst}:{}], s[{src}:{}]",u16::from(dst)+1,u16::from(src)+1),
+            Self::NativeMaskLogic { dst,src0,src1,.. } => write!(formatter," s[{dst}:{}], s[{src0}:{}], s[{src1}:{}]",u16::from(dst)+1,u16::from(src0)+1,u16::from(src1)+1),
+            Self::NativeFloatTripleMixed { dst,sources,abs,neg,.. } => write!(formatter," v{dst}, {}, {}, {} abs:{abs:#x} neg:{neg:#x}",sources[0],sources[1],sources[2]),
+            Self::NativeFloatTriple { dst,sources,.. } => write!(formatter," v{dst}, v{}, v{}, v{}",sources[0],sources[1],sources[2]),
+            Self::NativeExpF32 { dst,src } => write!(formatter," v{dst}, {src}"),
+            Self::NativeBufferLoad4Offset { dst,address,resource } => write!(formatter," v{dst}, v{address}, s{resource} offen"),
+            Self::NativeImageStore { data,coords,array,resource,dmask } => write!(formatter," v{data}, {coords:?}, s{resource} array:{array} dmask:{dmask:#x}"),
+            Self::NativeWaitCounts { vm,exp,lgkm } => write!(formatter," vmcnt({vm}) expcnt({exp}) lgkmcnt({lgkm})"),
+            Self::NativeSampleArrayL { dst,coord,resource,sampler,dmask } | Self::NativeGather4Lz { dst,coord,resource,sampler,dmask } => write!(formatter," v{dst}, v{coord}, s{resource}, s{sampler} dmask:{dmask:#x}"),
+            Self::NativeBufferLoad3 { dst,address,resource } => write!(formatter," v{dst}, v{address}, s{resource} offen"),
+            Self::NativeCompressedExport { target,sources,done,valid_mask } => write!(formatter," mrt{target}, v{}, v{} compr done:{done} vm:{valid_mask}",sources[0],sources[1]),
+            Self::NativeLogF32 { dst,src } | Self::NativeRcpF32 { dst,src } => write!(formatter," v{dst}, {src}"),
+            Self::ScalarPointerLoad { dst,base,offset,dwords } => write!(formatter," s[{dst}:{}], s[{base}:{}], {offset:#x}",u16::from(dst)+u16::from(dwords)-1,u16::from(base)+1),
+            Self::VectorBinaryMixedVop3 { dst,src0,src1,.. } => write!(formatter," v{dst}, {src0}, {src1}"),
+            Self::InterpolateMove { dst,parameter,attribute,component } => {
+                let param=["p10","p20","p0"].get(usize::from(parameter)).ok_or(fmt::Error)?;
+                let channel=["x","y","z","w"].get(usize::from(component)).ok_or(fmt::Error)?;
+                write!(formatter," v{dst}, {param}, attr{attribute}.{channel}")
+            }
             Self::ScalarBufferLoad {
                 dst,
                 resource,
@@ -2005,6 +2138,7 @@ impl fmt::Display for Instruction {
             Self::VectorUnaryVop3 { dst, src, .. } => {
                 write!(formatter, " v{dst}, v{src}")
             }
+            Self::VectorIntegerMixedVop3 { dst,src0,src1,src2,.. } => write!(formatter," v{dst}, {src0}, {src1}, {src2}"),
             Self::VectorIntegerTernaryVop3 {
                 dst,
                 src0,
@@ -2287,6 +2421,7 @@ impl fmt::Display for Instruction {
             }
             Self::Branch { target }
             | Self::BranchSccZero { target }
+            | Self::BranchSccNonzero { target }
             | Self::BranchExecZero { target }
             | Self::BranchExecNonzero { target }
             | Self::BranchVccZero { target } => {
@@ -2509,7 +2644,9 @@ impl fmt::Display for Instruction {
                 resource + 7,
                 dimension.name()
             ),
-            Self::EndProgram => Ok(()),
+            Self::ScalarNop { cycles } => write!(formatter, " {cycles}"),
+            Self::InstructionPrefetch { hint } => write!(formatter, " {hint:#x}"),
+            Self::VectorNop | Self::EndProgram => Ok(()),
         }
     }
 }
@@ -2850,3 +2987,9 @@ pub enum BufferStoreWidth {
     /// Replace four consecutive lane output words.
     Dwordx4,
 }
+
+// PHOENIX_FIRST_LIGHT_V15
+
+// PHOENIX_FIRST_LIGHT_V16
+
+// PHOENIX_FIRST_LIGHT_V17

@@ -8,7 +8,7 @@
 //! forms agree across them.
 
 use crate::x86_table::{
-    FORMS, GROUPS, ONE_BYTE, Op, THREE_BYTE_3A_66, THREE_BYTE_38_66, THREE_BYTE_38_F2,
+    FIXED_RM_ALTERNATES, FORMS, GROUPS, ONE_BYTE, Op, THREE_BYTE_3A_66, THREE_BYTE_38_66, THREE_BYTE_38_F2,
     THREE_BYTE_38_NP, TWO_BYTE, TWO_BYTE_66, TWO_BYTE_F2, TWO_BYTE_F3, VEX_FORMS,
 };
 
@@ -654,6 +654,17 @@ pub fn decode<E>(
     } else {
         None
     };
+    // Intel SDM Vol. 1, Appendix E.5.3: F2 on these near control
+    // transfers is BND, not REPNE. The guest capability model has no MPX
+    // state or CPUID MPX feature, so use ordinary control-transfer semantics.
+    // Keep the prefix in cursor.len for relative targets and return addresses.
+    let bnd_indirect = repne && !two_byte && opcode == 0xFF;
+    let bnd_direct = repne && three_byte.is_none()
+        && ((!two_byte && matches!(opcode, 0x70..=0x7F | 0xC2 | 0xC3 | 0xE8 | 0xE9))
+            || (two_byte && matches!(opcode, 0x80..=0x8F)));
+    if bnd_direct || bnd_indirect {
+        repne = false;
+    }
     let slot = usize::from(opcode);
     let table = if let Some(table) = three_byte {
         table
@@ -694,9 +705,20 @@ pub fn decode<E>(
         Entry::Form(index) => index,
         Entry::Group(index) => {
             modrm = cursor.u8()?;
-            GROUPS[usize::from(index)][usize::from((modrm >> 3) & 7)]
+            let primary = GROUPS[usize::from(index)][usize::from((modrm >> 3) & 7)];
+            if modrm >> 6 == 3 {
+                FIXED_RM_ALTERNATES.iter()
+                    .find(|&&(base, mask, _)| base == primary && mask & (1u8 << (modrm & 7)) != 0)
+                    .map_or(primary, |&(_, _, alternate)| alternate)
+            } else {
+                primary
+            }
         }
     };
+    // FF /2 and /4 are near CALL/JMP. Do not admit F2 on other FF groups.
+    if bnd_indirect && !matches!((modrm >> 3) & 7, 2 | 4) {
+        return Err(DecodeError::Unsupported(0xF2));
+    }
     let mut form = FORMS
         .get(usize::from(form_index))
         .ok_or(DecodeError::Unsupported(opcode))?;
@@ -719,6 +741,13 @@ pub fn decode<E>(
         modrm = cursor.u8()?;
     }
 
+    // PHOENIX_V25_CLZERO: bounded unprefixed and 67H address-size forms.
+    if form.op == Op::Clzero
+        && (any_rex || segment.is_some() || lock || rep || repne || operand_size
+            || cursor.len as usize != (if address_size { 4 } else { 3 }))
+    {
+        return Err(DecodeError::Unsupported(opcode));
+    }
     let size = match form.size {
         OperandSize::None => 0,
         OperandSize::Byte => 1,

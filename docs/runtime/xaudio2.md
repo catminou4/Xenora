@@ -17,6 +17,8 @@ Set `XENORA_AUDIO_INTERPOLATION=cubic` to select bounded four-point
 interpolation for source samples. The default is linear. An invalid selection
 or a device initialization failure is reported. The
 native endpoint is opt-in, so ordinary test runs leave the device closed.
+XTRE hosts can select a monotonic clock with either session type's
+`new_with_system_clock` constructor before running a scheduled guest.
 
 This is a bounded Windows API research implementation. No comparison with
 Windows or Xbox hardware or compatibility with commercial games is claimed.
@@ -684,6 +686,7 @@ cargo test --locked -j 4 -p xenora-loader --lib wasapi
 fixtures/pe/wasapi-capture/build.sh --check
 XENORA_AUDIO_OUTPUT=coreaudio cargo test --locked -j 4 -p xenora-loader --test guest_xaudio2_callbacks guest_xaudio2_samples_reach_native_output -- --ignored
 XENORA_AUDIO_OUTPUT=coreaudio cargo test --locked -j 4 -p xenora-loader --test guest_audio_stream guest_sustains_both_audio_apis_on_native_output -- --ignored
+XENORA_AUDIO_OUTPUT=coreaudio cargo test --locked -j 2 -p xenora-xtre --test native_audio -- --ignored --test-threads=1
 cargo test --locked -j 4 -p xenora-audio --test output native_finish_drains_a_paused_queue_and_disposes_the_owner -- --ignored
 ```
 

@@ -62,6 +62,13 @@ pub struct ScheduleReport {
 pub struct Scheduler {
     state: Arc<ServicesState>,
     quantum: usize,
+    // PHOENIX_CIX_SCHEDULER: diagnostic counters are host-side only.
+    cix_trace: bool,
+    // PHOENIX_CX_WAIT_SITES: observational, bounded per scheduled run.
+    cx_wait_trace: bool,
+    cx_wait_sites: Mutex<std::collections::BTreeSet<(u32, u64, u64, u64)>>,
+    cix_coalesce: bool,
+    cix_steps: Mutex<std::collections::BTreeMap<u32, usize>>,
     interpreter_exit: Mutex<Option<u32>>,
 }
 
@@ -278,6 +285,11 @@ impl Scheduler {
         Self {
             state,
             quantum: quantum.max(1),
+            cix_trace: std::env::var_os("XENORA_CIX_SCHED_TRACE").is_some(),
+            cx_wait_trace: std::env::var_os("XENORA_CX_WAIT_TRACE").is_some(),
+            cx_wait_sites: Mutex::new(std::collections::BTreeSet::new()),
+            cix_coalesce: std::env::var("XENORA_CIX_SLEEP_COALESCE").ok().as_deref() == Some("1"),
+            cix_steps: Mutex::new(std::collections::BTreeMap::new()),
             interpreter_exit: Mutex::new(None),
         }
     }
@@ -757,6 +769,15 @@ impl Scheduler {
             peak_threads: 1,
             main: main.clone(),
         };
+        if self.cx_wait_trace {
+            self.cx_wait_sites.lock().expect("CX sites").clear();
+        }
+        let mut cix_last = std::time::Instant::now();
+        let mut cix_sample = 0usize;
+        if self.cix_trace {
+            self.cix_steps.lock().expect("CIX counters").clear();
+            eprintln!("[phoenix-cix] start quantum={} coalesce={}", self.quantum, self.cix_coalesce);
+        }
         while report.instructions < budget {
             let ready = session.claim(pid);
             self.state.activate_process();
@@ -805,6 +826,7 @@ impl Scheduler {
         if report.outcome == Outcome::BudgetExhausted && self.all_ended() {
             report.outcome = Outcome::AllThreadsExited;
         }
+        if self.cix_trace { self.cix_snapshot("stop", main_id, &report); }
         let continues = report.outcome == Outcome::BudgetExhausted;
         self.state
             .detach_scheduler(memory, continues.then_some(&report.main));
@@ -849,6 +871,29 @@ impl Scheduler {
             .imports()
             .and_then(|registry| registry.module_catalog.get())
             .is_some_and(|modules| modules.notifying());
+        if !notifying
+            && let Err(reason) = crate::services::gdk_queue::pump_serialized_callback(
+                &self.state,
+                report.main.gs_base,
+                memory,
+            )
+        {
+            return Turn::Stop(Outcome::Fault {
+                thread: main_id,
+                reason,
+                rip: report.main.rip,
+            });
+        }
+        if !notifying
+            && let Err(reason) =
+                crate::services::threadpool::pump_legacy(&self.state, report.main.gs_base, memory)
+        {
+            return Turn::Stop(Outcome::Fault {
+                thread: main_id,
+                reason,
+                rip: report.main.rip,
+            });
+        }
         if !notifying
             && !self.all_ended()
             && let Err(reason) = self
@@ -913,6 +958,15 @@ impl Scheduler {
                 Turn::Continue
             }
         }
+    }
+
+    fn cix_snapshot(&self, phase: &str, main_id: u32, report: &ScheduleReport) {
+        let now = self.state.clock.performance_count();
+        let steps = self.cix_steps.lock().expect("CIX counters");
+        let table = self.state.threads.lock().expect("guest thread table");
+        eprintln!("[phoenix-cix] phase={phase} qpc={now} main_id={main_id} main_rip={:#x} total_steps={} turns={} live_threads={} ready_queue={:?} next_deadline={:?} outcome={:?}",
+            report.main.rip, report.instructions, report.turns, table.threads.len(), table.queue, table.next_deadline(), report.outcome);
+        table.cix_trace(now, &steps);
     }
 
     fn all_ended(&self) -> bool {
@@ -986,13 +1040,14 @@ impl Scheduler {
     fn blocked(&self, report: &mut ScheduleReport) -> Vec<u32> {
         let table = self.state.threads.lock().expect("guest thread table");
         report.peak_threads = report.peak_threads.max(table.threads.len());
+        let now = if self.cix_coalesce { self.state.clock.performance_count() } else { 0 };
         let mut blocked: Vec<(u64, u32)> = table
             .threads
             .iter()
             .filter(|(_, thread)| thread.suspend == 0)
             .filter_map(|(&id, thread)| match thread.run {
-                RunState::Blocked(sequence) => Some((sequence, id)),
-                RunState::Ready => None,
+                RunState::Blocked(sequence) if !self.cix_coalesce || !table.cix_defer_sleep(id, now) => Some((sequence, id)),
+                RunState::Blocked(_) | RunState::Ready => None,
             })
             .collect();
         blocked.sort_unstable();
@@ -1387,6 +1442,23 @@ impl Scheduler {
         }
         let _ = preinjected;
         let result = engine.run_slice(&mut cpu, memory, limit);
+        if self.cx_wait_trace && result.exit_reason == ExitReason::GuestBlocked {
+            let rsp = cpu.get(Register::Rsp);
+            let caller = memory.read_u64(rsp).ok();
+            let rcx = cpu.get(Register::Rcx);
+            let key = (id, cpu.rip, caller.unwrap_or(0), rcx);
+            let mut sites = self.cx_wait_sites.lock().expect("CX sites");
+            // Bound unique sites, including waits with different first arguments.
+            if sites.len() < 256 && sites.insert(key) {
+                let stack: Vec<Option<u64>> = (0..16u64)
+                    .map(|i| rsp.checked_add(i * 8).and_then(|p| memory.read_u64(p).ok()))
+                    .collect();
+                eprintln!("[phoenix-cx-wait] id={id} main={} teb={:#x} service={:#x} caller={:#x} rsp={rsp:#x} rcx={rcx:#x} rdx={:#x} r8={:#x} r9={:#x} qpc={} stack={stack:x?}",
+                    id == main_id, cpu.gs_base, cpu.rip, caller.unwrap_or(0),
+                    cpu.get(Register::Rdx), cpu.get(Register::R8), cpu.get(Register::R9),
+                    self.state.clock.performance_count());
+            }
+        }
         // The engine does not count a call that stops it.
         let stopped = matches!(
             result.exit_reason,

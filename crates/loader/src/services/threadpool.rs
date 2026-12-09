@@ -17,8 +17,18 @@ use super::{ERROR_INVALID_PARAMETER, ERROR_NOT_ENOUGH_MEMORY, ServicesState};
 use crate::cpu::{CpuState, ExitReason};
 use crate::imports::{CallbackStart, CallbackStep, CallbackTask, ImportRegistry};
 use crate::memory::{GuestMemory, MemoryError};
+use super::events::{TICKS_PER_MILLI, WAIT_TIMEOUT, Waitable};
+use super::threads::ThreadRequest;
+use super::{
+    ERROR_INVALID_PARAMETER, ERROR_NOT_ENOUGH_MEMORY, ERROR_NOT_SUPPORTED, KERNEL32, ServicesState,
+};
+use crate::cpu::ExitReason;
+use crate::imports::{
+    CallbackStart, CallbackStep, CallbackTask, ImportRegistry, ServiceStatus, Win64Args,
+};
+use crate::memory::GuestMemory;
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 const MAX_POOLS: usize = 64;
 const MAX_CLEANUP_GROUPS: usize = 64;
@@ -62,6 +72,46 @@ struct PoolObject {
 struct CleanupGroupObject {
     closed: bool,
     closing: bool,
+const THREADPOOL_API: &str = "api-ms-win-core-threadpool-l1-1-0.dll";
+const THREADPOOL_API_2: &str = "api-ms-win-core-threadpool-l1-2-0.dll";
+const THREADPOOL_API_DOWNLEVEL: &str = "api-ms-win-downlevel-kernel32-l1-1-0.dll";
+const THREADPOOL_LEGACY_API: &str = "api-ms-win-core-threadpool-legacy-l1-1-0.dll";
+
+#[derive(Clone, Copy)]
+struct LegacyJob {
+    callback: u64,
+    context: u64,
+    timer: Option<u64>,
+}
+
+struct LegacyWorker {
+    timer: Option<u64>,
+    id: u32,
+    object: Arc<Mutex<Waitable>>,
+}
+
+struct LegacyTimer {
+    callback: u64,
+    context: u64,
+    due: Option<u64>,
+    period: u32,
+    running: u32,
+    deleted: bool,
+}
+
+#[derive(Clone, Copy)]
+enum CallbackObject {
+    Work(u64),
+    Timer(u64),
+    Wait(u64),
+}
+
+#[derive(Clone, Copy)]
+struct CallbackInstance {
+    token: u64,
+    object: CallbackObject,
+    associated: bool,
+    long: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -70,6 +120,9 @@ struct WorkObject {
     context: u64,
     pending: u64,
     running: u64,
+    pending: u32,
+    running: u32,
+    associated: u32,
     closed: bool,
     environment: Environment,
 }
@@ -82,6 +135,7 @@ struct TimerObject {
     period_ms: u32,
     pending: u32,
     running: u32,
+    associated: u32,
     closed: bool,
     environment: Environment,
 }
@@ -94,6 +148,7 @@ struct WaitObject {
     timeout_deadline: Option<u64>,
     pending: u32,
     running: u32,
+    associated: u32,
     closed: bool,
     environment: Environment,
 }
@@ -175,6 +230,124 @@ impl ThreadpoolState {
         if self.object_count() >= MAX_OBJECTS {
             return None;
         }
+    legacy_jobs: VecDeque<LegacyJob>,
+    legacy_timers: BTreeMap<u64, LegacyTimer>,
+    legacy_workers: Vec<LegacyWorker>,
+    sync_deletes: BTreeMap<u64, u64>,
+    callback_instances: BTreeMap<u64, CallbackInstance>,
+}
+
+impl ThreadpoolState {
+    fn begin_instance(&mut self, teb: u64, object: CallbackObject) -> Option<u64> {
+        let token = self.next_id.checked_add(1)?;
+        self.next_id = token;
+        self.callback_instances.insert(
+            teb,
+            CallbackInstance {
+                token,
+                object,
+                associated: true,
+                long: false,
+            },
+        );
+        Some(token)
+    }
+
+    fn end_instance(&mut self, teb: u64, now: u64) {
+        let Some(instance) = self.callback_instances.remove(&teb) else {
+            return;
+        };
+        if instance.associated {
+            self.release_association(instance.object);
+        }
+        match instance.object {
+            CallbackObject::Work(id) => self.finish_work(id),
+            CallbackObject::Timer(id) => self.finish_timer(id, now),
+            CallbackObject::Wait(id) => self.finish_wait(id),
+        }
+    }
+
+    fn release_association(&mut self, object: CallbackObject) {
+        match object {
+            CallbackObject::Work(id) => {
+                if let Some(work) = self.works.get_mut(&id) {
+                    work.associated = work.associated.saturating_sub(1);
+                }
+            }
+            CallbackObject::Timer(id) => {
+                if let Some(timer) = self.timers.get_mut(&id) {
+                    timer.associated = timer.associated.saturating_sub(1);
+                }
+            }
+            CallbackObject::Wait(id) => {
+                if let Some(wait) = self.waits.get_mut(&id) {
+                    wait.associated = wait.associated.saturating_sub(1);
+                }
+            }
+        }
+    }
+    fn refresh_legacy_workers(&mut self) {
+        let mut finished = Vec::new();
+        self.legacy_workers.retain(|worker| {
+            let ended = matches!(
+                *worker.object.lock().expect("guest thread object"),
+                Waitable::Thread {
+                    exit_code: Some(_),
+                    ..
+                }
+            );
+            if ended {
+                finished.push(worker.timer);
+            }
+            !ended
+        });
+        for timer in finished.into_iter().flatten() {
+            if let Some(entry) = self.legacy_timers.get_mut(&timer) {
+                entry.running = entry.running.saturating_sub(1);
+            }
+            self.remove_legacy_timer_if_finished(timer);
+        }
+    }
+
+    fn remove_legacy_timer_if_finished(&mut self, id: u64) {
+        if self
+            .legacy_timers
+            .get(&id)
+            .is_some_and(|timer| timer.deleted && timer.running == 0)
+            && !self.sync_deletes.values().any(|waiting| *waiting == id)
+        {
+            self.legacy_timers.remove(&id);
+        }
+    }
+
+    fn queue_due_legacy_timers(&mut self, now: u64) {
+        for (&id, timer) in &mut self.legacy_timers {
+            if timer.deleted || !timer.due.is_some_and(|due| due <= now) {
+                continue;
+            }
+            self.legacy_jobs.push_back(LegacyJob {
+                callback: timer.callback,
+                context: timer.context,
+                timer: Some(id),
+            });
+            timer.running = timer.running.saturating_add(1);
+            timer.due = if timer.period == 0 {
+                None
+            } else {
+                Some(now.saturating_add(u64::from(timer.period).saturating_mul(TICKS_PER_MILLI)))
+            };
+        }
+    }
+
+    fn legacy_deadline(&self) -> Option<u64> {
+        self.legacy_timers
+            .values()
+            .filter(|timer| !timer.deleted)
+            .filter_map(|timer| timer.due)
+            .min()
+    }
+
+    fn create_work(&mut self, callback: u64, context: u64) -> Option<u64> {
         let id = self.next_id.checked_add(1)?;
         self.next_id = id;
         self.works.insert(
@@ -184,6 +357,7 @@ impl ThreadpoolState {
                 context,
                 pending: 0,
                 running: 0,
+                associated: 0,
                 closed: false,
                 environment,
             },
@@ -268,6 +442,8 @@ impl ThreadpoolState {
             work.environment.long_function,
             work.environment.cleanup_group,
         ))
+        work.associated = work.associated.saturating_add(1);
+        Some((id, work.callback, work.context))
     }
 
     fn finish_work(&mut self, id: u64) {
@@ -298,6 +474,7 @@ impl ThreadpoolState {
                 period_ms: 0,
                 pending: 0,
                 running: 0,
+                associated: 0,
                 closed: false,
                 environment,
             },
@@ -381,6 +558,8 @@ impl ThreadpoolState {
             timer.environment.long_function,
             timer.environment.cleanup_group,
         ))
+        timer.associated = timer.associated.saturating_add(1);
+        Some((id, timer.callback, timer.context))
     }
 
     fn finish_timer(&mut self, id: u64, now: u64) {
@@ -425,6 +604,7 @@ impl ThreadpoolState {
                 timeout_deadline: None,
                 pending: 0,
                 running: 0,
+                associated: 0,
                 closed: false,
                 environment,
             },
@@ -523,6 +703,8 @@ impl ThreadpoolState {
             wait_mut.environment.long_function,
             wait_mut.environment.cleanup_group,
         ))
+        wait_mut.associated = wait_mut.associated.saturating_add(1);
+        Some((id, wait_mut.callback, wait_mut.context, wait_result as u32))
     }
 
     fn wait_deadline(&self, target: u64, now: u64) -> Option<u64> {
@@ -1313,6 +1495,8 @@ fn start_work_wait(
     state: &Arc<ServicesState>,
     work: u64,
     cancel: bool,
+    args: &Win64Args,
+    teb: u64,
 ) -> Result<CallbackStart, ExitReason> {
     if work == 0 {
         return Ok(CallbackStart::Return(0));
@@ -1325,10 +1509,84 @@ fn start_work_wait(
         tp.cancel_work_pending(work);
     }
     let Some(next) = tp.pop_work(work).map(work_invocation) else {
+    let Some((id, callback, context)) = tp.pop_work(work) else {
+        let associated = tp.works.get(&work).is_some_and(|work| work.associated != 0);
+        drop(tp);
+        if associated {
+            state
+                .threads
+                .lock()
+                .expect("guest thread table")
+                .waits
+                .insert(
+                    teb,
+                    super::threads::Pending::Threadpool {
+                        deadline: Some(
+                            state
+                                .clock
+                                .performance_count()
+                                .saturating_add(TICKS_PER_MILLI),
+                        ),
+                    },
+                );
+            return Err(ExitReason::GuestBlocked);
+        }
+        state
+            .threads
+            .lock()
+            .expect("guest thread table")
+            .waits
+            .remove(&teb);
         return Ok(CallbackStart::Return(0));
     };
+    state
+        .threads
+        .lock()
+        .expect("guest thread table")
+        .waits
+        .remove(&teb);
+    let token = tp
+        .begin_instance(teb, CallbackObject::Work(id))
+        .ok_or(ExitReason::ServiceAbiViolation)?;
     drop(tp);
     start_invocation(state, Drain::Work(work), next)
+    Ok(CallbackStart::Call {
+        task: Box::new(WorkWait {
+            state: Arc::clone(state),
+            work: id,
+        }),
+        entry: callback,
+        args: [token, context, work, 0],
+    })
+}
+
+impl CallbackTask for WorkWait {
+    fn resume(
+        &mut self,
+        _result: u64,
+        teb: u64,
+        _memory: &mut GuestMemory,
+    ) -> Result<CallbackStep, ExitReason> {
+        let mut tp = self.state.threadpool().lock().expect("threadpool state");
+        tp.end_instance(teb, self.state.clock.performance_count());
+        let Some((id, callback, context)) = tp.pop_work(self.work) else {
+            return Ok(CallbackStep::Return(0));
+        };
+        let token = tp
+            .begin_instance(teb, CallbackObject::Work(id))
+            .ok_or(ExitReason::ServiceAbiViolation)?;
+        drop(tp);
+        self.work = id;
+        Ok(CallbackStep::Call {
+            entry: callback,
+            args: [token, context, self.work, 0],
+        })
+    }
+}
+
+struct TimerWait {
+    state: Arc<ServicesState>,
+    timer: u64,
 }
 
 fn start_timer_wait(
@@ -1362,6 +1620,10 @@ fn start_timer_wait(
         return Ok(CallbackStart::Return(0));
     }
     if let Some(next) = tp.pop_timer(timer, now).map(timer_invocation) {
+    if let Some((id, callback, context)) = tp.pop_timer(timer, now) {
+        let token = tp
+            .begin_instance(teb, CallbackObject::Timer(id))
+            .ok_or(ExitReason::ServiceAbiViolation)?;
         drop(tp);
         state
             .threads
@@ -1370,10 +1632,23 @@ fn start_timer_wait(
             .waits
             .remove(&teb);
         return start_invocation(state, Drain::Timer(timer), next);
+        return Ok(CallbackStart::Call {
+            task: Box::new(TimerWait {
+                state: Arc::clone(state),
+                timer: id,
+            }),
+            entry: callback,
+            args: [token, context, timer, 0],
+        });
     }
     let deadline = tp.any_timer_due(timer, now);
+    let associated = tp
+        .timers
+        .get(&timer)
+        .is_some_and(|timer| timer.associated != 0);
     drop(tp);
-    if let Some(deadline) = deadline {
+    if deadline.is_some() || associated {
+        let deadline = deadline.unwrap_or_else(|| now.saturating_add(TICKS_PER_MILLI));
         state
             .threads
             .lock()
@@ -1394,6 +1669,36 @@ fn start_timer_wait(
         .waits
         .remove(&teb);
     Ok(CallbackStart::Return(0))
+}
+
+impl CallbackTask for TimerWait {
+    fn resume(
+        &mut self,
+        _result: u64,
+        teb: u64,
+        _memory: &mut GuestMemory,
+    ) -> Result<CallbackStep, ExitReason> {
+        let now = self.state.clock.performance_count();
+        let mut tp = self.state.threadpool().lock().expect("threadpool state");
+        tp.end_instance(teb, now);
+        let Some((id, callback, context)) = tp.pop_timer(self.timer, now) else {
+            return Ok(CallbackStep::Return(0));
+        };
+        let token = tp
+            .begin_instance(teb, CallbackObject::Timer(id))
+            .ok_or(ExitReason::ServiceAbiViolation)?;
+        drop(tp);
+        self.timer = id;
+        Ok(CallbackStep::Call {
+            entry: callback,
+            args: [token, context, self.timer, 0],
+        })
+    }
+}
+
+struct WaitWait {
+    state: Arc<ServicesState>,
+    wait: u64,
 }
 
 fn start_wait_wait(
@@ -1430,6 +1735,10 @@ fn start_wait_wait(
         .pop_wait_ready(wait, state, teb, now)
         .map(wait_invocation)
     {
+    if let Some((id, callback, context, wait_result)) = tp.pop_wait_ready(wait, state, teb) {
+        let token = tp
+            .begin_instance(teb, CallbackObject::Wait(id))
+            .ok_or(ExitReason::ServiceAbiViolation)?;
         drop(tp);
         state
             .threads
@@ -1438,11 +1747,20 @@ fn start_wait_wait(
             .waits
             .remove(&teb);
         return start_invocation(state, Drain::Wait(wait), next);
+        return Ok(CallbackStart::Call {
+            task: Box::new(WaitWait {
+                state: Arc::clone(state),
+                wait: id,
+            }),
+            entry: callback,
+            args: [token, context, wait, wait_result as u64],
+        });
     }
     let deadline = tp.wait_deadline(wait, now);
     let has_pending = tp.waits.get(&wait).is_some_and(|w| w.pending > 0);
+    let associated = tp.waits.get(&wait).is_some_and(|w| w.associated != 0);
     drop(tp);
-    if has_pending {
+    if has_pending || associated {
         let poll_deadline = deadline.or_else(|| Some(now.saturating_add(TICKS_PER_MILLI)));
         state
             .threads
@@ -1510,6 +1828,21 @@ impl CallbackTask for CleanupTask {
         Ok(CallbackStep::Call {
             entry: callback,
             args: [object_context, self.cleanup_context, 0, 0],
+        let mut tp = self.state.threadpool().lock().expect("threadpool state");
+        tp.end_instance(teb, self.state.clock.performance_count());
+        let Some((id, callback, context, wait_result)) =
+            tp.pop_wait_ready(self.wait, &self.state, teb)
+        else {
+            return Ok(CallbackStep::Return(0));
+        };
+        let token = tp
+            .begin_instance(teb, CallbackObject::Wait(id))
+            .ok_or(ExitReason::ServiceAbiViolation)?;
+        drop(tp);
+        self.wait = id;
+        Ok(CallbackStep::Call {
+            entry: callback,
+            args: [token, context, self.wait, wait_result as u64],
         })
     }
 }
@@ -1533,6 +1866,301 @@ fn cleanup_group_deadline(tp: &ThreadpoolState, group: u64) -> Option<u64> {
         .min();
     timer.into_iter().chain(wait).min()
 }
+pub(crate) fn legacy_deadline(state: &ServicesState) -> Option<u64> {
+    state
+        .threadpool()
+        .lock()
+        .expect("threadpool state")
+        .legacy_deadline()
+}
+
+pub(crate) fn pump_legacy(
+    state: &ServicesState,
+    parent_teb: u64,
+    memory: &mut GuestMemory,
+) -> Result<(), ExitReason> {
+    let job = {
+        let mut tp = state.threadpool().lock().expect("threadpool state");
+        tp.refresh_legacy_workers();
+        tp.queue_due_legacy_timers(state.clock.performance_count());
+        tp.legacy_jobs.pop_front()
+    };
+    let Some(job) = job else {
+        return Ok(());
+    };
+    let handle = state.create_thread(
+        parent_teb,
+        memory,
+        &ThreadRequest {
+            stack: 0,
+            start: job.callback,
+            parameter: job.context,
+            suspended: false,
+            reservation: false,
+            id_output: 0,
+        },
+    )?;
+    if handle == 0 {
+        return Err(ExitReason::ServiceAbiViolation);
+    }
+    let (object, _) = state
+        .thread_handle(parent_teb, handle)
+        .map_err(|_| ExitReason::ServiceAbiViolation)?;
+    let id = match *object.lock().expect("guest thread object") {
+        Waitable::Thread { id, .. } => id,
+        _ => return Err(ExitReason::ServiceAbiViolation),
+    };
+    if job.timer.is_some() {
+        let mut threads = state.threads.lock().expect("guest thread table");
+        let cpu = threads
+            .threads
+            .get_mut(&id)
+            .and_then(|thread| thread.cpu.as_mut())
+            .ok_or(ExitReason::ServiceAbiViolation)?;
+        cpu.set(crate::cpu::Register::Rdx, 1);
+    }
+    if !state.close_thread_waitable(handle) {
+        return Err(ExitReason::ServiceAbiViolation);
+    }
+    state
+        .threadpool()
+        .lock()
+        .expect("threadpool state")
+        .legacy_workers
+        .push(LegacyWorker {
+            timer: job.timer,
+            id,
+            object,
+        });
+    state.hooks.signal();
+    Ok(())
+}
+
+pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
+    let s = Arc::clone(state);
+    registry.register_with_status(
+        KERNEL32,
+        "CallbackMayRunLong",
+        ServiceStatus::Partial,
+        move |args, cpu, _memory| {
+            let mut tp = s.threadpool().lock().expect("threadpool state");
+            let Some(instance) = tp
+                .callback_instances
+                .get_mut(&cpu.gs_base)
+                .filter(|instance| instance.token == args.rcx)
+            else {
+                return s.fail(cpu.gs_base, ERROR_INVALID_PARAMETER, 0);
+            };
+            if instance.long {
+                return s.fail(cpu.gs_base, ERROR_INVALID_PARAMETER, 0);
+            }
+            instance.long = true;
+            // The existing object callback path is cooperative and does not
+            // guarantee another worker. FALSE is the documented capacity result.
+            Ok(0)
+        },
+    );
+    registry.alias(THREADPOOL_API_2, KERNEL32, "CallbackMayRunLong");
+
+    let s = Arc::clone(state);
+    registry.register_with_status(
+        KERNEL32,
+        "DisassociateCurrentThreadFromCallback",
+        ServiceStatus::Partial,
+        move |args, cpu, _memory| {
+            let mut tp = s.threadpool().lock().expect("threadpool state");
+            let Some(instance) = tp
+                .callback_instances
+                .get_mut(&cpu.gs_base)
+                .filter(|instance| instance.token == args.rcx && instance.associated)
+            else {
+                return s.fail(cpu.gs_base, ERROR_INVALID_PARAMETER, 0);
+            };
+            instance.associated = false;
+            let object = instance.object;
+            tp.release_association(object);
+            s.hooks.signal();
+            Ok(0)
+        },
+    );
+    registry.alias(
+        THREADPOOL_API_2,
+        KERNEL32,
+        "DisassociateCurrentThreadFromCallback",
+    );
+
+    let s = Arc::clone(state);
+    registry.register_with_status(
+        KERNEL32,
+        "QueueUserWorkItem",
+        ServiceStatus::Partial,
+        move |args, cpu, memory| {
+            if args.rcx == 0 || args.r8 & !0x10 != 0 || !s.hooks.is_attached() {
+                return s.fail(
+                    cpu.gs_base,
+                    if args.r8 & !0x10 != 0 || args.rcx == 0 {
+                        ERROR_INVALID_PARAMETER
+                    } else {
+                        ERROR_NOT_SUPPORTED
+                    },
+                    0,
+                );
+            }
+            memory
+                .fetch_instruction_byte(args.rcx)
+                .map_err(ExitReason::MemoryFault)?;
+            s.threadpool()
+                .lock()
+                .expect("threadpool state")
+                .legacy_jobs
+                .push_back(LegacyJob {
+                    callback: args.rcx,
+                    context: args.rdx,
+                    timer: None,
+                });
+            s.hooks.signal();
+            Ok(1)
+        },
+    );
+    registry.alias(THREADPOOL_LEGACY_API, KERNEL32, "QueueUserWorkItem");
+
+    let s = Arc::clone(state);
+    registry.register_with_status(
+        KERNEL32,
+        "CreateTimerQueueTimer",
+        ServiceStatus::Partial,
+        move |args, cpu, memory| {
+            let due = args.get(4, memory).map_err(ExitReason::MemoryFault)? as u32;
+            let period = args.get(5, memory).map_err(ExitReason::MemoryFault)? as u32;
+            let flags = args.get(6, memory).map_err(ExitReason::MemoryFault)? as u32;
+            if args.rcx == 0
+                || args.rdx != 0
+                || args.r8 == 0
+                || flags & !(0x08 | 0x10) != 0
+                || flags & 0x08 != 0 && period != 0
+            {
+                return s.fail(cpu.gs_base, ERROR_INVALID_PARAMETER, 0);
+            }
+            if !s.hooks.is_attached() {
+                return s.fail(cpu.gs_base, ERROR_NOT_SUPPORTED, 0);
+            }
+            memory
+                .fetch_instruction_byte(args.r8)
+                .map_err(ExitReason::MemoryFault)?;
+            memory
+                .write_u64(args.rcx, 0)
+                .map_err(ExitReason::MemoryFault)?;
+            let now = s.clock.performance_count();
+            let mut tp = s.threadpool().lock().expect("threadpool state");
+            let Some(id) = tp.next_id.checked_add(1) else {
+                return s.fail(cpu.gs_base, ERROR_NOT_ENOUGH_MEMORY, 0);
+            };
+            tp.next_id = id;
+            tp.legacy_timers.insert(
+                id,
+                LegacyTimer {
+                    callback: args.r8,
+                    context: args.r9,
+                    due: Some(now.saturating_add(u64::from(due).saturating_mul(TICKS_PER_MILLI))),
+                    period,
+                    running: 0,
+                    deleted: false,
+                },
+            );
+            memory
+                .write_u64(args.rcx, id)
+                .map_err(ExitReason::MemoryFault)?;
+            s.hooks.signal();
+            Ok(1)
+        },
+    );
+    registry.alias(THREADPOOL_LEGACY_API, KERNEL32, "CreateTimerQueueTimer");
+
+    let s = Arc::clone(state);
+    registry.register_with_status(
+        KERNEL32,
+        "DeleteTimerQueueTimer",
+        ServiceStatus::Partial,
+        move |args, cpu, _memory| {
+            if args.rcx != 0 || args.rdx == 0 {
+                return s.fail(cpu.gs_base, ERROR_INVALID_PARAMETER, 0);
+            }
+            if args.r8 != 0 && args.r8 != u64::MAX {
+                return s.fail(cpu.gs_base, ERROR_NOT_SUPPORTED, 0);
+            }
+            let teb = cpu.gs_base;
+            let mut tp = s.threadpool().lock().expect("threadpool state");
+            tp.refresh_legacy_workers();
+            let retry = tp.sync_deletes.get(&teb).copied() == Some(args.rdx);
+            let Some(timer) = tp.legacy_timers.get_mut(&args.rdx) else {
+                return s.fail(teb, ERROR_INVALID_PARAMETER, 0);
+            };
+            if timer.deleted && !retry {
+                return s.fail(teb, ERROR_INVALID_PARAMETER, 0);
+            }
+            timer.deleted = true;
+            timer.due = None;
+            let mut running = timer.running;
+            let queued = tp
+                .legacy_jobs
+                .iter()
+                .filter(|job| job.timer == Some(args.rdx))
+                .count() as u32;
+            tp.legacy_jobs.retain(|job| job.timer != Some(args.rdx));
+            running = running.saturating_sub(queued);
+            if let Some(timer) = tp.legacy_timers.get_mut(&args.rdx) {
+                timer.running = running;
+            }
+            if args.r8 == u64::MAX && running != 0 {
+                if tp.legacy_workers.iter().any(|worker| {
+                    worker.timer == Some(args.rdx)
+                        && s.threads.lock().expect("guest thread table").id_of(teb)
+                            == Some(worker.id)
+                }) {
+                    return s.fail(teb, ERROR_INVALID_PARAMETER, 0);
+                }
+                tp.sync_deletes.insert(teb, args.rdx);
+                s.threads.lock().expect("guest thread table").waits.insert(
+                    teb,
+                    super::threads::Pending::Threadpool {
+                        deadline: Some(s.clock.performance_count().saturating_add(TICKS_PER_MILLI)),
+                    },
+                );
+                return Err(ExitReason::GuestBlocked);
+            }
+            tp.sync_deletes.remove(&teb);
+            tp.legacy_timers.remove(&args.rdx);
+            s.threads
+                .lock()
+                .expect("guest thread table")
+                .waits
+                .remove(&teb);
+            if running != 0 {
+                return s.fail(teb, 997, 0);
+            }
+            Ok(1)
+        },
+    );
+    registry.alias(THREADPOOL_LEGACY_API, KERNEL32, "DeleteTimerQueueTimer");
+
+    let s = Arc::clone(state);
+    registry.register_with_status(
+        KERNEL32,
+        "CreateThreadpoolWork",
+        ServiceStatus::Partial,
+        move |args, cpu, _memory| {
+            let callback = args.rcx;
+            let context = args.rdx;
+            if callback == 0 {
+                return s.fail(cpu.gs_base, ERROR_INVALID_PARAMETER, 0);
+            }
+            let mut tp = s.threadpool().lock().expect("threadpool state");
+            let Some(id) = tp.create_work(callback, context) else {
+                return s.fail(cpu.gs_base, ERROR_NOT_ENOUGH_MEMORY, 0);
+            };
+            Ok(id)
+        },
+    );
 
 enum CloseMembersAction {
     Complete,
@@ -1565,6 +2193,23 @@ fn start_close_cleanup_group_members(
         } else {
             if let Some(group_state) = tp.cleanup_groups.get_mut(&group) {
                 group_state.closing = true;
+    let s = Arc::clone(state);
+    registry.register_callback_task(
+        KERNEL32,
+        "WaitForThreadpoolWorkCallbacks",
+        ServiceStatus::Partial,
+        move |args, teb, _cpu, _memory| start_work_wait(&s, args, teb),
+    );
+
+    let s = Arc::clone(state);
+    registry.register_with_status(
+        KERNEL32,
+        "CloseThreadpoolWork",
+        ServiceStatus::Partial,
+        move |args, cpu, _memory| {
+            let work = args.rcx;
+            if work == 0 {
+                return s.fail(cpu.gs_base, ERROR_INVALID_PARAMETER, 0);
             }
             if !tp.cleanup_cancellations.contains_key(&group) {
                 let calls = tp.cleanup_member_callbacks(group, cancel);

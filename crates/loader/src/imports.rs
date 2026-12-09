@@ -17,6 +17,46 @@ use std::sync::{Arc, Mutex, RwLock};
 /// Base virtual address range reserved for synthetic guest import dispatch trampolines.
 pub const IMPORT_TRAMPOLINE_BASE_VA: u64 = 0x0000_0007_F000_0000;
 pub const IMPORT_TRAMPOLINE_STRIDE: u64 = 16;
+const SERVICE_PROVENANCE_CAP: usize = 32;
+
+fn service_provenance_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        std::env::var_os("XENORA_NULL_FAULT_TRACE").is_some()
+            || std::env::var_os("XENORA_FAULT_TRACE").is_some()
+    })
+}
+
+std::thread_local! {
+    static SERVICE_PROVENANCE_RING: std::cell::RefCell<std::collections::VecDeque<String>> =
+        std::cell::RefCell::new(std::collections::VecDeque::new());
+}
+
+fn record_service_provenance(
+    module: &str,
+    symbol: &str,
+    ret_addr: u64,
+    args: &Win64Args,
+    rax: u64,
+) {
+    if !service_provenance_enabled() {
+        return;
+    }
+    SERVICE_PROVENANCE_RING.with(|ring| {
+        let mut ring = ring.borrow_mut();
+        if ring.len() == SERVICE_PROVENANCE_CAP {
+            ring.pop_front();
+        }
+        ring.push_back(format!(
+            "module={module} symbol={symbol} ret={ret_addr:#x} rcx={:#x} rdx={:#x} r8={:#x} r9={:#x} rax={rax:#x}",
+            args.rcx, args.rdx, args.r8, args.r9
+        ));
+    });
+}
+
+pub(crate) fn dump_service_provenance() -> Vec<String> {
+    SERVICE_PROVENANCE_RING.with(|ring| ring.borrow().iter().cloned().collect())
+}
 
 /// Typed error resulting from import resolution or service dispatch.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -137,11 +177,60 @@ impl Win64Args {
     }
 }
 
+/// Drop the leading interface object (`this`) from a method call.
+///
+/// The four register arguments shift left by one; the stack pointer advances
+/// by one slot so later stack arguments stay aligned with the shared handler.
+/// `arity` is the number of arguments the shared handler consumes, so the
+/// first stack argument is read only when the handler actually takes a fifth
+/// argument. A call that passes fewer arguments than the handler requires is
+/// never zero-filled: the read faults and the fault reaches the caller.
+fn method_arguments(
+    args: &Win64Args,
+    memory: &GuestMemory,
+    arity: u8,
+) -> Result<Win64Args, ExitReason> {
+    let r9 = if arity >= 4 {
+        args.get(4, memory).map_err(ExitReason::MemoryFault)?
+    } else {
+        // No handler argument lives here. Clear it so an object pointer from
+        // the method frame never reaches a shared handler by accident.
+        0
+    };
+    Ok(Win64Args {
+        rcx: args.rdx,
+        rdx: args.r8,
+        r8: args.r9,
+        r9,
+        rsp: args
+            .rsp
+            .checked_add(8)
+            .ok_or(ExitReason::MemoryFault(MemoryError::Overflow))?,
+    })
+}
+
 /// Handler for a typed guest service.
 /// Returns Ok(ret_val) to be placed into RAX, or Err(reason) to halt/fault execution.
-pub type ServiceHandler = Box<
+///
+/// Handlers are shared so an interface-slot entry can reuse the exact same
+/// implementation as its named export without duplicating the closure.
+pub type ServiceHandler = Arc<
     dyn Fn(&Win64Args, &mut CpuState, &mut GuestMemory) -> Result<u64, ExitReason> + Send + Sync,
 >;
+
+/// Checks the interface object a slot was called on before dispatch.
+///
+/// `Ok(())` admits the call. `Err(value)` is placed in RAX and returned to the
+/// caller without running the shared handler, so an interface object this
+/// service does not own can never reach a named-export implementation.
+pub(crate) type MethodGuard = Arc<dyn Fn(u64, &GuestMemory) -> Result<(), u64> + Send + Sync>;
+
+/// One interface-slot binding: how many arguments follow `this`, and the check
+/// that the object belongs to this service.
+pub(crate) struct MethodEntry {
+    pub(crate) arity: u8,
+    pub(crate) guard: MethodGuard,
+}
 
 /// The guest-visible value written for one import slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -171,6 +260,10 @@ impl SlotBinding {
 /// once handed out, and the cell's content can still change as the CRT
 /// startup runs.
 pub type DataProvider = Box<dyn Fn(&mut GuestMemory) -> Result<u64, MemoryError> + Send + Sync>;
+/// Opt-in providers whose entire allocation/cache state lives in GuestMemory.
+/// A function pointer avoids sharing closure-captured host caches across a
+/// transactional runtime preparation. Implementations must not mutate globals.
+pub(crate) type RuntimeDataProvider = fn(&mut GuestMemory) -> Result<u64, MemoryError>;
 
 /// Scope of a registered handler's implementation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -394,7 +487,7 @@ pub(crate) enum CallbackStart {
 
 /// Starts a callback service. The last argument is the address of 16 bytes of
 /// guest stack the service owns until it returns.
-type TaskStart = Box<
+type TaskStart = Arc<
     dyn Fn(&Win64Args, u64, &mut GuestMemory, u64) -> Result<CallbackStart, ExitReason>
         + Send
         + Sync,
@@ -462,12 +555,18 @@ pub struct ImportRegistry {
     services: HashMap<(String, ImportName), usize>,
     handlers: Vec<ServiceDescriptor>,
     callback_tasks: HashMap<usize, TaskStart>,
+    /// Interface-slot services: their first guest argument is an interface
+    /// object (`this`). Dispatch validates that object, removes the argument,
+    /// then runs the shared named-export handler, so one implementation backs
+    /// both entry points without a second copy.
+    method_services: HashMap<usize, MethodEntry>,
     /// Services that set the whole CPU state themselves, such as exception
     /// dispatch entering a guest handler or installing an unwind target.
     context_services: std::collections::HashSet<usize>,
     /// Services that are data objects, not functions: binding writes the
     /// variable cell's address into the IAT slot instead of a trampoline.
     data_providers: HashMap<usize, DataProvider>,
+    runtime_data_providers: HashMap<usize, RuntimeDataProvider>,
     dynamic_trampolines: DynamicTrampolines,
     trampoline_to_service: HashMap<u64, usize>, // Trampoline VA -> service_index
     /// Module identity/export catalog owned by this service registry. Kernel32
@@ -495,8 +594,10 @@ impl ImportRegistry {
             services: HashMap::new(),
             handlers: Vec::new(),
             callback_tasks: HashMap::new(),
+            method_services: Default::default(),
             context_services: Default::default(),
             data_providers: HashMap::new(),
+            runtime_data_providers: HashMap::new(),
             trampoline_to_service: HashMap::new(),
             dynamic_trampolines: DynamicTrampolines::default(),
             module_catalog: crate::services::modules::ModuleCatalog::default(),
@@ -577,6 +678,12 @@ impl ImportRegistry {
 
     pub(crate) fn dynamic_trampolines(&self) -> DynamicTrampolines {
         self.dynamic_trampolines.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn descriptor_at_trampoline(&self, address: u64) -> Option<&ServiceDescriptor> {
+        let index = self.dynamic_trampolines.get(address)?;
+        self.handlers.get(index)
     }
 
     pub(crate) fn service_index(&self, module: &str, symbol: &str) -> Option<usize> {
@@ -726,9 +833,33 @@ impl ImportRegistry {
     {
         let name = ImportName::Name(symbol.to_owned());
         if let Err(error) =
-            self.try_register_inner(module, name, status, status_explicit, Box::new(handler))
+            self.try_register_inner(module, name, status, status_explicit, Arc::new(handler))
         {
             panic!("{error}");
+        }
+    }
+
+    // PHOENIX XCVIII: replace only an exact plain synthetic stub, never a
+    // working service, alias, data export, callback or selected image provider.
+    pub(crate) fn xcviii_register_or_replace_stub<F>(&mut self, module: &str, symbol: &str, handler: F) -> bool
+    where F: Fn(&Win64Args, &mut CpuState, &mut GuestMemory) -> Result<u64, ExitReason> + Send + Sync + 'static {
+        let name = ImportName::Name(symbol.to_owned());
+        if self.check_provider(module, &name).is_err() { return false; }
+        if let Some(index) = self.service_index(module, symbol) {
+            let d = &self.handlers[index];
+            if d.module != module.to_ascii_lowercase() || d.symbol != symbol || d.status != ServiceStatus::Stub
+                || !d.status_explicit || d.data_import || d.context_service
+                || self.method_services.contains_key(&index) || self.context_services.contains(&index)
+                || self.callback_tasks.contains_key(&index) {
+                return false;
+            }
+            let d = &mut self.handlers[index];
+            d.handler = Arc::new(handler);
+            d.status = ServiceStatus::Partial;
+            d.status_explicit = true;
+            true
+        } else {
+            self.try_register(module, name, ServiceStatus::Partial, Arc::new(handler)).is_ok()
         }
     }
 
@@ -847,9 +978,71 @@ impl ImportRegistry {
             + 'static,
     {
         let name = ImportName::Name(symbol.to_owned());
-        if let Err(error) = self.try_register(module, name, status, Box::new(handler)) {
+        if let Err(error) = self.try_register(module, name, status, Arc::new(handler)) {
             panic!("{error}");
         }
+    }
+
+    /// Register a guest interface-slot entry that reuses the handler and
+    /// callback task of an existing named export.
+    ///
+    /// The guest passes the interface object as the first argument. Dispatch
+    /// validates that object with `guard`, removes the argument, then runs the
+    /// shared handler, so the named export and the interface slot execute
+    /// exactly the same implementation. `arity` is how many arguments the
+    /// shared handler consumes after `this`. Returns the new service index.
+    pub(crate) fn register_method_alias(
+        &mut self,
+        module: &str,
+        symbol: &str,
+        target_module: &str,
+        target_symbol: &str,
+        arity: u8,
+        guard: MethodGuard,
+    ) -> Result<usize, RegistryError> {
+        let target = self
+            .service_index(target_module, target_symbol)
+            .ok_or_else(|| RegistryError::UnknownTarget {
+                module: target_module.to_owned(),
+                symbol: target_symbol.to_owned(),
+            })?;
+        let name = ImportName::Name(symbol.to_owned());
+        Self::check_key(module, &name)?;
+        self.check_provider(module, &name)?;
+        let key = (module.to_ascii_lowercase(), name);
+        if self.services.contains_key(&key) {
+            return Err(RegistryError::Duplicate {
+                module: key.0,
+                symbol: key.1.to_string(),
+            });
+        }
+        let descriptor = &self.handlers[target];
+        let handler = Arc::clone(&descriptor.handler);
+        let status = descriptor.status;
+        let status_explicit = descriptor.status_explicit;
+        let context_service = descriptor.context_service;
+        let index = self.handlers.len();
+        self.handlers.push(ServiceDescriptor {
+            module: key.0.clone(),
+            symbol: key.1.to_string(),
+            kind: ImportKind::Name,
+            handler,
+            status,
+            status_explicit,
+            data_import: false,
+            context_service,
+        });
+        self.services.insert(key, index);
+        if let Some(start) = self.callback_tasks.get(&target) {
+            let start = Arc::clone(start);
+            self.callback_tasks.insert(index, start);
+        }
+        if context_service {
+            self.context_services.insert(index);
+        }
+        self.method_services
+            .insert(index, MethodEntry { arity, guard });
+        Ok(index)
     }
 
     /// Make `module` resolve `symbol` to the service registered as
@@ -930,6 +1123,22 @@ impl ImportRegistry {
         self.data_providers.insert(index, Box::new(provider));
     }
 
+    pub(crate) fn register_runtime_data(
+        &mut self,
+        module: &str,
+        symbol: &str,
+        status: ServiceStatus,
+        provider: RuntimeDataProvider,
+    ) {
+        self.register_data(module, symbol, status, provider);
+        let index = self.service_index(module, symbol).expect("registered runtime data");
+        self.runtime_data_providers.insert(index, provider);
+    }
+
+    pub(crate) fn runtime_data_providers(&self) -> HashMap<usize, RuntimeDataProvider> {
+        self.runtime_data_providers.clone()
+    }
+
     /// Bind one import slot to the service registered for `module` and `name`.
     ///
     /// This is the single-slot form used by the multi-module startup path,
@@ -994,9 +1203,10 @@ impl ImportRegistry {
             return Err(ImportError::Table(error));
         }
 
-        // Resolve everything first: a refused image must leave memory unbound.
-        let mut slots = Vec::with_capacity(entries.len());
-        for entry in entries {
+        // Report every unresolved slot before touching guest memory. Retain the
+        // first error for callers depending on the original error contract.
+        let mut first_missing = None;
+        for entry in &entries {
             if self.index(&entry.module, &entry.name).is_none() {
                 self.record_diagnostic(ImportDiagnostic {
                     module: entry.module.clone(),
@@ -1006,11 +1216,20 @@ impl ImportRegistry {
                     iat_rva: Some(entry.iat_rva),
                     status: ImportDiagnosticStatus::Missing,
                 });
-                return Err(ImportError::UnresolvedImport {
-                    module: entry.module,
-                    symbol: entry.name.to_string(),
-                });
+                if first_missing.is_none() {
+                    first_missing = Some(ImportError::UnresolvedImport {
+                        module: entry.module.clone(),
+                        symbol: entry.name.to_string(),
+                    });
+                }
             }
+        }
+        if let Some(error) = first_missing {
+            return Err(error);
+        }
+        // Preflight all mapped slots before performing any binding.
+        let mut slots = Vec::with_capacity(entries.len());
+        for entry in entries {
             let address = loaded_base
                 .checked_add(u64::from(entry.iat_rva))
                 .ok_or(MemoryError::Overflow)?;
@@ -1047,6 +1266,24 @@ impl ImportRegistry {
         );
     }
 
+
+    /// Nonmutating preflight for optional callback registration groups.
+    pub(crate) fn can_attach_phoenix_callback(&self, module: &str, symbol: &str) -> bool {
+        self.service_index(module, symbol).is_some_and(|index| !self.callback_tasks.contains_key(&index))
+    }
+
+    /// Add a callback task to an already registered, ordinary service.
+    /// Its direct handler remains available for non-dispatch unit probes.
+    pub(crate) fn attach_phoenix_callback(
+        &mut self, module: &str, symbol: &str,
+        start: impl Fn(&Win64Args, u64, &mut GuestMemory, u64) -> Result<CallbackStart, ExitReason>
+            + Send + Sync + 'static,
+    ) {
+        let index = self.service_index(module, symbol).expect("existing service");
+        assert!(!self.callback_tasks.contains_key(&index), "callback already installed");
+        self.callback_tasks.insert(index, Arc::new(start));
+    }
+
     /// A callback task with a direct host handler for invocations that need
     /// no guest callback. Engine execution always uses the task start.
     pub(crate) fn register_callback_task_with_handler(
@@ -1067,7 +1304,7 @@ impl ImportRegistry {
         let index = self
             .service_index(module, symbol)
             .expect("registered callback task");
-        self.callback_tasks.insert(index, Box::new(start));
+        self.callback_tasks.insert(index, Arc::new(start));
     }
 
     /// Register a service that leaves the CPU in the state it chooses: the
@@ -1394,7 +1631,16 @@ impl ImportRegistry {
             .checked_add(8)
             .ok_or(ExitReason::MemoryFault(MemoryError::Overflow))?;
 
-        let args = Win64Args::new(cpu);
+        let mut args = Win64Args::new(cpu);
+        if let Some(entry) = self.method_services.get(&service_idx) {
+            if let Err(value) = (entry.guard)(args.rcx, memory) {
+                cpu.set(Register::Rax, value);
+                cpu.set(Register::Rsp, after);
+                cpu.rip = ret_addr;
+                return self.end_call();
+            }
+            args = method_arguments(&args, memory, entry.arity)?;
+        }
         if self.context_services.contains(&service_idx) {
             return (descriptor.handler)(&args, cpu, memory).map(|_| ());
         }
@@ -1415,6 +1661,13 @@ impl ImportRegistry {
             };
             match start {
                 CallbackStart::Return(value) => {
+                    record_service_provenance(
+                        &descriptor.module,
+                        &descriptor.symbol,
+                        ret_addr,
+                        &args,
+                        value,
+                    );
                     cpu.set(Register::Rax, value);
                     cpu.set(Register::Rsp, after);
                     cpu.rip = ret_addr;
@@ -1445,6 +1698,13 @@ impl ImportRegistry {
         if Nonvolatile::of(cpu) != preserved {
             return Err(ExitReason::ServiceAbiViolation);
         }
+        record_service_provenance(
+            &descriptor.module,
+            &descriptor.symbol,
+            ret_addr,
+            &args,
+            value,
+        );
 
         cpu.set(Register::Rax, value);
         cpu.set(Register::Rsp, after);
@@ -1576,7 +1836,7 @@ mod tests {
                 "xenora.dll",
                 ImportName::Name("Direct".to_owned()),
                 ServiceStatus::Partial,
-                Box::new(|_, _, _| Ok(0)),
+                Arc::new(|_, _, _| Ok(0)),
             )
             .expect("direct registration");
         assert!(
@@ -1648,7 +1908,7 @@ mod tests {
                 "collision.dll",
                 ImportName::Ordinal(7),
                 ServiceStatus::Partial,
-                Box::new(|_, _, _| Ok(2)),
+                Arc::new(|_, _, _| Ok(2)),
             )
             .expect("ordinal registration");
 
@@ -1845,7 +2105,7 @@ mod wave78_provider_tests {
             "XENORA_PROVIDER_TEST.DLL",
             ImportName::Name("Probe".to_owned()),
             ServiceStatus::Implemented,
-            Box::new(|_, _, _| Ok(78)),
+            Arc::new(|_, _, _| Ok(78)),
         );
 
         assert!(matches!(

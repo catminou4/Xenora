@@ -14,7 +14,9 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -39,6 +41,11 @@ const SNAPSHOT_VERSION_V1: u32 = 1;
 const SNAPSHOT_VERSION: u32 = 2;
 const SNAPSHOT_HEADER_BYTES: usize = 36;
 const SNAPSHOT_FILE: &str = "container.xnsv";
+const PREVIOUS_FILE: &str = "previous.xnsv";
+const PENDING_PREVIOUS_FILE: &str = "previous-pending.xnsv";
+const NAMESPACE_LOCK_FILE: &str = ".xenora-save.lock";
+#[cfg(unix)]
+static TRANSFER_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SaveError {
@@ -59,6 +66,9 @@ pub enum SaveError {
     InvalidSessionName,
     SessionNotFound,
     Io(io::ErrorKind),
+    PublicationNotSynced(io::ErrorKind),
+    HistoryNotFinalized(io::ErrorKind),
+    DeletionCleanupIncomplete(io::ErrorKind),
     PoisonedLock,
 }
 
@@ -88,6 +98,21 @@ impl fmt::Display for SaveError {
             Self::InvalidSessionName => f.write_str("invalid save session key"),
             Self::SessionNotFound => f.write_str("save session does not exist"),
             Self::Io(kind) => write!(f, "save storage I/O error: {kind:?}"),
+            Self::PublicationNotSynced(kind) => {
+                write!(f, "snapshot published, but directory sync failed: {kind:?}")
+            }
+            Self::HistoryNotFinalized(kind) => {
+                write!(
+                    f,
+                    "snapshot published, but prior history was not finalized: {kind:?}"
+                )
+            }
+            Self::DeletionCleanupIncomplete(kind) => {
+                write!(
+                    f,
+                    "active snapshot removed, but delete synchronization or cleanup failed: {kind:?}"
+                )
+            }
             Self::PoisonedLock => f.write_str("save storage lock is poisoned"),
         }
     }
@@ -408,48 +433,245 @@ fn reject_symlink_components(root: &Path, name: &str) -> Result<()> {
     Ok(())
 }
 
-fn load_snapshot(root: &Path, name: &str) -> Result<Option<(Snapshot, SystemTime)>> {
-    reject_symlink_components(root, name)?;
-    let path = snapshot_path(root, name);
-    let metadata = match fs::metadata(&path) {
+fn read_snapshot_file(
+    path: &Path,
+    name: &str,
+    strict_identity: bool,
+) -> Result<Option<(Vec<u8>, SystemTime)>> {
+    let corrupt = || SaveError::CorruptContainer(name.to_owned());
+    let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(io_error(error)),
     };
     if !metadata.is_file() || metadata.len() > MAX_CONTAINER_BYTES {
-        return Err(SaveError::CorruptContainer(name.to_owned()));
+        return Err(corrupt());
     }
-    let bytes = fs::read(&path).map_err(io_error)?;
-    let snapshot = parse_snapshot(name, &bytes)?;
-    let modified = metadata.modified().unwrap_or(UNIX_EPOCH);
-    Ok(Some((snapshot, modified)))
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    // A replacement FIFO must not block before descriptor validation.
+    options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    let file = match options.open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound && !strict_identity => {
+            return Ok(None);
+        }
+        Err(error) => return Err(io_error(error)),
+    };
+    let opened = file.metadata().map_err(io_error)?;
+    if !opened.is_file() || opened.len() > MAX_CONTAINER_BYTES {
+        return Err(corrupt());
+    }
+    // Live snapshots may be atomically replaced while opening. An explicit
+    // external archive must still be the same regular file checked above.
+    #[cfg(unix)]
+    if strict_identity {
+        use std::os::unix::fs::MetadataExt;
+        if (opened.dev(), opened.ino()) != (metadata.dev(), metadata.ino()) {
+            return Err(corrupt());
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = strict_identity;
+    let mut file = file;
+    let length = opened.len() as usize;
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(length)
+        .map_err(|_| SaveError::Io(io::ErrorKind::OutOfMemory))?;
+    bytes.resize(length, 0);
+    file.read_exact(&mut bytes).map_err(io_error)?;
+    if file.read(&mut [0]).map_err(io_error)? != 0 {
+        return Err(corrupt());
+    }
+    let modified = opened.modified().unwrap_or(UNIX_EPOCH);
+    Ok(Some((bytes, modified)))
 }
 
-fn cleanup_stale_temporary_files(directory: &Path) -> Result<()> {
+fn load_snapshot(root: &Path, name: &str) -> Result<Option<(Snapshot, SystemTime)>> {
+    reject_symlink_components(root, name)?;
+    read_snapshot_file(&snapshot_path(root, name), name, false)?
+        .map(|(bytes, modified)| parse_snapshot(name, &bytes).map(|snapshot| (snapshot, modified)))
+        .transpose()
+}
+
+fn validate_transfer_path(path: &Path) -> Result<()> {
+    if path.file_name().is_none()
+        || path
+            .components()
+            .any(|part| matches!(part, Component::ParentDir))
+    {
+        return Err(SaveError::Io(io::ErrorKind::InvalidInput));
+    }
+    Ok(())
+}
+
+fn require_absent(path: &Path) -> Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Err(SaveError::Io(io::ErrorKind::AlreadyExists)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(io_error(error)),
+    }
+}
+
+// A hard link into the same directory publishes the fully synced inode only if
+// the destination is still free. A racing producer cannot be replaced.
+#[cfg(unix)]
+fn publish_new_snapshot(destination: &Path, bytes: &[u8]) -> Result<()> {
+    let directory = destination
+        .parent()
+        .expect("snapshot publication has a parent");
+    for _ in 0..32 {
+        let sequence = TRANSFER_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let temporary = directory.join(format!(
+            ".save-transfer-{}-{sequence}.tmp",
+            std::process::id()
+        ));
+        if temporary == destination {
+            continue;
+        }
+        let mut file = match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&temporary)
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(io_error(error)),
+        };
+        let outcome = file.write_all(bytes).and_then(|()| file.sync_all());
+        drop(file);
+        let outcome = outcome.and_then(|()| fs::hard_link(&temporary, destination));
+        let _ = fs::remove_file(&temporary);
+        outcome.map_err(io_error)?;
+        return sync_publication_directory(directory);
+    }
+    Err(SaveError::Io(io::ErrorKind::AlreadyExists))
+}
+
+fn sync_directory(directory: &Path) -> io::Result<()> {
+    File::open(directory)?.sync_all()
+}
+
+fn sync_publication_directory(directory: &Path) -> Result<()> {
+    sync_directory(directory).map_err(|error| SaveError::PublicationNotSynced(error.kind()))
+}
+
+fn sync_snapshot_ancestors(directory: &Path, root: &Path) -> Result<()> {
+    for ancestor in directory
+        .ancestors()
+        .take_while(|ancestor| ancestor.starts_with(root))
+    {
+        sync_publication_directory(ancestor)?;
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn publish_new_snapshot(_destination: &Path, _bytes: &[u8]) -> Result<()> {
+    Err(SaveError::Io(io::ErrorKind::Unsupported))
+}
+
+fn cleanup_stale_temporary_files(directory: &Path) -> io::Result<()> {
     let entries = match fs::read_dir(directory) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(io_error(error)),
+        Err(error) => return Err(error),
     };
     for entry in entries {
-        let entry = entry.map_err(io_error)?;
-        if entry.file_type().map_err(io_error)?.is_file() {
+        let entry = entry?;
+        if entry.file_type()?.is_file() {
             let name = entry.file_name();
             if name
                 .to_str()
                 .is_some_and(|text| text.starts_with(".container-") && text.ends_with(".tmp"))
             {
-                fs::remove_file(entry.path()).map_err(io_error)?;
+                fs::remove_file(entry.path())?;
             }
         }
     }
     Ok(())
 }
 
+fn remove_prior_snapshots(directory: &Path) -> io::Result<()> {
+    let mut removed = false;
+    for name in [PENDING_PREVIOUS_FILE, PREVIOUS_FILE] {
+        match fs::remove_file(directory.join(name)) {
+            Ok(()) => removed = true,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    if removed {
+        // Make orphan cleanup durable before publishing a new active file.
+        sync_directory(directory)?;
+    }
+    Ok(())
+}
+
+fn pending_previous(directory: &Path, name: &str) -> Result<Option<Vec<u8>>> {
+    read_snapshot_file(&directory.join(PENDING_PREVIOUS_FILE), name, false)?
+        .map(|(bytes, _)| {
+            parse_snapshot(name, &bytes)?;
+            Ok(bytes)
+        })
+        .transpose()
+}
+
+fn stage_snapshot(path: &Path, bytes: &[u8]) -> Result<()> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut file = options.open(path).map_err(io_error)?;
+    let outcome = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    if outcome.is_err() {
+        let _ = fs::remove_file(path);
+    }
+    outcome.map_err(io_error)
+}
+
+fn stage_previous_snapshot(
+    directory: &Path,
+    name: &str,
+    current: &[u8],
+    sequence: u64,
+) -> Result<()> {
+    let pending = directory.join(PENDING_PREVIOUS_FILE);
+    // A matching pending file was staged without publishing its replacement.
+    // A distinct pending file is the logical previous version and must survive
+    // until this write replaces the current file.
+    if pending_previous(directory, name)?.is_some_and(|bytes| bytes.as_slice() != current) {
+        // The interrupted writer may have renamed the active file but failed
+        // to sync it. Stabilize it before replacing the finalized rollback.
+        sync_directory(directory).map_err(io_error)?;
+        fs::rename(&pending, directory.join(PREVIOUS_FILE)).map_err(io_error)?;
+        sync_directory(directory).map_err(io_error)?;
+    }
+    let staged = directory.join(format!(
+        ".container-previous-{}-{sequence}.tmp",
+        std::process::id()
+    ));
+    stage_snapshot(&staged, current)?;
+    if let Err(error) = fs::rename(&staged, pending) {
+        let _ = fs::remove_file(staged);
+        return Err(io_error(error));
+    }
+    sync_directory(directory).map_err(io_error)
+}
+
 fn remove_container_storage(root: &Path, name: &str) -> Result<()> {
     let directory = container_dir(root, name);
-    cleanup_stale_temporary_files(&directory)?;
     fs::remove_file(directory.join(SNAPSHOT_FILE)).map_err(io_error)?;
+    // Once the unlink succeeds, orphan history is invisible to prior export.
+    // Keep that removal durable before deleting the orphaned history.
+    sync_directory(&directory)
+        .and_then(|()| cleanup_stale_temporary_files(&directory))
+        .and_then(|()| remove_prior_snapshots(&directory))
+        .map_err(|error| SaveError::DeletionCleanupIncomplete(error.kind()))?;
 
     // Containers are independent names even when one name is a path prefix of
     // another. Remove only empty directories left by this exact container;
@@ -468,40 +690,80 @@ fn remove_container_storage(root: &Path, name: &str) -> Result<()> {
     Ok(())
 }
 
+fn snapshot_bytes_match(path: &Path, snapshot: &[u8]) -> Result<bool> {
+    let mut file = File::open(path).map_err(io_error)?;
+    if file.metadata().map_err(io_error)?.len() != snapshot.len() as u64 {
+        return Ok(false);
+    }
+    let mut buffer = [0; 4096];
+    for chunk in snapshot.chunks(buffer.len()) {
+        let bytes = &mut buffer[..chunk.len()];
+        file.read_exact(bytes).map_err(io_error)?;
+        if &*bytes != chunk {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 fn write_snapshot_atomic(
     root: &Path,
     name: &str,
-    snapshot: &Snapshot,
+    snapshot: Snapshot,
+    has_existing: bool,
     sequence: u64,
 ) -> Result<()> {
     reject_symlink_components(root, name)?;
     let directory = container_dir(root, name);
     fs::create_dir_all(&directory).map_err(io_error)?;
-    cleanup_stale_temporary_files(&directory)?;
-    let bytes = serialize_snapshot(snapshot)?;
+    cleanup_stale_temporary_files(&directory).map_err(io_error)?;
+    let generation_saturated = snapshot.generation == u64::MAX;
+    let bytes = serialize_snapshot(&snapshot)?;
+    drop(snapshot);
     let temporary = directory.join(format!(".container-{}-{sequence}.tmp", std::process::id()));
+    stage_snapshot(&temporary, &bytes)?;
+    drop(bytes);
+    let active = directory.join(SNAPSHOT_FILE);
     let outcome = (|| {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)
-            .map_err(io_error)?;
-        file.write_all(&bytes).map_err(io_error)?;
-        file.sync_all().map_err(io_error)?;
-        drop(file);
-        fs::rename(&temporary, directory.join(SNAPSHOT_FILE)).map_err(io_error)?;
-        if let Ok(directory_file) = File::open(&directory) {
-            let _ = directory_file.sync_all();
+        if has_existing {
+            // The namespace write lock still protects the same committed file.
+            // Re-read it now so quota scans and serialization do not retain its raw bytes.
+            let (current, _) =
+                read_snapshot_file(&active, name, false)?.ok_or(SaveError::ContainerNotFound)?;
+            if generation_saturated && snapshot_bytes_match(&temporary, &current)? {
+                // A byte-identical update cannot rotate the history.
+                pending_previous(&directory, name)?;
+                fs::remove_file(&temporary).map_err(io_error)?;
+                return Ok(false);
+            }
+            stage_previous_snapshot(&directory, name, &current, sequence)?;
+        } else {
+            remove_prior_snapshots(&directory).map_err(io_error)?;
         }
-        Ok(())
+        fs::rename(&temporary, active).map_err(io_error)?;
+        Ok(true)
     })();
     if outcome.is_err() {
         let _ = fs::remove_file(&temporary);
     }
-    outcome
+    if !outcome? {
+        return Ok(());
+    }
+    sync_snapshot_ancestors(&directory, root)?;
+    if has_existing {
+        // The active snapshot is durable. A failure from here on must report
+        // that it was committed, even if the history still has its pending name.
+        fs::rename(
+            directory.join(PENDING_PREVIOUS_FILE),
+            directory.join(PREVIOUS_FILE),
+        )
+        .and_then(|()| sync_directory(&directory))
+        .map_err(|error| SaveError::HistoryNotFinalized(error.kind()))?;
+    }
+    Ok(())
 }
 
-fn scan_containers(root: &Path) -> Result<Vec<(String, Snapshot, SystemTime)>> {
+fn scan_containers(root: &Path) -> Result<Vec<ContainerInfo>> {
     let base = containers_root(root);
     match fs::symlink_metadata(&base) {
         Ok(metadata) if metadata.file_type().is_symlink() => {
@@ -514,7 +776,7 @@ fn scan_containers(root: &Path) -> Result<Vec<(String, Snapshot, SystemTime)>> {
     let mut out = Vec::new();
     let mut stack = vec![(base.clone(), String::new(), 0usize)];
     while let Some((directory, prefix, depth)) = stack.pop() {
-        if depth > MAX_NAME_DEPTH || out.len() >= MAX_CONTAINERS {
+        if depth > MAX_NAME_DEPTH {
             return Err(SaveError::TooManyContainers);
         }
         let entries = match fs::read_dir(&directory) {
@@ -538,20 +800,22 @@ fn scan_containers(root: &Path) -> Result<Vec<(String, Snapshot, SystemTime)>> {
                 };
                 stack.push((entry.path(), child, depth + 1));
             } else if file_type.is_file() && text == SNAPSHOT_FILE {
+                if out.len() >= MAX_CONTAINERS {
+                    return Err(SaveError::TooManyContainers);
+                }
                 let Some(name) = decode_encoded_container_name(&prefix) else {
                     return Err(SaveError::InvalidContainerName);
                 };
-                let bytes = fs::read(entry.path()).map_err(io_error)?;
+                let Some((bytes, modified)) = read_snapshot_file(&entry.path(), &name, false)?
+                else {
+                    continue;
+                };
                 let snapshot = parse_snapshot(&name, &bytes)?;
-                let modified = entry
-                    .metadata()
-                    .and_then(|m| m.modified())
-                    .unwrap_or(UNIX_EPOCH);
-                out.push((name, snapshot, modified));
+                out.push(container_info(&name, &snapshot, modified));
             }
         }
     }
-    out.sort_by(|left, right| left.0.cmp(&right.0));
+    out.sort_by(|left, right| left.name.cmp(&right.name));
     Ok(out)
 }
 
@@ -571,6 +835,7 @@ struct ProviderInner {
     root: PathBuf,
     quota: u64,
     active: AtomicBool,
+    #[cfg(not(unix))]
     commit_lock: Mutex<()>,
     open_containers: Mutex<HashMap<String, usize>>,
     temporary_sequence: AtomicU64,
@@ -585,8 +850,53 @@ impl ProviderInner {
         }
     }
 
+    #[cfg(unix)]
+    fn open_namespace_lock(&self, write: bool) -> Result<File> {
+        use std::os::unix::fs::MetadataExt;
+
+        // Open a separate descriptor for each operation. Retain the same
+        // directory entry so every writer locks the same inode.
+        let mut options = OpenOptions::new();
+        options
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        if write {
+            options.write(true).create(true).truncate(false).mode(0o600);
+        }
+        let guard = options
+            .open(self.root.join(NAMESPACE_LOCK_FILE))
+            .map_err(io_error)?;
+        let metadata = guard.metadata().map_err(io_error)?;
+        if !metadata.is_file() || metadata.nlink() != 1 {
+            return Err(SaveError::Io(io::ErrorKind::InvalidInput));
+        }
+        Ok(guard)
+    }
+
+    #[cfg(unix)]
+    fn commit_guard(&self) -> Result<File> {
+        let guard = self.open_namespace_lock(true)?;
+        guard.lock().map_err(io_error)?;
+        self.active()?;
+        Ok(guard)
+    }
+
+    #[cfg(unix)]
+    fn prior_guard(&self) -> Result<File> {
+        let guard = self.open_namespace_lock(false)?;
+        guard.lock_shared().map_err(io_error)?;
+        self.active()?;
+        Ok(guard)
+    }
+
+    #[cfg(not(unix))]
     fn commit_guard(&self) -> Result<MutexGuard<'_, ()>> {
         self.commit_lock.lock().map_err(|_| SaveError::PoisonedLock)
+    }
+
+    #[cfg(not(unix))]
+    fn prior_guard(&self) -> Result<MutexGuard<'_, ()>> {
+        self.commit_guard()
     }
 
     fn open_guard(&self) -> Result<MutexGuard<'_, HashMap<String, usize>>> {
@@ -596,8 +906,9 @@ impl ProviderInner {
     }
 }
 
-/// A bounded local save provider. One provider owns one dedicated host root;
-/// external modification of that root is outside the supported model.
+/// A bounded local save provider over a dedicated host namespace.
+/// On Unix, cooperating writers serialize mutations to the same namespace.
+/// Container handle bookkeeping is local to one provider.
 pub struct SaveProvider {
     inner: Arc<ProviderInner>,
 }
@@ -606,6 +917,19 @@ impl SaveProvider {
     pub fn open(root: impl AsRef<Path>, quota_bytes: u64) -> Result<Self> {
         let root = root.as_ref();
         fs::create_dir_all(root).map_err(io_error)?;
+        Self::open_canonical(root, quota_bytes)
+    }
+
+    /// Open an existing provider directory without creating any directories.
+    pub fn open_existing(root: impl AsRef<Path>, quota_bytes: u64) -> Result<Self> {
+        let root = root.as_ref();
+        if !fs::symlink_metadata(root).map_err(io_error)?.is_dir() {
+            return Err(SaveError::Io(io::ErrorKind::NotADirectory));
+        }
+        Self::open_canonical(root, quota_bytes)
+    }
+
+    fn open_canonical(root: &Path, quota_bytes: u64) -> Result<Self> {
         let root = root.canonicalize().map_err(io_error)?;
         if !root.is_dir() {
             return Err(SaveError::Io(io::ErrorKind::NotADirectory));
@@ -615,6 +939,7 @@ impl SaveProvider {
                 root,
                 quota: quota_bytes,
                 active: AtomicBool::new(true),
+                #[cfg(not(unix))]
                 commit_lock: Mutex::new(()),
                 open_containers: Mutex::new(HashMap::new()),
                 temporary_sequence: AtomicU64::new(0),
@@ -637,6 +962,27 @@ impl SaveProvider {
             return Err(SaveError::InvalidSessionName);
         }
         let sessions = root.as_ref().join(SESSIONS_DIRECTORY);
+        Self::open(Self::session_path(root.as_ref(), session)?, quota_bytes)
+    }
+
+    /// Open an existing session without creating a root, session, or containers.
+    pub fn open_existing_session(
+        root: impl AsRef<Path>,
+        session: &str,
+        quota_bytes: u64,
+    ) -> Result<Self> {
+        let base = Self::session_path(root.as_ref(), session)?;
+        Self::open_existing(base, quota_bytes).map_err(|error| match error {
+            SaveError::Io(io::ErrorKind::NotFound) => SaveError::SessionNotFound,
+            other => other,
+        })
+    }
+
+    fn session_path(root: &Path, session: &str) -> Result<PathBuf> {
+        if !valid_session_name(session) {
+            return Err(SaveError::InvalidSessionName);
+        }
+        let sessions = root.join(SESSIONS_DIRECTORY);
         if let Ok(metadata) = fs::symlink_metadata(&sessions)
             && metadata.file_type().is_symlink()
         {
@@ -649,6 +995,7 @@ impl SaveProvider {
             return Err(SaveError::InvalidSessionName);
         }
         Self::open(&base, quota_bytes)
+        Ok(base)
     }
 
     /// Lists the session keys that exist below one shared host root, in
@@ -740,12 +1087,134 @@ impl SaveProvider {
 
     pub fn enumerate_containers(&self) -> Result<Vec<ContainerInfo>> {
         self.check_active()?;
-        scan_containers(&self.inner.root).map(|items| {
-            items
-                .into_iter()
-                .map(|(name, snapshot, modified)| container_info(&name, &snapshot, modified))
-                .collect()
-        })
+        scan_containers(&self.inner.root)
+    }
+
+    /// Back up one committed snapshot verbatim to a new private UNIX file.
+    /// The chosen output must be outside this provider's live container tree.
+    pub fn backup_container(&self, name: &str, destination: impl AsRef<Path>) -> Result<()> {
+        self.check_active()?;
+        if !valid_container_name(name) {
+            return Err(SaveError::InvalidContainerName);
+        }
+        let destination = self.backup_destination(destination.as_ref())?;
+        reject_symlink_components(&self.inner.root, name)?;
+        let (bytes, _) = read_snapshot_file(&snapshot_path(&self.inner.root, name), name, false)?
+            .ok_or(SaveError::ContainerNotFound)?;
+        parse_snapshot(name, &bytes)?;
+        publish_new_snapshot(&destination, &bytes)
+    }
+
+    /// Back up the preceding committed snapshot verbatim to a new private UNIX file.
+    /// Finalized rollback data can be read even when the active snapshot is
+    /// corrupt. Resolving pending history requires a valid active snapshot.
+    /// An existing container with no retained history returns an I/O NotFound error.
+    pub fn backup_previous_container(
+        &self,
+        name: &str,
+        destination: impl AsRef<Path>,
+    ) -> Result<()> {
+        self.check_active()?;
+        if !valid_container_name(name) {
+            return Err(SaveError::InvalidContainerName);
+        }
+        let destination = self.backup_destination(destination.as_ref())?;
+        let bytes = {
+            let _guard = self.inner.prior_guard()?;
+            reject_symlink_components(&self.inner.root, name)?;
+            let directory = container_dir(&self.inner.root, name);
+            let active = directory.join(SNAPSHOT_FILE);
+            match fs::symlink_metadata(&active) {
+                Ok(metadata) if metadata.is_file() => {}
+                Ok(_) => return Err(SaveError::CorruptContainer(name.to_owned())),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    return Err(SaveError::ContainerNotFound);
+                }
+                Err(error) => return Err(io_error(error)),
+            }
+            let candidate = pending_previous(&directory, name)?
+                .map(|candidate| -> Result<_> {
+                    let (current, _) = read_snapshot_file(&active, name, false)?
+                        .ok_or(SaveError::ContainerNotFound)?;
+                    // A corrupt active file cannot establish whether the
+                    // pending candidate was staged before or after a commit.
+                    parse_snapshot(name, &current)?;
+                    Ok((current != candidate).then_some(candidate))
+                })
+                .transpose()?
+                .flatten();
+            if let Some(candidate) = candidate {
+                candidate
+            } else {
+                let (previous, _) =
+                    read_snapshot_file(&directory.join(PREVIOUS_FILE), name, false)?
+                        .ok_or(SaveError::Io(io::ErrorKind::NotFound))?;
+                parse_snapshot(name, &previous)?;
+                previous
+            }
+        };
+        publish_new_snapshot(&destination, &bytes)
+    }
+
+    fn backup_destination(&self, destination: &Path) -> Result<PathBuf> {
+        validate_transfer_path(destination)?;
+        let directory = destination
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let directory = directory.canonicalize().map_err(io_error)?;
+        if directory.starts_with(containers_root(&self.inner.root)) {
+            return Err(SaveError::Io(io::ErrorKind::InvalidInput));
+        }
+        let filename = destination.file_name().expect("validated archive name");
+        if filename.eq_ignore_ascii_case(std::ffi::OsStr::new(NAMESPACE_LOCK_FILE)) {
+            return Err(SaveError::Io(io::ErrorKind::InvalidInput));
+        }
+        let destination = directory.join(filename);
+        require_absent(&destination)?;
+        Ok(destination)
+    }
+
+    /// Publish an original snapshot under a new logical name in this namespace.
+    /// All archive validation and quota checks precede publication.
+    pub fn restore_container(&self, name: &str, archive: impl AsRef<Path>) -> Result<()> {
+        self.check_active()?;
+        if !valid_container_name(name) {
+            return Err(SaveError::InvalidContainerName);
+        }
+        let archive = archive.as_ref();
+        validate_transfer_path(archive)?;
+        let (bytes, _) = read_snapshot_file(archive, name, true)?
+            .ok_or(SaveError::Io(io::ErrorKind::NotFound))?;
+        let archive_size = parse_snapshot(name, &bytes)?.data_bytes();
+        let _commit = self.inner.commit_guard()?;
+        let open = self.inner.open_guard()?;
+        if open.contains_key(name) {
+            return Err(SaveError::ContainerInUse);
+        }
+        reject_symlink_components(&self.inner.root, name)?;
+        let destination = snapshot_path(&self.inner.root, name);
+        require_absent(&destination)?;
+        let containers = scan_containers(&self.inner.root)?;
+        if containers.len() >= MAX_CONTAINERS {
+            return Err(SaveError::TooManyContainers);
+        }
+        let used: u64 = containers.iter().map(|entry| entry.total_size).sum();
+        if used.saturating_add(archive_size) > self.inner.quota {
+            return Err(SaveError::QuotaExceeded);
+        }
+        let directory = destination
+            .parent()
+            .expect("snapshot destination has a parent");
+        fs::create_dir_all(directory).map_err(io_error)?;
+        reject_symlink_components(&self.inner.root, name)?;
+        remove_prior_snapshots(directory).map_err(io_error)?;
+        publish_new_snapshot(&destination, &bytes)?;
+        // Publication already synchronized the snapshot's immediate parent.
+        let parent = directory
+            .parent()
+            .expect("container directory has a parent");
+        sync_snapshot_ancestors(parent, &self.inner.root)
     }
 
     pub fn delete_container(&self, name: &str) -> Result<()> {
@@ -753,6 +1222,7 @@ impl SaveProvider {
         if !valid_container_name(name) {
             return Err(SaveError::InvalidContainerName);
         }
+        let _commit = self.inner.commit_guard()?;
         let open = self.inner.open_guard()?;
         if open.get(name).copied().unwrap_or(0) != 0 {
             return Err(SaveError::ContainerInUse);
@@ -767,7 +1237,7 @@ impl SaveProvider {
         self.check_active()?;
         let used = scan_containers(&self.inner.root)?
             .iter()
-            .map(|(_, snapshot, _)| snapshot.data_bytes())
+            .map(|entry| entry.total_size)
             .sum();
         Ok(Quota {
             limit: self.inner.quota,
@@ -965,6 +1435,8 @@ impl SaveUpdate {
         let provider = &self.container.provider;
         let _guard = provider.commit_guard()?;
         let existing = load_snapshot(&provider.root, &self.container.name)?;
+        let name = &self.container.name;
+        let existing = load_snapshot(&provider.root, name)?;
         let has_existing = existing.is_some();
         let mut snapshot = existing.map(|(snapshot, _)| snapshot).unwrap_or_default();
         if let Some(display_name) = &self.display_name {
@@ -994,17 +1466,109 @@ impl SaveUpdate {
             return Err(SaveError::ContainerTooLarge);
         }
         let all = scan_containers(&provider.root)?;
-        let total_used: u64 = all
-            .iter()
-            .map(|(_, snapshot, _)| snapshot.data_bytes())
-            .sum();
+        if !has_existing && all.len() >= MAX_CONTAINERS {
+            return Err(SaveError::TooManyContainers);
+        }
+        let total_used: u64 = all.iter().map(|entry| entry.total_size).sum();
         let other_usage = total_used.saturating_sub(old_container_bytes);
         if other_usage.saturating_add(new_container_bytes) > provider.quota {
             return Err(SaveError::QuotaExceeded);
         }
         let sequence = provider.temporary_sequence.fetch_add(1, Ordering::SeqCst);
-        write_snapshot_atomic(&provider.root, &self.container.name, &snapshot, sequence)
+        write_snapshot_atomic(&provider.root, name, snapshot, has_existing, sequence)
     }
 
     pub fn close(self) {}
+}
+
+#[cfg(all(test, unix))]
+mod namespace_lock_tests {
+    use super::*;
+    use std::{fs::TryLockError, process::Command};
+
+    #[test]
+    fn failed_active_unlink_keeps_both_prior_files() {
+        let root = std::env::temp_dir().join(format!(
+            "xenora-delete-order-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let directory = container_dir(&root, "slot");
+        fs::create_dir_all(directory.join(SNAPSHOT_FILE)).unwrap();
+        let previous = directory.join(PREVIOUS_FILE);
+        let pending = directory.join(PENDING_PREVIOUS_FILE);
+        fs::write(&previous, b"previous").unwrap();
+        fs::write(&pending, b"pending").unwrap();
+
+        // A directory cannot be unlinked by remove_file on Unix.
+        let result = remove_container_storage(&root, "slot");
+        let retained_previous = fs::read(previous);
+        let retained_pending = fs::read(pending);
+        fs::remove_dir_all(&root).unwrap();
+        assert!(matches!(result, Err(SaveError::Io(_))));
+        assert_eq!(retained_previous.unwrap(), b"previous");
+        assert_eq!(retained_pending.unwrap(), b"pending");
+    }
+
+    #[test]
+    fn namespace_guard_excludes_independent_process() {
+        if let Some(path) = std::env::var_os("XENORA_TEST_SAVE_LOCK_PATH") {
+            let lock = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(path)
+                .unwrap();
+            let result = lock.try_lock();
+            if std::env::var_os("XENORA_TEST_SAVE_LOCK_HELD").is_some() {
+                assert!(matches!(result, Err(TryLockError::WouldBlock)));
+            } else {
+                result.unwrap();
+            }
+            println!("independent lock probe ran");
+            return;
+        }
+
+        let root = std::env::temp_dir().join(format!(
+            "xenora-lock-unit-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let provider = SaveProvider::open(&root, DEFAULT_QUOTA_BYTES).unwrap();
+        let held = provider.inner.commit_guard().unwrap();
+        let probe = |locked| {
+            let mut child = Command::new(std::env::current_exe().unwrap());
+            child
+                .args([
+                    "--exact",
+                    "namespace_lock_tests::namespace_guard_excludes_independent_process",
+                    "--nocapture",
+                ])
+                .env("XENORA_TEST_SAVE_LOCK_PATH", root.join(NAMESPACE_LOCK_FILE))
+                .env_remove("XENORA_TEST_SAVE_LOCK_HELD");
+            if locked {
+                child.env("XENORA_TEST_SAVE_LOCK_HELD", "1");
+            }
+            child.output().unwrap()
+        };
+        let excluded = probe(true);
+        drop(held);
+        let available = probe(false);
+        fs::remove_dir_all(&root).unwrap();
+        for output in [excluded, available] {
+            assert!(
+                output.status.success(),
+                "child lock probe failed: {output:?}"
+            );
+            assert!(
+                String::from_utf8_lossy(&output.stdout).contains("independent lock probe ran"),
+                "child lock probe was not executed: {output:?}"
+            );
+        }
+    }
 }

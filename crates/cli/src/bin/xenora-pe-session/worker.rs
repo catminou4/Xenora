@@ -16,13 +16,16 @@ use xenora::persistent_session::{
     SessionProtocolConfig, SessionRequest, check_open_handles, new_replay_clock,
 };
 use xenora_loader::graphics::FramePresentation;
+use xenora_loader::memory_ledger::{self, MemoryLedgerScope};
 use xenora_loader::module_graph::PackageModule;
 use xenora_loader::module_layout::ModuleLayoutArena;
+use xenora_loader::module_store::ProvisionedModuleStore;
 use xenora_loader::package::{
     InitializationOutcome, InitializationPhase, PackageEntryEvent, PackageStartupLayout,
     StartupDiagnostics, run_package_startup_with_entry_observer,
 };
 use xenora_loader::pe::{DEFAULT_MAPPED_IMAGE_BUDGET, ParsedPe};
+use xenora_loader::services::gaming_runtime::select_runtime_backend;
 use xenora_loader::startup::{StartupEvent, StartupLayout, run_synthetic_startup_scheduled};
 use xenora_loader::{
     Clock, ExitReason, ImportRegistry, ServicesState, SystemClock, register_standard_services,
@@ -43,6 +46,7 @@ const LAYOUT: StartupLayout = StartupLayout {
 const MAIN_TEB: u64 = LAYOUT.tls_base + 0x10000;
 
 pub(super) fn run(options: &Options) -> Result<(), String> {
+    let memory_ledger = MemoryLedgerScope::from_environment();
     let session_started = options.frame_profile.then(Instant::now);
     let guest_export = if let Some(GuestExport::Worker {
         guest_path,
@@ -107,6 +111,15 @@ pub(super) fn run(options: &Options) -> Result<(), String> {
         None => Arc::new(SystemClock),
     };
     let services = Arc::new(ServicesState::new(clock));
+    let report_graphics_memory = memory_ledger::is_active();
+    if report_graphics_memory {
+        let graphics_owner = Arc::downgrade(&services.graphics);
+        memory_ledger::register_graphics_payload(move || {
+            let graphics_owner = graphics_owner.upgrade()?;
+            let context = graphics_owner.try_lock().ok()?;
+            Some(context.total_allocated_resource_bytes() as u64)
+        });
+    }
     options.environment.install(&services)?;
     let arguments: Vec<_> = std::iter::once(image_name)
         .chain(options.arguments.iter().map(String::as_str))
@@ -117,6 +130,7 @@ pub(super) fn run(options: &Options) -> Result<(), String> {
     if let Some(path) = &options.standard_input {
         services.set_standard_input(&input::read_startup_input(path)?);
     }
+    options.startup_files.install(&services)?;
     let metal_profile = (options.frame_profile && matches!(options.backend, Backend::Metal))
         .then(|| Arc::new(MetalRenderProfile::default()));
     if matches!(options.backend, Backend::Metal) {
@@ -136,6 +150,7 @@ pub(super) fn run(options: &Options) -> Result<(), String> {
         presentation,
         Arc::clone(&services),
         WorkerHost {
+            report_graphics_memory,
             profiler: options
                 .frame_profile
                 .then(|| Mutex::new(FrameProfiler::new(metal_profile))),
@@ -151,6 +166,12 @@ pub(super) fn run(options: &Options) -> Result<(), String> {
         protocol = protocol.with_replay_clock(clock);
     }
     let mut imports = ImportRegistry::new();
+    select_runtime_backend(
+        &mut imports,
+        Arc::clone(&services),
+        &ProvisionedModuleStore::new(),
+        options.gdk_runtime,
+    )?;
     register_standard_services(&mut imports, Arc::clone(&services));
     protocol.register(&mut imports);
 
@@ -244,6 +265,7 @@ pub(super) fn run(options: &Options) -> Result<(), String> {
             started.elapsed(),
         ))?;
     }
+    drop(memory_ledger);
     send(&Reply::Done)
 }
 
@@ -341,7 +363,7 @@ fn snapshot(path: &Path, digest: Option<[u8; 32]>, remaining: u64) -> Result<Vec
     Ok(bytes)
 }
 
-fn send(reply: &Reply) -> Result<(), String> {
+fn send(reply: &Reply<&[u8]>) -> Result<(), String> {
     write_reply(io::stdout().lock(), reply)
         .map_err(|error| format!("could not send session reply: {error}"))
 }
@@ -352,6 +374,7 @@ fn profile_line(line: &str) -> Result<(), String> {
 }
 
 struct WorkerHost {
+    report_graphics_memory: bool,
     profiler: Option<Mutex<FrameProfiler>>,
 }
 
@@ -366,7 +389,7 @@ impl SessionHost for WorkerHost {
         let height =
             u32::try_from(frame.height).map_err(|_| "frame height is out of range".to_owned())?;
         // SessionProtocol has already validated the frame. Record its arrival
-        // before cloning the pixels or writing the worker's transport reply.
+        // before writing the worker's transport reply.
         let timing = if let Some(profiler) = &self.profiler {
             let presented = Instant::now();
             Some(
@@ -378,10 +401,13 @@ impl SessionHost for WorkerHost {
         } else {
             None
         };
+        if self.report_graphics_memory {
+            memory_ledger::sample_first_completed_frame();
+        }
         send(&Reply::Frame {
             width,
             height,
-            rgba: frame.pixels.clone(),
+            rgba: frame.pixels.as_slice(),
         })?;
         if let Some(timing) = timing {
             profile_line(&timing.report_line())?;

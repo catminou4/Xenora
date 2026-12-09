@@ -19,7 +19,9 @@
 //! A pointer that is no stream, reading `stdin` and closing a standard stream
 //! are not modelled and stop the guest with the runtime-limit fault.
 
-use super::crt_files::{self, EACCES, EBADF, EEXIST, EINVAL, ENOENT, ENOSPC, ERANGE, FileStreams};
+use super::crt_files::{
+    self, EACCES, EBADF, EEXIST, EILSEQ, EINVAL, ENOENT, ENOSPC, ERANGE, FileStreams,
+};
 use super::crt_format::{self, Floats, FormatError, Source};
 use super::crt_scan;
 use super::files::DriveEntry;
@@ -51,6 +53,8 @@ pub const MAX_CAPTURED_OUTPUT: usize = 16 << 20;
 /// engine formats. The other two say how floating point is written. Any
 /// other bit stops the guest.
 const LEGACY_WIDE_SPECIFIERS: u64 = 0x04;
+// PHOENIX 188: corecrt_stdio_config.h bit 3; bounded legacy wide-buffer support.
+const LEGACY_MSVCRT_COMPATIBILITY: u64 = 0x08;
 const LEGACY_THREE_DIGIT_EXPONENTS: u64 = 0x10;
 const STANDARD_ROUNDING: u64 = 0x20;
 /// `__stdio_common_vsprintf` only: which termination and result rules of the
@@ -347,11 +351,18 @@ impl Source for VaList<'_> {
     fn string(&mut self, address: u64, limit: usize) -> Result<Vec<u8>, MemoryError> {
         c_string(self.memory, address, limit as u64)
     }
+
+    fn wide_unit(&mut self, address: u64) -> Result<u16, FormatError> {
+        self.memory.read_u16(address).map_err(FormatError::Fault)
+    }
 }
 
 /// What one format string and its arguments make.
 enum Formatted {
     Text(Vec<u8>),
+    Encoding,
+    EncodingPartial(Vec<u8>),
+    EncodingCharacter,
     /// The format itself is invalid: `%n` or a character that has no meaning
     /// as a type. Windows calls the invalid parameter handler; each caller
     /// says what it does when execution continues.
@@ -368,11 +379,57 @@ fn formatted(
     arguments: u64,
     buffer_options: bool,
 ) -> Result<Formatted, ExitReason> {
+    formatted_with_encoding(
+        memory,
+        options,
+        format,
+        locale,
+        arguments,
+        buffer_options,
+        crt_format::GuestEncoding::Windows1252,
+    )
+}
+
+fn formatted_with_encoding(
+    memory: &GuestMemory,
+    options: u64,
+    format: u64,
+    locale: u64,
+    arguments: u64,
+    buffer_options: bool,
+    encoding: crt_format::GuestEncoding,
+) -> Result<Formatted, ExitReason> {
     let mut source = VaList {
         memory,
         next: arguments,
     };
-    format_with(memory, options, format, locale, &mut source, buffer_options)
+    format_with(
+        memory,
+        options,
+        format,
+        locale,
+        &mut source,
+        buffer_options,
+        encoding,
+    )
+}
+
+// Opt-in diagnostics only. Do not log guest strings, arguments or pointers.
+fn lxxxv_narrow_format_limit(
+    reason: &str,
+    options: u64,
+    known: u64,
+    locale: u64,
+    buffer_options: bool,
+) -> ExitReason {
+    if std::env::var_os("XENORA_CRT_FORMAT_TRACE").is_some() {
+        eprintln!(
+            "[narrow-format] reason={reason} options={options:#x} unknown={:#x} locale_present={} buffer_form={buffer_options}",
+            options & !known,
+            locale != 0,
+        );
+    }
+    RUNTIME_LIMIT
 }
 
 /// [`formatted`] with the argument source the caller supplies: the legacy
@@ -385,6 +442,7 @@ fn format_with(
     locale: u64,
     source: &mut dyn Source,
     buffer_options: bool,
+    encoding: crt_format::GuestEncoding,
 ) -> Result<Formatted, ExitReason> {
     // The behaviour bits belong to the buffer forms; passing them to a
     // stream form stops the guest, as an unknown bit does.
@@ -394,20 +452,53 @@ fn format_with(
         KNOWN_OPTIONS & !(LEGACY_VSPRINTF_NULL_TERMINATION | STANDARD_SNPRINTF_BEHAVIOR)
     };
     if options & !known != 0 || locale != 0 {
-        return Err(RUNTIME_LIMIT);
+        let reason = if options & !known != 0 {
+            "unsupported-options"
+        } else {
+            "unsupported-locale"
+        };
+        return Err(lxxxv_narrow_format_limit(
+            reason,
+            options,
+            known,
+            locale,
+            buffer_options,
+        ));
     }
     let template = c_string(memory, format, MAX_TRANSFER + 1).map_err(fault)?;
     if template.len() as u64 > MAX_TRANSFER {
-        return Err(RUNTIME_LIMIT);
+        return Err(lxxxv_narrow_format_limit(
+            "format-string-limit",
+            options,
+            known,
+            locale,
+            buffer_options,
+        ));
     }
     let floats = Floats {
         three_digit_exponents: options & LEGACY_THREE_DIGIT_EXPONENTS != 0,
         standard_rounding: options & STANDARD_ROUNDING != 0,
     };
-    match crt_format::format(&template, source, floats) {
+    match crt_format::format_with_encoding(&template, source, floats, encoding) {
         Ok(text) => Ok(Formatted::Text(text)),
         Err(FormatError::Invalid) => Ok(Formatted::Invalid),
-        Err(FormatError::Unsupported | FormatError::TooLong) => Err(RUNTIME_LIMIT),
+        Err(FormatError::Encoding) => Ok(Formatted::Encoding),
+        Err(FormatError::EncodingPartial(bytes)) => Ok(Formatted::EncodingPartial(bytes)),
+        Err(FormatError::EncodingCharacter) => Ok(Formatted::EncodingCharacter),
+        Err(FormatError::Unsupported) => Err(lxxxv_narrow_format_limit(
+            "formatter-unsupported",
+            options,
+            known,
+            locale,
+            buffer_options,
+        )),
+        Err(FormatError::TooLong) => Err(lxxxv_narrow_format_limit(
+            "formatter-output-limit",
+            options,
+            known,
+            locale,
+            buffer_options,
+        )),
         Err(FormatError::Fault(error)) => Err(fault(error)),
     }
 }
@@ -495,9 +586,34 @@ pub(super) fn print_to_wide_buffer(
     locale: u64,
     arguments: u64,
 ) -> Outcome<i32> {
+    // PHOENIX 187: wide-format diagnostics
+    let known = KNOWN_OPTIONS | LEGACY_MSVCRT_COMPATIBILITY;
+    let legacy_msvcrt = options & LEGACY_MSVCRT_COMPATIBILITY != 0;
+    let diagnostic = std::env::var_os("XENORA_CRT_FORMAT_TRACE").is_some();
+    let report = |reason: &str, memory: &GuestMemory| {
+        if !diagnostic {
+            return;
+        }
+        let mut preview = Vec::new();
+        for i in 0..256u64 {
+            let Some(addr) = format.checked_add(i * 2) else {
+                break;
+            };
+            match memory.read_u16(addr) {
+                Ok(0) | Err(_) => break,
+                Ok(unit) => preview.push(unit),
+            }
+        }
+        eprintln!(
+            "[wide-format] reason={reason} options={options:#x} unknown={:#x} buffer={buffer:#x} count={count:#x} format={format:#x} locale={locale:#x} va={arguments:#x} template={:?}",
+            options & !known,
+            String::from_utf16_lossy(&preview)
+        );
+    };
     let standard = options & STANDARD_SNPRINTF_BEHAVIOR != 0;
     let legacy = options & LEGACY_VSPRINTF_NULL_TERMINATION != 0;
     if standard && legacy {
+        report("conflicting-termination-options", memory);
         return Err(RUNTIME_LIMIT);
     }
     // Default vswprintf and the explicit sizing mode accept a null buffer
@@ -506,10 +622,19 @@ pub(super) fn print_to_wide_buffer(
     if invalid {
         return Ok(Err(Failed(-1, EINVAL)));
     }
-    if options & !KNOWN_OPTIONS != 0 || locale != 0 {
+    // The current wide parser models legacy wide character/string defaults.
+    // Do not claim the other default-width policy in this compatibility mode.
+    if options & !known != 0
+        || locale != 0
+        || (legacy_msvcrt && options & LEGACY_WIDE_SPECIFIERS == 0)
+    {
+        report("unsupported-options-or-locale", memory);
         return Err(RUNTIME_LIMIT);
     }
-    let template = wide_format_string(memory, format)?;
+    let template = wide_format_string(memory, format).map_err(|error| {
+        report("format-string-read-or-limit", memory);
+        error
+    })?;
     let mut source = WideVaList {
         memory,
         next: arguments,
@@ -518,10 +643,25 @@ pub(super) fn print_to_wide_buffer(
         three_digit_exponents: options & LEGACY_THREE_DIGIT_EXPONENTS != 0,
         standard_rounding: options & STANDARD_ROUNDING != 0,
     };
-    let mut units = match super::crt_wformat::wformat(&template, &mut source, floats) {
+    let mut units = match super::crt_wformat::wformat_with_legacy(
+        &template,
+        &mut source,
+        floats,
+        legacy_msvcrt,
+    ) {
         Ok(units) => units,
         Err(crt_format::FormatError::Invalid) => return Ok(Err(Failed(-1, EINVAL))),
-        Err(crt_format::FormatError::Unsupported | crt_format::FormatError::TooLong) => {
+        Err(
+            crt_format::FormatError::Unsupported
+            | crt_format::FormatError::Encoding
+            | crt_format::FormatError::EncodingPartial(_)
+            | crt_format::FormatError::EncodingCharacter,
+        ) => {
+            report("formatter-unsupported", memory);
+            return Err(RUNTIME_LIMIT);
+        }
+        Err(crt_format::FormatError::TooLong) => {
+            report("formatter-output-limit", memory);
             return Err(RUNTIME_LIMIT);
         }
         Err(crt_format::FormatError::Fault(error)) => return Err(fault(error)),
@@ -594,7 +734,13 @@ pub(super) fn print_to_wide_secure(
             memory.write_u16(buffer, 0).map_err(fault)?;
             return Ok(Err(Failed(-1, EINVAL)));
         }
-        Err(crt_format::FormatError::Unsupported | crt_format::FormatError::TooLong) => {
+        Err(
+            crt_format::FormatError::Unsupported
+            | crt_format::FormatError::Encoding
+            | crt_format::FormatError::EncodingPartial(_)
+            | crt_format::FormatError::EncodingCharacter
+            | crt_format::FormatError::TooLong,
+        ) => {
             return Err(RUNTIME_LIMIT);
         }
         Err(crt_format::FormatError::Fault(error)) => {
@@ -628,6 +774,58 @@ pub(super) fn print_to_wide_secure(
     Ok(Ok(if truncated { -1 } else { len as i32 }))
 }
 
+// Only the witnessed option pair on the ordinary narrow buffer entry point
+// is admitted. Secure/stream forms keep their existing option validation.
+fn formatted_legacy_narrow(
+    memory: &GuestMemory,
+    format: u64,
+    arguments: u64,
+    encoding: crt_format::GuestEncoding,
+) -> Result<Formatted, ExitReason> {
+    let options = STANDARD_SNPRINTF_BEHAVIOR | LEGACY_MSVCRT_COMPATIBILITY;
+    let known = KNOWN_OPTIONS | LEGACY_MSVCRT_COMPATIBILITY;
+    let template = c_string(memory, format, MAX_TRANSFER + 1).map_err(fault)?;
+    if template.len() as u64 > MAX_TRANSFER {
+        return Err(lxxxv_narrow_format_limit(
+            "format-string-limit",
+            options,
+            known,
+            0,
+            true,
+        ));
+    }
+    let mut source = VaList {
+        memory,
+        next: arguments,
+    };
+    let floats = Floats {
+        three_digit_exponents: false,
+        standard_rounding: false,
+    };
+    match crt_format::format_legacy_subset_with_encoding(&template, &mut source, floats, encoding) {
+        Ok(text) => Ok(Formatted::Text(text)),
+        Err(FormatError::Invalid) => Ok(Formatted::Invalid),
+        Err(FormatError::Encoding) => Ok(Formatted::Encoding),
+        Err(FormatError::EncodingPartial(bytes)) => Ok(Formatted::EncodingPartial(bytes)),
+        Err(FormatError::EncodingCharacter) => Ok(Formatted::EncodingCharacter),
+        Err(FormatError::Unsupported) => Err(lxxxv_narrow_format_limit(
+            "legacy-subset-unsupported",
+            options,
+            known,
+            0,
+            true,
+        )),
+        Err(FormatError::TooLong) => Err(lxxxv_narrow_format_limit(
+            "formatter-output-limit",
+            options,
+            known,
+            0,
+            true,
+        )),
+        Err(FormatError::Fault(error)) => Err(fault(error)),
+    }
+}
+
 pub(super) fn print_to_buffer(
     memory: &mut GuestMemory,
     options: u64,
@@ -637,18 +835,77 @@ pub(super) fn print_to_buffer(
     locale: u64,
     arguments: u64,
 ) -> Outcome<i32> {
+    print_to_buffer_with_encoding(
+        memory,
+        options,
+        buffer,
+        count,
+        format,
+        locale,
+        arguments,
+        crt_format::GuestEncoding::Windows1252,
+    )
+}
+
+pub(super) fn print_to_buffer_with_encoding(
+    memory: &mut GuestMemory,
+    options: u64,
+    buffer: u64,
+    count: u64,
+    format: u64,
+    locale: u64,
+    arguments: u64,
+    encoding: crt_format::GuestEncoding,
+) -> Outcome<i32> {
     let standard = options & STANDARD_SNPRINTF_BEHAVIOR != 0;
     let legacy = options & LEGACY_VSPRINTF_NULL_TERMINATION != 0;
     if standard && legacy {
-        return Err(RUNTIME_LIMIT);
+        return Err(lxxxv_narrow_format_limit(
+            "conflicting-termination-options",
+            options,
+            KNOWN_OPTIONS,
+            locale,
+            true,
+        ));
     }
     if format == 0 || buffer == 0 && count != 0 {
         return Ok(Err(Failed(-1, EINVAL)));
     }
-    let mut text = match formatted(memory, options, format, locale, arguments, true)? {
+    let rendered =
+        if options == (STANDARD_SNPRINTF_BEHAVIOR | LEGACY_MSVCRT_COMPATIBILITY) && locale == 0 {
+            formatted_legacy_narrow(memory, format, arguments, encoding)?
+        } else {
+            formatted_with_encoding(memory, options, format, locale, arguments, true, encoding)?
+        };
+    let mut text = match rendered {
         // Xenora's choice for when execution continues after the invalid
         // parameter handler: nothing is written and the result is -1.
         Formatted::Invalid => return Ok(Err(Failed(-1, EINVAL))),
+        Formatted::EncodingPartial(mut prefix) => {
+            if buffer != 0 && count != 0 {
+                if standard {
+                    let capacity = usize::try_from(count - 1).unwrap_or(usize::MAX);
+                    prefix.truncate(prefix.len().min(capacity));
+                    if !prefix.is_empty() {
+                        memory.write_bytes(buffer, &prefix).map_err(fault)?;
+                    }
+                }
+                memory.write_u8(buffer, 0).map_err(fault)?;
+            }
+            return Ok(Err(Failed(-1, EILSEQ)));
+        }
+        Formatted::Encoding => {
+            if buffer != 0 && count != 0 {
+                memory.write_u8(buffer, 0).map_err(fault)?;
+            }
+            return Ok(Err(Failed(-1, EILSEQ)));
+        }
+        Formatted::EncodingCharacter => {
+            if buffer != 0 && count != 0 {
+                memory.write_u8(buffer, 0).map_err(fault)?;
+            }
+            return Ok(Err(Failed(0, EILSEQ)));
+        }
         Formatted::Text(text) => text,
     };
     let len = text.len() as u64;
@@ -695,6 +952,14 @@ pub(super) fn print_to_buffer_secure(
         Formatted::Invalid => {
             memory.write_u8(buffer, 0).map_err(fault)?;
             return Ok(Err(Failed(-1, EINVAL)));
+        }
+        Formatted::EncodingPartial(_) | Formatted::Encoding => {
+            memory.write_u8(buffer, 0).map_err(fault)?;
+            return Ok(Err(Failed(-1, EILSEQ)));
+        }
+        Formatted::EncodingCharacter => {
+            memory.write_u8(buffer, 0).map_err(fault)?;
+            return Ok(Err(Failed(0, EILSEQ)));
         }
         Formatted::Text(text) => text,
     };
@@ -840,19 +1105,19 @@ impl StandardStreams {
         Ok(base + FILE_BYTES * u64::from(index))
     }
 
-    /// Addresses of the live buffer fields for one of our standard streams.
-    /// File streams returned by fopen are not represented by this layout:
-    /// their zeroed legacy `_iobuf` keeps `_cnt` at zero, so the CRT macros
-    /// reach `_filbuf`/`_flsbuf` for every byte instead of a buffer.
+    /// PHOENIX CI: layout-aware stream fields.
+    /// Return addresses, not values, in the UCRT accessor's base/ptr/count
+    /// order. Opened streams retain the legacy unbuffered iobuf representation.
     pub(super) fn standard_buffer_fields(&self, file: u64) -> Result<[u64; 3], ExitReason> {
-        let Some(base) = self.files else {
-            return Err(RUNTIME_LIMIT);
-        };
-        let offset = file.wrapping_sub(base);
-        if ![0, FILE_BYTES, FILE_BYTES * 2].contains(&offset) {
-            return Err(RUNTIME_LIMIT);
+        if let Some(base) = self.files {
+            if [0, FILE_BYTES, FILE_BYTES * 2].contains(&file.wrapping_sub(base)) {
+                return Ok([file + 8, file, file + 16]);
+            }
         }
-        Ok([file + 8, file, file + 16])
+        if self.opened.contains(file) || self.legacy_stream(file).is_some() {
+            return Ok([file + 16, file, file + 8]);
+        }
+        Err(RUNTIME_LIMIT)
     }
 
     /// `__iob_func`: the legacy CRT's array of three 48-byte `_iobuf`
@@ -1000,6 +1265,10 @@ impl StandardStreams {
             // parameter handler: nothing is written and the result is that of
             // a null format.
             Formatted::Invalid => return Ok(Err(Failed(-1, EINVAL))),
+            Formatted::EncodingPartial(_) | Formatted::Encoding => {
+                return Ok(Err(Failed(-1, EILSEQ)));
+            }
+            Formatted::EncodingCharacter => return Ok(Err(Failed(0, EILSEQ))),
             Formatted::Text(text) => text,
         };
         // "A negative value if an output error occurs."
@@ -2839,11 +3108,17 @@ impl StandardStreams {
         };
 
         let units = match super::crt_wformat::wformat(&template, &mut source, floats) {
+            Err(FormatError::EncodingPartial(_)) => return Err(RUNTIME_LIMIT),
             Ok(units) => units,
             Err(crt_format::FormatError::Invalid) => {
                 return Ok(Err(Failed(-1, EINVAL)));
             }
-            Err(crt_format::FormatError::Unsupported | crt_format::FormatError::TooLong) => {
+            Err(
+                crt_format::FormatError::Unsupported
+                | crt_format::FormatError::Encoding
+                | crt_format::FormatError::EncodingCharacter
+                | crt_format::FormatError::TooLong,
+            ) => {
                 return Err(RUNTIME_LIMIT);
             }
             Err(crt_format::FormatError::Fault(error)) => {
@@ -3235,6 +3510,10 @@ impl Source for VariadicArguments<'_> {
     fn string(&mut self, address: u64, limit: usize) -> Result<Vec<u8>, MemoryError> {
         c_string(self.memory, address, limit as u64)
     }
+
+    fn wide_unit(&mut self, address: u64) -> Result<u16, FormatError> {
+        self.memory.read_u16(address).map_err(FormatError::Fault)
+    }
 }
 
 /// The registry answer of a legacy printf form: the value, with `errno` set
@@ -3297,12 +3576,21 @@ pub(super) fn register_legacy(registry: &mut ImportRegistry, state: &Arc<Service
                 0,
                 &mut source,
                 true,
+                crt_format::GuestEncoding::Windows1252,
             )?
         };
         let mut text = match formatted {
             Formatted::Invalid => {
                 super::crt::set_errno(memory, cpu.gs_base, EINVAL)?;
                 return Ok(u64::from(u32::MAX));
+            }
+            Formatted::EncodingPartial(_) | Formatted::Encoding => {
+                super::crt::set_errno(memory, cpu.gs_base, EILSEQ)?;
+                return Ok(u64::from(u32::MAX));
+            }
+            Formatted::EncodingCharacter => {
+                super::crt::set_errno(memory, cpu.gs_base, EILSEQ)?;
+                return Ok(0);
             }
             Formatted::Text(text) => text,
         };
@@ -3356,12 +3644,21 @@ pub(super) fn register_legacy(registry: &mut ImportRegistry, state: &Arc<Service
                 0,
                 &mut source,
                 false,
+                crt_format::GuestEncoding::Windows1252,
             )?
         };
         let text = match formatted {
             Formatted::Invalid => {
                 super::crt::set_errno(memory, cpu.gs_base, EINVAL)?;
                 return Ok(u64::from(u32::MAX));
+            }
+            Formatted::EncodingPartial(_) | Formatted::Encoding => {
+                super::crt::set_errno(memory, cpu.gs_base, EILSEQ)?;
+                return Ok(u64::from(u32::MAX));
+            }
+            Formatted::EncodingCharacter => {
+                super::crt::set_errno(memory, cpu.gs_base, EILSEQ)?;
+                return Ok(0);
             }
             Formatted::Text(text) => text,
         };
@@ -3413,6 +3710,507 @@ mod tests {
     use super::*;
     use crate::memory::GuestMemory;
     use crate::services::ObjectState;
+
+    #[test]
+    fn lxxxv_narrow_rejections_preserve_output_buffer() {
+        let mut memory = GuestMemory::new();
+        memory
+            .map_region(
+                0x10000,
+                0x1000,
+                crate::memory::MemoryPermissions::READ_WRITE,
+            )
+            .unwrap();
+        let format = 0x10000;
+        let output = 0x10100;
+        let sentinel = [0xa5; 16];
+        for (options, locale, template) in [
+            (1u64 << 63, 0u64, &b"ok\0"[..]),
+            (0, 0x10200, &b"ok\0"[..]),
+            (
+                LEGACY_VSPRINTF_NULL_TERMINATION | STANDARD_SNPRINTF_BEHAVIOR,
+                0,
+                &b"ok\0"[..],
+            ),
+            (0, 0, &b"%Z\0"[..]),
+            (0, 0, &b"%999999999s\0"[..]),
+        ] {
+            memory.write_bytes(format, template).unwrap();
+            memory.write_bytes(output, &sentinel).unwrap();
+            assert!(matches!(
+                print_to_buffer(&mut memory, options, output, 16, format, locale, 0),
+                Err(ExitReason::IllegalInstruction(0xfe))
+            ));
+            let mut actual = [0; 16];
+            memory.read_bytes(output, &mut actual).unwrap();
+            assert_eq!(actual, sentinel);
+        }
+    }
+
+    #[test]
+    fn lxxxv_narrow_standard_output_remains_unchanged() {
+        let mut memory = GuestMemory::new();
+        memory
+            .map_region(
+                0x10000,
+                0x1000,
+                crate::memory::MemoryPermissions::READ_WRITE,
+            )
+            .unwrap();
+        memory.write_bytes(0x10000, b"ok\0").unwrap();
+        memory.write_bytes(0x10100, &[0xa5; 4]).unwrap();
+        assert!(matches!(
+            print_to_buffer(
+                &mut memory,
+                STANDARD_SNPRINTF_BEHAVIOR,
+                0x10100,
+                4,
+                0x10000,
+                0,
+                0
+            ),
+            Ok(Ok(2))
+        ));
+        let mut actual = [0; 4];
+        memory.read_bytes(0x10100, &mut actual).unwrap();
+        assert_eq!(actual, [b'o', b'k', 0, 0xa5]);
+    }
+
+    #[test]
+    fn lxxxvii_ascii_wide_conversion_and_bounds() {
+        let mut memory = GuestMemory::new();
+        memory
+            .map_region(
+                0x10000,
+                0x1000,
+                crate::memory::MemoryPermissions::READ_WRITE,
+            )
+            .unwrap();
+        memory
+            .write_bytes(0x10200, &[b'a', 0, b'b', 0, b'c', 0, 0, 0])
+            .unwrap();
+        for (template, argument, expected) in [
+            (&b"%ls\0"[..], 0x10200u64, &b"abc"[..]),
+            (&b"%S\0"[..], 0x10200, &b"abc"[..]),
+            (&b"%ws\0"[..], 0x10200, &b"abc"[..]),
+            (&b"%5.2ls\0"[..], 0x10200, &b"   ab"[..]),
+            (&b"%-5.2S\0"[..], 0x10200, &b"ab   "[..]),
+            (&b"%lc\0"[..], 65, &b"A"[..]),
+            (&b"%C\0"[..], 65, &b"A"[..]),
+            (&b"%3C\0"[..], 65, &b"  A"[..]),
+            (&b"%.0ls\0"[..], 0xdead0000, &b""[..]),
+        ] {
+            memory.write_bytes(0x10000, template).unwrap();
+            memory.write_bytes(0x10100, &[0xa5; 16]).unwrap();
+            memory
+                .write_bytes(0x10300, &argument.to_le_bytes())
+                .unwrap();
+            let result = print_to_buffer(
+                &mut memory,
+                STANDARD_SNPRINTF_BEHAVIOR,
+                0x10100,
+                16,
+                0x10000,
+                0,
+                0x10300,
+            );
+            assert!(matches!(result, Ok(Ok(n)) if n == expected.len() as i32));
+            let mut actual = [0u8; 16];
+            memory.read_bytes(0x10100, &mut actual).unwrap();
+            assert_eq!(&actual[..expected.len()], expected);
+            assert_eq!(actual[expected.len()], 0);
+            assert!(actual[expected.len() + 1..].iter().all(|b| *b == 0xa5));
+        }
+        memory.write_bytes(0x10000, b"%lc\0").unwrap();
+        memory
+            .write_bytes(0x10300, &0x00e9u64.to_le_bytes())
+            .unwrap();
+        memory.write_bytes(0x10100, &[0xa5; 16]).unwrap();
+        assert!(matches!(
+            print_to_buffer(&mut memory, 2, 0x10100, 16, 0x10000, 0, 0x10300),
+            Ok(Ok(1))
+        ));
+        let mut actual = [0u8; 16];
+        memory.read_bytes(0x10100, &mut actual).unwrap();
+        assert_eq!(actual[0], 0xe9);
+        assert_eq!(actual[1], 0);
+        assert_eq!(&actual[2..], &[0xa5; 14]);
+    }
+
+    #[test]
+    fn lxxxviii_legacy_narrow_reference_subset() {
+        let mut memory = GuestMemory::new();
+        memory
+            .map_region(
+                0x10000,
+                0x1000,
+                crate::memory::MemoryPermissions::READ_WRITE,
+            )
+            .unwrap();
+        memory.write_bytes(0x10200, b"abcdef\0").unwrap();
+        memory
+            .write_bytes(
+                0x10400,
+                &[97, 0, 98, 0, 99, 0, 100, 0, 101, 0, 102, 0, 0, 0],
+            )
+            .unwrap();
+        let cases: &[(&[u8], u64, u64, &[u8], i32)] = &[
+            (b"hello %%\0", 0, 32, b"hello %\0", 7),
+            (b"%s\0", 0x10200, 32, b"abcdef\0", 6),
+            (b"%s\0", 0x10200, 4, b"abc\0", 6),
+            (b"%s\0", 0x10200, 0, b"", 6),
+            (b"%+08d\0", 42, 32, b"+0000042\0", 8),
+            (b"%#x\0", 42, 32, b"0x2a\0", 4),
+            (b"%ls\0", 0x10400, 32, b"abcdef\0", 6),
+            (b"%S\0", 0x10400, 32, b"abcdef\0", 6),
+            (b"%lc\0", 65, 32, b"A\0", 1),
+            (b"%C\0", 65, 32, b"A\0", 1),
+            (b"%-8.3ls\0", 0x10400, 32, b"abc     \0", 8),
+        ];
+        for &(template, argument, capacity, expected, count) in cases {
+            memory.write_bytes(0x10000, template).unwrap();
+            memory
+                .write_bytes(0x10300, &argument.to_le_bytes())
+                .unwrap();
+            for options in [2, 10] {
+                memory.write_bytes(0x10100, &[0xa5; 40]).unwrap();
+                let buffer = if capacity == 0 { 0 } else { 0x10100 };
+                assert!(
+                    matches!(print_to_buffer(&mut memory, options, buffer, capacity, 0x10000, 0, 0x10300), Ok(Ok(n)) if n == count)
+                );
+                let mut actual = [0; 40];
+                memory.read_bytes(0x10100, &mut actual).unwrap();
+                assert_eq!(&actual[..expected.len()], expected);
+                assert!(actual[expected.len()..].iter().all(|b| *b == 0xa5));
+            }
+        }
+    }
+
+    #[test]
+    fn lxxxviii_legacy_unverified_cases_preserve_output() {
+        let mut memory = GuestMemory::new();
+        memory
+            .map_region(
+                0x10000,
+                0x1000,
+                crate::memory::MemoryPermissions::READ_WRITE,
+            )
+            .unwrap();
+        for (options, locale, template, argument) in [
+            (10u64, 0u64, &b"%Z\0"[..], 0u64),
+            (10, 0x10400, &b"ok\0"[..], 0),
+            (8, 0, &b"ok\0"[..], 0),
+            (10 | (1u64 << 63), 0, &b"ok\0"[..], 0),
+        ] {
+            memory.write_bytes(0x10000, template).unwrap();
+            memory
+                .write_bytes(0x10300, &argument.to_le_bytes())
+                .unwrap();
+            memory.write_bytes(0x10100, &[0xa5; 40]).unwrap();
+            assert!(matches!(
+                print_to_buffer(&mut memory, options, 0x10100, 32, 0x10000, locale, 0x10300),
+                Err(ExitReason::IllegalInstruction(0xfe))
+            ));
+            let mut actual = [0; 40];
+            memory.read_bytes(0x10100, &mut actual).unwrap();
+            assert_eq!(actual, [0xa5; 40]);
+        }
+    }
+
+    #[test]
+    fn lxxxix_utf8_wide_padding_uses_units_through_service_handler() {
+        let state = Arc::new(ServicesState::new(Arc::new(super::super::MockClock::new(
+            0,
+        ))));
+        let locale = 0x10f00;
+        state
+            .crt_format_locales
+            .lock()
+            .unwrap()
+            .insert(locale, crt_format::GuestEncoding::Utf8);
+        let mut memory = GuestMemory::new();
+        memory
+            .map_region(
+                0x10000,
+                0x1000,
+                crate::memory::MemoryPermissions::READ_WRITE,
+            )
+            .unwrap();
+        memory.write_bytes(0x10000, b"%-12.4ls\0").unwrap();
+        memory
+            .write_bytes(0x10300, &0x10400u64.to_le_bytes())
+            .unwrap();
+        for (at, unit) in [b'A' as u16, 0x00e9, b'Z' as u16, 0].iter().enumerate() {
+            memory.write_u16(0x10400 + 2 * at as u64, *unit).unwrap();
+        }
+        for options in [2, 10] {
+            memory.write_bytes(0x10100, &[0xa5; 32]).unwrap();
+            let mut context = crate::runtime::ServiceContext {
+                state: &state,
+                teb: 0,
+                memory: &mut memory,
+            };
+            assert_eq!(
+                super::super::handlers::vsprintf(
+                    &mut context,
+                    options,
+                    0x10100,
+                    32,
+                    0x10000,
+                    locale,
+                    0x10300
+                ),
+                Ok(13)
+            );
+            let mut actual = [0; 32];
+            memory.read_bytes(0x10100, &mut actual).unwrap();
+            assert_eq!(&actual[..14], b"A\xc3\xa9Z         \0");
+            assert!(actual[14..].iter().all(|&byte| byte == 0xa5));
+        }
+    }
+
+    #[test]
+    fn lxxxix_encoding_errors_terminate_buffer_and_report_eilseq() {
+        let mut memory = GuestMemory::new();
+        memory
+            .map_region(
+                0x10000,
+                0x1000,
+                crate::memory::MemoryPermissions::READ_WRITE,
+            )
+            .unwrap();
+        memory.write_bytes(0x10000, b"%lc\0").unwrap();
+        memory
+            .write_bytes(0x10300, &0x65e5u64.to_le_bytes())
+            .unwrap();
+        memory.write_bytes(0x10100, &[0xa5; 8]).unwrap();
+        assert!(matches!(
+            print_to_buffer_with_encoding(
+                &mut memory,
+                2,
+                0x10100,
+                8,
+                0x10000,
+                0,
+                0x10300,
+                crt_format::GuestEncoding::Windows1252
+            ),
+            Ok(Err(Failed(0, EILSEQ)))
+        ));
+        let mut actual = [0; 8];
+        memory.read_bytes(0x10100, &mut actual).unwrap();
+        assert_eq!(actual, [0, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5]);
+
+        memory.write_bytes(0x10000, b"%ls\0").unwrap();
+        memory
+            .write_bytes(0x10300, &0x10400u64.to_le_bytes())
+            .unwrap();
+        memory.write_u16(0x10400, 0xd83d).unwrap();
+        memory.write_u16(0x10402, 0).unwrap();
+        memory.write_bytes(0x10100, &[0xa5; 8]).unwrap();
+        assert!(matches!(
+            print_to_buffer_with_encoding(
+                &mut memory,
+                10,
+                0x10100,
+                8,
+                0x10000,
+                0,
+                0x10300,
+                crt_format::GuestEncoding::Utf8
+            ),
+            Ok(Err(Failed(-1, EILSEQ)))
+        ));
+        memory.read_bytes(0x10100, &mut actual).unwrap();
+        assert_eq!(actual, [0, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5]);
+    }
+
+    #[test]
+    fn lxxxix_measured_unrepresentable_wide_character_returns_zero() {
+        let mut memory = GuestMemory::new();
+        memory
+            .map_region(
+                0x10000,
+                0x1000,
+                crate::memory::MemoryPermissions::READ_WRITE,
+            )
+            .unwrap();
+        for (encoding, unit) in [
+            (crt_format::GuestEncoding::Windows1252, 0x65e5u64),
+            (crt_format::GuestEncoding::CSingleByte, 0x20acu64),
+            (crt_format::GuestEncoding::Cp932Measured, 0x20acu64),
+        ] {
+            memory.write_bytes(0x10300, &unit.to_le_bytes()).unwrap();
+            for template in [b"%lc\0".as_slice(), b"%C\0"] {
+                memory.write_bytes(0x10000, template).unwrap();
+                for options in [2, 10] {
+                    memory.write_bytes(0x10100, &[0xa5; 8]).unwrap();
+                    assert!(matches!(
+                        print_to_buffer_with_encoding(
+                            &mut memory,
+                            options,
+                            0x10100,
+                            8,
+                            0x10000,
+                            0,
+                            0x10300,
+                            encoding
+                        ),
+                        Ok(Err(Failed(0, EILSEQ)))
+                    ));
+                    let mut actual = [0; 8];
+                    memory.read_bytes(0x10100, &mut actual).unwrap();
+                    assert_eq!(actual, [0, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn lxxxix_windows_reference_matrix_reports_all_supported_rows() {
+        let source = include_str!(
+            "../../../../fixtures/crt-reference/phoenix_lxxxix_crt_reference_vectors.tsv"
+        );
+        let decode = |hex: &str| -> Vec<u8> {
+            hex.as_bytes()
+                .chunks_exact(2)
+                .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+                .collect()
+        };
+        let mut matches = 0usize;
+        let mut unsupported = 0usize;
+        let mut mismatches = Vec::new();
+        for (index, line) in source.lines().enumerate() {
+            let fields: Vec<_> = line.split('\t').collect();
+            assert_eq!(fields.len(), 12, "matrix row {index}");
+            let case = fields[0];
+            let encoding = match fields[1] {
+                // The reference machine's default locale was measured as CP1252.
+                "default" | "cp1252" => crt_format::GuestEncoding::Windows1252,
+                "C" => crt_format::GuestEncoding::CSingleByte,
+                "utf8" => crt_format::GuestEncoding::Utf8,
+                "cp932" => crt_format::GuestEncoding::Cp932Measured,
+                other => panic!("unknown reference locale {other}"),
+            };
+            let capacity: u64 = fields[3].parse().unwrap();
+            for (option_index, options) in [2, 10].into_iter().enumerate() {
+                let expected_offset = 6 + option_index * 3;
+                let expected_count: i32 = fields[expected_offset].parse().unwrap();
+                let expected_errno: u32 = fields[expected_offset + 1].parse().unwrap();
+                let expected_buffer = decode(fields[expected_offset + 2]);
+                let mut memory = GuestMemory::new();
+                memory
+                    .map_region(
+                        0x10000,
+                        0x1000,
+                        crate::memory::MemoryPermissions::READ_WRITE,
+                    )
+                    .unwrap();
+                let mut template = fields[2].as_bytes().to_vec();
+                template.push(0);
+                memory.write_bytes(0x10000, &template).unwrap();
+                memory
+                    .write_bytes(0x10100, &vec![0xa5; expected_buffer.len()])
+                    .unwrap();
+                let argument = decode(fields[5]);
+                let slot = match fields[4] {
+                    "utf16le" | "bytes" => {
+                        memory.write_bytes(0x10400, &argument).unwrap();
+                        0x10400u64
+                    }
+                    "u64_slot" | "f64_bits" => u64::from_be_bytes(argument.try_into().unwrap()),
+                    "none" => 0,
+                    other => panic!("unknown reference argument {other}"),
+                };
+                memory.write_bytes(0x10300, &slot.to_le_bytes()).unwrap();
+                let result = print_to_buffer_with_encoding(
+                    &mut memory,
+                    options,
+                    0x10100,
+                    capacity,
+                    0x10000,
+                    0,
+                    0x10300,
+                    encoding,
+                );
+                let (count, errno) = match result {
+                    Ok(Ok(count)) => (count, 0),
+                    Ok(Err(Failed(count, errno))) => (count, errno),
+                    Err(_) => {
+                        unsupported += 1;
+                        continue;
+                    }
+                };
+                let mut actual_buffer = vec![0; expected_buffer.len()];
+                memory.read_bytes(0x10100, &mut actual_buffer).unwrap();
+                if (count, errno, actual_buffer.as_slice())
+                    == (expected_count, expected_errno, expected_buffer.as_slice())
+                {
+                    matches += 1;
+                } else {
+                    mismatches.push(format!("row {index} {case} {} options {options:#x}: got ({count}, {errno}, {}), expected ({expected_count}, {expected_errno}, {})", fields[1], actual_buffer.iter().take(16).map(|b| format!("{b:02x}")).collect::<String>(), expected_buffer.iter().take(16).map(|b| format!("{b:02x}")).collect::<String>()));
+                }
+            }
+        }
+        eprintln!(
+            "LXXXIX Windows reference: {matches} matches, {} mismatches, {unsupported} explicitly unsupported out of 950 option cases",
+            mismatches.len()
+        );
+        assert_eq!(matches + unsupported + mismatches.len(), 950);
+        assert_eq!(
+            unsupported, 0,
+            "reference cases must not be silently skipped"
+        );
+        assert_eq!(matches, 950, "all measured option cases must match");
+        assert!(
+            mismatches.is_empty(),
+            "{}",
+            mismatches
+                .iter()
+                .take(20)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+    }
+
+
+    #[test]
+    fn phoenix_ci_buffer_fields_follow_live_stream_layout_and_lifetime() {
+        let (mut streams, mut memory, mut drive) = fixture();
+        // Opened streams work even before any standard UCRT stream exists.
+        let file = streams.opened.open(&mut memory, &mut drive, b"ci", b"w+", false).unwrap();
+        let fields = streams.standard_buffer_fields(file).unwrap();
+        assert_eq!(fields, [file + 16, file, file + 8]);
+        assert_eq!(memory.read_u64(fields[0]).unwrap(), 0);
+        assert_eq!(memory.read_u64(fields[1]).unwrap(), 0);
+        assert_eq!(memory.read_u32(fields[2]).unwrap(), 0);
+        memory.write_u32(fields[2], 0xffff_ffff).unwrap();
+        assert_eq!(memory.read_u32(file + 8).unwrap(), 0xffff_ffff);
+        memory.write_u32(fields[2], 0).unwrap();
+        assert!(streams.standard_buffer_fields(file + 1).is_err());
+        assert!(streams.opened.close(&mut memory, &mut drive, file));
+        assert!(streams.standard_buffer_fields(file).is_err());
+        let temp = streams.opened.open_temporary(&mut memory, &mut drive).unwrap();
+        let fields = streams.standard_buffer_fields(temp).unwrap();
+        assert_eq!(fields, [temp + 16, temp, temp + 8]);
+        assert_eq!(memory.read_u64(fields[0]).unwrap(), 0);
+        assert_eq!(memory.read_u32(fields[2]).unwrap(), 0);
+        assert!(streams.opened.close(&mut memory, &mut drive, temp));
+        let fd = streams.opened.open_descriptor(&mut drive, b"ci", 1, false).unwrap();
+        let fdfile = streams.opened.fdopen_stream(&mut memory, &drive, fd, false).unwrap();
+        assert_eq!(streams.standard_buffer_fields(fdfile).unwrap(), [fdfile+16,fdfile,fdfile+8]);
+        assert_eq!(memory.read_u64(fdfile+16).unwrap(), 0);
+        assert!(streams.opened.close(&mut memory, &mut drive, fdfile));
+        let legacy = streams.materialize_legacy_files(&mut memory).unwrap();
+        for n in 0..3 {
+            let at = legacy + n * LEGACY_FILE_BYTES;
+            assert_eq!(streams.standard_buffer_fields(at).unwrap(), [at+16,at,at+8]);
+            let std = streams.file(&mut memory, n as u32).unwrap();
+            assert_eq!(streams.standard_buffer_fields(std).unwrap(), [std+8,std,std+16]);
+        }
+        assert!(streams.standard_buffer_fields(0x1234).is_err());
+    }
 
     fn fixture() -> (StandardStreams, GuestMemory, ObjectState) {
         let memory = GuestMemory::new();
@@ -3557,5 +4355,117 @@ mod tests {
             .descriptor_read(&drive, fd, 2)
             .expect("parent continues");
         assert_eq!(read, b"45");
+    }
+}
+
+fn phoenix_print_narrow_max(
+    memory: &mut GuestMemory,
+    options: u64,
+    buffer: u64,
+    count: u64,
+    maximum: u64,
+    format: u64,
+    locale: u64,
+    arguments: u64,
+) -> Outcome<i32> {
+    if maximum == 0 && buffer == 0 && count == 0 {
+        return Ok(Ok(0));
+    }
+    if buffer == 0 || count == 0 {
+        return Ok(Err(Failed(-1, EINVAL)));
+    }
+    if format == 0 {
+        memory.write_u8(buffer, 0).map_err(fault)?;
+        return Ok(Err(Failed(-1, EINVAL)));
+    }
+    let mut text = match formatted(memory, options, format, locale, arguments, true)? {
+        Formatted::Invalid => {
+            memory.write_u8(buffer, 0).map_err(fault)?;
+            return Ok(Err(Failed(-1, EINVAL)));
+        }
+        Formatted::EncodingPartial(_) | Formatted::Encoding => {
+            memory.write_u8(buffer, 0).map_err(fault)?;
+            return Ok(Err(Failed(-1, EILSEQ)));
+        }
+        Formatted::EncodingCharacter => {
+            memory.write_u8(buffer, 0).map_err(fault)?;
+            return Ok(Err(Failed(0, EILSEQ)));
+        }
+        Formatted::Text(text) => text,
+    };
+    let len = text.len() as u64;
+    if len >= count && maximum != u64::MAX && maximum >= count {
+        memory.write_u8(buffer, 0).map_err(fault)?;
+        return Ok(Err(Failed(-1, ERANGE)));
+    }
+    let capacity = maximum.min(count - 1);
+    text.truncate(len.min(capacity) as usize);
+    text.push(0);
+    memory.write_bytes(buffer, &text).map_err(fault)?;
+    Ok(Ok(if len > capacity { -1 } else { len as i32 }))
+}
+
+pub(super) fn register_phoenix_private_format(registry: &mut ImportRegistry) {
+    use crate::imports::ServiceStatus;
+    const P: &str = "api-ms-win-crt-private-l1-1-0.dll";
+    for (name, kind) in [
+        ("_o___stdio_common_vswprintf_s", 0),
+        ("_o___stdio_common_vswprintf", 1),
+        ("_o___stdio_common_vsprintf_s", 2),
+        ("_o___stdio_common_vsprintf", 3),
+        ("_o___stdio_common_vsnprintf_s", 4),
+    ] {
+        registry.register_with_status(P, name, ServiceStatus::Partial, move |a, c, m| {
+            let result = if kind == 4 {
+                let f = a.get(4, m).map_err(fault)?;
+                let l = a.get(5, m).map_err(fault)?;
+                let v = a.get(6, m).map_err(fault)?;
+                phoenix_print_narrow_max(m, a.rcx, a.rdx, a.r8, a.r9, f, l, v)
+            } else {
+                let l = a.get(4, m).map_err(fault)?;
+                let v = a.get(5, m).map_err(fault)?;
+                match kind {
+                    0 => print_to_wide_secure(m, a.rcx, a.rdx, a.r8, None, a.r9, l, v),
+                    1 => print_to_wide_buffer(m, a.rcx, a.rdx, a.r8, a.r9, l, v),
+                    2 => print_to_buffer_secure(m, a.rcx, a.rdx, a.r8, a.r9, l, v),
+                    _ => print_to_buffer(m, a.rcx, a.rdx, a.r8, a.r9, l, v),
+                }
+            }?;
+            let value = match result {
+                Ok(value) => value,
+                Err(Failed(value, error)) => {
+                    super::phoenix_private_crt::set_errno(m, c.gs_base, error)?;
+                    value
+                }
+            };
+            Ok(u64::from(value as u32))
+        });
+    }
+}
+
+// PHOENIX 199: reuse the formatter, but use the public UCRT errno domain.
+pub(super) fn register_batch199(r: &mut ImportRegistry) {
+    use crate::imports::ServiceStatus;
+    const M: &str = "api-ms-win-crt-stdio-l1-1-0.dll";
+    if r.binding(M, "__stdio_common_vsnprintf_s").is_none() {
+        r.register_with_status(
+            M,
+            "__stdio_common_vsnprintf_s",
+            ServiceStatus::Partial,
+            |a, c, m| {
+                let f = a.get(4, m).map_err(fault)?;
+                let l = a.get(5, m).map_err(fault)?;
+                let v = a.get(6, m).map_err(fault)?;
+                let result = phoenix_print_narrow_max(m, a.rcx, a.rdx, a.r8, a.r9, f, l, v)?;
+                let value = match result {
+                    Ok(value) => value,
+                    Err(Failed(value, error)) => {
+                        super::crt::set_errno(m, c.gs_base, error)?;
+                        value
+                    }
+                };
+                Ok(value as u32 as u64)
+            },
+        );
     }
 }

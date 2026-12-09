@@ -2,6 +2,8 @@
 
 ## Getting started
 
+- [Public GDK contract matrix](research/gdk-contract-matrix.md), [startup blockers](research/gdk-startup-blockers.md), and [machine-readable coverage](research/gdk-api-coverage.json) — Documented startup contracts, local evidence and ranked follow-up work.
+
 Start with the [project README](../README.md) for scope and build commands,
 then read the [interface contracts](interfaces.md). Run the
 [independent validation suite](../tests/validation/README.md) before changing
@@ -10,6 +12,8 @@ retired prototype's fixture and coverage record is in
 [X1 retirement](testing/x1-retirement.md).
 
 ## Architecture and technical design
+
+- [Overdrive performance report](performance/overdrive.md), [Apple Silicon guidance](performance/apple-guidance-matrix.md), [ownership and memory accounting](performance/memory-ownership.md), and [external comparison](performance/external-comparison.md) — Authored CPU, Metal and storage baselines, compiler experiments, sustained thermal observations, dependencies, and reproduction commands.
 
 - [Interface contracts](interfaces.md) — Translated shader stages, guest services, native command submission, and synthetic textures.
 - [Fixture memory model](adr/0003-demo-memory-model.md), [shared MUBUF output memory](adr/0005-mubuf-shared-output-memory.md), [bounded FLAT/GLOBAL memory](adr/0006-flat-virtual-address-space.md) and [CPU boundary](adr/0004-cpu-boundary.md) — Buffer bindings, bounded multi-word access, atomics, guest address translation, and dependency direction.
@@ -91,6 +95,7 @@ retired prototype's fixture and coverage record is in
 - [Guest frame pipeline](runtime/guest-frame.md) — A synthetic Direct3D 12-shaped ABI with upload, default and readback heaps, constant buffer views and command lists, on the software reference and native Metal.
 - [Guest compute dispatch](runtime/guest-compute.md) — Synthetic Win64 compute pipelines, nine word-buffer views, three-dimensional threadgroups, LDS, barriers, integer atomics and CPU/Metal readback.
 - [Guest triangle ray tracing](runtime/guest-raytracing.md) — A synthetic Win64 ABI for persistent triangle/instance structures and batched primary and shadow rays through the software BVH and native Metal backends.
+- [Console shader containers and the Slot 86 pipeline](runtime/console-pipeline.md) — Bounded DXBC/DXIL ingestion, the authored XDAT/XBCH/FSSM interpretation, pipeline-state validation, the explicit graphics ABI and the native Metal triangle draw with pixel readback.
 - [Live guest presentation](runtime/live-guest-presentation.md) — The `XPF1` Rust-to-Swift frame transport, pending-frame pacing, Metal surface and its three-texture upload ring, display latency, input forwarding, statistics and honest limits of showing an authored guest's frames as it renders them.
 - [MetalFX upscaling in the Guest Presentation window](app/metalfx-presentation.md) — Capability detection, the scaling decision and its visible fallbacks, scaler reuse, quality presets, versioned graphics settings, tests and preliminary GPU timings.
 - [MetalFX temporal upscaling](app/metalfx-temporal.md) — The versioned temporal input contract, history resets, the authored scene with real depth and motion vectors, and measured reconstruction results.
@@ -157,6 +162,7 @@ retired prototype's fixture and coverage record is in
 - [Threat model](threat-model.md) and [security reporting](../SECURITY.md) — Execution limits and disclosure instructions.
 - [Legal scope](legal.md), [dependency licensing](licenses.md), and [third-party notices](../THIRD_PARTY_NOTICES.md) — Input policy, attribution, and redistribution findings.
 - [Contribution guidelines](../CONTRIBUTING.md) — Original authorship, Developer Certificate of Origin sign-off, and evidence requirements.
+- [Phoenix V72 reference and issue audit](phoenix-v72-reference-audit.md) and its [machine-readable issue ledger](phoenix-v72-issue-ledger.json) — Pinned baseline revisions, the wave101–main integration topology, Xenora issue/PR inventory, respected claims, reference-repository access and license ledger, and transferable defect patterns grouped by root cause.
 - [Agent task queue](coordination/agent-tasks.md) — Areas, claiming, leases, upstream sync, verification and the security model for parallel contributors and coding agents.
 - [Operation Ascension campaign tracker](coordination/ascension-tracker.json) — Machine-readable work packages with ownership state, assignment side, state, evidence class, dependencies, tests and limitations. It separates the maintainer’s CPU, DBT, startup-research, XTRE, Metal and vertical lanes from runtime work transferred to Catminou. Use `python3 scripts/audit/campaign_tracker.py --check` locally, `--sync` to reconcile PR and issue states from upstream, and `--dashboard` for state and completion counts.
 - [Input and playability campaign](coordination/input-campaign.md) — Campaign F progress: the host input router, keyboard and mouse translation, planned controller, app and replay work, and hardware evidence.

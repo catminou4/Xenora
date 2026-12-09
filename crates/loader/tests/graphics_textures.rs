@@ -1679,9 +1679,21 @@ fn native_metal_textured_draw_matches_references() {
         let (width, height) = (draw.texture.width as usize, draw.texture.height as usize);
         let extent = [draw.viewport.0, draw.viewport.1];
         match draw.texture.format {
-            TextureFormat::Rgba8Unorm => {
+            TextureFormat::Rgba8Unorm | TextureFormat::R8Unorm => {
+                let expanded;
+                let bytes = if draw.texture.format == TextureFormat::R8Unorm {
+                    if draw.texture.bytes.len() != width * height {
+                        return Err(GraphicsError::InvalidDescriptor);
+                    }
+                    expanded = draw.texture.bytes.iter()
+                        .flat_map(|&r| [r, 0, 0, 255])
+                        .collect::<Vec<u8>>();
+                    expanded.as_slice()
+                } else {
+                    draw.texture.bytes
+                };
                 let desc = Rgba8TextureDesc::new(width, height, 1).map_err(metal_error)?;
-                let level = Rgba8MipLevel::new_packed(0, width, height, draw.texture.bytes);
+                let level = Rgba8MipLevel::new_packed(0, width, height, bytes);
                 let texture = MetalRgba8Texture::upload(backend.device(), desc, &[level])
                     .map_err(metal_error)?;
                 backend.render_rgba8_sampled(
@@ -1694,6 +1706,10 @@ fn native_metal_textured_draw_matches_references() {
                     Some((&texture, &sampler)),
                 )
             }
+            TextureFormat::R32Uint => Err(xenora_metal::MetalError {
+                operation: "integer texture format",
+                detail: "R32_UINT sampling is unsupported by the safe fixture backend".into(),
+            }),
             TextureFormat::Bc1Unorm => {
                 let row_pitch = width.div_ceil(4) * 8;
                 let desc = Bc1UploadDesc {
@@ -1821,6 +1837,8 @@ fn mip_chains_and_view_levels_are_bounded() {
         (16, 5, DXGI_FORMAT_BC1_UNORM, true),
         (16, 6, DXGI_FORMAT_BC1_UNORM, false),
         (6, 2, DXGI_FORMAT_BC1_UNORM, false),
+        // Level 3 of a 16 by 16 BC1 texture is 2 by 2.
+        (16, 4, DXGI_FORMAT_BC1_UNORM, false),
     ] {
         assert_eq!(
             create(&mut rig, size, levels, format).is_ok(),

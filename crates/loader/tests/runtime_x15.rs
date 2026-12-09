@@ -582,7 +582,11 @@ fn run_fixture_c(handler: xenora_loader::imports::ServiceHandler) {
     }
 
     let mut import_registry = ImportRegistry::new();
-    import_registry.register("xenora_fixture.dll", "RenderFrame", handler);
+    import_registry.register(
+        "xenora_fixture.dll",
+        "RenderFrame",
+        move |args, cpu, memory| handler(args, cpu, memory),
+    );
 
     let bound = import_registry
         .bind_imports(&pe, &pe_bytes, pref_base, &mut memory)
@@ -618,7 +622,7 @@ fn run_fixture_c(handler: xenora_loader::imports::ServiceHandler) {
 
 #[test]
 fn test_fixture_c_mock_render_service_dispatch() {
-    run_fixture_c(Box::new(|args, _, mem| {
+    run_fixture_c(Arc::new(|args, _, mem| {
         assert_eq!(
             mem.read_u64(args.get(0, mem).map_err(ExitReason::MemoryFault)?)
                 .map_err(ExitReason::MemoryFault)?,
@@ -637,7 +641,7 @@ fn test_fixture_c_service_to_metal_framebuffer() {
     use xenora_metal::NativeCompute;
     use xenora_shader::{Architecture, PIXEL_ENTRY_POINT, VERTEX_ENTRY_POINT, compile_graphics};
 
-    run_fixture_c(Box::new(|args, _, mem| {
+    run_fixture_c(Arc::new(|args, _, mem| {
         let mut bytes = [0; 48];
         let address = args.get(0, mem).map_err(ExitReason::MemoryFault)?;
         mem.read_bytes(address, &mut bytes)
