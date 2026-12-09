@@ -16547,6 +16547,226 @@
       "data_import": false,
       "family": "other",
       "kind": "name",
+      "library": "msacm32.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "acmDriverAdd"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "msacm32.dll",
+      "source": "typed",
+      "status": "implemented",
+      "status_explicit": true,
+      "symbol": "acmDriverClose"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "msacm32.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "acmDriverDetails"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "msacm32.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "acmDriverEnum"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "msacm32.dll",
+      "source": "typed",
+      "status": "implemented",
+      "status_explicit": true,
+      "symbol": "acmDriverOpen"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "msacm32.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "acmDriverPriority"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "msacm32.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "acmDriverRemove"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "msacm32.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "acmFilterDetails"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "msacm32.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "acmFilterEnum"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "msacm32.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "acmFormatDetails"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "msacm32.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "acmFormatEnum"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "msacm32.dll",
+      "source": "typed",
+      "status": "implemented",
+      "status_explicit": true,
+      "symbol": "acmFormatSuggest"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "msacm32.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "acmFormatTagEnum"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "msacm32.dll",
+      "source": "typed",
+      "status": "implemented",
+      "status_explicit": true,
+      "symbol": "acmGetVersion"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "msacm32.dll",
+      "source": "typed",
+      "status": "implemented",
+      "status_explicit": true,
+      "symbol": "acmMetrics"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "msacm32.dll",
+      "source": "typed",
+      "status": "implemented",
+      "status_explicit": true,
+      "symbol": "acmStreamClose"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "msacm32.dll",
+      "source": "typed",
+      "status": "implemented",
+      "status_explicit": true,
+      "symbol": "acmStreamConvert"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "msacm32.dll",
+      "source": "typed",
+      "status": "implemented",
+      "status_explicit": true,
+      "symbol": "acmStreamMessage"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "msacm32.dll",
+      "source": "typed",
+      "status": "implemented",
+      "status_explicit": true,
+      "symbol": "acmStreamOpen"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "msacm32.dll",
+      "source": "typed",
+      "status": "implemented",
+      "status_explicit": true,
+      "symbol": "acmStreamPrepareHeader"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "msacm32.dll",
+      "source": "typed",
+      "status": "implemented",
+      "status_explicit": true,
+      "symbol": "acmStreamSize"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "msacm32.dll",
+      "source": "typed",
+      "status": "implemented",
+      "status_explicit": true,
+      "symbol": "acmStreamUnprepareHeader"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
       "library": "msvcp140.dll",
       "source": "typed",
       "status": "partial",
@@ -23419,7 +23639,7 @@
       "kind": "name",
       "library": "user32.dll",
       "source": "manual",
-      "status": "stub",
+      "status": "partial",
       "status_explicit": true,
       "symbol": "DialogBoxIndirectParamA"
     },
@@ -23429,7 +23649,7 @@
       "kind": "name",
       "library": "user32.dll",
       "source": "manual",
-      "status": "stub",
+      "status": "partial",
       "status_explicit": true,
       "symbol": "DialogBoxIndirectParamW"
     },
@@ -23741,6 +23961,26 @@
       "source": "manual",
       "status": "partial",
       "status_explicit": true,
+      "symbol": "GetMessageA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "user32.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "GetMessageW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "user32.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
       "symbol": "GetParent"
     },
     {
@@ -24021,6 +24261,26 @@
       "source": "manual",
       "status": "partial",
       "status_explicit": true,
+      "symbol": "PostMessageW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "user32.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "PostQuitMessage"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "user32.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
       "symbol": "PostThreadMessageA"
     },
     {
@@ -24072,6 +24332,26 @@
       "status": "partial",
       "status_explicit": true,
       "symbol": "ReleaseDC"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "user32.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "SendMessageA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "user32.dll",
+      "source": "manual",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "SendMessageW"
     },
     {
       "data_import": false,
@@ -27457,19 +27737,19 @@
   "summary": {
     "aliases": 1139,
     "api_set_aliases": 922,
-    "canonical_services": 1587,
+    "canonical_services": 1615,
     "data_import_services": 20,
     "duplicate_registrations": 0,
-    "implemented": 294,
+    "implemented": 306,
     "implicit_status_services": 19,
-    "libraries": 37,
-    "manual_services": 580,
+    "libraries": 38,
+    "manual_services": 586,
     "ordinal_aliases": 35,
-    "partial": 1284,
+    "partial": 1294,
     "structural_consistency_findings": 6,
-    "stub": 9,
-    "typed_registry_entries": 1007,
-    "typed_services": 1007,
+    "stub": 15,
+    "typed_registry_entries": 1029,
+    "typed_services": 1029,
     "wanted_imports": null,
     "wanted_missing": null
   },
