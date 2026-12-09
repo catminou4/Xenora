@@ -307,8 +307,9 @@ pub(crate) fn sort_key(units: &[u16], flags: u32) -> Vec<u8> {
     key
 }
 
-/// `CT_CTYPE1` classification, extended to the Latin-1 letters the catalogue
-/// emits.
+/// `CT_CTYPE1` classification. ASCII/Latin-1 fast paths cover the catalogue's
+/// common characters; Rust's Unicode-derived case and alphabetic tables cover
+/// non-ASCII letters outside those fast paths.
 pub(crate) fn ctype1(unit: u16) -> u16 {
     const UPPER: u16 = 0x0001;
     const LOWER: u16 = 0x0002;
@@ -326,15 +327,27 @@ pub(crate) fn ctype1(unit: u16) -> u16 {
         0x0061..=0x0066 => LOWER | ALPHA | XDIGIT,
         0x0067..=0x007A => LOWER | ALPHA,
         0x0020 => SPACE | BLANK,
-        0x0009..=0x000D => SPACE | CNTRL,
+        0x0009 => SPACE | BLANK | CNTRL,
+        0x000A..=0x000D => SPACE | CNTRL,
         0x0000..=0x001F | 0x007F => CNTRL,
         0x0085 => SPACE | CNTRL,
         0x0080..=0x009F => CNTRL,
-        0x00A0 => SPACE,
+        0x00A0 => SPACE | BLANK,
         0x00C0..=0x00D6 | 0x00D8..=0x00DE => UPPER | ALPHA,
         0x00DF..=0x00F6 | 0x00F8..=0x00FF => LOWER | ALPHA,
         0x00A1..=0x00BF => PUNCT,
         _ => {
+            if let Some(character) = char::from_u32(u32::from(unit)) {
+                if character.is_uppercase() {
+                    return UPPER | ALPHA;
+                }
+                if character.is_lowercase() {
+                    return LOWER | ALPHA;
+                }
+                if character.is_alphabetic() {
+                    return ALPHA;
+                }
+            }
             // ASCII letters already returned; the remaining ASCII printable
             // characters are punctuation.
             if unit < 0x0080 { PUNCT } else { 0 }
