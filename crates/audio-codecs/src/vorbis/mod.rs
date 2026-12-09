@@ -17,7 +17,11 @@
 //! encoder after Xiph.Org's beta 4 writes floor 0, so its checks use the
 //! synthetic vector in `tests/vorbis_oracle.py`.
 //!
-//! Chained Ogg logical streams are not modelled; the Ogg layer reports them.
+//! Chained Ogg logical streams are decoded. Each link gets fresh codec state,
+//! its own three headers and its own end-of-stream granule trim. The output is
+//! the concatenation of the links in physical-stream order; use
+//! [`VorbisDecoder::chain_infos`] to read the sample rate and channel count of
+//! each link.
 
 pub mod bitreader;
 pub mod codebook;
@@ -343,7 +347,9 @@ pub struct VorbisDecoder {
     reader: PacketReader,
     headers: Vec<Vec<u8>>,
     stream: Option<Stream>,
-    info: Option<VorbisInfo>,
+    serial: Option<u32>,
+    chains: Vec<VorbisInfo>,
+    frames: Vec<u64>,
     out: Vec<i16>,
     done: bool,
 }
@@ -361,20 +367,45 @@ impl VorbisDecoder {
             reader: PacketReader::new(),
             headers: Vec::with_capacity(3),
             stream: None,
-            info: None,
+            serial: None,
+            chains: Vec::new(),
+            frames: Vec::new(),
             out: Vec::new(),
             done: false,
         }
     }
 
     /// Append Ogg bytes.
+    ///
+    /// Bytes may arrive after the end of a logical stream. A following
+    /// beginning-of-stream page with a new serial number starts the next link.
     pub fn push(&mut self, bytes: &[u8]) {
         self.reader.push(bytes);
+        if !bytes.is_empty() {
+            self.done = false;
+        }
     }
 
-    /// The stream information, once the identification header was read.
+    /// The information of the last decoded logical stream.
     pub fn info(&self) -> Option<&VorbisInfo> {
-        self.info.as_ref()
+        self.chains.last()
+    }
+
+    /// The information of every decoded logical stream, in decode order.
+    ///
+    /// A chained physical stream can hold links with different sample rates or
+    /// channel counts. The interleaved output is the concatenation of the
+    /// links; this slice supplies the format of each part.
+    pub fn chain_infos(&self) -> &[VorbisInfo] {
+        &self.chains
+    }
+
+    /// The number of PCM frames that each finished logical stream produced.
+    ///
+    /// One entry is appended when a link's end-of-stream packet is decoded,
+    /// after that link's granule trim. A truncated final link has no entry.
+    pub fn chain_frames(&self) -> &[u64] {
+        &self.frames
     }
 
     /// Take the next block of interleaved 16-bit samples.
@@ -386,33 +417,51 @@ impl VorbisDecoder {
             if self.done {
                 return Ok(None);
             }
+            let Some(packet) = self.reader.next_packet()? else {
+                self.done = self.reader.is_finished();
+                return Ok(None);
+            };
+            if packet.bos {
+                self.start_link(packet)?;
+                continue;
+            }
             if let Some(stream) = self.stream.as_mut() {
-                let Some(packet) = self.reader.next_packet()? else {
-                    self.done = self.reader.is_finished();
-                    return Ok(None);
-                };
+                if Some(packet.serial) != self.serial {
+                    return Err(CodecError::Format(
+                        "a Vorbis audio packet belongs to another logical stream",
+                    ));
+                }
                 let eos = packet.eos;
                 let granule = packet.granule;
-                {
-                    let produced = stream.decode_audio(&packet.data, &mut self.out)?;
-                    if produced {
-                        stream.state.produced += (self.out.len() / stream.setup.channels) as u64;
-                        if let (true, Some(granule)) = (eos, granule) {
-                            let total = usize::try_from(granule).unwrap_or(usize::MAX);
-                            stream.finish_to(total, &mut self.out);
-                        }
-                        if self.out.is_empty() {
-                            continue;
-                        }
-                        return Ok(Some(&self.out));
+                let produced = stream.decode_audio(&packet.data, &mut self.out)?;
+                if produced {
+                    stream.state.produced += (self.out.len() / stream.setup.channels) as u64;
+                    if let (true, Some(granule)) = (eos, granule) {
+                        let total = usize::try_from(granule).unwrap_or(usize::MAX);
+                        stream.finish_to(total, &mut self.out);
                     }
+                }
+                if eos {
+                    self.frames.push(stream.state.produced);
+                }
+                if produced {
+                    if self.out.is_empty() {
+                        continue;
+                    }
+                    return Ok(Some(&self.out));
                 }
                 continue;
             }
-            let Some(packet) = self.reader.next_packet()? else {
-                self.done = self.reader.is_finished() && self.headers.is_empty();
-                return Ok(None);
-            };
+            if self.serial.is_none() {
+                return Err(CodecError::Format(
+                    "the first Vorbis packet is not a beginning-of-stream packet",
+                ));
+            }
+            if Some(packet.serial) != self.serial {
+                return Err(CodecError::Format(
+                    "a Vorbis header packet belongs to another logical stream",
+                ));
+            }
             self.headers.push(packet.data);
             if self.headers.len() == 3 {
                 self.build()?;
@@ -434,6 +483,29 @@ impl VorbisDecoder {
             samples.extend_from_slice(block);
         }
         Ok(samples)
+    }
+
+    /// Start a new logical stream at its beginning-of-stream packet.
+    ///
+    /// The Ogg reader permits this only after the previous stream's
+    /// end-of-stream page and only with a new serial number. The codec state,
+    /// the header set and the output block of the old link are not reused.
+    fn start_link(&mut self, packet: crate::ogg::Packet) -> Result<(), CodecError> {
+        if self.serial.is_some() && !self.headers.is_empty() {
+            return Err(CodecError::Format(
+                "a Vorbis logical stream ended before its three headers",
+            ));
+        }
+        self.stream = None;
+        self.out.clear();
+        self.serial = Some(packet.serial);
+        self.done = false;
+        self.headers.clear();
+        self.headers.push(packet.data);
+        if self.headers.len() == 3 {
+            self.build()?;
+        }
+        Ok(())
     }
 
     fn build(&mut self) -> Result<(), CodecError> {
@@ -496,7 +568,7 @@ impl VorbisDecoder {
         };
         let setup = parse_setup(setup_packet, channels, short, long)?;
         self.stream = Some(Stream::new(setup));
-        self.info = Some(info);
+        self.chains.push(info);
         self.headers.clear();
         Ok(())
     }

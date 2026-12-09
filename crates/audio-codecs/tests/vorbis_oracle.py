@@ -221,6 +221,185 @@ def floor0_curve(order, rate, bark_map_size, amplitude_bits, amplitude_offset, a
     return curve
 
 
+class BitWriter:
+    """Write bits in the LSB-first order that the Vorbis headers use."""
+
+    def __init__(self):
+        self.bits = []
+
+    def write(self, value, count):
+        for index in range(count):
+            self.bits.append((value >> index) & 1)
+
+    def bit(self, value):
+        self.write(1 if value else 0, 1)
+
+    def finish(self):
+        out = bytearray((len(self.bits) + 7) // 8)
+        for index, bit in enumerate(self.bits):
+            out[index // 8] |= bit << (index % 8)
+        return bytes(out)
+
+
+def vorbis_identification(sample_rate, channels=1):
+    """The identification header of Vorbis I section 4.2.2, 64/64 blocks."""
+    writer = BitWriter()
+    writer.write(1, 8)
+    for byte in b"vorbis":
+        writer.write(byte, 8)
+    writer.write(0, 32)  # version
+    writer.write(channels, 8)
+    writer.write(sample_rate, 32)
+    writer.write(0, 32)  # maximum bitrate
+    writer.write(0, 32)  # nominal bitrate
+    writer.write(0, 32)  # minimum bitrate
+    writer.write(6, 4)  # short block exponent
+    writer.write(6, 4)  # long block exponent
+    writer.bit(1)  # framing
+    return writer.finish()
+
+
+def vorbis_comment():
+    """A comment header with no fields, from Vorbis I section 4.2.3."""
+    writer = BitWriter()
+    writer.write(3, 8)
+    for byte in b"vorbis":
+        writer.write(byte, 8)
+    vendor = b"spec oracle"
+    writer.write(len(vendor), 32)
+    for byte in vendor:
+        writer.write(byte, 8)
+    writer.write(0, 32)  # user comment count
+    writer.bit(1)  # framing
+    return writer.finish()
+
+
+def vorbis_setup():
+    """A setup header with one silent floor0-free configuration.
+
+    The single codebook, floor type 1, residue type 0, mapping type 0 and one
+    short-block mode are all that the decoder must read. The audio packet marks
+    every floor unused, so the residue is skipped and the decoded block is
+    silence. This keeps the chained-stream vector independent of an encoder.
+    The same setup is valid for the mono first link and the stereo second link;
+    the identification header carries the channel count.
+    """
+    writer = BitWriter()
+    writer.write(5, 8)
+    for byte in b"vorbis":
+        writer.write(byte, 8)
+
+    writer.write(0, 8)  # one codebook
+    writer.write(0x564342, 24)  # codebook sync
+    writer.write(1, 16)  # dimensions
+    writer.write(1, 24)  # entries
+    writer.bit(0)  # unordered lengths
+    writer.bit(0)  # not sparse
+    writer.write(0, 5)  # length minus one
+    writer.write(0, 4)  # lookup type 0 (no value map)
+
+    writer.write(0, 6)  # one time transform
+    writer.write(0, 16)  # time transform 0
+
+    writer.write(0, 6)  # one floor
+    writer.write(1, 16)  # floor type 1
+    writer.write(0, 5)  # no partitions
+    writer.write(0, 2)  # multiplier minus one
+    writer.write(0, 4)  # range bits
+
+    writer.write(0, 6)  # one residue
+    writer.write(0, 16)  # residue type 0
+    writer.write(0, 24)  # begin
+    writer.write(0, 24)  # end (no residue scalars)
+    writer.write(0, 24)  # partition size minus one
+    writer.write(0, 6)  # classifications minus one
+    writer.write(0, 8)  # classbook
+    writer.write(0, 3)  # cascade low bits
+    writer.bit(0)  # no cascade high bits
+
+    writer.write(0, 6)  # one mapping
+    writer.write(0, 16)  # mapping type 0
+    writer.bit(0)  # one submap
+    writer.bit(0)  # no coupling
+    writer.write(0, 2)  # reserved
+    writer.write(0, 8)  # time configuration
+    writer.write(0, 8)  # floor
+    writer.write(0, 8)  # residue
+
+    writer.write(0, 6)  # one mode
+    writer.bit(0)  # short block
+    writer.write(0, 16)  # window type
+    writer.write(0, 16)  # transform type
+    writer.write(0, 8)  # mapping
+    writer.bit(1)  # framing
+    return writer.finish()
+
+
+def vorbis_audio_packet(channels=1):
+    """A short-block packet with an unused floor on every channel."""
+    writer = BitWriter()
+    writer.bit(0)  # audio packet
+    for _ in range(channels):
+        writer.bit(0)  # floor 1 marks this channel unused
+    return writer.finish()
+
+
+def ogg_page(header_type, granule, serial, sequence, packet):
+    """One RFC 3533 page. The caller supplies one complete packet."""
+    lacing = []
+    body = bytearray()
+    remain = packet
+    while True:
+        piece = remain[:255]
+        body.extend(piece)
+        remain = remain[255:]
+        lacing.append(len(piece))
+        if len(piece) < 255:
+            break
+        if not remain:
+            lacing.append(0)  # a packet of exactly 255 bytes ends here
+            break
+    header = bytearray(b"OggS")
+    header.append(0)  # version
+    header.append(header_type)
+    header.extend(granule.to_bytes(8, "little"))
+    header.extend(serial.to_bytes(4, "little"))
+    header.extend(sequence.to_bytes(4, "little"))
+    header.extend(b"\0\0\0\0")  # CRC placeholder
+    header.append(len(lacing))
+    header.extend(lacing)
+    page = bytes(header) + bytes(body)
+    crc = crc32_ogg(page)
+    page = page[:22] + crc.to_bytes(4, "little") + page[26:]
+    return page
+
+
+def chained_ogg():
+    """Two chained Vorbis links with distinct serials, rates and lengths.
+
+    Link 0 is mono and decodes three 64-sample blocks. Its end-of-stream
+    granule is 40, so the third block is trimmed from 32 to 8 frames. Link 1 is
+    stereo, has another rate and a final granule of 50, so it contributes 18
+    frames from its third block. The expected samples are silence: the floor of
+    every packet is marked unused, so no residue bits are read.
+    """
+    comment = vorbis_comment()
+    setup = vorbis_setup()
+    pages = []
+    for serial, rate, channels, granule in (
+        (0x1234, 44100, 1, 40),
+        (0x5678, 48000, 2, 50),
+    ):
+        audio = vorbis_audio_packet(channels)
+        pages.append(ogg_page(0x02, 0, serial, 0, vorbis_identification(rate, channels)))
+        pages.append(ogg_page(0x00, 0, serial, 1, comment))
+        pages.append(ogg_page(0x00, 0, serial, 2, setup))
+        pages.append(ogg_page(0x00, 0, serial, 3, audio))  # primes
+        pages.append(ogg_page(0x00, 32, serial, 4, audio))  # 32 frames
+        pages.append(ogg_page(0x04, granule, serial, 5, audio))  # trimmed
+    return b"".join(pages), 40, 50
+
+
 def main():
     root = os.path.dirname(os.path.abspath(__file__))
     lines = ["# Generated by tests/vorbis_oracle.py from the published documents."]
@@ -281,6 +460,25 @@ def main():
     with open(path, "w", encoding="ascii") as handle:
         handle.write("\n".join(lines) + "\n")
     print("wrote", path)
+
+    chain, first, second = chained_ogg()
+    chain_path = os.path.join(root, "vectors", "vorbis_chain.ogg")
+    with open(chain_path, "wb") as handle:
+        handle.write(chain)
+    print("wrote", chain_path)
+
+    samples = [0] * (first + second * 2)
+    chain_lines = [
+        "# Generated by tests/vorbis_oracle.py from RFC 3533 and Vorbis I.",
+        "links 2",
+        "link 44100 1 %d" % first,
+        "link 48000 2 %d" % second,
+        "pcm %d %s" % (len(samples), " ".join(map(str, samples))),
+    ]
+    report_path = os.path.join(root, "vectors", "vorbis_chain.txt")
+    with open(report_path, "w", encoding="ascii") as handle:
+        handle.write("\n".join(chain_lines) + "\n")
+    print("wrote", report_path)
 
 
 if __name__ == "__main__":

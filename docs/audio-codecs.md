@@ -179,9 +179,13 @@ crate. The MD5 check lives in `tests/flac_files.rs`, which needs local files.
 
 `ogg::PacketReader` reads RFC 3533 pages: the capture pattern, version, header
 type, granule position, serial and sequence numbers, the CRC-32 and the lacing
-table. It joins packet fragments across pages, drops the rest of a packet the
-reader joined in the middle, refuses a page whose CRC or sequence does not
-match, and reports a chained logical stream as unsupported.
+table. It joins packet fragments across pages. A beginning-of-stream page with
+a different serial number after an end-of-stream page starts a new logical
+stream: the reader resets the page sequence and the partial packet, and keeps
+the serial number of the new link. A serial change before the old stream ends,
+a new beginning-of-stream page inside a stream, a page after the end of its
+stream, a sequence gap, an end-of-stream page that ends inside a packet, and a
+continued page with no earlier packet are refused.
 
 `vorbis::VorbisDecoder` decodes a Vorbis I stream. It reads the identification,
 comment and setup headers; codebooks with ordered, unordered and sparse
@@ -192,15 +196,28 @@ section 7.2.4; residue formats 0, 1 and 2; the
 square polar channel coupling; the floor and residue product; the inverse MDCT
 with the lapping window of section 4.3.1 and the overlap-add of section 4.3.8;
 and it returns interleaved 16-bit PCM in the stream channel order of section
-4.3.9, trimmed to the granule position of the last page. Codewords follow the
-"lowest free codeword of its length, in entry order" rule of section 3.2.1.
+4.3.9. Each logical stream is trimmed to the granule position of its own
+end-of-stream page. In a chained physical stream each link gets fresh codec
+state and its own three headers; the PCM of the links is concatenated in
+physical-stream order. `VorbisDecoder::chain_infos` reports the sample rate and
+channel count of every link, and `VorbisDecoder::chain_frames` reports each
+link's trimmed frame count. Codewords follow the "lowest free codeword of its
+length, in entry order" rule of section 3.2.1.
 
-Limits: chained logical streams are refused. No known encoder after Xiph.Org's
-beta 4 writes floor 0, so no real floor 0 stream was found: floor 0 is checked
-by synthetic odd- and even-order curves and a packet over a codebook, all
-derived from section 6.2. One to eight channels are verified; above six
-channels the comparison uses `ogg123`, because `oggdec` 1.4.3 cannot write a
-valid multichannel WAVE.
+Limits: chained logical streams are accepted only when a beginning-of-stream
+page with a new serial number follows the end-of-stream page of the previous
+link. Multiplexed or interleaved logical streams are refused: the decoder does
+not demultiplex concurrent streams. Chained links may differ in sample rate or
+channel count, so the caller must use `chain_infos` to interpret the
+concatenated PCM. The committed chain vector is a synthetic two-link Vorbis
+stream (mono 44100 Hz, then stereo 48000 Hz) that decodes to silence; it checks
+the container, per-link state reset, header scoping and granule trimming, not
+codec audio content. No known encoder
+after Xiph.Org's beta 4 writes floor 0, so no real floor 0 stream was found:
+floor 0 is checked by synthetic odd- and even-order curves and a packet over a
+codebook, all derived from section 6.2. One to eight channels are verified;
+above six channels the comparison uses `ogg123`, because `oggdec` 1.4.3 cannot
+write a valid multichannel WAVE.
 
 
 ### MIDI files, SoundFont banks and synthesis (`midi`, `sf2`, `synth`)

@@ -26,8 +26,9 @@ reproducible tests, not by estimated game compatibility percentages.
 ## Audio codecs
 
 The `xenora-audio-codecs` crate decodes linear PCM, ITU-T G.711, IMA and
-Microsoft ADPCM, FLAC (RFC 9639) and Ogg Vorbis with floor types 0 and 1, and
-reads Standard MIDI Files with
+Microsoft ADPCM, FLAC (RFC 9639) and Ogg Vorbis with floor types 0 and 1,
+including chained logical streams with fresh per-link state and granule
+trimming, and reads Standard MIDI Files with
 metrical and SMPTE timing, and SoundFont 2.01 banks with 16- and 24-bit sample
 pools for its reference synthesiser, which applies the ten default and the
 explicit SoundFont modulators, the six-phase volume envelope, a two-pole

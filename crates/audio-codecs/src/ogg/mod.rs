@@ -11,10 +11,18 @@
 //!
 //! The reader joins fragments across pages, so a caller sees whole logical
 //! packets. It checks the capture pattern, the version, the page CRC, the
-//! sequence numbers and the continuation flag. A packet that continues from a
-//! page the caller never saw is dropped up to the next packet boundary, which
-//! is what RFC 3533 section 4 asks for when a decoder joins a stream in the
+//! sequence numbers and the continuation flag. A page that continues a packet
+//! with no earlier fragment is rejected: the reader starts at a
+//! beginning-of-stream page, so it cannot legitimately join a packet in the
 //! middle.
+//!
+//! RFC 3533 section 4 lets one physical stream carry several logical
+//! bitstreams one after another. The reader starts a new logical stream when a
+//! beginning-of-stream page with a different serial number follows the
+//! end-of-stream page of the current stream. It keeps the page sequence and the
+//! partial packet of each logical stream separate. A serial change before the
+//! current stream ends, a new beginning-of-stream page with the old serial, and
+//! any page after the end of its stream are refused.
 //!
 //! This module decodes the container only. Codec payloads belong to the
 //! modules above it.
@@ -130,8 +138,9 @@ pub fn page_info(input: &[u8]) -> Result<Option<(PageInfo, usize)>, CodecError> 
 ///
 /// The reader keeps an input buffer, so a caller may push any byte count: a
 /// page that arrives in pieces is parsed when its last byte arrives. It
-/// decodes one logical stream at a time and reports a chained stream as
-/// unsupported.
+/// accepts chained logical streams: a new beginning-of-stream page with a
+/// different serial number starts after the end-of-stream page of the previous
+/// stream.
 #[derive(Debug, Default)]
 pub struct PacketReader {
     input: Vec<u8>,
@@ -139,7 +148,6 @@ pub struct PacketReader {
     ready: VecDeque<Packet>,
     serial: Option<u32>,
     next_sequence: Option<u32>,
-    dropping: bool,
     finished: bool,
 }
 
@@ -162,20 +170,22 @@ impl PacketReader {
     /// Take the next whole packet.
     ///
     /// Returns `Ok(None)` when the pushed bytes do not hold a whole packet
-    /// yet, and also after the end of the logical stream.
+    /// yet. After the end-of-stream page of the last logical stream is taken,
+    /// it keeps looking for a following beginning-of-stream page, so a chained
+    /// stream is not mistaken for the end of the input.
     pub fn next_packet(&mut self) -> Result<Option<Packet>, CodecError> {
         loop {
             if let Some(packet) = self.ready.pop_front() {
                 return Ok(Some(packet));
             }
-            if self.finished || !self.read_page()? {
+            if !self.read_page()? {
                 return Ok(None);
             }
         }
     }
 
-    /// True after the end-of-stream page was parsed and its packets were
-    /// taken.
+    /// True after the end-of-stream page of the last parsed logical stream was
+    /// taken and no packet is waiting.
     pub fn is_finished(&self) -> bool {
         self.finished && self.ready.is_empty()
     }
@@ -189,43 +199,91 @@ impl PacketReader {
         if page_crc(&page) != stored {
             return Err(CodecError::Format("the Ogg page CRC does not match"));
         }
+        if info.header_type & !0x07 != 0 {
+            return Err(CodecError::Format("an Ogg page uses a reserved header bit"));
+        }
+        let bos = info.header_type & 0x02 != 0;
+        let eos = info.header_type & 0x04 != 0;
+        let continued = info.header_type & 0x01 != 0;
         match self.serial {
             None => {
-                if info.header_type & 0x02 == 0 {
+                if !bos {
                     return Err(CodecError::Format(
                         "the first Ogg page is not a beginning-of-stream page",
                     ));
                 }
+                if continued {
+                    return Err(CodecError::Format("the first Ogg page continues a packet"));
+                }
+                if info.sequence != 0 {
+                    return Err(CodecError::Format(
+                        "the first Ogg page sequence is not zero",
+                    ));
+                }
                 self.serial = Some(info.serial);
-                self.next_sequence = Some(info.sequence);
+                self.next_sequence = Some(1);
             }
             Some(serial) => {
                 if serial != info.serial {
-                    return Err(CodecError::Unsupported(
-                        "chained Ogg logical streams are not modelled",
-                    ));
-                }
-                match self.next_sequence {
-                    Some(expected) if expected != info.sequence => {
-                        return Err(CodecError::Format("the Ogg page sequence jumps"));
+                    if !self.finished {
+                        return Err(CodecError::Format(
+                            "an Ogg page changes serial number before the current logical stream ends",
+                        ));
                     }
-                    _ => {}
+                    if !bos {
+                        return Err(CodecError::Format(
+                            "a chained Ogg logical stream does not begin with a beginning-of-stream page",
+                        ));
+                    }
+                    if continued {
+                        return Err(CodecError::Format(
+                            "a chained Ogg logical stream begins with a continued page",
+                        ));
+                    }
+                    if info.sequence != 0 {
+                        return Err(CodecError::Format(
+                            "a chained Ogg logical stream does not start at page sequence zero",
+                        ));
+                    }
+                    // A BOS page after EOS with a new serial starts a new
+                    // logical stream. No packet fragment can cross that
+                    // boundary.
+                    self.partial.clear();
+                    self.serial = Some(info.serial);
+                    self.next_sequence = Some(1);
+                    self.finished = false;
+                } else {
+                    if self.finished {
+                        return Err(CodecError::Format(
+                            "an Ogg page follows the end of its logical stream",
+                        ));
+                    }
+                    if bos {
+                        return Err(CodecError::Format(
+                            "an Ogg page begins a logical stream inside another logical stream",
+                        ));
+                    }
+                    match self.next_sequence {
+                        Some(expected) if expected != info.sequence => {
+                            return Err(CodecError::Format("the Ogg page sequence jumps"));
+                        }
+                        _ => {}
+                    }
+                    self.next_sequence = Some(info.sequence.wrapping_add(1));
                 }
             }
         }
-        self.next_sequence = Some(info.sequence.wrapping_add(1));
 
         let table_end = PAGE_HEADER + usize::from(info.segments);
         let lacing: Vec<u8> = page[PAGE_HEADER..table_end].to_vec();
         let body = &page[table_end..];
         let mut offset = 0usize;
-        let continued = info.header_type & 0x01 != 0;
-        if continued {
-            if self.partial.is_empty() && !self.dropping {
-                // The reader joined the stream inside a packet.
-                self.dropping = true;
-            }
-        } else if !self.partial.is_empty() {
+        if continued && self.partial.is_empty() {
+            return Err(CodecError::Format(
+                "a continued Ogg page has no packet to continue",
+            ));
+        }
+        if !continued && !self.partial.is_empty() {
             return Err(CodecError::Format(
                 "an Ogg page continues a packet but does not say so",
             ));
@@ -235,36 +293,38 @@ impl PacketReader {
             let end = offset + usize::from(lace);
             let piece = &body[offset..end];
             offset = end;
-            if self.dropping {
-                if lace < 255 {
-                    self.dropping = false;
-                }
-                continue;
-            }
             self.partial.extend_from_slice(piece);
             if lace < 255 {
                 let data = std::mem::take(&mut self.partial);
-                let bos = info.header_type & 0x02 != 0 && completed == 0;
+                let packet_bos = bos && completed == 0;
                 self.ready.push_back(Packet {
                     data,
                     granule: None,
                     serial: info.serial,
-                    bos,
+                    bos: packet_bos,
                     eos: false,
                 });
                 completed += 1;
             }
         }
-        if completed > 0 {
-            if let Some(packet) = self.ready.back_mut() {
-                packet.granule = (info.granule != GRANULE_NONE).then_some(info.granule);
-                packet.eos = info.header_type & 0x04 != 0;
+        if eos {
+            if !self.partial.is_empty() {
+                return Err(CodecError::Format(
+                    "the end-of-stream page ends inside a packet",
+                ));
             }
-            if info.header_type & 0x04 != 0 {
-                self.finished = true;
+            if completed == 0 {
+                return Err(CodecError::Format(
+                    "the end-of-stream page completes no packet",
+                ));
             }
-        } else if info.header_type & 0x04 != 0 {
             self.finished = true;
+        }
+        if completed > 0
+            && let Some(packet) = self.ready.back_mut()
+        {
+            packet.granule = (info.granule != GRANULE_NONE).then_some(info.granule);
+            packet.eos = eos;
         }
         Ok(true)
     }

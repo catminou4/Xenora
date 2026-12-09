@@ -20,6 +20,7 @@
 use std::fs;
 use std::path::PathBuf;
 
+use xenora_audio_codecs::ogg::page_crc;
 use xenora_audio_codecs::vorbis::VorbisDecoder;
 
 /// A decoded WAVE file.
@@ -216,6 +217,124 @@ fn real_streams_match_an_independent_decoder() {
         compared > 0,
         "no reference WAVE file was found next to the streams"
     );
+}
+
+/// Build one complete RFC 3533 page around one packet.
+fn ogg_page(header_type: u8, granule: u64, serial: u32, sequence: u32, packet: &[u8]) -> Vec<u8> {
+    let mut lacing = Vec::new();
+    let mut offset = 0usize;
+    loop {
+        let end = (offset + 255).min(packet.len());
+        let length = end - offset;
+        lacing.push(length as u8);
+        if length < 255 {
+            break;
+        }
+        if end == packet.len() {
+            lacing.push(0);
+            break;
+        }
+        offset = end;
+    }
+    let mut page = Vec::new();
+    page.extend_from_slice(b"OggS");
+    page.push(0);
+    page.push(header_type);
+    page.extend_from_slice(&granule.to_le_bytes());
+    page.extend_from_slice(&serial.to_le_bytes());
+    page.extend_from_slice(&sequence.to_le_bytes());
+    page.extend_from_slice(&[0; 4]);
+    page.push(lacing.len() as u8);
+    page.extend_from_slice(&lacing);
+    page.extend_from_slice(packet);
+    let crc = page_crc(&page);
+    page[22..26].copy_from_slice(&crc.to_le_bytes());
+    page
+}
+
+#[test]
+fn chained_logical_streams_decode_in_order() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/vectors");
+    let bytes = fs::read(root.join("vorbis_chain.ogg")).expect("read the chained Ogg vector");
+    let text = fs::read_to_string(root.join("vorbis_chain.txt"))
+        .expect("read the chained Ogg expectation");
+    let mut links = Vec::new();
+    let mut expected = Vec::new();
+    for line in text.lines() {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        match fields.first().copied() {
+            Some("link") => {
+                assert_eq!(fields.len(), 4, "link line {line}");
+                links.push((
+                    fields[1].parse::<u32>().expect("link rate"),
+                    fields[2].parse::<usize>().expect("link channels"),
+                    fields[3].parse::<usize>().expect("link frames"),
+                ));
+            }
+            Some("pcm") => {
+                assert_eq!(
+                    fields[1].parse::<usize>().expect("pcm count"),
+                    fields.len() - 2
+                );
+                expected = fields[2..]
+                    .iter()
+                    .map(|sample| sample.parse::<i16>().expect("pcm sample"))
+                    .collect();
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(links.len(), 2, "the vector must hold two links");
+    let mut decoder = VorbisDecoder::new();
+    decoder.push(&bytes);
+    let samples = decoder.decode_all().expect("decode the chained stream");
+    let infos = decoder.chain_infos();
+    assert_eq!(infos.len(), 2, "two logical streams must be reported");
+    for (info, &(rate, channels, _)) in infos.iter().zip(&links) {
+        assert_eq!(info.sample_rate, rate);
+        assert_eq!(info.channels, channels);
+    }
+    let frames: Vec<u64> = links.iter().map(|&(_, _, frames)| frames as u64).collect();
+    assert_eq!(decoder.chain_frames(), frames.as_slice());
+    assert_eq!(samples, expected);
+    assert!(decoder.is_finished());
+}
+
+#[test]
+fn a_continued_page_without_a_packet_is_refused() {
+    let mut bytes = ogg_page(0x02, 0, 7, 0, b"header");
+    bytes.extend_from_slice(&ogg_page(0x01, 0, 7, 1, b"tail"));
+    let mut decoder = VorbisDecoder::new();
+    decoder.push(&bytes);
+    assert!(decoder.decode_all().is_err());
+}
+
+#[test]
+fn a_serial_change_without_a_bos_page_is_refused() {
+    let mut bytes = ogg_page(0x02, 0, 7, 0, b"header");
+    bytes.extend_from_slice(&ogg_page(0x04, 0, 7, 1, b"end"));
+    bytes.extend_from_slice(&ogg_page(0x00, 0, 8, 0, b"next"));
+    let mut decoder = VorbisDecoder::new();
+    decoder.push(&bytes);
+    assert!(decoder.decode_all().is_err());
+}
+
+#[test]
+fn a_second_bos_before_eos_is_refused() {
+    let mut bytes = ogg_page(0x02, 0, 7, 0, b"header");
+    bytes.extend_from_slice(&ogg_page(0x02, 0, 8, 0, b"header"));
+    let mut decoder = VorbisDecoder::new();
+    decoder.push(&bytes);
+    assert!(decoder.decode_all().is_err());
+}
+
+#[test]
+fn a_sequence_gap_is_refused() {
+    let mut bytes = ogg_page(0x02, 0, 7, 0, b"header");
+    bytes.extend_from_slice(&ogg_page(0x00, 0, 7, 2, b"next"));
+    let mut decoder = VorbisDecoder::new();
+    decoder.push(&bytes);
+    assert!(decoder.decode_all().is_err());
 }
 
 #[test]
