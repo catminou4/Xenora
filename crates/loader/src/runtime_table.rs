@@ -8,7 +8,7 @@ use crate::runtime::{Call, Parameter, Return, ServiceContext, ServiceMetadata};
 use crate::services::{ServicesState, handlers};
 use std::sync::Arc;
 
-pub static SERVICES: [ServiceMetadata; 2042] = [
+pub static SERVICES: [ServiceMetadata; 2064] = [
     ServiceMetadata {
         library: "kernel32.dll",
         symbol: "SetProcessPriorityBoost",
@@ -8857,7 +8857,7 @@ pub static SERVICES: [ServiceMetadata; 2042] = [
         aliases: &["api-ms-win-core-windowserrorreporting-l1-1-0.dll"],
         failure: "never: registration is accepted and forgotten, since no host WER integration exists",
         reference: "werapi.h WerRegisterFile",
-        tests: &["runtime_services::wer_register_file_accepts_and_forgets_the_registration", "runtime_errors::the_error_reporting_tail_answers_its_constant_zero"],
+        tests: &["runtime_services::wer_register_file_accepts_and_forgets_the_registration", "runtime_errors::the_unhandled_filter_service_uses_the_process_filter"],
     },
     ServiceMetadata {
         library: "ucrtbase.dll",
@@ -11081,11 +11081,11 @@ pub static SERVICES: [ServiceMetadata; 2042] = [
         symbol: "UnhandledExceptionFilter",
         parameters: &[Parameter { name: "exception_pointers", kind: "ptr" }],
         result: "u64",
-        status: ServiceStatus::Stub,
+        status: ServiceStatus::Partial,
         aliases: &["api-ms-win-core-errorhandling-l1-1-0.dll"],
-        failure: "never: the answer is the constant zero of a machine with no host unhandled-filter integration, the fail-safe answer documented for the filter that cannot act",
-        reference: "errhandlingapi.h UnhandledExceptionFilter",
-        tests: &["runtime_errors::the_error_reporting_tail_answers_its_constant_zero"],
+        failure: "a filter entry that is not executable stops the guest; with no registered process filter the non-debugged answer is EXCEPTION_EXECUTE_HANDLER because Xenora has no debugger or Application Error dialog",
+        reference: "errhandlingapi.h UnhandledExceptionFilter and errhandlingapi.h SetUnhandledExceptionFilter",
+        tests: &["runtime_errors::the_unhandled_filter_service_uses_the_process_filter"],
     },
     ServiceMetadata {
         library: "kernel32.dll",
@@ -12006,6 +12006,248 @@ pub static SERVICES: [ServiceMetadata; 2042] = [
         failure: "0 with ERROR_INVALID_PARAMETER for bad flags or a null output, ERROR_NOACCESS for an unwritable output, ERROR_MOD_NOT_FOUND when no loaded module matches, or ERROR_NOT_ENOUGH_MEMORY when a reference cannot be added; unreadable guest names can fault",
         reference: "libloaderapi.h GetModuleHandleExW",
         tests: &["modules::get_module_handle_ex_clears_the_handle_on_failure_and_needs_a_place_for_it"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "AddVectoredExceptionHandler",
+        parameters: &[Parameter { name: "first", kind: "u32" }, Parameter { name: "handler", kind: "ptr" }],
+        result: "ptr",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-core-errorhandling-l1-1-0.dll"],
+        failure: "zero at the bounded per-process vectored-handler capacity",
+        reference: "errhandlingapi.h AddVectoredExceptionHandler",
+        tests: &["guest_veh_pageguard::veh_and_page_guard_witness_runs_in_the_interpreter"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "RemoveVectoredExceptionHandler",
+        parameters: &[Parameter { name: "handle", kind: "ptr" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-core-errorhandling-l1-1-0.dll"],
+        failure: "false when the handle is not registered",
+        reference: "errhandlingapi.h RemoveVectoredExceptionHandler",
+        tests: &["guest_veh_pageguard::veh_and_page_guard_witness_runs_in_the_interpreter"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "AddVectoredContinueHandler",
+        parameters: &[Parameter { name: "first", kind: "u32" }, Parameter { name: "handler", kind: "ptr" }],
+        result: "ptr",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-core-errorhandling-l1-1-0.dll"],
+        failure: "zero at the bounded per-process vectored-handler capacity",
+        reference: "errhandlingapi.h AddVectoredContinueHandler",
+        tests: &["guest_veh_pageguard::veh_and_page_guard_witness_runs_in_the_interpreter"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "RemoveVectoredContinueHandler",
+        parameters: &[Parameter { name: "handle", kind: "ptr" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-core-errorhandling-l1-1-0.dll"],
+        failure: "false when the handle is not registered",
+        reference: "errhandlingapi.h RemoveVectoredContinueHandler",
+        tests: &["guest_veh_pageguard::veh_and_page_guard_witness_runs_in_the_interpreter"],
+    },
+    ServiceMetadata {
+        library: "ntdll.dll",
+        symbol: "RtlAddVectoredExceptionHandler",
+        parameters: &[Parameter { name: "first", kind: "u32" }, Parameter { name: "handler", kind: "ptr" }],
+        result: "ptr",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "zero at the bounded per-process vectored-handler capacity",
+        reference: "rtl.h RtlAddVectoredExceptionHandler",
+        tests: &["guest_veh_pageguard::veh_and_page_guard_witness_runs_in_the_interpreter"],
+    },
+    ServiceMetadata {
+        library: "ntdll.dll",
+        symbol: "RtlAddVectoredContinueHandler",
+        parameters: &[Parameter { name: "first", kind: "u32" }, Parameter { name: "handler", kind: "ptr" }],
+        result: "ptr",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "zero at the bounded per-process vectored-handler capacity",
+        reference: "rtl.h RtlAddVectoredContinueHandler",
+        tests: &["guest_veh_pageguard::veh_and_page_guard_witness_runs_in_the_interpreter"],
+    },
+    ServiceMetadata {
+        library: "ntdll.dll",
+        symbol: "RtlRemoveVectoredExceptionHandler",
+        parameters: &[Parameter { name: "handle", kind: "ptr" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "false when the handle is not registered",
+        reference: "rtl.h RtlRemoveVectoredExceptionHandler",
+        tests: &["guest_veh_pageguard::veh_and_page_guard_witness_runs_in_the_interpreter"],
+    },
+    ServiceMetadata {
+        library: "ntdll.dll",
+        symbol: "RtlRemoveVectoredContinueHandler",
+        parameters: &[Parameter { name: "handle", kind: "ptr" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "false when the handle is not registered",
+        reference: "rtl.h RtlRemoveVectoredContinueHandler",
+        tests: &["guest_veh_pageguard::veh_and_page_guard_witness_runs_in_the_interpreter"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "RtlAddFunctionTable",
+        parameters: &[Parameter { name: "table", kind: "ptr" }, Parameter { name: "count", kind: "u32" }, Parameter { name: "base", kind: "ptr" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-core-rtlsupport-l1-1-0.dll"],
+        failure: "false for a null, unsorted, malformed or overlapping table or at the bounded process table capacity",
+        reference: "rtl.h RtlAddFunctionTable",
+        tests: &["guest_dynamic_jit_eh::direct_and_callback_dynamic_tables_unwind_through_generated_code"],
+    },
+    ServiceMetadata {
+        library: "ntdll.dll",
+        symbol: "RtlAddFunctionTable",
+        parameters: &[Parameter { name: "table", kind: "ptr" }, Parameter { name: "count", kind: "u32" }, Parameter { name: "base", kind: "ptr" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "false for a null, unsorted, malformed or overlapping table or at the bounded process table capacity",
+        reference: "rtl.h RtlAddFunctionTable",
+        tests: &["guest_dynamic_jit_eh::direct_and_callback_dynamic_tables_unwind_through_generated_code"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "RtlDeleteFunctionTable",
+        parameters: &[Parameter { name: "table", kind: "ptr" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-core-rtlsupport-l1-1-0.dll"],
+        failure: "false when the table pointer or callback identifier is not registered",
+        reference: "rtl.h RtlDeleteFunctionTable",
+        tests: &["guest_dynamic_jit_eh::direct_and_callback_dynamic_tables_unwind_through_generated_code"],
+    },
+    ServiceMetadata {
+        library: "ntdll.dll",
+        symbol: "RtlDeleteFunctionTable",
+        parameters: &[Parameter { name: "table", kind: "ptr" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "false when the table pointer or callback identifier is not registered",
+        reference: "rtl.h RtlDeleteFunctionTable",
+        tests: &["guest_dynamic_jit_eh::direct_and_callback_dynamic_tables_unwind_through_generated_code"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "RtlInstallFunctionTableCallback",
+        parameters: &[Parameter { name: "identifier", kind: "ptr" }, Parameter { name: "base", kind: "ptr" }, Parameter { name: "length", kind: "u32" }, Parameter { name: "callback", kind: "ptr" }, Parameter { name: "context", kind: "ptr" }, Parameter { name: "out_of_process_dll", kind: "ptr" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-core-rtlsupport-l1-1-0.dll"],
+        failure: "false for an identifier whose low bits are not 3, a null or overlapping range, a null callback, a nonzero out-of-process callback DLL or at the bounded process table capacity",
+        reference: "rtl.h RtlInstallFunctionTableCallback",
+        tests: &["guest_dynamic_jit_eh::direct_and_callback_dynamic_tables_unwind_through_generated_code"],
+    },
+    ServiceMetadata {
+        library: "ntdll.dll",
+        symbol: "RtlInstallFunctionTableCallback",
+        parameters: &[Parameter { name: "identifier", kind: "ptr" }, Parameter { name: "base", kind: "ptr" }, Parameter { name: "length", kind: "u32" }, Parameter { name: "callback", kind: "ptr" }, Parameter { name: "context", kind: "ptr" }, Parameter { name: "out_of_process_dll", kind: "ptr" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "false for an identifier whose low bits are not 3, a null or overlapping range, a null callback, a nonzero out-of-process callback DLL or at the bounded process table capacity",
+        reference: "rtl.h RtlInstallFunctionTableCallback",
+        tests: &["guest_dynamic_jit_eh::direct_and_callback_dynamic_tables_unwind_through_generated_code"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "RtlLookupFunctionEntry",
+        parameters: &[Parameter { name: "control_pc", kind: "ptr" }, Parameter { name: "image_base_out", kind: "ptr" }],
+        result: "ptr",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-core-rtlsupport-l1-1-0.dll"],
+        failure: "zero when no static or dynamic table covers the control PC or the callback supplies no covering entry; unreadable output memory or an unfetchable callback stops the guest",
+        reference: "rtl.h RtlLookupFunctionEntry",
+        tests: &["guest_dynamic_jit_eh::direct_and_callback_dynamic_tables_unwind_through_generated_code"],
+    },
+    ServiceMetadata {
+        library: "ntdll.dll",
+        symbol: "RtlLookupFunctionEntry",
+        parameters: &[Parameter { name: "control_pc", kind: "ptr" }, Parameter { name: "image_base_out", kind: "ptr" }],
+        result: "ptr",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "zero when no static or dynamic table covers the control PC or the callback supplies no covering entry; unreadable output memory or an unfetchable callback stops the guest",
+        reference: "rtl.h RtlLookupFunctionEntry",
+        tests: &["guest_dynamic_jit_eh::direct_and_callback_dynamic_tables_unwind_through_generated_code"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "RtlAddGrowableFunctionTable",
+        parameters: &[Parameter { name: "dynamic_table", kind: "ptr" }, Parameter { name: "table", kind: "ptr" }, Parameter { name: "count", kind: "u32" }, Parameter { name: "maximum_count", kind: "u32" }, Parameter { name: "base", kind: "ptr" }, Parameter { name: "end", kind: "ptr" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "STATUS_INVALID_PARAMETER for a null output, null or unsorted table, count above capacity, excessive capacity, bad range, overlap or bounded process table capacity",
+        reference: "rtl.h RtlAddGrowableFunctionTable",
+        tests: &["runtime_dynamic_tables::growable_table_services_validate_growth_and_deletion"],
+    },
+    ServiceMetadata {
+        library: "ntdll.dll",
+        symbol: "RtlAddGrowableFunctionTable",
+        parameters: &[Parameter { name: "dynamic_table", kind: "ptr" }, Parameter { name: "table", kind: "ptr" }, Parameter { name: "count", kind: "u32" }, Parameter { name: "maximum_count", kind: "u32" }, Parameter { name: "base", kind: "ptr" }, Parameter { name: "end", kind: "ptr" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "STATUS_INVALID_PARAMETER for a null output, null or unsorted table, count above capacity, excessive capacity, bad range, overlap or bounded process table capacity",
+        reference: "rtl.h RtlAddGrowableFunctionTable",
+        tests: &["runtime_dynamic_tables::growable_table_services_validate_growth_and_deletion"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "RtlGrowFunctionTable",
+        parameters: &[Parameter { name: "dynamic_table", kind: "ptr" }, Parameter { name: "count", kind: "u32" }],
+        result: "void",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "an unknown handle or a count that does not increase is ignored, matching the void contract without a status channel",
+        reference: "rtl.h RtlGrowFunctionTable",
+        tests: &["runtime_dynamic_tables::growable_table_services_validate_growth_and_deletion"],
+    },
+    ServiceMetadata {
+        library: "ntdll.dll",
+        symbol: "RtlGrowFunctionTable",
+        parameters: &[Parameter { name: "dynamic_table", kind: "ptr" }, Parameter { name: "count", kind: "u32" }],
+        result: "void",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "an unknown handle or a count that does not increase is ignored, matching the void contract without a status channel",
+        reference: "rtl.h RtlGrowFunctionTable",
+        tests: &["runtime_dynamic_tables::growable_table_services_validate_growth_and_deletion"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "RtlDeleteGrowableFunctionTable",
+        parameters: &[Parameter { name: "dynamic_table", kind: "ptr" }],
+        result: "void",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "an unknown handle is ignored, matching the void contract without a status channel",
+        reference: "rtl.h RtlDeleteGrowableFunctionTable",
+        tests: &["runtime_dynamic_tables::growable_table_services_validate_growth_and_deletion"],
+    },
+    ServiceMetadata {
+        library: "ntdll.dll",
+        symbol: "RtlDeleteGrowableFunctionTable",
+        parameters: &[Parameter { name: "dynamic_table", kind: "ptr" }],
+        result: "void",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "an unknown handle is ignored, matching the void contract without a status channel",
+        reference: "rtl.h RtlDeleteGrowableFunctionTable",
+        tests: &["runtime_dynamic_tables::growable_table_services_validate_growth_and_deletion"],
     },
     ServiceMetadata {
         library: "kernel32.dll",
@@ -31449,12 +31691,9 @@ pub fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
         Ok(result.place(cpu))
     });
     let s = state.clone();
-    registry.register_with_status("kernel32.dll", "UnhandledExceptionFilter", ServiceStatus::Stub, move |args, cpu, memory| {
-        let call = Call::new(args, cpu, memory);
-        let a0 = call.u64(0)?;
-        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
-        let result: u64 = handlers::unhandled_exception_filter(&mut context, a0)?;
-        Ok(result.place(cpu))
+    registry.register_callback_task("kernel32.dll", "UnhandledExceptionFilter", ServiceStatus::Partial, move |args, teb, memory, scratch| {
+        let a0 = args.get(0, memory).map_err(crate::cpu::ExitReason::MemoryFault)?;
+        handlers::unhandled_exception_filter(&s, memory, teb, scratch, a0)
     });
     let s = state.clone();
     registry.register_with_status("kernel32.dll", "CreateFileMappingW", ServiceStatus::Partial, move |args, cpu, memory| {
@@ -32378,6 +32617,208 @@ pub fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
         let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
         let result: bool = handlers::get_module_handle_ex_w(&mut context, &module_context, a0, a1, a2)?;
         Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "AddVectoredExceptionHandler", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u32(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::add_vectored_exception_handler(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "RemoveVectoredExceptionHandler", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::remove_vectored_exception_handler(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "AddVectoredContinueHandler", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u32(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::add_vectored_continue_handler(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "RemoveVectoredContinueHandler", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::remove_vectored_continue_handler(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("ntdll.dll", "RtlAddVectoredExceptionHandler", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u32(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::add_vectored_exception_handler(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("ntdll.dll", "RtlAddVectoredContinueHandler", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u32(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::add_vectored_continue_handler(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("ntdll.dll", "RtlRemoveVectoredExceptionHandler", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::remove_vectored_exception_handler(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("ntdll.dll", "RtlRemoveVectoredContinueHandler", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::remove_vectored_continue_handler(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "RtlAddFunctionTable", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u32(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::rtl_add_function_table(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("ntdll.dll", "RtlAddFunctionTable", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u32(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::rtl_add_function_table(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "RtlDeleteFunctionTable", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::rtl_delete_function_table(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("ntdll.dll", "RtlDeleteFunctionTable", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::rtl_delete_function_table(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "RtlInstallFunctionTableCallback", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let a3 = call.u64(3)?;
+        let a4 = call.u64(4)?;
+        let a5 = call.u64(5)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::rtl_install_function_table_callback(&mut context, a0, a1, a2, a3, a4, a5)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("ntdll.dll", "RtlInstallFunctionTableCallback", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let a3 = call.u64(3)?;
+        let a4 = call.u64(4)?;
+        let a5 = call.u64(5)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::rtl_install_function_table_callback(&mut context, a0, a1, a2, a3, a4, a5)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_callback_task("kernel32.dll", "RtlLookupFunctionEntry", ServiceStatus::Partial, move |args, teb, memory, scratch| {
+        let a0 = args.get(0, memory).map_err(crate::cpu::ExitReason::MemoryFault)?;
+        let a1 = args.get(1, memory).map_err(crate::cpu::ExitReason::MemoryFault)?;
+        handlers::rtl_lookup_function_entry(&s, memory, teb, scratch, a0, a1)
+    });
+    let s = state.clone();
+    registry.register_callback_task("ntdll.dll", "RtlLookupFunctionEntry", ServiceStatus::Partial, move |args, teb, memory, scratch| {
+        let a0 = args.get(0, memory).map_err(crate::cpu::ExitReason::MemoryFault)?;
+        let a1 = args.get(1, memory).map_err(crate::cpu::ExitReason::MemoryFault)?;
+        handlers::rtl_lookup_function_entry(&s, memory, teb, scratch, a0, a1)
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "RtlAddGrowableFunctionTable", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let a3 = call.u32(3)?;
+        let a4 = call.u64(4)?;
+        let a5 = call.u64(5)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::rtl_add_growable_function_table(&mut context, a0, a1, a2, a3, a4, a5)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("ntdll.dll", "RtlAddGrowableFunctionTable", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let a3 = call.u32(3)?;
+        let a4 = call.u64(4)?;
+        let a5 = call.u64(5)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::rtl_add_growable_function_table(&mut context, a0, a1, a2, a3, a4, a5)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "RtlGrowFunctionTable", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u32(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let () = handlers::rtl_grow_function_table(&mut context, a0, a1)?;
+        Ok(0)
+    });
+    let s = state.clone();
+    registry.register_with_status("ntdll.dll", "RtlGrowFunctionTable", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u32(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let () = handlers::rtl_grow_function_table(&mut context, a0, a1)?;
+        Ok(0)
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "RtlDeleteGrowableFunctionTable", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let () = handlers::rtl_delete_growable_function_table(&mut context, a0)?;
+        Ok(0)
+    });
+    let s = state.clone();
+    registry.register_with_status("ntdll.dll", "RtlDeleteGrowableFunctionTable", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let () = handlers::rtl_delete_growable_function_table(&mut context, a0)?;
+        Ok(0)
     });
     let module_context = crate::services::modules::ModuleServiceContext::new(registry);
     let s = state.clone();

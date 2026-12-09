@@ -6,15 +6,15 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 
 | Measure | Count |
 | --- | ---: |
-| Services with a declared ABI | 2042 |
+| Services with a declared ABI | 2064 |
 | Data exports (variables, not functions) | 15 |
-| Generated adapters | 2027 |
-| Unique handler implementations | 1920 |
+| Generated adapters | 2049 |
+| Unique handler implementations | 1931 |
 | Implemented | 377 |
-| Partial | 1658 |
-| Stub | 7 |
-| Conformance-tested through guest dispatch | 2042 |
-| API-set aliases (not services) | 1281 |
+| Partial | 1681 |
+| Stub | 6 |
+| Conformance-tested through guest dispatch | 2064 |
+| API-set aliases (not services) | 1289 |
 | Independently accepted | 0 |
 
 | Service | Signature | Status | Failure |
@@ -1024,7 +1024,7 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 | `kernel32.dll!CreateNamedPipeA` | `(name: ptr, open_mode: u32, pipe_mode: u32, instances: u32, out_buffer: u32, in_buffer: u32, timeout: u32, security: ptr) -> u64` | partial | with the invalid handle value and ERROR_INVALID_NAME for an invalid local pipe name, ERROR_INVALID_PARAMETER for unsupported access, mode, instance or queue size, ERROR_ACCESS_DENIED for incompatible instances, ERROR_PIPE_BUSY at the instance limit, or ERROR_NOT_ENOUGH_MEMORY at the session quota |
 | `kernel32.dll!WaitNamedPipeW` | `(name: ptr, timeout: u32) -> bool32` | partial | 0 with ERROR_INVALID_NAME for an invalid local pipe name, ERROR_FILE_NOT_FOUND when no server exists, or ERROR_SEM_TIMEOUT when the wait expires |
 | `kernel32.dll!SetNamedPipeHandleState` | `(handle: ptr, mode: ptr, max_collection: ptr, collect_timeout: ptr) -> bool32` | partial | 0 with ERROR_INVALID_HANDLE for a handle that is not a pipe, ERROR_INVALID_PARAMETER for unknown mode bits, and ERROR_NOT_SUPPORTED for client-only collection parameters |
-| `kernel32.dll!UnhandledExceptionFilter` | `(exception_pointers: ptr) -> u64` | stub | never: the answer is the constant zero of a machine with no host unhandled-filter integration, the fail-safe answer documented for the filter that cannot act |
+| `kernel32.dll!UnhandledExceptionFilter` | `(exception_pointers: ptr) -> u64` | partial | a filter entry that is not executable stops the guest; with no registered process filter the non-debugged answer is EXCEPTION_EXECUTE_HANDLER because Xenora has no debugger or Application Error dialog |
 | `kernel32.dll!CreateFileMappingW` | `(file: ptr, attrs: ptr, protect: u64, size_high: u64, size_low: u64, name: ptr) -> u64` | partial | 0 with ERROR_INVALID_PARAMETER for unknown protection bits, ERROR_INVALID_HANDLE for invalid handles, ERROR_ACCESS_DENIED when file access is insufficient, ERROR_FILE_INVALID for a zero size, and ERROR_NOT_ENOUGH_MEMORY beyond the anonymous backing budget or handle space |
 | `kernel32.dll!CreateFileMappingA` | `(file: ptr, attrs: ptr, protect: u64, size_high: u64, size_low: u64, name: ptr) -> u64` | partial | 0 with ERROR_INVALID_PARAMETER for unknown protection bits, ERROR_INVALID_HANDLE for invalid handles, ERROR_ACCESS_DENIED when file access is insufficient, ERROR_FILE_INVALID for a zero size, and ERROR_NOT_ENOUGH_MEMORY beyond the anonymous backing budget or handle space |
 | `kernel32.dll!MapViewOfFile` | `(object: ptr, access: u64, offset_high: u64, offset_low: u64, requested: u64) -> u64` | partial | 0 with ERROR_INVALID_HANDLE for a handle that is not a file mapping, ERROR_INVALID_PARAMETER for unaligned offsets or out-of-range sizes, ERROR_ACCESS_DENIED for incompatible access, and ERROR_NOT_ENOUGH_MEMORY when the view cannot be placed |
@@ -1108,6 +1108,28 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 | `kernel32.dll!GetModuleFileNameW` | `(module: handle, buffer: ptr, capacity: u32) -> u32` | partial | 0 with ERROR_MOD_NOT_FOUND for an unknown module or ERROR_INVALID_PARAMETER for a zero capacity, the capacity with ERROR_INSUFFICIENT_BUFFER when the path is truncated; guest writes can fault |
 | `kernel32.dll!GetModuleHandleExA` | `(flags: u32, name: ptr, output: ptr) -> bool32` | partial | 0 with ERROR_INVALID_PARAMETER for bad flags or a null output, ERROR_NOACCESS for an unwritable output, ERROR_MOD_NOT_FOUND when no loaded module matches, or ERROR_NOT_ENOUGH_MEMORY when a reference cannot be added; unreadable guest names can fault |
 | `kernel32.dll!GetModuleHandleExW` | `(flags: u32, name: ptr, output: ptr) -> bool32` | partial | 0 with ERROR_INVALID_PARAMETER for bad flags or a null output, ERROR_NOACCESS for an unwritable output, ERROR_MOD_NOT_FOUND when no loaded module matches, or ERROR_NOT_ENOUGH_MEMORY when a reference cannot be added; unreadable guest names can fault |
+| `kernel32.dll!AddVectoredExceptionHandler` | `(first: u32, handler: ptr) -> ptr` | partial | zero at the bounded per-process vectored-handler capacity |
+| `kernel32.dll!RemoveVectoredExceptionHandler` | `(handle: ptr) -> bool32` | partial | false when the handle is not registered |
+| `kernel32.dll!AddVectoredContinueHandler` | `(first: u32, handler: ptr) -> ptr` | partial | zero at the bounded per-process vectored-handler capacity |
+| `kernel32.dll!RemoveVectoredContinueHandler` | `(handle: ptr) -> bool32` | partial | false when the handle is not registered |
+| `ntdll.dll!RtlAddVectoredExceptionHandler` | `(first: u32, handler: ptr) -> ptr` | partial | zero at the bounded per-process vectored-handler capacity |
+| `ntdll.dll!RtlAddVectoredContinueHandler` | `(first: u32, handler: ptr) -> ptr` | partial | zero at the bounded per-process vectored-handler capacity |
+| `ntdll.dll!RtlRemoveVectoredExceptionHandler` | `(handle: ptr) -> bool32` | partial | false when the handle is not registered |
+| `ntdll.dll!RtlRemoveVectoredContinueHandler` | `(handle: ptr) -> bool32` | partial | false when the handle is not registered |
+| `kernel32.dll!RtlAddFunctionTable` | `(table: ptr, count: u32, base: ptr) -> bool32` | partial | false for a null, unsorted, malformed or overlapping table or at the bounded process table capacity |
+| `ntdll.dll!RtlAddFunctionTable` | `(table: ptr, count: u32, base: ptr) -> bool32` | partial | false for a null, unsorted, malformed or overlapping table or at the bounded process table capacity |
+| `kernel32.dll!RtlDeleteFunctionTable` | `(table: ptr) -> bool32` | partial | false when the table pointer or callback identifier is not registered |
+| `ntdll.dll!RtlDeleteFunctionTable` | `(table: ptr) -> bool32` | partial | false when the table pointer or callback identifier is not registered |
+| `kernel32.dll!RtlInstallFunctionTableCallback` | `(identifier: ptr, base: ptr, length: u32, callback: ptr, context: ptr, out_of_process_dll: ptr) -> bool32` | partial | false for an identifier whose low bits are not 3, a null or overlapping range, a null callback, a nonzero out-of-process callback DLL or at the bounded process table capacity |
+| `ntdll.dll!RtlInstallFunctionTableCallback` | `(identifier: ptr, base: ptr, length: u32, callback: ptr, context: ptr, out_of_process_dll: ptr) -> bool32` | partial | false for an identifier whose low bits are not 3, a null or overlapping range, a null callback, a nonzero out-of-process callback DLL or at the bounded process table capacity |
+| `kernel32.dll!RtlLookupFunctionEntry` | `(control_pc: ptr, image_base_out: ptr) -> ptr` | partial | zero when no static or dynamic table covers the control PC or the callback supplies no covering entry; unreadable output memory or an unfetchable callback stops the guest |
+| `ntdll.dll!RtlLookupFunctionEntry` | `(control_pc: ptr, image_base_out: ptr) -> ptr` | partial | zero when no static or dynamic table covers the control PC or the callback supplies no covering entry; unreadable output memory or an unfetchable callback stops the guest |
+| `kernel32.dll!RtlAddGrowableFunctionTable` | `(dynamic_table: ptr, table: ptr, count: u32, maximum_count: u32, base: ptr, end: ptr) -> u32` | partial | STATUS_INVALID_PARAMETER for a null output, null or unsorted table, count above capacity, excessive capacity, bad range, overlap or bounded process table capacity |
+| `ntdll.dll!RtlAddGrowableFunctionTable` | `(dynamic_table: ptr, table: ptr, count: u32, maximum_count: u32, base: ptr, end: ptr) -> u32` | partial | STATUS_INVALID_PARAMETER for a null output, null or unsorted table, count above capacity, excessive capacity, bad range, overlap or bounded process table capacity |
+| `kernel32.dll!RtlGrowFunctionTable` | `(dynamic_table: ptr, count: u32) -> void` | partial | an unknown handle or a count that does not increase is ignored, matching the void contract without a status channel |
+| `ntdll.dll!RtlGrowFunctionTable` | `(dynamic_table: ptr, count: u32) -> void` | partial | an unknown handle or a count that does not increase is ignored, matching the void contract without a status channel |
+| `kernel32.dll!RtlDeleteGrowableFunctionTable` | `(dynamic_table: ptr) -> void` | partial | an unknown handle is ignored, matching the void contract without a status channel |
+| `ntdll.dll!RtlDeleteGrowableFunctionTable` | `(dynamic_table: ptr) -> void` | partial | an unknown handle is ignored, matching the void contract without a status channel |
 | `kernel32.dll!RtlPcToFileHeader` | `(pc: ptr, base: ptr) -> ptr` | partial | guest writes can fault when a nonnull output is supplied; an address outside every image answers zero |
 | `kernel32.dll!K32GetModuleInformation` | `(process: handle, module: handle, info: ptr, size: u32) -> bool32` | partial | 0 with ERROR_INVALID_HANDLE for a foreign process or unknown module, ERROR_NOT_SUPPORTED for a loaded module other than the main image, ERROR_INSUFFICIENT_BUFFER below the documented size, or ERROR_NOACCESS for an unwritable output |
 | `psapi.dll!GetModuleInformation` | `(process: handle, module: handle, info: ptr, size: u32) -> bool32` | partial | 0 with ERROR_INVALID_HANDLE for a foreign process or unknown module, ERROR_NOT_SUPPORTED for a loaded module other than the main image, ERROR_INSUFFICIENT_BUFFER below the documented size, or ERROR_NOACCESS for an unwritable output |

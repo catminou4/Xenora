@@ -5251,13 +5251,147 @@ pub(crate) mod handlers {
         set_named_pipe_handle_state, wait_named_pipe_a, wait_named_pipe_w,
     };
 
-    /// UnhandledExceptionFilter answers the fail-safe zero.
-    pub fn unhandled_exception_filter(
+    pub(crate) fn add_vectored_exception_handler(
         context: &mut ServiceContext<'_>,
-        exception_pointers: u64,
+        first: u32,
+        handler: u64,
     ) -> Outcome<u64> {
-        let _ = (context, exception_pointers);
-        super::errors::unhandled_exception_filter_typed()
+        crate::exceptions::add_vectored_handler(context.memory, first != 0, handler, false)
+    }
+
+    pub(crate) fn add_vectored_continue_handler(
+        context: &mut ServiceContext<'_>,
+        first: u32,
+        handler: u64,
+    ) -> Outcome<u64> {
+        crate::exceptions::add_vectored_handler(context.memory, first != 0, handler, true)
+    }
+
+    pub(crate) fn remove_vectored_exception_handler(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+    ) -> Outcome<bool> {
+        Ok(crate::exceptions::remove_vectored_handler(
+            context.memory,
+            handle,
+            false,
+        ))
+    }
+
+    pub(crate) fn remove_vectored_continue_handler(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+    ) -> Outcome<bool> {
+        Ok(crate::exceptions::remove_vectored_handler(
+            context.memory,
+            handle,
+            true,
+        ))
+    }
+
+    pub(crate) fn rtl_add_function_table(
+        context: &mut ServiceContext<'_>,
+        table: u64,
+        count: u32,
+        base: u64,
+    ) -> Outcome<bool> {
+        Ok(
+            crate::exceptions::rtl_add_function_table(
+                context.memory,
+                table,
+                u64::from(count),
+                base,
+            ) != 0,
+        )
+    }
+
+    pub(crate) fn rtl_delete_function_table(
+        context: &mut ServiceContext<'_>,
+        table: u64,
+    ) -> Outcome<bool> {
+        Ok(crate::exceptions::rtl_delete_function_table(context.memory, table) != 0)
+    }
+
+    pub(crate) fn rtl_install_function_table_callback(
+        context: &mut ServiceContext<'_>,
+        identifier: u64,
+        base: u64,
+        length: u32,
+        callback: u64,
+        context_arg: u64,
+        out_of_process_dll: u64,
+    ) -> Outcome<bool> {
+        Ok(crate::exceptions::rtl_install_function_table_callback(
+            context.memory,
+            identifier,
+            base,
+            u64::from(length),
+            callback,
+            context_arg,
+            out_of_process_dll,
+        ) != 0)
+    }
+
+    pub(crate) fn rtl_add_growable_function_table(
+        context: &mut ServiceContext<'_>,
+        dynamic_table: u64,
+        table: u64,
+        count: u32,
+        maximum_count: u32,
+        base: u64,
+        end: u64,
+    ) -> Outcome<u32> {
+        crate::exceptions::rtl_add_growable_function_table(
+            context.memory,
+            dynamic_table,
+            table,
+            u64::from(count),
+            u64::from(maximum_count),
+            base,
+            end,
+        )
+        .map(|status| status as u32)
+    }
+
+    pub(crate) fn rtl_grow_function_table(
+        context: &mut ServiceContext<'_>,
+        dynamic_table: u64,
+        count: u32,
+    ) -> Outcome<()> {
+        crate::exceptions::rtl_grow_function_table(context.memory, dynamic_table, u64::from(count));
+        Ok(())
+    }
+
+    pub(crate) fn rtl_delete_growable_function_table(
+        context: &mut ServiceContext<'_>,
+        dynamic_table: u64,
+    ) -> Outcome<()> {
+        crate::exceptions::rtl_delete_growable_function_table(context.memory, dynamic_table);
+        Ok(())
+    }
+
+    pub(crate) fn rtl_lookup_function_entry(
+        state: &Arc<ServicesState>,
+        memory: &mut GuestMemory,
+        teb: u64,
+        scratch: u64,
+        control_pc: u64,
+        image_base_out: u64,
+    ) -> Result<crate::imports::CallbackStart, ExitReason> {
+        let _ = (state, teb, scratch);
+        crate::exceptions::start_lookup_function_entry(memory, control_pc, image_base_out)
+    }
+
+    /// UnhandledExceptionFilter invokes the process filter as a guest callback.
+    pub(crate) fn unhandled_exception_filter(
+        state: &Arc<ServicesState>,
+        memory: &mut GuestMemory,
+        teb: u64,
+        scratch: u64,
+        exception_pointers: u64,
+    ) -> Result<crate::imports::CallbackStart, ExitReason> {
+        let _ = (state, teb, scratch);
+        crate::exceptions::start_unhandled_filter_call(memory, exception_pointers)
     }
 
     /// CreateFileMappingW creates a paging-file-backed mapping object.

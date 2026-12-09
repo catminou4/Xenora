@@ -20,6 +20,7 @@ const IMPORTS: &[(&str, &str)] = &[
     (KERNEL32, "GetLastError"),
     (KERNEL32, "SetLastError"),
     (KERNEL32, "LocalFree"),
+    (KERNEL32, "SetUnhandledExceptionFilter"),
     (KERNEL32, "UnhandledExceptionFilter"),
     (KERNEL32, "WerRegisterFile"),
 ];
@@ -341,10 +342,17 @@ fn compiled_debug_probe_binds_the_exact_api_set_and_exits_quietly() {
 }
 
 #[test]
-fn the_error_reporting_tail_answers_its_constant_zero() {
-    let mut guest = Guest::new(IMPORTS, &[]);
-    // No host unhandled-filter or error-reporting integration exists: the
-    // fail-safe answer is the honest zero both services return.
-    assert_eq!(guest.call("UnhandledExceptionFilter", &[0]), 0);
+fn the_unhandled_filter_service_uses_the_process_filter() {
+    // mov rax, rcx; ret: the filter answers with the EXCEPTION_POINTERS
+    // argument it received, proving both callback entry and argument order.
+    let routines = [vec![0x48, 0x89, 0xC8, 0xC3]];
+    let mut guest = Guest::new(IMPORTS, &routines);
+    // With no registered process filter, Xenora has no debugger or error
+    // dialog, so the documented non-debugged answer is EXECUTE_HANDLER.
+    assert_eq!(guest.call("UnhandledExceptionFilter", &[0]), 1);
+    assert_eq!(guest.call("SetUnhandledExceptionFilter", &[routine(0)]), 0);
+    assert_eq!(guest.call("UnhandledExceptionFilter", &[0x1234]), 0x1234);
+    assert_eq!(guest.call("SetUnhandledExceptionFilter", &[0]), routine(0));
+    assert_eq!(guest.call("UnhandledExceptionFilter", &[0x1234]), 1);
     assert_eq!(guest.call("WerRegisterFile", &[STRING, 0, 0]), 0);
 }

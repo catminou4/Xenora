@@ -114,7 +114,10 @@ suspended exception-dispatch frame walk. An original PE32+ JIT witness checks
 direct and callback registration, lookup bases, callback control PCs,
 exception addresses and restoration of a nonvolatile register across the
 generated frame on the interpreter and the ARM64 DBT at scheduler quanta 1
-and 64. This remains synthetic local verification: single-step traps,
+and 64. The vectored-handler and dynamic unwind-table entry points are typed
+runtime-catalog services, and direct `UnhandledExceptionFilter` calls enter
+the registered process filter rather than answering a fixed zero. This
+remains synthetic local verification: single-step traps,
 debuggers, Windows Error Reporting and Windows/Xbox comparison are outside
 the claim.
 

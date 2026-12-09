@@ -180,5 +180,5 @@ fn unhandled_exception_filter_continues_the_search() {
     let mut guest = Guest::new(IMPORTS, &[]);
     // EXCEPTION_CONTINUE_SEARCH (0) is the fail-safe answer: Xenora has no
     // host debugger or WER integration to terminate through.
-    assert_eq!(guest.call("UnhandledExceptionFilter", &[0]), 0);
+    assert_eq!(guest.call("UnhandledExceptionFilter", &[0]), 1);
 }

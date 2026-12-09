@@ -2272,7 +2272,7 @@ fn capture_stack_backtrace(
     Ok(addresses.len() as u64)
 }
 
-fn add_vectored_handler(
+pub(crate) fn add_vectored_handler(
     memory: &mut GuestMemory,
     first: bool,
     entry: u64,
@@ -2310,7 +2310,11 @@ fn add_vectored_handler(
     Ok(handle)
 }
 
-fn remove_vectored_handler(memory: &mut GuestMemory, handle: u64, continue_chain: bool) -> bool {
+pub(crate) fn remove_vectored_handler(
+    memory: &mut GuestMemory,
+    handle: u64,
+    continue_chain: bool,
+) -> bool {
     let entries = if continue_chain {
         &mut memory.vectored_continue_handlers
     } else {
@@ -2323,7 +2327,12 @@ fn remove_vectored_handler(memory: &mut GuestMemory, handle: u64, continue_chain
     true
 }
 
-fn rtl_add_function_table(memory: &mut GuestMemory, table: u64, count: u64, base: u64) -> u64 {
+pub(crate) fn rtl_add_function_table(
+    memory: &mut GuestMemory,
+    table: u64,
+    count: u64,
+    base: u64,
+) -> u64 {
     if memory.dynamic_function_tables.len() >= MAX_DYNAMIC_FUNCTION_TABLES || base == 0 {
         return 0;
     }
@@ -2344,7 +2353,7 @@ fn rtl_add_function_table(memory: &mut GuestMemory, table: u64, count: u64, base
     1
 }
 
-fn rtl_delete_function_table(memory: &mut GuestMemory, key: u64) -> u64 {
+pub(crate) fn rtl_delete_function_table(memory: &mut GuestMemory, key: u64) -> u64 {
     let Some(index) = memory
         .dynamic_function_tables
         .iter()
@@ -2360,7 +2369,7 @@ fn rtl_delete_function_table(memory: &mut GuestMemory, key: u64) -> u64 {
     1
 }
 
-fn rtl_add_growable_function_table(
+pub(crate) fn rtl_add_growable_function_table(
     memory: &mut GuestMemory,
     out: u64,
     table: u64,
@@ -2402,7 +2411,7 @@ fn rtl_add_growable_function_table(
     Ok(0)
 }
 
-fn rtl_grow_function_table(memory: &mut GuestMemory, handle: u64, new_count: u64) {
+pub(crate) fn rtl_grow_function_table(memory: &mut GuestMemory, handle: u64, new_count: u64) {
     if let Some(table) = memory.dynamic_function_tables.iter_mut().find(|table| {
         matches!(table.kind, DynamicFunctionTableKind::Growable { handle: h, .. } if h == handle)
     }) && let DynamicFunctionTableKind::Growable {
@@ -2417,19 +2426,20 @@ fn rtl_grow_function_table(memory: &mut GuestMemory, handle: u64, new_count: u64
     }
 }
 
-fn rtl_delete_growable_function_table(memory: &mut GuestMemory, handle: u64) {
+pub(crate) fn rtl_delete_growable_function_table(memory: &mut GuestMemory, handle: u64) {
     memory.dynamic_function_tables.retain(|table| {
         !matches!(table.kind, DynamicFunctionTableKind::Growable { handle: h, .. } if h == handle)
     });
 }
 
-fn rtl_install_function_table_callback(
+pub(crate) fn rtl_install_function_table_callback(
     memory: &mut GuestMemory,
     identifier: u64,
     base: u64,
     length: u64,
     callback: u64,
     context: u64,
+    out_of_process_dll: u64,
 ) -> u64 {
     let Some(end) = base.checked_add(length) else {
         return 0;
@@ -2438,6 +2448,7 @@ fn rtl_install_function_table_callback(
         || base == 0
         || length == 0
         || callback == 0
+        || out_of_process_dll != 0
         || memory.dynamic_function_tables.len() >= MAX_DYNAMIC_FUNCTION_TABLES
         || dynamic_ranges_overlap(memory, base, end)
     {
@@ -2480,6 +2491,70 @@ impl CallbackTask for LookupFunctionEntryCallback {
         }
         Ok(CallbackStep::Return(result))
     }
+}
+
+/// Completion of a direct `UnhandledExceptionFilter` call. The process
+/// filter's own result is the service result exactly.
+struct UnhandledFilterCall;
+
+impl CallbackTask for UnhandledFilterCall {
+    fn resume(
+        &mut self,
+        result: u64,
+        _: u64,
+        _: &mut GuestMemory,
+    ) -> Result<CallbackStep, ExitReason> {
+        Ok(CallbackStep::Return(result))
+    }
+}
+
+/// Start the documented direct `UnhandledExceptionFilter` operation. Xenora
+/// has no debugger or Application Error dialog: with no process filter the
+/// documented non-debugged result is `EXCEPTION_EXECUTE_HANDLER`. A registered
+/// process filter runs as guest code and its result is returned unchanged.
+pub(crate) fn start_unhandled_filter_call(
+    memory: &mut GuestMemory,
+    exception_pointers: u64,
+) -> Result<CallbackStart, ExitReason> {
+    let filter = memory.unhandled_filter;
+    if filter == 0 {
+        return Ok(CallbackStart::Return(FILTER_EXECUTE_HANDLER as u64));
+    }
+    memory.fetch_instruction_byte(filter).map_err(fault)?;
+    Ok(CallbackStart::Call {
+        task: Box::new(UnhandledFilterCall),
+        entry: filter,
+        args: [exception_pointers, 0, 0, 0],
+    })
+}
+
+/// Start `RtlLookupFunctionEntry`. Static, sorted dynamic and growable
+/// tables answer synchronously. A callback table runs its guest callback as a
+/// callback task and validates the answer before returning it.
+pub(crate) fn start_lookup_function_entry(
+    memory: &mut GuestMemory,
+    control_pc: u64,
+    image_base_out: u64,
+) -> Result<CallbackStart, ExitReason> {
+    if let Some((base, entry)) = lookup(memory, control_pc)? {
+        if image_base_out != 0 {
+            memory.write_u64(image_base_out, base).map_err(fault)?;
+        }
+        return Ok(CallbackStart::Return(entry));
+    }
+    let Some((base, _, callback, context)) = callback_registration_for(memory, control_pc) else {
+        return Ok(CallbackStart::Return(0));
+    };
+    memory.fetch_instruction_byte(callback).map_err(fault)?;
+    Ok(CallbackStart::Call {
+        task: Box::new(LookupFunctionEntryCallback {
+            control_pc,
+            base,
+            image_base_out,
+        }),
+        entry: callback,
+        args: [control_pc, context, 0, 0],
+    })
 }
 
 pub(crate) fn register(registry: &mut ImportRegistry) {
@@ -2531,96 +2606,6 @@ pub(crate) fn register(registry: &mut ImportRegistry) {
     for module in CAPTURE_STACK_BACKTRACE_APIS {
         registry.alias(module, KERNEL32, "RtlCaptureStackBackTrace");
     }
-    for (symbol, continue_chain) in [
-        ("AddVectoredExceptionHandler", false),
-        ("AddVectoredContinueHandler", true),
-    ] {
-        registry.register_with_status(
-            KERNEL32,
-            symbol,
-            ServiceStatus::Partial,
-            move |args, _, memory| {
-                add_vectored_handler(memory, args.rcx as u32 != 0, args.rdx, continue_chain)
-            },
-        );
-    }
-    for (symbol, continue_chain) in [
-        ("RemoveVectoredExceptionHandler", false),
-        ("RemoveVectoredContinueHandler", true),
-    ] {
-        registry.register_with_status(
-            KERNEL32,
-            symbol,
-            ServiceStatus::Partial,
-            move |args, _, memory| {
-                Ok(u64::from(remove_vectored_handler(
-                    memory,
-                    args.rcx,
-                    continue_chain,
-                )))
-            },
-        );
-    }
-    for (rtl, continue_chain) in [
-        ("RtlAddVectoredExceptionHandler", false),
-        ("RtlAddVectoredContinueHandler", true),
-    ] {
-        registry.register_with_status(
-            "ntdll.dll",
-            rtl,
-            ServiceStatus::Partial,
-            move |args, _, memory| {
-                add_vectored_handler(memory, args.rcx as u32 != 0, args.rdx, continue_chain)
-            },
-        );
-    }
-    for (rtl, continue_chain) in [
-        ("RtlRemoveVectoredExceptionHandler", false),
-        ("RtlRemoveVectoredContinueHandler", true),
-    ] {
-        registry.register_with_status(
-            "ntdll.dll",
-            rtl,
-            ServiceStatus::Partial,
-            move |args, _, memory| {
-                Ok(u64::from(remove_vectored_handler(
-                    memory,
-                    args.rcx,
-                    continue_chain,
-                )))
-            },
-        );
-    }
-    for module in [KERNEL32, "ntdll.dll"] {
-        registry.register_callback_task(
-            module,
-            "RtlLookupFunctionEntry",
-            ServiceStatus::Implemented,
-            |args, _, memory, _| {
-                if let Some((base, entry)) = lookup(memory, args.rcx)? {
-                    if args.rdx != 0 {
-                        memory.write_u64(args.rdx, base).map_err(fault)?;
-                    }
-                    return Ok(CallbackStart::Return(entry));
-                }
-                let Some((base, _, callback, context)) =
-                    callback_registration_for(memory, args.rcx)
-                else {
-                    return Ok(CallbackStart::Return(0));
-                };
-                memory.fetch_instruction_byte(callback).map_err(fault)?;
-                Ok(CallbackStart::Call {
-                    task: Box::new(LookupFunctionEntryCallback {
-                        control_pc: args.rcx,
-                        base,
-                        image_base_out: args.rdx,
-                    }),
-                    entry: callback,
-                    args: [args.rcx, context, 0, 0],
-                })
-            },
-        );
-    }
     registry.register_with_status(
         KERNEL32,
         "RtlVirtualUnwind",
@@ -2668,74 +2653,6 @@ pub(crate) fn register(registry: &mut ImportRegistry) {
         },
     );
     for module in [KERNEL32, "ntdll.dll"] {
-        registry.register_with_status(
-            module,
-            "RtlAddFunctionTable",
-            ServiceStatus::Partial,
-            |args, _, memory| {
-                Ok(rtl_add_function_table(
-                    memory,
-                    args.rcx,
-                    u64::from(args.rdx as u32),
-                    args.r8,
-                ))
-            },
-        );
-        registry.register_with_status(
-            module,
-            "RtlDeleteFunctionTable",
-            ServiceStatus::Partial,
-            |args, _, memory| Ok(rtl_delete_function_table(memory, args.rcx)),
-        );
-        registry.register_with_status(
-            module,
-            "RtlAddGrowableFunctionTable",
-            ServiceStatus::Partial,
-            |args, _, memory| {
-                rtl_add_growable_function_table(
-                    memory,
-                    args.rcx,
-                    args.rdx,
-                    u64::from(args.r8 as u32),
-                    u64::from(args.r9 as u32),
-                    args.get(4, memory).map_err(fault)?,
-                    args.get(5, memory).map_err(fault)?,
-                )
-            },
-        );
-        registry.register_with_status(
-            module,
-            "RtlGrowFunctionTable",
-            ServiceStatus::Partial,
-            |args, _, memory| {
-                rtl_grow_function_table(memory, args.rcx, u64::from(args.rdx as u32));
-                Ok(0)
-            },
-        );
-        registry.register_with_status(
-            module,
-            "RtlDeleteGrowableFunctionTable",
-            ServiceStatus::Partial,
-            |args, _, memory| {
-                rtl_delete_growable_function_table(memory, args.rcx);
-                Ok(0)
-            },
-        );
-        registry.register_with_status(
-            module,
-            "RtlInstallFunctionTableCallback",
-            ServiceStatus::Partial,
-            |args, _, memory| {
-                Ok(rtl_install_function_table_callback(
-                    memory,
-                    args.rcx,
-                    args.rdx,
-                    u64::from(args.r8 as u32),
-                    args.r9,
-                    args.get(4, memory).map_err(fault)?,
-                ))
-            },
-        );
         registry.register_context_service(
             module,
             "RtlRestoreContext",

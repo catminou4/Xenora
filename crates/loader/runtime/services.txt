@@ -6733,7 +6733,7 @@ service kernel32.dll WerRegisterFile(file: ptr, kind: u32, flags: u32) -> i32
     fails never: registration is accepted and forgotten, since no host WER integration exists
     ref werapi.h WerRegisterFile
     test runtime_services::wer_register_file_accepts_and_forgets_the_registration
-    test runtime_errors::the_error_reporting_tail_answers_its_constant_zero
+    test runtime_errors::the_unhandled_filter_service_uses_the_process_filter
 
 
 # Locale and geo probes documented in winnls.h: only the en-US locale and the
@@ -8409,13 +8409,13 @@ service kernel32.dll SetNamedPipeHandleState(handle: ptr, mode: ptr, max_collect
     alias api-ms-win-core-namedpipe-l1-1-0.dll
     test runtime_pipes::named_pipe_server_instance_and_modes
 
-service kernel32.dll UnhandledExceptionFilter(exception_pointers: ptr) -> u64
+callback kernel32.dll UnhandledExceptionFilter(exception_pointers: ptr) -> u64
     handler unhandled_exception_filter
-    status stub
-    fails never: the answer is the constant zero of a machine with no host unhandled-filter integration, the fail-safe answer documented for the filter that cannot act
-    ref errhandlingapi.h UnhandledExceptionFilter
+    status partial
+    fails a filter entry that is not executable stops the guest; with no registered process filter the non-debugged answer is EXCEPTION_EXECUTE_HANDLER because Xenora has no debugger or Application Error dialog
+    ref errhandlingapi.h UnhandledExceptionFilter and errhandlingapi.h SetUnhandledExceptionFilter
     alias api-ms-win-core-errorhandling-l1-1-0.dll
-    test runtime_errors::the_error_reporting_tail_answers_its_constant_zero
+    test runtime_errors::the_unhandled_filter_service_uses_the_process_filter
 
 service kernel32.dll CreateFileMappingW(file: ptr, attrs: ptr, protect: u64, size_high: u64, size_low: u64, name: ptr) -> u64
     handler create_file_mapping_w
@@ -9141,6 +9141,168 @@ module_service kernel32.dll GetModuleHandleExW(flags: u32, name: ptr, output: pt
     ref libloaderapi.h GetModuleHandleExW
     test modules::get_module_handle_ex_clears_the_handle_on_failure_and_needs_a_place_for_it
 
+
+service kernel32.dll AddVectoredExceptionHandler(first: u32, handler: ptr) -> ptr
+    handler add_vectored_exception_handler
+    status partial
+    alias api-ms-win-core-errorhandling-l1-1-0.dll
+    fails zero at the bounded per-process vectored-handler capacity
+    ref errhandlingapi.h AddVectoredExceptionHandler
+    test guest_veh_pageguard::veh_and_page_guard_witness_runs_in_the_interpreter
+
+service kernel32.dll RemoveVectoredExceptionHandler(handle: ptr) -> bool32
+    handler remove_vectored_exception_handler
+    status partial
+    alias api-ms-win-core-errorhandling-l1-1-0.dll
+    fails false when the handle is not registered
+    ref errhandlingapi.h RemoveVectoredExceptionHandler
+    test guest_veh_pageguard::veh_and_page_guard_witness_runs_in_the_interpreter
+
+service kernel32.dll AddVectoredContinueHandler(first: u32, handler: ptr) -> ptr
+    handler add_vectored_continue_handler
+    status partial
+    alias api-ms-win-core-errorhandling-l1-1-0.dll
+    fails zero at the bounded per-process vectored-handler capacity
+    ref errhandlingapi.h AddVectoredContinueHandler
+    test guest_veh_pageguard::veh_and_page_guard_witness_runs_in_the_interpreter
+
+service kernel32.dll RemoveVectoredContinueHandler(handle: ptr) -> bool32
+    handler remove_vectored_continue_handler
+    status partial
+    alias api-ms-win-core-errorhandling-l1-1-0.dll
+    fails false when the handle is not registered
+    ref errhandlingapi.h RemoveVectoredContinueHandler
+    test guest_veh_pageguard::veh_and_page_guard_witness_runs_in_the_interpreter
+
+service ntdll.dll RtlAddVectoredExceptionHandler(first: u32, handler: ptr) -> ptr
+    handler add_vectored_exception_handler
+    status partial
+    fails zero at the bounded per-process vectored-handler capacity
+    ref rtl.h RtlAddVectoredExceptionHandler
+    test guest_veh_pageguard::veh_and_page_guard_witness_runs_in_the_interpreter
+
+service ntdll.dll RtlAddVectoredContinueHandler(first: u32, handler: ptr) -> ptr
+    handler add_vectored_continue_handler
+    status partial
+    fails zero at the bounded per-process vectored-handler capacity
+    ref rtl.h RtlAddVectoredContinueHandler
+    test guest_veh_pageguard::veh_and_page_guard_witness_runs_in_the_interpreter
+
+service ntdll.dll RtlRemoveVectoredExceptionHandler(handle: ptr) -> bool32
+    handler remove_vectored_exception_handler
+    status partial
+    fails false when the handle is not registered
+    ref rtl.h RtlRemoveVectoredExceptionHandler
+    test guest_veh_pageguard::veh_and_page_guard_witness_runs_in_the_interpreter
+
+service ntdll.dll RtlRemoveVectoredContinueHandler(handle: ptr) -> bool32
+    handler remove_vectored_continue_handler
+    status partial
+    fails false when the handle is not registered
+    ref rtl.h RtlRemoveVectoredContinueHandler
+    test guest_veh_pageguard::veh_and_page_guard_witness_runs_in_the_interpreter
+
+service kernel32.dll RtlAddFunctionTable(table: ptr, count: u32, base: ptr) -> bool32
+    handler rtl_add_function_table
+    status partial
+    alias api-ms-win-core-rtlsupport-l1-1-0.dll
+    fails false for a null, unsorted, malformed or overlapping table or at the bounded process table capacity
+    ref rtl.h RtlAddFunctionTable
+    test guest_dynamic_jit_eh::direct_and_callback_dynamic_tables_unwind_through_generated_code
+
+service ntdll.dll RtlAddFunctionTable(table: ptr, count: u32, base: ptr) -> bool32
+    handler rtl_add_function_table
+    status partial
+    fails false for a null, unsorted, malformed or overlapping table or at the bounded process table capacity
+    ref rtl.h RtlAddFunctionTable
+    test guest_dynamic_jit_eh::direct_and_callback_dynamic_tables_unwind_through_generated_code
+
+service kernel32.dll RtlDeleteFunctionTable(table: ptr) -> bool32
+    handler rtl_delete_function_table
+    status partial
+    alias api-ms-win-core-rtlsupport-l1-1-0.dll
+    fails false when the table pointer or callback identifier is not registered
+    ref rtl.h RtlDeleteFunctionTable
+    test guest_dynamic_jit_eh::direct_and_callback_dynamic_tables_unwind_through_generated_code
+
+service ntdll.dll RtlDeleteFunctionTable(table: ptr) -> bool32
+    handler rtl_delete_function_table
+    status partial
+    fails false when the table pointer or callback identifier is not registered
+    ref rtl.h RtlDeleteFunctionTable
+    test guest_dynamic_jit_eh::direct_and_callback_dynamic_tables_unwind_through_generated_code
+
+service kernel32.dll RtlInstallFunctionTableCallback(identifier: ptr, base: ptr, length: u32, callback: ptr, context: ptr, out_of_process_dll: ptr) -> bool32
+    handler rtl_install_function_table_callback
+    status partial
+    alias api-ms-win-core-rtlsupport-l1-1-0.dll
+    fails false for an identifier whose low bits are not 3, a null or overlapping range, a null callback, a nonzero out-of-process callback DLL or at the bounded process table capacity
+    ref rtl.h RtlInstallFunctionTableCallback
+    test guest_dynamic_jit_eh::direct_and_callback_dynamic_tables_unwind_through_generated_code
+
+service ntdll.dll RtlInstallFunctionTableCallback(identifier: ptr, base: ptr, length: u32, callback: ptr, context: ptr, out_of_process_dll: ptr) -> bool32
+    handler rtl_install_function_table_callback
+    status partial
+    fails false for an identifier whose low bits are not 3, a null or overlapping range, a null callback, a nonzero out-of-process callback DLL or at the bounded process table capacity
+    ref rtl.h RtlInstallFunctionTableCallback
+    test guest_dynamic_jit_eh::direct_and_callback_dynamic_tables_unwind_through_generated_code
+
+callback kernel32.dll RtlLookupFunctionEntry(control_pc: ptr, image_base_out: ptr) -> ptr
+    handler rtl_lookup_function_entry
+    status partial
+    alias api-ms-win-core-rtlsupport-l1-1-0.dll
+    fails zero when no static or dynamic table covers the control PC or the callback supplies no covering entry; unreadable output memory or an unfetchable callback stops the guest
+    ref rtl.h RtlLookupFunctionEntry
+    test guest_dynamic_jit_eh::direct_and_callback_dynamic_tables_unwind_through_generated_code
+
+callback ntdll.dll RtlLookupFunctionEntry(control_pc: ptr, image_base_out: ptr) -> ptr
+    handler rtl_lookup_function_entry
+    status partial
+    fails zero when no static or dynamic table covers the control PC or the callback supplies no covering entry; unreadable output memory or an unfetchable callback stops the guest
+    ref rtl.h RtlLookupFunctionEntry
+    test guest_dynamic_jit_eh::direct_and_callback_dynamic_tables_unwind_through_generated_code
+
+service kernel32.dll RtlAddGrowableFunctionTable(dynamic_table: ptr, table: ptr, count: u32, maximum_count: u32, base: ptr, end: ptr) -> u32
+    handler rtl_add_growable_function_table
+    status partial
+    fails STATUS_INVALID_PARAMETER for a null output, null or unsorted table, count above capacity, excessive capacity, bad range, overlap or bounded process table capacity
+    ref rtl.h RtlAddGrowableFunctionTable
+    test runtime_dynamic_tables::growable_table_services_validate_growth_and_deletion
+
+service ntdll.dll RtlAddGrowableFunctionTable(dynamic_table: ptr, table: ptr, count: u32, maximum_count: u32, base: ptr, end: ptr) -> u32
+    handler rtl_add_growable_function_table
+    status partial
+    fails STATUS_INVALID_PARAMETER for a null output, null or unsorted table, count above capacity, excessive capacity, bad range, overlap or bounded process table capacity
+    ref rtl.h RtlAddGrowableFunctionTable
+    test runtime_dynamic_tables::growable_table_services_validate_growth_and_deletion
+
+service kernel32.dll RtlGrowFunctionTable(dynamic_table: ptr, count: u32) -> void
+    handler rtl_grow_function_table
+    status partial
+    fails an unknown handle or a count that does not increase is ignored, matching the void contract without a status channel
+    ref rtl.h RtlGrowFunctionTable
+    test runtime_dynamic_tables::growable_table_services_validate_growth_and_deletion
+
+service ntdll.dll RtlGrowFunctionTable(dynamic_table: ptr, count: u32) -> void
+    handler rtl_grow_function_table
+    status partial
+    fails an unknown handle or a count that does not increase is ignored, matching the void contract without a status channel
+    ref rtl.h RtlGrowFunctionTable
+    test runtime_dynamic_tables::growable_table_services_validate_growth_and_deletion
+
+service kernel32.dll RtlDeleteGrowableFunctionTable(dynamic_table: ptr) -> void
+    handler rtl_delete_growable_function_table
+    status partial
+    fails an unknown handle is ignored, matching the void contract without a status channel
+    ref rtl.h RtlDeleteGrowableFunctionTable
+    test runtime_dynamic_tables::growable_table_services_validate_growth_and_deletion
+
+service ntdll.dll RtlDeleteGrowableFunctionTable(dynamic_table: ptr) -> void
+    handler rtl_delete_growable_function_table
+    status partial
+    fails an unknown handle is ignored, matching the void contract without a status channel
+    ref rtl.h RtlDeleteGrowableFunctionTable
+    test runtime_dynamic_tables::growable_table_services_validate_growth_and_deletion
 
 module_service kernel32.dll RtlPcToFileHeader(pc: ptr, base: ptr) -> ptr
     handler rtl_pc_to_file_header

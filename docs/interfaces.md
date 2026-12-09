@@ -1529,7 +1529,11 @@ host services, and faults whose stack has no room for the dispatcher.
 
 When a search for a fault or a raised exception reaches the end of the stack
 with no frame accepting it, the filter stored by `SetUnhandledExceptionFilter`
-is called as guest code with an `EXCEPTION_POINTERS` (#476). Its result
+is called as guest code with an `EXCEPTION_POINTERS` (#476). A direct guest
+call to `UnhandledExceptionFilter` invokes that process filter the same way;
+when no filter is registered, Xenora has no debugger or Application Error
+dialog and answers the documented non-debugged `EXCEPTION_EXECUTE_HANDLER`.
+The filter result
 `EXCEPTION_CONTINUE_EXECUTION` (-1) continues from the exception context,
 with any change the filter made to it; `EXCEPTION_CONTINUE_SEARCH` (0) and
 `EXCEPTION_EXECUTE_HANDLER` (1) take the default action, as does an exception
