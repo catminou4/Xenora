@@ -2,9 +2,9 @@
 //
 // Hosted checks for the locale identity (package 7 of the roadmap in #459).
 // Built with mingw-w64, every call is an import of kernel32. The program
-// asks for the runtime's one locale and its strings and compares them with
-// what Microsoft's GetLocaleInfo pages describe for English (United
-// States). A wrong check prints its number and the program exits with it.
+// asks for catalogue locale identity and strings and compares the en-US
+// and fr-FR entries with what Microsoft's GetLocaleInfo pages describe.
+// A wrong check prints its number and the program exits with it.
 // With CRT_LOCALE_BREAK the expectation of one check is wrong on purpose,
 // as a control.
 
@@ -58,19 +58,18 @@ int main(void) {
     CHECK("short date", strcmp(narrow, "M/d/yyyy") == 0);
 
     // 4. The ex form: null is the user default, en-US any case works,
-    // another name fails.
+    // and the catalogue's French entry resolves by name.
     wrote = GetLocaleInfoEx(NULL, LOCALE_SNAME, wide, 64);
     CHECK("ex null name", wrote == 6 && wide[0] == L'e');
     wrote = GetLocaleInfoEx(L"en-us", LOCALE_SNAME, wide, 64);
     CHECK("ex lowercase", wrote == 6);
-    SetLastError(0);
     wrote = GetLocaleInfoEx(L"fr-FR", LOCALE_SNAME, wide, 64);
-    CHECK("ex french fails", wrote == 0 && GetLastError() == ERROR_INVALID_PARAMETER);
+    CHECK("ex french", wrote == 6 && wide[0] == L'f' && wide[3] == L'F' && wide[5] == 0);
 
-    // 5. The failures: another locale, an unknown type, a small buffer.
-    SetLastError(0);
+    // 5. French locale information is served; an unknown type and a small
+    // buffer still fail.
     wrote = GetLocaleInfoW(0x040C, LOCALE_SENGLANGUAGE, wide, 64);
-    CHECK("french lcid fails", wrote == 0 && GetLastError() == ERROR_INVALID_PARAMETER);
+    CHECK("french lcid", wrote == 7 && wide[0] == L'F' && wide[6] == 0);
     SetLastError(0);
     wrote = GetLocaleInfoW(0x0409, 0x7777, wide, 64);
     CHECK("unknown type fails", wrote == 0 && GetLastError() == ERROR_INVALID_PARAMETER);

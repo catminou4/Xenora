@@ -49,15 +49,10 @@ int main(void) {
     CHECK("compare wide", CompareStringW(0x0409, NORM_IGNORECASE, L"AbC", -1, L"aBc", -1) == CSTR_EQUAL);
     CHECK("compare wide ordinal", CompareStringW(0x0409, 0, L"AbC", -1, L"aBc", -1) == CSTR_LESS_THAN);
 
-    // 4. Its failures: another locale, unsupported flags.
-    SetLastError(0);
-    CHECK("compare french fails",
-          CompareStringA(0x040C, 0, "a", -1, "a", -1) == 0
-              && GetLastError() == ERROR_INVALID_PARAMETER);
-    SetLastError(0);
-    CHECK("compare flags fail",
-          CompareStringA(0x0409, NORM_IGNORESYMBOLS, "a", -1, "a", -1) == 0
-              && GetLastError() == ERROR_INVALID_PARAMETER);
+    // 4. The catalogue also serves French and the documented symbol filter.
+    CHECK("compare french", CompareStringA(0x040C, 0, "a", -1, "a", -1) == CSTR_EQUAL);
+    CHECK("compare symbols filtered",
+          CompareStringA(0x0409, NORM_IGNORESYMBOLS, "a", -1, "a", -1) == CSTR_EQUAL);
 
     // 5. GetStringTypeW classifies ASCII, terminator included for -1.
     CHECK("stringtype runs", GetStringTypeW(CT_CTYPE1, L"A9 ", -1, types) != 0);
@@ -68,7 +63,7 @@ int main(void) {
     SetLastError(0);
     CHECK("ctype2 refused",
           GetStringTypeW(CT_CTYPE2, L"A", -1, types) == 0
-              && GetLastError() == ERROR_INVALID_PARAMETER);
+              && GetLastError() == ERROR_INVALID_FLAGS);
 
     // 6. LCMapStringW maps ASCII case, counts the terminator for -1.
     int wrote = LCMapStringW(0x0409, LCMAP_UPPERCASE, L"aBc", -1, wide, 16);
@@ -80,10 +75,9 @@ int main(void) {
     CHECK("lcmap small buffer",
           LCMapStringW(0x0409, LCMAP_UPPERCASE, L"aBc", -1, wide, 2) == 0
               && GetLastError() == ERROR_INSUFFICIENT_BUFFER);
-    SetLastError(0);
-    CHECK("lcmap sortkey refused",
-          LCMapStringW(0x0409, LCMAP_SORTKEY, L"a", -1, wide, 16) == 0
-              && GetLastError() == ERROR_INVALID_PARAMETER);
+    static const unsigned char sortkey[] = {0, 'a', 1, 0, 0, 1, 0};
+    wrote = LCMapStringW(0x0409, LCMAP_SORTKEY, L"a", -1, wide, 16);
+    CHECK("lcmap sortkey", (size_t)wrote == sizeof sortkey && memcmp(wide, sortkey, sizeof sortkey) == 0);
 
 #ifdef CRT_COMPARE_BREAK
     CHECK("the control fails", wrote == 999);
