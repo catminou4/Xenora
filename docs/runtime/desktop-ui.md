@@ -285,7 +285,9 @@ procedure with `WM_COMMAND` and bit 16 of `wParam` set; it does not post.
   both directions. An invalid handle, a handle outside the dialog or a missing
   tab stop changes neither focus nor the anchor. The move sends the same
   `WM_KILLFOCUS`/`WM_SETFOCUS` pair; an edit target then receives
-  `EM_SETSEL(0, -1)`.
+  `EM_SETSEL(0, -1)`. A focused push button becomes the current default
+  identifier; moving to a non-pushbutton restores the identifier remembered
+  from the template or the latest `DM_SETDEFID`. The border is not repainted.
 
 ## Desktop DLLs
 
@@ -329,8 +331,8 @@ procedure with `WM_COMMAND` and bit 16 of `wParam` set; it does not post.
   not translate a virtual key or synthesise `WM_CHAR`; the guest must post the
   character and set `VK_MENU` through `SetKeyboardState` for a plain-letter
   mnemonic.
-- `WM_NEXTDLGCTL` moves the focus and anchor but does not change the default
-  identifier or repaint a default-button border. `DLGC_HASSETSEL` is consulted
+- `WM_NEXTDLGCTL` moves the focus, anchor and current default identifier,
+  but does not repaint a default-button border. `DLGC_HASSETSEL` is consulted
   on the focused control and on a system target; a guest-class target is not
   pre-queried before the move. A disabled default button is still commanded by
   Enter.
@@ -472,7 +474,10 @@ procedure with `WM_COMMAND` and bit 16 of `wParam` set; it does not post.
   anchor unchanged; Alt-held `WM_CHAR` `a` focuses and clicks `&Apply`, the
   edit keeps the same character through `DLGC_WANTCHARS`, `WM_CHAR` without
   Alt is ignored, and the `&Select` edit is refused as a mnemonic target
-  through `DLGC_HASSETSEL`; `DM_GETDEFID` returns `0x534B0001`; `DM_SETDEFID` switches Enter
+  through `DLGC_HASSETSEL`; focusing the edit through `WM_NEXTDLGCTL` selects
+  all seven of its characters; focusing Cancel makes `DM_GETDEFID` answer
+  `0x534B0002` and Enter command Cancel, then focusing a non-button restores
+  `0x534B0001`; `DM_SETDEFID` switches Enter
   to Cancel and to an identifier with no control; a cleared default makes
   Enter command `IDOK`; and Escape commands `IDCANCEL`. It runs at scheduler
   quanta 1, 64 and 1024 and checks clean teardown.

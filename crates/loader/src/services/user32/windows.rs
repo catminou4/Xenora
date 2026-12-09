@@ -172,8 +172,11 @@ pub(super) struct Window {
     /// every other window, which answers through its class or system model.
     pub dialog_proc: u64,
     /// The identifier `DM_GETDEFID` answers and `DM_SETDEFID` changes. Zero
-    /// means the dialog has no default push button.
+    /// means the dialog has no default push button. A focused push button
+    /// replaces it until focus moves to a non-pushbutton.
     pub default_id: u64,
+    /// The default restored when focus leaves a focused push button.
+    pub restore_default_id: u64,
     pub enabled: bool,
     pub visible: bool,
     pub showing: bool,
@@ -208,6 +211,7 @@ impl Window {
             creation_data: Vec::new(),
             dialog_proc: 0,
             default_id: 0,
+            restore_default_id: 0,
             enabled: true,
             visible: false,
             showing: false,
@@ -570,6 +574,7 @@ pub(super) fn create_dialog(
         .unwrap_or(0);
     if let Some(dialog) = windows.windows.get_mut(&hwnd) {
         dialog.default_id = default_id;
+        dialog.restore_default_id = default_id;
     }
     Ok(DialogCreation {
         hwnd,
@@ -1362,7 +1367,9 @@ pub(super) fn dispatch_system_message(
             })
         }
         DM_SETDEFID if window.kind == WindowKind::System(SystemClass::Dialog) => {
-            window.default_id = wparam & 0xffff;
+            let id = wparam & 0xffff;
+            window.default_id = id;
+            window.restore_default_id = id;
             Some(1)
         }
         WM_SETFONT => {

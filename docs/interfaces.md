@@ -3431,10 +3431,13 @@ that dialog. A FALSE low word selects the next tab stop for `wParam` zero and
 the previous one for any other value, wrapping in both directions. An invalid
 handle, a handle outside the dialog or a missing tab stop changes neither the
 focus nor the anchor. A move sets the thread focus, sends `WM_KILLFOCUS` then
-`WM_SETFOCUS`, and sends `EM_SETSEL(0, -1)` to an edit target. The fallback
-does not change the default identifier or repaint a default-button border.
+`WM_SETFOCUS`, and sends `EM_SETSEL(0, -1)` to an edit target. A focused push
+button becomes the current default identifier; moving to a non-pushbutton
+restores the identifier remembered from the template or the latest
+`DM_SETDEFID`. The fallback does not repaint a default-button border.
 
 A system target that returns `DLGC_HASSETSEL` is refused as a mnemonic target.
 A focused guest class is checked through its `WM_GETDLGCODE`; a guest-class
-target that is not focused is not pre-queried. There is no host input, keyboard
-translation, IME or Windows comparison in this contract.
+target that is not focused is not pre-queried. The default-button border is
+not repainted, and there is no host input, keyboard translation, IME or
+Windows comparison in this contract.

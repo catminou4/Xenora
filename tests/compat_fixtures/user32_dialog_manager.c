@@ -77,6 +77,7 @@ IMPORT __declspec(noreturn) void __stdcall ExitProcess(u32);
 #define WM_INITDIALOG 0x0110u
 #define BM_GETCHECK 0x00f0u
 #define BM_CLICK 0x00f5u
+#define EM_GETSEL 0x00b0u
 
 #define DM_GETDEFID 0x0400u
 #define DM_SETDEFID 0x0401u
@@ -583,6 +584,30 @@ static void run_phase(int wide)
     tab_key(0, 1, 359);
     check_focus(control_edit, 360);
     expect_event(0, WM_KILLFOCUS, filter2, control_edit, 361);
+
+    // WM_NEXTDLGCTL selects the text of an edit target.
+    SetFocus(control_ok);
+    reset_records();
+    next_control((u64)control_edit, 1);
+    check_focus(control_edit, 380);
+    CHECK((u64)send_message(control_edit, EM_GETSEL, 0, 0) == 0x00070000u, 381);
+    CHECK(focus_event_count == 0, 382);
+
+    // A focused push button becomes the default; moving to a non-button
+    // restores the default remembered from the template.
+    SetFocus(control_edit);
+    reset_records();
+    next_control((u64)control_cancel, 1);
+    check_focus(control_cancel, 383);
+    CHECK((u64)send_message(dialog, DM_GETDEFID, 0, 0) == 0x534b0002u, 384);
+    key(VK_RETURN, 1, 385);
+    expect_command(0, IDCANCEL, control_cancel, 386);
+    reset_records();
+    next_control((u64)filter2, 1);
+    check_focus(filter2, 387);
+    CHECK((u64)send_message(dialog, DM_GETDEFID, 0, 0) == 0x534b0001u, 388);
+    expect_event(0, WM_SETFOCUS, filter2, control_cancel, 389);
+    CHECK(focus_event_count == 1, 390);
 
     // Option buttons: the arrows move and select within their WS_GROUP.
     SetFocus(control_red);

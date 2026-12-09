@@ -62,6 +62,7 @@ const VK_DOWN: u32 = 0x28;
 const WS_TABSTOP: u32 = 0x0001_0000;
 const SS_NOPREFIX: u32 = 0x0000_0080;
 const BS_TYPEMASK: u32 = 0x0000_000f;
+const BS_DEFPUSHBUTTON: u32 = 0x0000_0001;
 const BS_RADIOBUTTON: u32 = 0x0000_0004;
 const BS_AUTORADIOBUTTON: u32 = 0x0000_0009;
 const DLGC_WANTARROWS: u32 = 0x0000_0001;
@@ -966,7 +967,7 @@ pub(super) fn begin_next_dialog_control(
         shared.focus_of(thread)
     };
     let (focus, target, select) = {
-        let windows = desktop.windows.lock().expect("guest windows");
+        let mut windows = desktop.windows.lock().expect("guest windows");
         let Some(dialog) = windows.windows.get(&hwnd) else {
             return Ok(None);
         };
@@ -993,6 +994,22 @@ pub(super) fn begin_next_dialog_control(
         };
         if target == focus {
             return Ok(None);
+        }
+        let target_id = windows
+            .windows
+            .get(&target)
+            .map(|window| u64::from(window.id))
+            .unwrap_or(0);
+        let pushbutton = windows.windows.get(&target).is_some_and(|window| {
+            matches!(window.kind, WindowKind::System(SystemClass::Button))
+                && matches!(window.style & BS_TYPEMASK, 0 | BS_DEFPUSHBUTTON)
+        });
+        if let Some(dialog) = windows.windows.get_mut(&hwnd) {
+            dialog.default_id = if pushbutton {
+                target_id
+            } else {
+                dialog.restore_default_id
+            };
         }
         let select = windows
             .windows

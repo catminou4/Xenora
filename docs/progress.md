@@ -45,8 +45,9 @@ manager, not only template creation. `IsDialogMessageA/W` handle
 creation order, while a focused control can keep a character through
 `DLGC_WANTCHARS`, `DLGC_WANTALLKEYS` or `DLGC_HASSETSEL`. `WM_NEXTDLGCTL`
 accepts an explicit direct child with a TRUE low word in `lParam`, or the next
-and previous tab stops with a FALSE one, and sends the documented focus
-notifications. The independent C guest checks both A and W dialogs, including
+and previous tab stops with a FALSE one, sends the documented focus
+notifications, selects an edit target, and makes a focused push button the
+current default until focus leaves it. The independent C guest checks both A and W dialogs, including
 forward and backward tab wrapping, the explicit and anchor forms, plain-letter
 and Alt-letter selection, the edit-box non-steal case and a system
 `DLGC_HASSETSEL` target refusal, at scheduler quanta 1, 64 and 1024.
