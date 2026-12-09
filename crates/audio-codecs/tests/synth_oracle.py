@@ -310,11 +310,14 @@ def parse_sound_font(data):
                         "scale": float(values.get(56, 100)),
                         "attenuation": float(values.get(48, 0) + preset_gens.get(48, 0)),
                         "pan": float(values.get(15, 0) + preset_gens.get(15, 0)),
-                        "attack": float(values.get(34, -12000)),
-                        "hold": float(values.get(35, -12000)),
-                        "decay": float(values.get(36, -12000)),
-                        "sustain": float(values.get(37, 0)),
-                        "release": float(values.get(38, -12000)),
+                        "delay": float(values.get(33, -12000) + preset_gens.get(33, 0)),
+                        "attack": float(values.get(34, -12000) + preset_gens.get(34, 0)),
+                        "hold": float(values.get(35, -12000) + preset_gens.get(35, 0)),
+                        "decay": float(values.get(36, -12000) + preset_gens.get(36, 0)),
+                        "sustain": float(values.get(37, 0) + preset_gens.get(37, 0)),
+                        "release": float(values.get(38, -12000) + preset_gens.get(38, 0)),
+                        "keynum_to_hold": float(values.get(39, 0) + preset_gens.get(39, 0)),
+                        "keynum_to_decay": float(values.get(40, 0) + preset_gens.get(40, 0)),
                     }
                 )
         if regions:
@@ -432,23 +435,36 @@ def centibels_to_gain(centibels):
 
 
 def level(voice):
-    since = float(voice["age"] - voice["stage_start"])
-    stage = voice["stage"]
-    if stage == "attack":
-        value = 1.0 if voice["attack"] <= 0 else min(since / voice["attack"], 1.0)
-    elif stage == "hold":
-        value = 1.0
-    elif stage == "decay":
-        value = (
-            voice["sustain"]
-            if voice["decay"] <= 0
-            else (1.0 - min(since / voice["decay"], 1.0)) + min(since / voice["decay"], 1.0) * voice["sustain"]
-        )
-    elif stage == "sustain":
-        value = voice["sustain"]
+    """Sections 9.1.7, 36 and 38: the volume envelope in six phases."""
+    if voice["released"]:
+        since = float(voice["age"] - voice["release_start_age"])
+        if voice["release"] <= 0.0:
+            return 0.0
+        centibels = voice["release_start_cb"] + 1000.0 * since / voice["release"]
+        if centibels >= 960.0:
+            return 0.0
+        return 10.0 ** (-centibels / 200.0)
+    since = float(voice["age"])
+    if since < voice["delay"]:
+        return 0.0
+    since -= voice["delay"]
+    if voice["attack"] > 0.0:
+        if since < voice["attack"]:
+            return since / voice["attack"]
+        since -= voice["attack"]
+    if since < voice["hold"]:
+        return 1.0
+    since -= voice["hold"]
+    sustain = voice["sustain_cb"]
+    if sustain <= 0.0:
+        return 1.0
+    if voice["decay"] <= 0.0:
+        centibels = sustain
     else:
-        value = 0.0 if voice["release"] <= 0 else voice["release_level"] * (1.0 - min(since / voice["release"], 1.0))
-    return max(0.0, min(1.0, value))
+        centibels = min(1000.0 * since / voice["decay"], sustain)
+    if centibels >= 960.0:
+        return 0.0
+    return 10.0 ** (-centibels / 200.0)
 
 
 def render(sound_font, midi, rate):
@@ -475,13 +491,13 @@ def render(sound_font, midi, rate):
                 continue
             if not region["vel_low"] <= velocity <= region["vel_high"]:
                 continue
-            cents = (key - region["root"]) * region["scale"] + region["tune"] + (bend[channel] - 8192) * (200.0 / 8192.0)
+            cents = (key - region["root"]) * region["scale"] + region["tune"]
             step = (region["sample"]["rate"] / rate) * 2.0 ** (cents / 1200.0)
-            # Default CC10 is 64, and its bipolar default modulator adds
-            # 1000 * (2 * 64 / 127 - 1) tenths of a percent to pan.
-            pan_value = region["pan"] + 1000.0 * (2.0 * (64.0 / 127.0) - 1.0)
-            pan = max(-1.0, min(1.0, pan_value / 500.0))
+            # CC10 is 64, which is the centre: its bipolar default modulator
+            # contributes 2 * (64 / 128) - 1 = 0.
+            pan = max(-1.0, min(1.0, region["pan"] / 500.0))
             theta = (pan + 1.0) * math.pi / 4.0
+            key_distance = 60.0 - key
             voices.append(
                 {
                     "region": region,
@@ -489,33 +505,49 @@ def render(sound_font, midi, rate):
                     "key": key,
                     "position": float(region["sample"]["start"]),
                     "step": step,
-                    "stage": "attack",
-                    "stage_start": 0,
                     "age": 0,
-                    "release_level": 0.0,
+                    "released": False,
+                    "release_start_age": 0,
+                    "release_start_cb": 0.0,
+                    "delay": seconds_of(region["delay"]) * rate,
                     "attack": seconds_of(region["attack"]) * rate,
-                    "hold": seconds_of(region["hold"]) * rate,
-                    "decay": seconds_of(region["decay"]) * rate,
+                    "hold": 2.0
+                    ** (
+                        (region["hold"] + key_distance * region["keynum_to_hold"])
+                        / 1200.0
+                    )
+                    * rate,
+                    "decay": 2.0
+                    ** (
+                        (region["decay"] + key_distance * region["keynum_to_decay"])
+                        / 1200.0
+                    )
+                    * rate,
                     "release": seconds_of(region["release"]) * rate,
-                    "sustain": centibels_to_gain(region["sustain"]),
-                    # Default velocity-to-attenuation modulator: concave curve,
-                    # direction flipped, 960 cB at zero velocity.
+                    "sustain_cb": min(max(region["sustain"], 0.0), 1000.0),
+                    # Velocity to attenuation (8.4.1) and CC7/CC11 at their
+                    # default 127, which leave 960 * (1 / 128) ** 2 cB each.
                     "gain": centibels_to_gain(
-                        region["attenuation"] + 960.0 * (1.0 - velocity / 127.0) ** 2
+                        region["attenuation"]
+                        + 960.0 * (1.0 - velocity / 127.0) ** 2
+                        + 2.0 * 960.0 * (1.0 / 128.0) ** 2
                     ),
                     "left": math.cos(theta),
                     "right": math.sin(theta),
-                    "released": False,
                 }
             )
 
     def release(key, channel):
         for voice in voices:
             if voice["channel"] == channel and voice["key"] == key and not voice["released"]:
-                voice["release_level"] = level(voice)
+                current = level(voice)
+                voice["release_start_cb"] = (
+                    960.0
+                    if current <= 0.0
+                    else min(max(-200.0 * math.log10(current), 0.0), 960.0)
+                )
+                voice["release_start_age"] = voice["age"]
                 voice["released"] = True
-                voice["stage"] = "release"
-                voice["stage_start"] = voice["age"]
 
     def to_i16(value):
         scaled = max(-1.0, min(1.0, value)) * 32767.0
@@ -528,21 +560,8 @@ def render(sound_font, midi, rate):
             right = 0.0
             kept = []
             for voice in voices:
-                if not voice["released"]:
-                    age = float(voice["age"])
-                    attack = max(0.0, voice["attack"])
-                    hold_end = attack + max(0.0, voice["hold"])
-                    decay_end = hold_end + max(0.0, voice["decay"])
-                    if age < attack:
-                        voice["stage"] = "attack"
-                    elif age < hold_end:
-                        voice["stage"] = "hold"
-                    elif age < decay_end:
-                        voice["stage"] = "decay"
-                    else:
-                        voice["stage"] = "sustain"
                 current = level(voice)
-                if voice["stage"] == "release" and current <= 0.0:
+                if voice["released"] and current <= 0.0:
                     continue
                 region = voice["region"]
                 sample = region["sample"]

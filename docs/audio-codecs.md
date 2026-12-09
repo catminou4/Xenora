@@ -218,43 +218,124 @@ the `INFO` text, the `sdta` sample pool as 16-bit values with the optional
 `sm24` low bytes of 24-bit samples, and the `pdta` hydra `phdr`, `pbag`, `pgen`,
 `pmod`, `inst`, `ibag`, `igen`, `imod` and `shdr` records. It flattens the
 preset tree into playable regions and applies the documented rules:
-instrument generator values are the base, preset values add to the attenuation
-and pan and to the coarse and fine tune, preset values
-replace the envelope times, the sustain level and the scale tuning, and a
+instrument generator values are the base; preset values add to the attenuation,
+pan, coarse and fine tune, the volume envelope times and sustain level, the
+key-number hold and decay scaling and the scale tuning (section 8.5); and a
 region needs the key and the velocity to fall inside both the preset range and
 the instrument range. A pool sample is `smpl + sm24/256` in 16-bit units, so a
 16-bit bank keeps its values and a 24-bit bank keeps its low eight bits. The
 `sm24` chunk is ignored, as the specification requires, when `ifil` is older
 than 2.04, when `smpl` is absent and when its size is not one byte per sample
-(plus one byte for an odd count); the bank then plays `smpl` alone. Modulators
-are read and combined: the defaults of section 8.4, then the instrument
-modulators, then the preset modulators, where an entry with the same source and
-destination replaces the earlier one. `SoundFont::find` returns a preset by
-bank and program.
+(plus one byte for an odd count); the bank then plays `smpl` alone.
+`SoundFont::find` returns a preset by bank and program.
 
 `synth::Synth` renders a bank with MIDI events. Its own documented design uses
-four-point Catmull-Rom interpolation with the loop neighbours wrapped, a linear
-amplitude envelope with attack and release lengths taken as
-`2^(timecents/1200)` seconds, gain `10^(-attenuation/200)` after the modulators,
-equal-power panning, a pitch wheel range of two semitones, bank 128 on channel
-9, and a 16-bit interleaved stereo output. A two-pole RBJ low-pass at
+four-point Catmull-Rom interpolation with the loop neighbours wrapped, gain
+`10^(-attenuation/200)` after the modulators, equal-power panning, bank 128 on
+channel 9, and a 16-bit interleaved stereo output. `render_smf` applies every
+event at its tick.
+
+#### Default modulators
+
+The synthesiser implements exactly the ten default modulators of sections
+8.4.1 to 8.4.10, in that order, and no others:
+
+| Section | Source | Destination | Amount | Secondary source |
+| --- | --- | --- | --- | --- |
+| 8.4.1 | 0x0502, velocity, negative unipolar concave | initial attenuation (48) | 960 cB | none |
+| 8.4.2 | 0x0102, velocity, negative unipolar linear | initial filter cutoff (8) | -2400 cents | 0x0D02, negative unipolar switch on velocity |
+| 8.4.3 | 0x000D, channel pressure, positive unipolar | vibrato LFO to pitch (6) | 50 cents | none |
+| 8.4.4 | 0x0081, CC1, positive unipolar | vibrato LFO to pitch (6) | 50 cents | none |
+| 8.4.5 | 0x0587, CC7, negative unipolar concave | initial attenuation (48) | 960 cB | none |
+| 8.4.6 | 0x028A, CC10, positive bipolar | pan (17) | 1000 tenths of a percent | none |
+| 8.4.7 | 0x058B, CC11, negative unipolar concave | initial attenuation (48) | 960 cB | none |
+| 8.4.8 | 0x00DB, CC91, positive unipolar | reverb send (16) | 200 tenths of a percent | none |
+| 8.4.9 | 0x00DD, CC93, positive unipolar | chorus send (15) | 200 tenths of a percent | none |
+| 8.4.10 | 0x020E, pitch wheel, positive bipolar | initial pitch (51) | 12700 cents | 0x0010, pitch-wheel sensitivity |
+
+Three printed entries have errors that the implementation resolves from the
+section text: 8.4.1 says "MIDI key number" but its source enumeration is
+velocity; 8.4.5 prints 0x0582, which indexes velocity, where 0x0587 indexes
+CC7; and 8.4.6 prints "Initial Attenuation" as the destination where its title
+and text describe pan. Section 8.4.2 prints 0x502 as the secondary source but
+annotates it type 3; type 3 is 0x0D02, and that switch is what produces the
+2.01 step at velocity 64/63, so 0x0D02 is used. No entry lists CC1 or channel
+pressure as a source for `vibLfoFreq` (generator 24): sections 8.4.3 and 8.4.4
+route both to the vibrato depth (destination 6), and the generator summary in
+section 8.1.3 gives generator 24 the rate. The table also has no volume-envelope
+or pan-envelope modulator: the volume envelope is generators 33 to 40, and pan
+is generator 15 plus 8.4.6.
+
+A region modulator with the same source, destination, amount source and
+transform as a default replaces it; any other region modulator adds. A preset
+modulator adds its amount to an identical instrument modulator and otherwise
+appends (section 9.5). Effect-send destinations 15 and 16 are summed but reach
+no effects bus, so they are inaudible here.
+
+Sources use the mappings of section 9.5.3 and the 8.4 text: MIDI controllers
+and channel pressure divide by 128 (so 127 is 127/128), velocity and key divide
+by 127, the pitch wheel by 16384 and the pitch-wheel sensitivity by 128. The
+source curve is selected by the type bits of section 8.2.4: linear is `x`,
+concave is `1-(1-x)^2`, convex is `x^2`, and the switch is 0 before `x = 0.5`
+and 1 from there. The direction bit then complements the result, so a negative
+unipolar concave default (the 8.4.2 and 8.4.5 to 8.4.8 entries use it) becomes
+`(1-x)^2`, the amplitude-squared shape the specification's glossary names.
+This is a documented deviation: the printed concave expression is a logarithmic
+decibel shape that does not normalize to the full amount, and it is unbounded
+at the source minimum, while the quadratic form keeps the amount at the mini-
+mum. Transform 0 is linear and transform 2 is the absolute value; other
+transforms and source types are ignored. Polyphonic pressure (source 10) is not
+tracked and reads zero.
+
+#### Volume envelope
+
+The volume envelope has the six phases of section 9.1.7 and is driven by
+generators 33 to 40. Delay 33 holds zero gain; attack 34 rises linearly in
+amplitude, as its "convex" definition requires; hold 35 stays at full gain;
+decay 36 raises the attenuation by 1000 cB over the decay time, a constant
+decibel change per unit time, until the sustain level; sustain 37 holds that
+attenuation in centibels; release 38 raises the attenuation from the value at
+note off by 1000 cB over the release time, then the voice stops at the 96 dB
+floor (section 9.1.7). Every time is `2^(timecents/1200)` seconds. The hold and
+decay timecents are scaled by key as `timecents + (60 - key) * keynumToVolEnvHold`
+and `... * keynumToVolEnvDecay` (generators 39 and 40), so the time at key 60 is
+unchanged. At the default values (delay, attack, hold, decay and release
+-12000, sustain 0) the envelope is a roughly 1 ms delay, a 1 ms attack and a
+sustained full level. Section 8.4 lists no velocity-to-envelope-time
+default modulator, so velocity does not scale these times.
+
+#### Filter and interpolation
+
+Each voice passes through a two-pole resonant low-pass at
 `8.176 * 2^(initialFilterFc/1200)` Hz with `Q = 10^(initialFilterQ/20)` and a
-DC gain of `10^(-initialFilterQ/200)` shapes each voice; a cutoff at or above
-0.45 of the output rate bypasses it. `render_smf` applies every event at its
-tick.
+DC gain of `10^(-initialFilterQ/200)`. The specification defines the units and
+the two-pole response, not a topology; the implementation uses an RBJ biquad.
+Q is clamped to 25 (and to 240 cB) so the section stays stable at 96 kHz; a
+unit test renders a high-Q, near-Nyquist voice there and checks that the output
+stays bounded. A cutoff at or above 0.45 of the output rate bypasses the
+filter, and the oscillator uses Catmull-Rom four-point interpolation with the
+loop neighbours wrapped.
 
-Choices where the specification gives no formula: the curve types are linear
-`x`, concave `1-(1-x)^2`, convex `x^2` and a switch at `x >= 0.5`; the
-pitch-wheel default modulator is replaced by the two-semitone bend; the
-effect-send destinations reach no bus; Q is clamped to 25 and to 240 cB for
-numerical stability at 96 kHz; channels default to CC7 = 127, CC11 = 127 and
-CC10 = 64. The default velocity, CC and pressure modulators, explicit
-`pmod`/`imod` entries, the filter and the interpolation are covered by
-`tests/voice_oracle.py` and `tests/voice.rs` at one LSB.
+`tests/voice_oracle.py` parses the same banks, implements the default and
+explicit modulators, the biquad, the resampler and the six-phase envelope
+independently, and writes the expected PCM. `tests/voice.rs` matches it at one
+LSB and checks that the explicit CC1 modulator, the default CC1 depth
+modulator, the filter and the interpolation each change the output, and that
+the nearest-sample render differs from Catmull-Rom; a separate constant-sample
+vector checks the delay, attack, hold, decay, sustain and release levels at
+fixed frames, so deleting their timing fails. The `voice_preset.sf2` vector
+puts a preset modulator identical to the instrument one (amounts 25 and 25 sum
+to 50) and a preset attack generator (1200 cents) in the preset zone; the PCM
+comparison fails if the preset amount replaces instead of adds, or if the
+preset attack is ignored. A unit test also renders a high-Q voice at 96 kHz,
+and another checks that generator 24 advances the vibrato phase at its own
+rate.
 
-Limits: no reverb or chorus bus, no sample-rate conversion beyond the pitch
-step, and the envelope has no stage timers beyond attack and release. The
-synthesiser is a reference for correctness, not a production instrument.
+Limits: no reverb or chorus bus, no modulation envelope (generators 25 to 32),
+no LFO delay or modulation LFO, no generator 46/47 key or velocity override, no
+RPN 0 parsing (the sensitivity setter defaults to two semitones), no polyphonic
+pressure, and no sample-rate conversion beyond the pitch step. The synthesiser
+is a reference for correctness, not a production instrument.
 
 
 ## The loader `msacm32` service

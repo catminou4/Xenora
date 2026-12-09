@@ -11,16 +11,18 @@
 //! Two rules keep the flattening simple and are applied everywhere:
 //!
 //! - a generator value comes from the instrument zone; a preset zone value is
-//!   added for the attenuation and pan generators and for the coarse and fine
-//!   tune, and replaces the instrument value for the envelope times, the
-//!   sustain level and the scale tuning;
+//!   added for the attenuation, pan, coarse and fine tune, volume envelope
+//!   times, sustain level, key-number hold and decay scaling and scale tuning,
+//!   because preset generators are relative (section 8.5);
 //! - a region plays when the key and the velocity fall inside both the preset
 //!   zone range and the instrument zone range.
 //!
 //! Modulators (`pmod`, `imod`) are attached to the region that owns them: the
-//! instrument list first, then the preset list, where a preset modulator with
-//! the same source and destination replaces the instrument one. The synthesiser
-//! applies them per voice. The `smpl` chunk holds 16-bit little-endian samples.
+//! instrument list first, then the preset list, where an identical preset
+//! modulator (same source, destination, amount source and transform) adds its
+//! amount to the instrument one and any other preset modulator is appended.
+//! An instrument modulator replaces an identical default in the synthesiser.
+//! The synthesiser applies the combined list per voice. The `smpl` chunk holds 16-bit little-endian samples.
 //! An optional `sm24` chunk holds the low eight bits of 24-bit samples, so one
 //! pool sample is `smpl + sm24 / 256` in 16-bit units. The chunk is used only
 //! when `ifil` declares version 2.04 or later and its size is one byte per
@@ -104,16 +106,22 @@ pub struct Region {
     pub attenuation: f32,
     /// Stereo position, in tenths of a percent from -500 (left) to 500.
     pub pan: f32,
-    /// Volume envelope attack, hold and decay, in timecents of a second.
+    /// Volume envelope delay, in timecents of a second.
+    pub delay: f32,
+    /// Volume envelope attack, in timecents of a second.
     pub attack: f32,
-    /// See [`Region::attack`].
+    /// Volume envelope hold, in timecents of a second.
     pub hold: f32,
-    /// See [`Region::attack`].
+    /// Volume envelope decay, in timecents of a second.
     pub decay: f32,
     /// Sustain level as attenuation, in centibels.
     pub sustain: f32,
-    /// Release time, in timecents of a second.
+    /// Volume envelope release, in timecents of a second.
     pub release: f32,
+    /// Key-number scaling of the hold time, in timecents per key.
+    pub keynum_to_hold: f32,
+    /// Key-number scaling of the decay time, in timecents per key.
+    pub keynum_to_decay: f32,
     /// Low-pass cutoff, in absolute cents above 8.176 Hz.
     pub filter_fc: f32,
     /// Low-pass resonance at the cutoff, in centibels.
@@ -215,6 +223,31 @@ fn value_of(values: &[(u16, i16)], operand: u16, default: i16) -> i16 {
         .rev()
         .find(|(op, _)| *op == operand)
         .map_or(default, |(_, value)| *value)
+}
+
+fn identical(a: &Modulator, b: &Modulator) -> bool {
+    a.source == b.source
+        && a.destination == b.destination
+        && a.amount_source == b.amount_source
+        && a.transform == b.transform
+}
+
+/// Attach a region modulator: an identical entry is replaced, any other is
+/// appended.
+pub(crate) fn attach_modulator(list: &mut Vec<Modulator>, modulator: Modulator) {
+    match list.iter_mut().find(|old| identical(old, &modulator)) {
+        Some(slot) => *slot = modulator,
+        None => list.push(modulator),
+    }
+}
+
+/// Merge a preset modulator: an identical instrument entry gets the amount
+/// added with saturation, any other entry is appended (section 9.5).
+fn add_modulator(list: &mut Vec<Modulator>, modulator: Modulator) {
+    match list.iter_mut().find(|old| identical(old, &modulator)) {
+        Some(slot) => slot.amount = slot.amount.saturating_add(modulator.amount),
+        None => list.push(modulator),
+    }
 }
 
 fn range_of(values: &[(u16, i16)], operand: u16) -> Option<(u8, u8)> {
@@ -363,14 +396,11 @@ impl SoundFont {
                         .get(mod_from..mod_to.min(imod.len()))
                         .map(|slice| slice.iter().map(|record| modulator_of(record)).collect())
                         .unwrap_or_default();
+                    // A preset modulator is relative to an identical
+                    // instrument modulator (same source, destination, amount
+                    // source and transform); its amount adds (section 9.5).
                     for modulator in &preset_mods {
-                        match modulators.iter_mut().find(|old| {
-                            old.source == modulator.source
-                                && old.destination == modulator.destination
-                        }) {
-                            Some(slot) => *slot = *modulator,
-                            None => modulators.push(*modulator),
-                        }
+                        add_modulator(&mut modulators, *modulator);
                     }
                     let sample_index = value_of(&gens, 53, -1);
                     if sample_index < 0 || usize::from(sample_index as u16) >= samples.len() {
@@ -407,11 +437,14 @@ impl SoundFont {
                         scale: f32::from(value_of(&gens, 56, 100)),
                         attenuation: f32::from(value_of(&gens, 48, 0)),
                         pan: f32::from(value_of(&gens, 15, 0)),
+                        delay: f32::from(value_of(&gens, 33, -12000)),
                         attack: f32::from(value_of(&gens, 34, -12000)),
                         hold: f32::from(value_of(&gens, 35, -12000)),
                         decay: f32::from(value_of(&gens, 36, -12000)),
                         sustain: f32::from(value_of(&gens, 37, 0)),
                         release: f32::from(value_of(&gens, 38, -12000)),
+                        keynum_to_hold: f32::from(value_of(&gens, 39, 0)),
+                        keynum_to_decay: f32::from(value_of(&gens, 40, 0)),
                         filter_fc: f32::from(value_of(&gens, 8, 13500)),
                         filter_q: f32::from(value_of(&gens, 9, 0)),
                         vib_rate: f32::from(value_of(&gens, 24, 0)),
@@ -439,24 +472,29 @@ impl SoundFont {
                     }
                     region.attenuation += f32::from(value_of(&preset_gens, 48, 0));
                     region.pan += f32::from(value_of(&preset_gens, 15, 0));
+                    // Preset generators are relative to the instrument zone,
+                    // so every envelope value adds (section 8.5).
                     for (operand, field) in [
-                        (34u16, &mut region.attack),
+                        (33u16, &mut region.delay),
+                        (34, &mut region.attack),
                         (35, &mut region.hold),
                         (36, &mut region.decay),
                         (37, &mut region.sustain),
                         (38, &mut region.release),
+                        (39, &mut region.keynum_to_hold),
+                        (40, &mut region.keynum_to_decay),
                     ] {
                         if let Some((_, value)) =
                             preset_gens.iter().rev().find(|(op, _)| *op == operand)
                         {
-                            *field = f32::from(*value);
+                            *field += f32::from(*value);
                         }
                     }
                     region.tune += f32::from(value_of(&preset_gens, 51, 0)) * 100.0
                         + f32::from(value_of(&preset_gens, 52, 0));
-                    if preset_gens.iter().any(|(op, _)| *op == 56) {
-                        region.scale = f32::from(value_of(&preset_gens, 56, 100));
-                    }
+                    // Section 8.5: preset generator values are relative to the
+                    // instrument zone, so the scale tuning adds as well.
+                    region.scale += f32::from(value_of(&preset_gens, 56, 0));
                     let start_offset =
                         i32::from(value_of(&gens, 0, 0)) + i32::from(value_of(&gens, 4, 0)) * 32768;
                     let end_offset = i32::from(value_of(&gens, 1, 0))
@@ -542,6 +580,67 @@ fn offset(base: usize, delta: i32, low: usize, high: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preset_modulators_add_to_identical_instrument_entries() {
+        let base = Modulator {
+            source: 0x0081,
+            destination: 6,
+            amount: 25,
+            amount_source: 0,
+            transform: 0,
+        };
+        let mut list = vec![base];
+        add_modulator(&mut list, Modulator { amount: 25, ..base });
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].amount, 50);
+        add_modulator(
+            &mut list,
+            Modulator {
+                amount_source: 0x0010,
+                ..base
+            },
+        );
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[1].amount, 25);
+        add_modulator(
+            &mut list,
+            Modulator {
+                amount: i16::MAX,
+                ..base
+            },
+        );
+        assert_eq!(list[0].amount, i16::MAX);
+    }
+
+    #[test]
+    fn region_modulators_replace_identical_defaults() {
+        let base = Modulator {
+            source: 0x0081,
+            destination: 6,
+            amount: 50,
+            amount_source: 0,
+            transform: 0,
+        };
+        let mut list = vec![base];
+        attach_modulator(
+            &mut list,
+            Modulator {
+                amount: 100,
+                ..base
+            },
+        );
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].amount, 100);
+        attach_modulator(
+            &mut list,
+            Modulator {
+                transform: 2,
+                ..base
+            },
+        );
+        assert_eq!(list.len(), 2);
+    }
 
     #[test]
     fn reads_ranges_values_and_offsets() {
