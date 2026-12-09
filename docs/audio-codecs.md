@@ -258,9 +258,12 @@ The service is registered in `crates/loader/runtime/services.txt` and the
 generated `crates/loader/src/runtime_table.rs`, so a PE that imports
 `msacm32.dll` binds to it. The G.711 expectations in
 `crates/loader/tests/runtime_acm.rs` come from `tests/acm_oracle.py`, which
-derives them from the ITU-T G.711 tables. The loader test target could not run
-in this pass because `xenora-shader` did not compile in the working tree; the
-service itself compiles and is registered.
+derives them from the ITU-T G.711 tables. Eight guest-PE tests drive the
+service through the import table and pass: µ-Law and A-Law against the oracle,
+IMA ADPCM split into blocks against one call, a Microsoft ADPCM round trip,
+44.1 to 48 kHz resampling at 45 dB SNR or more, `WAVE_FORMAT_EXTENSIBLE` and
+IEEE float in both directions, format negotiation, and `acmStreamSize` against
+the bytes a conversion writes.
 
 ## Independent oracle
 

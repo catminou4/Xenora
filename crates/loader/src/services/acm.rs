@@ -37,14 +37,12 @@ use crate::memory::{GuestMemory, MemoryError};
 pub(crate) const MMSYSERR_NOERROR: u32 = 0;
 pub(crate) const MMSYSERR_ERROR: u32 = 1;
 pub(crate) const MMSYSERR_INVALHANDLE: u32 = 5;
-pub(crate) const MMSYSERR_NODRIVER: u32 = 6;
-pub(crate) const MMSYSERR_NOMEM: u32 = 7;
 pub(crate) const MMSYSERR_NOTSUPPORTED: u32 = 8;
 pub(crate) const MMSYSERR_INVALPARAM: u32 = 11;
 pub(crate) const MMSYSERR_INVALFORMAT: u32 = 13;
 
 const ACMERR_BASE: u32 = 512;
-pub(crate) const ACMERR_NOTPOSSIBLE: u32 = ACMERR_BASE + 0;
+pub(crate) const ACMERR_NOTPOSSIBLE: u32 = ACMERR_BASE;
 pub(crate) const ACMERR_UNPREPARED: u32 = ACMERR_BASE + 2;
 
 pub(crate) const WAVE_FORMAT_PCM: u16 = 0x0001;
@@ -93,6 +91,14 @@ const STANDARD_COEFFICIENTS: [[i16; 2]; 7] = [
 
 fn fault(error: MemoryError) -> ExitReason {
     ExitReason::MemoryFault(error)
+}
+
+/// Refuse a call with a documented `msacm.h` code. The Audio Compression
+/// Manager returns its error codes as the function result, not through
+/// `GetLastError`, so the code is also returned as the value.
+fn refuse(state: &ServicesState, teb: u64, code: u32) -> Result<u64, ExitReason> {
+    let _ = state.fail(teb, code, 0u64);
+    Ok(u64::from(code))
 }
 
 /// A parsed `WAVEFORMATEX` or `WAVEFORMATEXTENSIBLE`.
@@ -306,10 +312,6 @@ impl Format {
 
     fn frame_bytes(&self) -> u32 {
         self.bytes_per_frame() as u32
-    }
-
-    fn suggested_average(&self) -> u32 {
-        self.rate * self.frame_bytes().max(1)
     }
 }
 
@@ -563,14 +565,14 @@ pub(crate) fn acm_metrics_typed(
     output: u64,
 ) -> Result<u64, ExitReason> {
     if output == 0 {
-        return state.fail(teb, MMSYSERR_INVALPARAM, 0);
+        return refuse(state, teb, MMSYSERR_INVALPARAM);
     }
     let value: u32 = match metric as u32 {
         ACM_METRIC_MAX_SIZE_FORMAT => WAVEFORMATEXTENSIBLE_SIZE,
         ACM_METRIC_COUNT_DRIVERS => 1,
         ACM_METRIC_COUNT_CODECS => 6,
         _ => {
-            return state.fail(teb, MMSYSERR_NOTSUPPORTED, 0);
+            return refuse(state, teb, MMSYSERR_NOTSUPPORTED);
         }
     };
     memory.write_u32(output, value).map_err(fault)?;
@@ -587,7 +589,7 @@ pub(crate) fn acm_driver_open_typed(
     _flags: u64,
 ) -> Result<u64, ExitReason> {
     if handle_out == 0 {
-        return state.fail(teb, MMSYSERR_INVALPARAM, 0);
+        return refuse(state, teb, MMSYSERR_INVALPARAM);
     }
     memory.write_u64(handle_out, 1).map_err(fault)?;
     Ok(u64::from(MMSYSERR_NOERROR))
@@ -601,7 +603,7 @@ pub(crate) fn acm_driver_close_typed(
     _flags: u64,
 ) -> Result<u64, ExitReason> {
     if handle != 1 {
-        return state.fail(teb, MMSYSERR_INVALHANDLE, 0);
+        return refuse(state, teb, MMSYSERR_INVALHANDLE);
     }
     Ok(u64::from(MMSYSERR_NOERROR))
 }
@@ -615,7 +617,7 @@ pub(crate) fn acm_not_supported_typed(
     first: u64,
 ) -> Result<u64, ExitReason> {
     if first == 0 {
-        return state.fail(teb, MMSYSERR_INVALPARAM, 0);
+        return refuse(state, teb, MMSYSERR_INVALPARAM);
     }
     Ok(u64::from(MMSYSERR_NOTSUPPORTED))
 }
@@ -631,17 +633,17 @@ pub(crate) fn acm_format_suggest_typed(
     flags: u64,
 ) -> Result<u64, ExitReason> {
     if source == 0 || dest == 0 {
-        return state.fail(teb, MMSYSERR_INVALPARAM, 0);
+        return refuse(state, teb, MMSYSERR_INVALPARAM);
     }
     let source = match Format::read(memory, source) {
         Ok(format) => format,
-        Err(code) => return state.fail(teb, code, 0),
+        Err(code) => return refuse(state, teb, code),
     };
     if let Err(code) = source.validate() {
-        return state.fail(teb, code, 0);
+        return refuse(state, teb, code);
     }
     if dest_size < u64::from(WAVEFORMATEX_SIZE) {
-        return state.fail(teb, MMSYSERR_INVALPARAM, 0);
+        return refuse(state, teb, MMSYSERR_INVALPARAM);
     }
     let flags = flags as u32;
     let bits = if flags & ACM_FORMATSUGGESTF_WBITSPERSAMPLE != 0 {
@@ -686,7 +688,7 @@ pub(crate) fn acm_format_suggest_typed(
         WAVE_FORMAT_PCM
     };
     if !matches!(tag, WAVE_FORMAT_PCM | WAVE_FORMAT_IEEE_FLOAT) {
-        return state.fail(teb, MMSYSERR_NOTSUPPORTED, 0);
+        return refuse(state, teb, MMSYSERR_NOTSUPPORTED);
     }
     let bits = if tag == WAVE_FORMAT_IEEE_FLOAT {
         32
@@ -694,13 +696,9 @@ pub(crate) fn acm_format_suggest_typed(
         bits
     };
     let suggestion = pcm_format(channels, rate, bits);
-    let needed = u64::from(if tag == source.tag {
-        WAVEFORMATEX_SIZE
-    } else {
-        WAVEFORMATEX_SIZE
-    });
+    let needed = u64::from(WAVEFORMATEX_SIZE);
     if dest_size < needed {
-        return state.fail(teb, MMSYSERR_INVALPARAM, 0);
+        return refuse(state, teb, MMSYSERR_INVALPARAM);
     }
     if tag == WAVE_FORMAT_IEEE_FLOAT {
         let mut float = suggestion;
@@ -717,6 +715,7 @@ pub(crate) fn acm_format_suggest_typed(
 }
 
 /// `acmStreamOpen` validates both formats and opens a conversion stream.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn acm_stream_open_typed(
     state: &ServicesState,
     memory: &mut GuestMemory,
@@ -730,30 +729,30 @@ pub(crate) fn acm_stream_open_typed(
     flags: u64,
 ) -> Result<u64, ExitReason> {
     if handle_out == 0 {
-        return state.fail(teb, MMSYSERR_INVALPARAM, 0);
+        return refuse(state, teb, MMSYSERR_INVALPARAM);
     }
     let _ = flags;
     let source_format = match Format::read(memory, source) {
         Ok(format) => format,
-        Err(code) => return state.fail(teb, code, 0),
+        Err(code) => return refuse(state, teb, code),
     };
     let dest_format = match Format::read(memory, dest) {
         Ok(format) => format,
-        Err(code) => return state.fail(teb, code, 0),
+        Err(code) => return refuse(state, teb, code),
     };
     if let Err(code) = source_format.validate() {
-        return state.fail(teb, code, 0);
+        return refuse(state, teb, code);
     }
     if let Err(code) = dest_format.validate() {
-        return state.fail(teb, code, 0);
+        return refuse(state, teb, code);
     }
     let stream = match Stream::new(source_format, dest_format) {
         Ok(stream) => stream,
-        Err(code) => return state.fail(teb, code, 0),
+        Err(code) => return refuse(state, teb, code),
     };
     let mut streams = match STREAMS.lock() {
         Ok(streams) => streams,
-        Err(_) => return state.fail(teb, MMSYSERR_ERROR, 0),
+        Err(_) => return refuse(state, teb, MMSYSERR_ERROR),
     };
     let handle = match streams.iter().position(Option::is_none) {
         Some(index) => {
@@ -779,11 +778,11 @@ pub(crate) fn acm_stream_close_typed(
 ) -> Result<u64, ExitReason> {
     let mut streams = match STREAMS.lock() {
         Ok(streams) => streams,
-        Err(_) => return state.fail(teb, MMSYSERR_ERROR, 0),
+        Err(_) => return refuse(state, teb, MMSYSERR_ERROR),
     };
     let index = match usize::try_from(handle.wrapping_sub(1)) {
         Ok(index) if index < streams.len() && streams[index].is_some() => index,
-        _ => return state.fail(teb, MMSYSERR_INVALHANDLE, 0),
+        _ => return refuse(state, teb, MMSYSERR_INVALHANDLE),
     };
     streams[index] = None;
     Ok(u64::from(MMSYSERR_NOERROR))
@@ -800,7 +799,7 @@ pub(crate) fn acm_stream_size_typed(
     flags: u64,
 ) -> Result<u64, ExitReason> {
     if size_out == 0 {
-        return state.fail(teb, MMSYSERR_INVALPARAM, 0);
+        return refuse(state, teb, MMSYSERR_INVALPARAM);
     }
     let _ = flags;
     let outcome = with_stream(handle, |stream| {
@@ -819,7 +818,7 @@ pub(crate) fn acm_stream_size_typed(
         };
         let bytes = if stream.dest.is_compressed() {
             let per_block = stream.dest.frames_per_block().unwrap_or(1).max(1);
-            ((target + per_block - 1) / per_block) * usize::from(stream.dest.block_align)
+            target.div_ceil(per_block) * usize::from(stream.dest.block_align)
         } else {
             target * stream.dest.frame_bytes().max(1) as usize
         };
@@ -830,7 +829,7 @@ pub(crate) fn acm_stream_size_typed(
             memory.write_u32(size_out, size).map_err(fault)?;
             Ok(u64::from(MMSYSERR_NOERROR))
         }
-        Err(code) => state.fail(teb, code, 0),
+        Err(code) => refuse(state, teb, code),
     }
 }
 
@@ -851,20 +850,20 @@ pub(crate) fn acm_stream_prepare_typed(
     flags: u64,
 ) -> Result<u64, ExitReason> {
     if header == 0 || flags != 0 {
-        return state.fail(teb, MMSYSERR_INVALPARAM, 0);
+        return refuse(state, teb, MMSYSERR_INVALPARAM);
     }
     if header_field(memory, header, 0).unwrap_or(0) != ACMSTREAMHEADER_SIZE {
-        return state.fail(teb, MMSYSERR_INVALPARAM, 0);
+        return refuse(state, teb, MMSYSERR_INVALPARAM);
     }
     let _ = handle;
     let status = header_field(memory, header, 4).unwrap_or(0);
     memory
         .write_u32(
             header + 4,
-            status & !ACMSTREAMHEADER_STATUSF_INQUEUE | ACMSTREAMHEADER_STATUSF_PREPARED,
+            (status & !ACMSTREAMHEADER_STATUSF_INQUEUE) | ACMSTREAMHEADER_STATUSF_PREPARED,
         )
         .map_err(fault)?;
-    memory.write_u32(header + 24, 0).map_err(fault)?;
+    memory.write_u32(header + 28, 0).map_err(fault)?;
     memory.write_u32(header + 52, 0).map_err(fault)?;
     Ok(u64::from(MMSYSERR_NOERROR))
 }
@@ -880,11 +879,11 @@ pub(crate) fn acm_stream_unprepare_typed(
     flags: u64,
 ) -> Result<u64, ExitReason> {
     if header == 0 || flags != 0 {
-        return state.fail(teb, MMSYSERR_INVALPARAM, 0);
+        return refuse(state, teb, MMSYSERR_INVALPARAM);
     }
     let status = header_field(memory, header, 4).unwrap_or(0);
     if status & ACMSTREAMHEADER_STATUSF_PREPARED == 0 {
-        return state.fail(teb, ACMERR_UNPREPARED, 0);
+        return refuse(state, teb, ACMERR_UNPREPARED);
     }
     memory
         .write_u32(header + 4, status & !ACMSTREAMHEADER_STATUSF_PREPARED)
@@ -902,21 +901,21 @@ pub(crate) fn acm_stream_convert_typed(
     _flags: u64,
 ) -> Result<u64, ExitReason> {
     if header == 0 {
-        return state.fail(teb, MMSYSERR_INVALPARAM, 0);
+        return refuse(state, teb, MMSYSERR_INVALPARAM);
     }
     let status = header_field(memory, header, 4).unwrap_or(0);
     if status & ACMSTREAMHEADER_STATUSF_PREPARED == 0 {
-        return state.fail(teb, ACMERR_UNPREPARED, 0);
+        return refuse(state, teb, ACMERR_UNPREPARED);
     }
     let source = memory.read_u64(header + 16).map_err(fault)?;
     let source_length = header_field(memory, header, 24).unwrap_or(0);
     let dest = memory.read_u64(header + 40).map_err(fault)?;
     let dest_length = header_field(memory, header, 48).unwrap_or(0);
     if source == 0 || dest == 0 {
-        return state.fail(teb, MMSYSERR_INVALPARAM, 0);
+        return refuse(state, teb, MMSYSERR_INVALPARAM);
     }
     if source_length == 0 || dest_length == 0 {
-        return state.fail(teb, MMSYSERR_INVALPARAM, 0);
+        return refuse(state, teb, MMSYSERR_INVALPARAM);
     }
     let mut input = vec![0u8; source_length as usize];
     memory.read_bytes(source, &mut input).map_err(fault)?;
@@ -925,10 +924,10 @@ pub(crate) fn acm_stream_convert_typed(
     });
     let output = match outcome {
         Ok(output) => output,
-        Err(code) => return state.fail(teb, code, 0),
+        Err(code) => return refuse(state, teb, code),
     };
     if output.len() > dest_length as usize {
-        return state.fail(teb, ACMERR_NOTPOSSIBLE, 0);
+        return refuse(state, teb, ACMERR_NOTPOSSIBLE);
     }
     if !output.is_empty() {
         memory.write_bytes(dest, &output).map_err(fault)?;
@@ -959,13 +958,6 @@ pub(crate) fn acm_stream_message_typed(
 ) -> Result<u64, ExitReason> {
     match with_stream(handle, |_| Ok(())) {
         Ok(()) => Ok(u64::from(MMSYSERR_NOTSUPPORTED)),
-        Err(code) => state.fail(teb, code, 0),
-    }
-}
-
-/// Close every stream. Used by tests to start from a clean service.
-pub(crate) fn reset() {
-    if let Ok(mut streams) = STREAMS.lock() {
-        streams.clear();
+        Err(code) => refuse(state, teb, code),
     }
 }

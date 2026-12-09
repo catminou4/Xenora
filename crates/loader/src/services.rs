@@ -1871,6 +1871,7 @@ pub(crate) mod handlers {
     }
 
     /// acmStreamOpen opens a conversion stream.
+    #[allow(clippy::too_many_arguments)]
     pub fn acm_stream_open(
         context: &mut ServiceContext<'_>,
         handle_out: u64,

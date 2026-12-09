@@ -34,9 +34,11 @@ def alaw_decode(code):
     mantissa = value & 0x0F
     if exponent == 0:
         sample = (mantissa << 4) + 8
+    elif exponent == 1:
+        sample = ((mantissa << 4) + 8) + 0x100
     else:
-        sample = ((mantissa << 4) + 0x108) << (exponent - 1)
-    return -sample if sign else sample
+        sample = (((mantissa << 4) + 8) + 0x100) << (exponent - 1)
+    return sample if sign else -sample
 
 
 def main():
