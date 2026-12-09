@@ -8,7 +8,7 @@ use crate::runtime::{Call, Parameter, Return, ServiceContext, ServiceMetadata};
 use crate::services::{ServicesState, handlers};
 use std::sync::Arc;
 
-pub static SERVICES: [ServiceMetadata; 1007] = [
+pub static SERVICES: [ServiceMetadata; 1029] = [
     ServiceMetadata {
         library: "kernel32.dll",
         symbol: "SetProcessPriorityBoost",
@@ -11096,6 +11096,248 @@ pub static SERVICES: [ServiceMetadata; 1007] = [
         reference: "libloaderapi.h GetProcAddress",
         tests: &["modules::a_c_program_finds_itself_and_the_built_in_modules"],
     },
+    ServiceMetadata {
+        library: "msacm32.dll",
+        symbol: "acmGetVersion",
+        parameters: &[],
+        result: "u64",
+        status: ServiceStatus::Implemented,
+        aliases: &[],
+        failure: "0 always: this manager has one fixed version",
+        reference: "msacm.h acmGetVersion",
+        tests: &["runtime_acm::format_suggestion_answers_sixteen_bit_pcm"],
+    },
+    ServiceMetadata {
+        library: "msacm32.dll",
+        symbol: "acmMetrics",
+        parameters: &[Parameter { name: "handle", kind: "handle" }, Parameter { name: "metric", kind: "u64" }, Parameter { name: "output", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Implemented,
+        aliases: &[],
+        failure: "11 for a null output pointer, exactly as documented",
+        reference: "msacm.h acmMetrics",
+        tests: &["runtime_acm::format_suggestion_answers_sixteen_bit_pcm"],
+    },
+    ServiceMetadata {
+        library: "msacm32.dll",
+        symbol: "acmDriverEnum",
+        parameters: &[Parameter { name: "callback", kind: "ptr" }, Parameter { name: "instance", kind: "u64" }, Parameter { name: "flags", kind: "u64" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "8 because a guest callback is never run by this service",
+        reference: "msacm.h acmDriverEnum",
+        tests: &["runtime_acm::format_suggestion_answers_sixteen_bit_pcm"],
+    },
+    ServiceMetadata {
+        library: "msacm32.dll",
+        symbol: "acmDriverDetails",
+        parameters: &[Parameter { name: "handle", kind: "handle" }, Parameter { name: "details", kind: "ptr" }, Parameter { name: "flags", kind: "u64" }],
+        result: "u64",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "8 because no driver table is published",
+        reference: "msacm.h acmDriverDetails",
+        tests: &["runtime_acm::format_suggestion_answers_sixteen_bit_pcm"],
+    },
+    ServiceMetadata {
+        library: "msacm32.dll",
+        symbol: "acmDriverAdd",
+        parameters: &[Parameter { name: "handle_out", kind: "ptr" }, Parameter { name: "instance", kind: "ptr" }, Parameter { name: "name", kind: "ptr" }, Parameter { name: "flags", kind: "u64" }],
+        result: "u64",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "8 because no driver can be installed",
+        reference: "msacm.h acmDriverAdd",
+        tests: &["runtime_acm::format_suggestion_answers_sixteen_bit_pcm"],
+    },
+    ServiceMetadata {
+        library: "msacm32.dll",
+        symbol: "acmDriverRemove",
+        parameters: &[Parameter { name: "handle", kind: "handle" }, Parameter { name: "flags", kind: "u64" }],
+        result: "u64",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "8 because no driver can be removed",
+        reference: "msacm.h acmDriverRemove",
+        tests: &["runtime_acm::format_suggestion_answers_sixteen_bit_pcm"],
+    },
+    ServiceMetadata {
+        library: "msacm32.dll",
+        symbol: "acmDriverOpen",
+        parameters: &[Parameter { name: "handle_out", kind: "ptr" }, Parameter { name: "driver", kind: "handle" }, Parameter { name: "flags", kind: "u64" }],
+        result: "u64",
+        status: ServiceStatus::Implemented,
+        aliases: &[],
+        failure: "11 for a null output pointer, exactly as documented",
+        reference: "msacm.h acmDriverOpen",
+        tests: &["runtime_acm::format_suggestion_answers_sixteen_bit_pcm"],
+    },
+    ServiceMetadata {
+        library: "msacm32.dll",
+        symbol: "acmDriverClose",
+        parameters: &[Parameter { name: "handle", kind: "handle" }, Parameter { name: "flags", kind: "u64" }],
+        result: "u64",
+        status: ServiceStatus::Implemented,
+        aliases: &[],
+        failure: "5 for an unknown driver handle, exactly as documented",
+        reference: "msacm.h acmDriverClose",
+        tests: &["runtime_acm::format_suggestion_answers_sixteen_bit_pcm"],
+    },
+    ServiceMetadata {
+        library: "msacm32.dll",
+        symbol: "acmDriverPriority",
+        parameters: &[Parameter { name: "handle", kind: "handle" }, Parameter { name: "priority", kind: "u64" }, Parameter { name: "flags", kind: "u64" }],
+        result: "u64",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "8 because the built-in driver has a fixed priority",
+        reference: "msacm.h acmDriverPriority",
+        tests: &["runtime_acm::format_suggestion_answers_sixteen_bit_pcm"],
+    },
+    ServiceMetadata {
+        library: "msacm32.dll",
+        symbol: "acmFormatEnum",
+        parameters: &[Parameter { name: "details", kind: "ptr" }, Parameter { name: "callback", kind: "ptr" }, Parameter { name: "instance", kind: "u64" }, Parameter { name: "flags", kind: "u64" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "8 because a guest callback is never run by this service",
+        reference: "msacm.h acmFormatEnum",
+        tests: &["runtime_acm::format_suggestion_answers_sixteen_bit_pcm"],
+    },
+    ServiceMetadata {
+        library: "msacm32.dll",
+        symbol: "acmFormatDetails",
+        parameters: &[Parameter { name: "handle", kind: "handle" }, Parameter { name: "details", kind: "ptr" }, Parameter { name: "flags", kind: "u64" }],
+        result: "u64",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "8 because no format table is published",
+        reference: "msacm.h acmFormatDetails",
+        tests: &["runtime_acm::format_suggestion_answers_sixteen_bit_pcm"],
+    },
+    ServiceMetadata {
+        library: "msacm32.dll",
+        symbol: "acmFormatSuggest",
+        parameters: &[Parameter { name: "source", kind: "ptr" }, Parameter { name: "dest", kind: "ptr" }, Parameter { name: "size", kind: "u64" }, Parameter { name: "flags", kind: "u64" }],
+        result: "u64",
+        status: ServiceStatus::Implemented,
+        aliases: &[],
+        failure: "11 for a null or short buffer and 13 for an invalid source format, exactly as documented",
+        reference: "msacm.h acmFormatSuggest",
+        tests: &["runtime_acm::format_suggestion_answers_sixteen_bit_pcm"],
+    },
+    ServiceMetadata {
+        library: "msacm32.dll",
+        symbol: "acmFormatTagEnum",
+        parameters: &[Parameter { name: "handle", kind: "handle" }, Parameter { name: "details", kind: "ptr" }, Parameter { name: "callback", kind: "ptr" }, Parameter { name: "instance", kind: "u64" }, Parameter { name: "flags", kind: "u64" }],
+        result: "u64",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "8 because a guest callback is never run by this service",
+        reference: "msacm.h acmFormatTagEnum",
+        tests: &["runtime_acm::format_suggestion_answers_sixteen_bit_pcm"],
+    },
+    ServiceMetadata {
+        library: "msacm32.dll",
+        symbol: "acmFilterEnum",
+        parameters: &[Parameter { name: "handle", kind: "handle" }, Parameter { name: "details", kind: "ptr" }, Parameter { name: "callback", kind: "ptr" }, Parameter { name: "instance", kind: "u64" }, Parameter { name: "flags", kind: "u64" }],
+        result: "u64",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "8 because a guest callback is never run by this service",
+        reference: "msacm.h acmFilterEnum",
+        tests: &["runtime_acm::format_suggestion_answers_sixteen_bit_pcm"],
+    },
+    ServiceMetadata {
+        library: "msacm32.dll",
+        symbol: "acmFilterDetails",
+        parameters: &[Parameter { name: "handle", kind: "handle" }, Parameter { name: "details", kind: "ptr" }, Parameter { name: "flags", kind: "u64" }],
+        result: "u64",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "8 because no filter table is published",
+        reference: "msacm.h acmFilterDetails",
+        tests: &["runtime_acm::format_suggestion_answers_sixteen_bit_pcm"],
+    },
+    ServiceMetadata {
+        library: "msacm32.dll",
+        symbol: "acmStreamOpen",
+        parameters: &[Parameter { name: "handle_out", kind: "ptr" }, Parameter { name: "source", kind: "ptr" }, Parameter { name: "dest", kind: "ptr" }, Parameter { name: "filter", kind: "ptr" }, Parameter { name: "callback", kind: "ptr" }, Parameter { name: "instance", kind: "u64" }, Parameter { name: "flags", kind: "u64" }],
+        result: "u64",
+        status: ServiceStatus::Implemented,
+        aliases: &[],
+        failure: "11 for null pointers and 13 for an invalid format, exactly as documented",
+        reference: "msacm.h acmStreamOpen",
+        tests: &["runtime_acm::mulaw_to_pcm_matches_the_python_oracle"],
+    },
+    ServiceMetadata {
+        library: "msacm32.dll",
+        symbol: "acmStreamClose",
+        parameters: &[Parameter { name: "handle", kind: "handle" }, Parameter { name: "flags", kind: "u64" }],
+        result: "u64",
+        status: ServiceStatus::Implemented,
+        aliases: &[],
+        failure: "5 for an unknown stream handle, exactly as documented",
+        reference: "msacm.h acmStreamClose",
+        tests: &["runtime_acm::mulaw_to_pcm_matches_the_python_oracle"],
+    },
+    ServiceMetadata {
+        library: "msacm32.dll",
+        symbol: "acmStreamSize",
+        parameters: &[Parameter { name: "handle", kind: "handle" }, Parameter { name: "size", kind: "u64" }, Parameter { name: "output", kind: "ptr" }, Parameter { name: "flags", kind: "u64" }],
+        result: "u64",
+        status: ServiceStatus::Implemented,
+        aliases: &[],
+        failure: "11 for a null output pointer, exactly as documented",
+        reference: "msacm.h acmStreamSize",
+        tests: &["runtime_acm::format_suggestion_answers_sixteen_bit_pcm"],
+    },
+    ServiceMetadata {
+        library: "msacm32.dll",
+        symbol: "acmStreamMessage",
+        parameters: &[Parameter { name: "handle", kind: "handle" }, Parameter { name: "message", kind: "u64" }, Parameter { name: "param1", kind: "u64" }, Parameter { name: "param2", kind: "u64" }],
+        result: "u64",
+        status: ServiceStatus::Implemented,
+        aliases: &[],
+        failure: "8 because the stream has no driver to receive the message",
+        reference: "msacm.h acmStreamMessage",
+        tests: &["runtime_acm::mulaw_to_pcm_matches_the_python_oracle"],
+    },
+    ServiceMetadata {
+        library: "msacm32.dll",
+        symbol: "acmStreamPrepareHeader",
+        parameters: &[Parameter { name: "handle", kind: "handle" }, Parameter { name: "header", kind: "ptr" }, Parameter { name: "size", kind: "u64" }, Parameter { name: "flags", kind: "u64" }],
+        result: "u64",
+        status: ServiceStatus::Implemented,
+        aliases: &[],
+        failure: "11 for a null header or a wrong cbStruct, exactly as documented",
+        reference: "msacm.h acmStreamPrepareHeader",
+        tests: &["runtime_acm::mulaw_to_pcm_matches_the_python_oracle"],
+    },
+    ServiceMetadata {
+        library: "msacm32.dll",
+        symbol: "acmStreamUnprepareHeader",
+        parameters: &[Parameter { name: "handle", kind: "handle" }, Parameter { name: "header", kind: "ptr" }, Parameter { name: "size", kind: "u64" }, Parameter { name: "flags", kind: "u64" }],
+        result: "u64",
+        status: ServiceStatus::Implemented,
+        aliases: &[],
+        failure: "514 for a header that was never prepared, exactly as documented",
+        reference: "msacm.h acmStreamUnprepareHeader",
+        tests: &["runtime_acm::mulaw_to_pcm_matches_the_python_oracle"],
+    },
+    ServiceMetadata {
+        library: "msacm32.dll",
+        symbol: "acmStreamConvert",
+        parameters: &[Parameter { name: "handle", kind: "handle" }, Parameter { name: "header", kind: "ptr" }, Parameter { name: "flags", kind: "u64" }],
+        result: "u64",
+        status: ServiceStatus::Implemented,
+        aliases: &[],
+        failure: "11 for null buffers and 514 for an unprepared header, exactly as documented",
+        reference: "msacm.h acmStreamConvert",
+        tests: &["runtime_acm::ima_stereo_split_conversion_equals_one_call"],
+    },
 ];
 
 /// Register every generated service and its API-set aliases.
@@ -18513,6 +18755,7 @@ pub fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
         let result: u64 = handlers::get_user_name_a(&mut context, a0, a1)?;
         Ok(result.place(cpu))
     });
+    if !registry.is_image_provider("xenora_fixture.dll") {
     let s = state.clone();
     registry.register_with_status("xenora_fixture.dll", "OpenFixturePlatform", ServiceStatus::Implemented, move |args, cpu, memory| {
         let _ = args;
@@ -18520,6 +18763,8 @@ pub fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
         let result: u64 = handlers::open_fixture_platform(&mut context)?;
         Ok(result.place(cpu))
     });
+    }
+    if !registry.is_image_provider("xenora_fixture.dll") {
     let s = state.clone();
     registry.register_with_status("xenora_fixture.dll", "CloseFixturePlatform", ServiceStatus::Implemented, move |args, cpu, memory| {
         let _ = args;
@@ -18527,6 +18772,8 @@ pub fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
         let result: u64 = handlers::close_fixture_platform(&mut context)?;
         Ok(result.place(cpu))
     });
+    }
+    if !registry.is_image_provider("xenora_fixture.dll") {
     let s = state.clone();
     registry.register_with_status("xenora_fixture.dll", "GetFixtureApplicationId", ServiceStatus::Implemented, move |args, cpu, memory| {
         let _ = args;
@@ -18534,6 +18781,8 @@ pub fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
         let result: u64 = handlers::get_fixture_application_id(&mut context)?;
         Ok(result.place(cpu))
     });
+    }
+    if !registry.is_image_provider("xenora_fixture.dll") {
     let s = state.clone();
     registry.register_with_status("xenora_fixture.dll", "SetFixtureSetting", ServiceStatus::Implemented, move |args, cpu, memory| {
         let call = Call::new(args, cpu, memory);
@@ -18543,6 +18792,8 @@ pub fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
         let result: u64 = handlers::set_fixture_setting(&mut context, a0, a1)?;
         Ok(result.place(cpu))
     });
+    }
+    if !registry.is_image_provider("xenora_fixture.dll") {
     let s = state.clone();
     registry.register_with_status("xenora_fixture.dll", "GetFixtureSetting", ServiceStatus::Implemented, move |args, cpu, memory| {
         let call = Call::new(args, cpu, memory);
@@ -18552,6 +18803,8 @@ pub fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
         let result: u64 = handlers::get_fixture_setting(&mut context, a0, a1)?;
         Ok(result.place(cpu))
     });
+    }
+    if !registry.is_image_provider("xenora_fixture.dll") {
     let s = state.clone();
     registry.register_with_status("xenora_fixture.dll", "GetFixturePlatformCapabilities", ServiceStatus::Implemented, move |args, cpu, memory| {
         let _ = args;
@@ -18559,6 +18812,8 @@ pub fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
         let result: u64 = handlers::get_fixture_platform_capabilities(&mut context)?;
         Ok(result.place(cpu))
     });
+    }
+    if !registry.is_image_provider("xenora_fixture.dll") {
     let s = state.clone();
     registry.register_with_status("xenora_fixture.dll", "GetFixtureSaveQuota", ServiceStatus::Implemented, move |args, cpu, memory| {
         let call = Call::new(args, cpu, memory);
@@ -18567,6 +18822,8 @@ pub fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
         let result: u64 = handlers::get_fixture_save_quota(&mut context, a0)?;
         Ok(result.place(cpu))
     });
+    }
+    if !registry.is_image_provider("xenora_fixture.dll") {
     let s = state.clone();
     registry.register_with_status("xenora_fixture.dll", "WriteFixtureSave", ServiceStatus::Implemented, move |args, cpu, memory| {
         let call = Call::new(args, cpu, memory);
@@ -18577,6 +18834,8 @@ pub fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
         let result: u64 = handlers::write_fixture_save(&mut context, a0, a1, a2)?;
         Ok(result.place(cpu))
     });
+    }
+    if !registry.is_image_provider("xenora_fixture.dll") {
     let s = state.clone();
     registry.register_with_status("xenora_fixture.dll", "GetFixtureSaveSize", ServiceStatus::Implemented, move |args, cpu, memory| {
         let call = Call::new(args, cpu, memory);
@@ -18585,6 +18844,8 @@ pub fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
         let result: u64 = handlers::get_fixture_save_size(&mut context, a0)?;
         Ok(result.place(cpu))
     });
+    }
+    if !registry.is_image_provider("xenora_fixture.dll") {
     let s = state.clone();
     registry.register_with_status("xenora_fixture.dll", "ReadFixtureSave", ServiceStatus::Implemented, move |args, cpu, memory| {
         let call = Call::new(args, cpu, memory);
@@ -18595,6 +18856,8 @@ pub fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
         let result: u64 = handlers::read_fixture_save(&mut context, a0, a1, a2)?;
         Ok(result.place(cpu))
     });
+    }
+    if !registry.is_image_provider("xenora_fixture.dll") {
     let s = state.clone();
     registry.register_with_status("xenora_fixture.dll", "DeleteFixtureSave", ServiceStatus::Implemented, move |args, cpu, memory| {
         let call = Call::new(args, cpu, memory);
@@ -18603,6 +18866,8 @@ pub fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
         let result: u64 = handlers::delete_fixture_save(&mut context, a0)?;
         Ok(result.place(cpu))
     });
+    }
+    if !registry.is_image_provider("xenora_fixture.dll") {
     let s = state.clone();
     registry.register_with_status("xenora_fixture.dll", "CreateFixtureProfile", ServiceStatus::Implemented, move |args, cpu, memory| {
         let _ = args;
@@ -18610,6 +18875,8 @@ pub fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
         let result: u64 = handlers::create_fixture_profile(&mut context)?;
         Ok(result.place(cpu))
     });
+    }
+    if !registry.is_image_provider("xenora_fixture.dll") {
     let s = state.clone();
     registry.register_with_status("xenora_fixture.dll", "SelectFixtureProfile", ServiceStatus::Implemented, move |args, cpu, memory| {
         let call = Call::new(args, cpu, memory);
@@ -18618,6 +18885,8 @@ pub fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
         let result: u64 = handlers::select_fixture_profile(&mut context, a0)?;
         Ok(result.place(cpu))
     });
+    }
+    if !registry.is_image_provider("xenora_fixture.dll") {
     let s = state.clone();
     registry.register_with_status("xenora_fixture.dll", "GetSelectedFixtureProfile", ServiceStatus::Implemented, move |args, cpu, memory| {
         let _ = args;
@@ -18625,6 +18894,8 @@ pub fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
         let result: u64 = handlers::get_selected_fixture_profile(&mut context)?;
         Ok(result.place(cpu))
     });
+    }
+    if !registry.is_image_provider("xenora_fixture.dll") {
     let s = state.clone();
     registry.register_with_status("xenora_fixture.dll", "PollFixtureProfileChange", ServiceStatus::Implemented, move |args, cpu, memory| {
         let call = Call::new(args, cpu, memory);
@@ -18633,6 +18904,7 @@ pub fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
         let result: u64 = handlers::poll_fixture_profile_change(&mut context, a0)?;
         Ok(result.place(cpu))
     });
+    }
     let s = state.clone();
     registry.register_with_status("kernel32.dll", "EncodePointer", ServiceStatus::Partial, move |args, cpu, memory| {
         let call = Call::new(args, cpu, memory);
@@ -19936,6 +20208,7 @@ pub fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
         let result: u32 = handlers::pthread_mutex_destroy(&mut context, a0)?;
         Ok(result.place(cpu))
     });
+    if !registry.is_image_provider("xenora_fixture.dll") {
     let s = state.clone();
     registry.register_with_status("xenora_fixture.dll", "SubmitFixtureTask", ServiceStatus::Implemented, move |args, cpu, memory| {
         let call = Call::new(args, cpu, memory);
@@ -19945,6 +20218,8 @@ pub fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
         let result: u64 = handlers::submit_fixture_task(&mut context, a0, a1)?;
         Ok(result.place(cpu))
     });
+    }
+    if !registry.is_image_provider("xenora_fixture.dll") {
     let s = state.clone();
     registry.register_with_status("xenora_fixture.dll", "CancelFixtureTask", ServiceStatus::Implemented, move |args, cpu, memory| {
         let call = Call::new(args, cpu, memory);
@@ -19953,6 +20228,8 @@ pub fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
         let result: u64 = handlers::cancel_fixture_task(&mut context, a0)?;
         Ok(result.place(cpu))
     });
+    }
+    if !registry.is_image_provider("xenora_fixture.dll") {
     let s = state.clone();
     registry.register_with_status("xenora_fixture.dll", "DispatchFixtureWork", ServiceStatus::Implemented, move |args, cpu, memory| {
         let _ = args;
@@ -19960,6 +20237,8 @@ pub fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
         let result: u64 = handlers::dispatch_fixture_work(&mut context)?;
         Ok(result.place(cpu))
     });
+    }
+    if !registry.is_image_provider("xenora_fixture.dll") {
     let s = state.clone();
     registry.register_with_status("xenora_fixture.dll", "DispatchFixtureBackground", ServiceStatus::Implemented, move |args, cpu, memory| {
         let _ = args;
@@ -19967,6 +20246,8 @@ pub fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
         let result: u64 = handlers::dispatch_fixture_background(&mut context)?;
         Ok(result.place(cpu))
     });
+    }
+    if !registry.is_image_provider("xenora_fixture.dll") {
     let s = state.clone();
     registry.register_with_status("xenora_fixture.dll", "DispatchFixtureCompletion", ServiceStatus::Implemented, move |args, cpu, memory| {
         let call = Call::new(args, cpu, memory);
@@ -19975,6 +20256,7 @@ pub fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
         let result: u64 = handlers::dispatch_fixture_completion(&mut context, a0)?;
         Ok(result.place(cpu))
     });
+    }
     let module_context = crate::services::modules::ModuleServiceContext::new(registry);
     let s = state.clone();
     registry.register_with_status("kernel32.dll", "GetModuleHandleA", ServiceStatus::Partial, move |args, cpu, memory| {
@@ -20081,7 +20363,237 @@ pub fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
         let result: u64 = handlers::get_proc_address(&mut context, &module_context, a0, a1)?;
         Ok(result.place(cpu))
     });
+    let s = state.clone();
+    registry.register_with_status("msacm32.dll", "acmGetVersion", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let _ = args;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::acm_get_version(&mut context)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msacm32.dll", "acmMetrics", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::acm_metrics(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msacm32.dll", "acmDriverEnum", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::acm_driver_enum(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msacm32.dll", "acmDriverDetails", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::acm_driver_details(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msacm32.dll", "acmDriverAdd", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::acm_driver_add(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msacm32.dll", "acmDriverRemove", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::acm_driver_remove(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msacm32.dll", "acmDriverOpen", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::acm_driver_open(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msacm32.dll", "acmDriverClose", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::acm_driver_close(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msacm32.dll", "acmDriverPriority", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::acm_driver_priority(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msacm32.dll", "acmFormatEnum", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::acm_format_enum(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msacm32.dll", "acmFormatDetails", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::acm_format_details(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msacm32.dll", "acmFormatSuggest", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::acm_format_suggest(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msacm32.dll", "acmFormatTagEnum", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let a4 = call.u64(4)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::acm_format_tag_enum(&mut context, a0, a1, a2, a3, a4)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msacm32.dll", "acmFilterEnum", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let a4 = call.u64(4)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::acm_filter_enum(&mut context, a0, a1, a2, a3, a4)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msacm32.dll", "acmFilterDetails", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::acm_filter_details(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msacm32.dll", "acmStreamOpen", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let a4 = call.u64(4)?;
+        let a5 = call.u64(5)?;
+        let a6 = call.u64(6)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::acm_stream_open(&mut context, a0, a1, a2, a3, a4, a5, a6)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msacm32.dll", "acmStreamClose", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::acm_stream_close(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msacm32.dll", "acmStreamSize", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::acm_stream_size(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msacm32.dll", "acmStreamMessage", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::acm_stream_message(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msacm32.dll", "acmStreamPrepareHeader", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::acm_stream_prepare_header(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msacm32.dll", "acmStreamUnprepareHeader", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::acm_stream_unprepare_header(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msacm32.dll", "acmStreamConvert", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::acm_stream_convert(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
     for service in &SERVICES {
+        if registry.is_image_provider(service.library) { continue; }
         for alias in service.aliases {
             if let Err(error) = registry.try_alias(alias, service.library, service.symbol) {
                 panic!("{error}");

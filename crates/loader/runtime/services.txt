@@ -8435,3 +8435,160 @@ module_service kernel32.dll GetProcAddress(module: handle, name: ptr) -> ptr
     fails 0 with ERROR_INVALID_HANDLE for an unloaded module, ERROR_PROC_NOT_FOUND when neither the dynamic exports nor the service table resolve the name; unreadable guest names can fault
     ref libloaderapi.h GetProcAddress
     test modules::a_c_program_finds_itself_and_the_built_in_modules
+
+# msacm32.dll: the Audio Compression Manager. The service converts through the
+# codecs of the xenora-audio-codecs crate and keeps stream state between calls.
+
+service msacm32.dll acmGetVersion() -> u64
+    handler acm_get_version
+    status implemented
+    test runtime_acm::format_suggestion_answers_sixteen_bit_pcm
+    fails 0 always: this manager has one fixed version
+    ref msacm.h acmGetVersion
+
+service msacm32.dll acmMetrics(handle: handle, metric: u64, output: ptr) -> u64
+    handler acm_metrics
+    status implemented
+    test runtime_acm::format_suggestion_answers_sixteen_bit_pcm
+    fails 11 for a null output pointer, exactly as documented
+    ref msacm.h acmMetrics
+
+service msacm32.dll acmDriverEnum(callback: ptr, instance: u64, flags: u64) -> u64
+    handler acm_driver_enum
+    status partial
+    test runtime_acm::format_suggestion_answers_sixteen_bit_pcm
+    fails 8 because a guest callback is never run by this service
+    ref msacm.h acmDriverEnum
+
+service msacm32.dll acmDriverDetails(handle: handle, details: ptr, flags: u64) -> u64
+    handler acm_driver_details
+    status stub
+    test runtime_acm::format_suggestion_answers_sixteen_bit_pcm
+    fails 8 because no driver table is published
+    ref msacm.h acmDriverDetails
+
+service msacm32.dll acmDriverAdd(handle_out: ptr, instance: ptr, name: ptr, flags: u64) -> u64
+    handler acm_driver_add
+    status stub
+    test runtime_acm::format_suggestion_answers_sixteen_bit_pcm
+    fails 8 because no driver can be installed
+    ref msacm.h acmDriverAdd
+
+service msacm32.dll acmDriverRemove(handle: handle, flags: u64) -> u64
+    handler acm_driver_remove
+    status stub
+    test runtime_acm::format_suggestion_answers_sixteen_bit_pcm
+    fails 8 because no driver can be removed
+    ref msacm.h acmDriverRemove
+
+service msacm32.dll acmDriverOpen(handle_out: ptr, driver: handle, flags: u64) -> u64
+    handler acm_driver_open
+    status implemented
+    test runtime_acm::format_suggestion_answers_sixteen_bit_pcm
+    fails 11 for a null output pointer, exactly as documented
+    ref msacm.h acmDriverOpen
+
+service msacm32.dll acmDriverClose(handle: handle, flags: u64) -> u64
+    handler acm_driver_close
+    status implemented
+    test runtime_acm::format_suggestion_answers_sixteen_bit_pcm
+    fails 5 for an unknown driver handle, exactly as documented
+    ref msacm.h acmDriverClose
+
+service msacm32.dll acmDriverPriority(handle: handle, priority: u64, flags: u64) -> u64
+    handler acm_driver_priority
+    status stub
+    test runtime_acm::format_suggestion_answers_sixteen_bit_pcm
+    fails 8 because the built-in driver has a fixed priority
+    ref msacm.h acmDriverPriority
+
+service msacm32.dll acmFormatEnum(details: ptr, callback: ptr, instance: u64, flags: u64) -> u64
+    handler acm_format_enum
+    status partial
+    test runtime_acm::format_suggestion_answers_sixteen_bit_pcm
+    fails 8 because a guest callback is never run by this service
+    ref msacm.h acmFormatEnum
+
+service msacm32.dll acmFormatDetails(handle: handle, details: ptr, flags: u64) -> u64
+    handler acm_format_details
+    status stub
+    test runtime_acm::format_suggestion_answers_sixteen_bit_pcm
+    fails 8 because no format table is published
+    ref msacm.h acmFormatDetails
+
+service msacm32.dll acmFormatSuggest(source: ptr, dest: ptr, size: u64, flags: u64) -> u64
+    handler acm_format_suggest
+    status implemented
+    test runtime_acm::format_suggestion_answers_sixteen_bit_pcm
+    fails 11 for a null or short buffer and 13 for an invalid source format, exactly as documented
+    ref msacm.h acmFormatSuggest
+
+service msacm32.dll acmFormatTagEnum(handle: handle, details: ptr, callback: ptr, instance: u64, flags: u64) -> u64
+    handler acm_format_tag_enum
+    status stub
+    test runtime_acm::format_suggestion_answers_sixteen_bit_pcm
+    fails 8 because a guest callback is never run by this service
+    ref msacm.h acmFormatTagEnum
+
+service msacm32.dll acmFilterEnum(handle: handle, details: ptr, callback: ptr, instance: u64, flags: u64) -> u64
+    handler acm_filter_enum
+    status stub
+    test runtime_acm::format_suggestion_answers_sixteen_bit_pcm
+    fails 8 because a guest callback is never run by this service
+    ref msacm.h acmFilterEnum
+
+service msacm32.dll acmFilterDetails(handle: handle, details: ptr, flags: u64) -> u64
+    handler acm_filter_details
+    status stub
+    test runtime_acm::format_suggestion_answers_sixteen_bit_pcm
+    fails 8 because no filter table is published
+    ref msacm.h acmFilterDetails
+
+service msacm32.dll acmStreamOpen(handle_out: ptr, source: ptr, dest: ptr, filter: ptr, callback: ptr, instance: u64, flags: u64) -> u64
+    handler acm_stream_open
+    status implemented
+    test runtime_acm::mulaw_to_pcm_matches_the_python_oracle
+    fails 11 for null pointers and 13 for an invalid format, exactly as documented
+    ref msacm.h acmStreamOpen
+
+service msacm32.dll acmStreamClose(handle: handle, flags: u64) -> u64
+    handler acm_stream_close
+    status implemented
+    test runtime_acm::mulaw_to_pcm_matches_the_python_oracle
+    fails 5 for an unknown stream handle, exactly as documented
+    ref msacm.h acmStreamClose
+
+service msacm32.dll acmStreamSize(handle: handle, size: u64, output: ptr, flags: u64) -> u64
+    handler acm_stream_size
+    status implemented
+    test runtime_acm::format_suggestion_answers_sixteen_bit_pcm
+    fails 11 for a null output pointer, exactly as documented
+    ref msacm.h acmStreamSize
+
+service msacm32.dll acmStreamMessage(handle: handle, message: u64, param1: u64, param2: u64) -> u64
+    handler acm_stream_message
+    status implemented
+    test runtime_acm::mulaw_to_pcm_matches_the_python_oracle
+    fails 8 because the stream has no driver to receive the message
+    ref msacm.h acmStreamMessage
+
+service msacm32.dll acmStreamPrepareHeader(handle: handle, header: ptr, size: u64, flags: u64) -> u64
+    handler acm_stream_prepare_header
+    status implemented
+    test runtime_acm::mulaw_to_pcm_matches_the_python_oracle
+    fails 11 for a null header or a wrong cbStruct, exactly as documented
+    ref msacm.h acmStreamPrepareHeader
+
+service msacm32.dll acmStreamUnprepareHeader(handle: handle, header: ptr, size: u64, flags: u64) -> u64
+    handler acm_stream_unprepare_header
+    status implemented
+    test runtime_acm::mulaw_to_pcm_matches_the_python_oracle
+    fails 514 for a header that was never prepared, exactly as documented
+    ref msacm.h acmStreamUnprepareHeader
+
+service msacm32.dll acmStreamConvert(handle: handle, header: ptr, flags: u64) -> u64
+    handler acm_stream_convert
+    status implemented
+    test runtime_acm::ima_stereo_split_conversion_equals_one_call
+    fails 11 for null buffers and 514 for an unprepared header, exactly as documented
+    ref msacm.h acmStreamConvert

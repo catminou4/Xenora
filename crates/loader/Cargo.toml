@@ -14,6 +14,7 @@ workspace = true
 gpu-tests = []
 
 [dependencies]
+xenora-audio-codecs = { path = "../audio-codecs" }
 libc = "0.2"
 sha2 = "0.10"
 xenora-texture = { path = "../texture" }

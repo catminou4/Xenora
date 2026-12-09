@@ -9,6 +9,7 @@
 //! - Virtual memory: `VirtualAlloc`, `VirtualFree`, `VirtualProtect`, `VirtualQuery`
 //! - Xbox physical memory: `XMemAlloc`, `XMemFree`
 
+mod acm;
 mod advapi;
 mod codepages;
 mod com;
@@ -1818,6 +1819,271 @@ pub(crate) mod handlers {
         get_module_handle_ex_a, get_module_handle_ex_w, get_module_handle_w, get_proc_address,
         k32_get_module_information, rtl_pc_to_file_header,
     };
+
+
+    /// acmGetVersion answers the packed version of the manager.
+    pub fn acm_get_version(_context: &mut ServiceContext<'_>) -> Outcome<u64> {
+        Ok(super::acm::acm_get_version())
+    }
+
+    /// acmMetrics answers the documented metrics of the one built-in driver.
+    pub fn acm_metrics(
+        context: &mut ServiceContext<'_>,
+        _handle: u64,
+        metric: u64,
+        output: u64,
+    ) -> Outcome<u64> {
+        let teb = context.teb;
+        super::acm::acm_metrics_typed(context.state, context.memory, teb, metric, output)
+    }
+
+    /// acmDriverOpen opens the built-in driver.
+    pub fn acm_driver_open(
+        context: &mut ServiceContext<'_>,
+        handle_out: u64,
+        driver: u64,
+        flags: u64,
+    ) -> Outcome<u64> {
+        let teb = context.teb;
+        super::acm::acm_driver_open_typed(context.state, context.memory, teb, handle_out, driver, flags)
+    }
+
+    /// acmDriverClose closes a driver handle.
+    pub fn acm_driver_close(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        flags: u64,
+    ) -> Outcome<u64> {
+        let teb = context.teb;
+        super::acm::acm_driver_close_typed(context.state, teb, handle, flags)
+    }
+
+    /// acmFormatSuggest proposes a destination format.
+    pub fn acm_format_suggest(
+        context: &mut ServiceContext<'_>,
+        source: u64,
+        dest: u64,
+        dest_size: u64,
+        flags: u64,
+    ) -> Outcome<u64> {
+        let teb = context.teb;
+        super::acm::acm_format_suggest_typed(context.state, context.memory, teb, source, dest, dest_size, flags)
+    }
+
+    /// acmStreamOpen opens a conversion stream.
+    pub fn acm_stream_open(
+        context: &mut ServiceContext<'_>,
+        handle_out: u64,
+        source: u64,
+        dest: u64,
+        filter: u64,
+        callback: u64,
+        instance: u64,
+        flags: u64,
+    ) -> Outcome<u64> {
+        let teb = context.teb;
+        super::acm::acm_stream_open_typed(
+            context.state,
+            context.memory,
+            teb,
+            handle_out,
+            source,
+            dest,
+            filter,
+            callback,
+            instance,
+            flags,
+        )
+    }
+
+    /// acmStreamClose releases a conversion stream.
+    pub fn acm_stream_close(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        flags: u64,
+    ) -> Outcome<u64> {
+        let teb = context.teb;
+        super::acm::acm_stream_close_typed(context.state, context.memory, teb, handle, flags)
+    }
+
+    /// acmStreamSize answers the destination size of a source size.
+    pub fn acm_stream_size(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        source_bytes: u64,
+        size_out: u64,
+        flags: u64,
+    ) -> Outcome<u64> {
+        let teb = context.teb;
+        super::acm::acm_stream_size_typed(context.state, context.memory, teb, handle, source_bytes, size_out, flags)
+    }
+
+    /// acmStreamMessage refuses driver messages.
+    pub fn acm_stream_message(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        message: u64,
+        param1: u64,
+        param2: u64,
+    ) -> Outcome<u64> {
+        let teb = context.teb;
+        super::acm::acm_stream_message_typed(context.state, teb, handle, message, param1, param2)
+    }
+
+    /// acmStreamPrepareHeader validates a stream header.
+    pub fn acm_stream_prepare_header(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        header: u64,
+        size: u64,
+        flags: u64,
+    ) -> Outcome<u64> {
+        let teb = context.teb;
+        super::acm::acm_stream_prepare_typed(context.state, context.memory, teb, handle, header, size, flags)
+    }
+
+    /// acmStreamUnprepareHeader clears the prepared flag.
+    pub fn acm_stream_unprepare_header(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        header: u64,
+        size: u64,
+        flags: u64,
+    ) -> Outcome<u64> {
+        let teb = context.teb;
+        super::acm::acm_stream_unprepare_typed(context.state, context.memory, teb, handle, header, size, flags)
+    }
+
+    /// acmStreamConvert converts the prepared source bytes.
+    pub fn acm_stream_convert(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        header: u64,
+        flags: u64,
+    ) -> Outcome<u64> {
+        let teb = context.teb;
+        super::acm::acm_stream_convert_typed(context.state, context.memory, teb, handle, header, flags)
+    }
+
+    /// acmDriverEnum needs a guest callback, which this service does not run.
+    pub fn acm_driver_enum(
+        context: &mut ServiceContext<'_>,
+        callback: u64,
+        instance: u64,
+        flags: u64,
+    ) -> Outcome<u64> {
+        let _ = (instance, flags);
+        let teb = context.teb;
+        super::acm::acm_not_supported_typed(context.state, teb, callback)
+    }
+
+    /// acmDriverDetails needs a driver table this service does not have.
+    pub fn acm_driver_details(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        details: u64,
+        flags: u64,
+    ) -> Outcome<u64> {
+        let _ = flags;
+        if details == 0 {
+            let teb = context.teb;
+            return super::acm::acm_not_supported_typed(context.state, teb, 0);
+        }
+        super::acm::acm_not_supported_typed(context.state, context.teb, handle)
+    }
+
+    /// acmDriverAdd cannot install a driver.
+    pub fn acm_driver_add(
+        context: &mut ServiceContext<'_>,
+        handle_out: u64,
+        instance: u64,
+        name: u64,
+        flags: u64,
+    ) -> Outcome<u64> {
+        let _ = (instance, name, flags);
+        super::acm::acm_not_supported_typed(context.state, context.teb, handle_out)
+    }
+
+    /// acmDriverRemove cannot remove a driver.
+    pub fn acm_driver_remove(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        flags: u64,
+    ) -> Outcome<u64> {
+        let _ = flags;
+        super::acm::acm_not_supported_typed(context.state, context.teb, handle)
+    }
+
+    /// acmDriverPriority cannot change a driver priority.
+    pub fn acm_driver_priority(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        priority: u64,
+        flags: u64,
+    ) -> Outcome<u64> {
+        let _ = (priority, flags);
+        super::acm::acm_not_supported_typed(context.state, context.teb, handle)
+    }
+
+    /// acmFormatEnum needs a guest callback, which this service does not run.
+    pub fn acm_format_enum(
+        context: &mut ServiceContext<'_>,
+        details: u64,
+        callback: u64,
+        instance: u64,
+        flags: u64,
+    ) -> Outcome<u64> {
+        let _ = (details, instance, flags);
+        super::acm::acm_not_supported_typed(context.state, context.teb, callback)
+    }
+
+    /// acmFormatDetails has no format table to describe.
+    pub fn acm_format_details(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        details: u64,
+        flags: u64,
+    ) -> Outcome<u64> {
+        let _ = (details, flags);
+        super::acm::acm_not_supported_typed(context.state, context.teb, handle)
+    }
+
+    /// acmFormatTagEnum needs a guest callback, which this service does not run.
+    pub fn acm_format_tag_enum(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        details: u64,
+        callback: u64,
+        instance: u64,
+        flags: u64,
+    ) -> Outcome<u64> {
+        let _ = (handle, details, instance, flags);
+        super::acm::acm_not_supported_typed(context.state, context.teb, callback)
+    }
+
+    /// acmFilterEnum needs a guest callback, which this service does not run.
+    pub fn acm_filter_enum(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        details: u64,
+        callback: u64,
+        instance: u64,
+        flags: u64,
+    ) -> Outcome<u64> {
+        let _ = (handle, details, instance, flags);
+        super::acm::acm_not_supported_typed(context.state, context.teb, callback)
+    }
+
+    /// acmFilterDetails has no filter table to describe.
+    pub fn acm_filter_details(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        details: u64,
+        flags: u64,
+    ) -> Outcome<u64> {
+        let _ = (details, flags);
+        super::acm::acm_not_supported_typed(context.state, context.teb, handle)
+    }
 
     /// GetProcessHeap answers the process heap handle.
     pub fn get_process_heap(_context: &mut ServiceContext<'_>) -> Outcome<u64> {

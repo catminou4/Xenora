@@ -278,6 +278,7 @@ dependencies = [
  "libc",
  "sha2",
  "xenora-audio",
+ "xenora-audio-codecs",
  "xenora-metal",
  "xenora-shader",
  "xenora-texture",

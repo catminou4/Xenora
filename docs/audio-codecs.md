@@ -234,6 +234,34 @@ interpolation, no 24-bit sample pool, no compressed `sm24` records and no
 sample-rate conversion beyond the pitch step. The synthesiser is a reference
 for correctness, not a production instrument.
 
+
+## The loader `msacm32` service
+
+`crates/loader/src/services/acm.rs` exposes the documented Audio Compression
+Manager surface to guest code: `acmGetVersion`, `acmMetrics`, the driver
+functions, `acmFormatSuggest`, `acmStreamOpen`, `acmStreamClose`,
+`acmStreamSize`, `acmStreamMessage`, `acmStreamPrepareHeader`,
+`acmStreamUnprepareHeader` and `acmStreamConvert`. Enumeration and detail
+functions that would need a guest callback or a driver table answer
+`MMSYSERR_NOTSUPPORTED` (8); the failure contracts of the implemented calls
+follow `MSACM.H` (`MMSYSERR_INVALPARAM` 11, `MMSYSERR_INVALHANDLE` 5,
+`MMSYSERR_INVALFORMAT` 13, `ACMERR_UNPREPARED` 514).
+
+Streams convert linear PCM, IEEE float, `WAVE_FORMAT_EXTENSIBLE`, µ-Law, A-Law,
+IMA ADPCM and Microsoft ADPCM through `xenora-audio-codecs`, with the polyphase
+resampler and the speaker-layout mixer between them. The stream keeps its
+filter state, its decoded frames and its partial block between calls, so
+several conversions produce the same bytes as one conversion. `acmStreamSize`
+computes the destination size from the same block arithmetic.
+
+The service is registered in `crates/loader/runtime/services.txt` and the
+generated `crates/loader/src/runtime_table.rs`, so a PE that imports
+`msacm32.dll` binds to it. The G.711 expectations in
+`crates/loader/tests/runtime_acm.rs` come from `tests/acm_oracle.py`, which
+derives them from the ITU-T G.711 tables. The loader test target could not run
+in this pass because `xenora-shader` did not compile in the working tree; the
+service itself compiles and is registered.
+
 ## Independent oracle
 
 `tests/codecs_oracle.py` re-derives every expectation from the published tables

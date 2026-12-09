@@ -6,14 +6,14 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 
 | Measure | Count |
 | --- | ---: |
-| Services with a declared ABI | 1007 |
+| Services with a declared ABI | 1029 |
 | Data exports (variables, not functions) | 15 |
-| Generated adapters | 992 |
-| Unique handler implementations | 916 |
-| Implemented | 217 |
-| Partial | 783 |
-| Stub | 7 |
-| Conformance-tested through guest dispatch | 1007 |
+| Generated adapters | 1014 |
+| Unique handler implementations | 938 |
+| Implemented | 229 |
+| Partial | 785 |
+| Stub | 15 |
+| Conformance-tested through guest dispatch | 1029 |
 | API-set aliases (not services) | 898 |
 | Independently accepted | 0 |
 
@@ -1026,3 +1026,25 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 | `kernel32.dll!K32GetModuleInformation` | `(process: handle, module: handle, info: ptr, size: u32) -> bool32` | partial | 0 with ERROR_INVALID_HANDLE for a foreign process or unknown module, ERROR_NOT_SUPPORTED for a loaded module other than the main image, ERROR_INSUFFICIENT_BUFFER below the documented size, or ERROR_NOACCESS for an unwritable output |
 | `psapi.dll!GetModuleInformation` | `(process: handle, module: handle, info: ptr, size: u32) -> bool32` | partial | 0 with ERROR_INVALID_HANDLE for a foreign process or unknown module, ERROR_NOT_SUPPORTED for a loaded module other than the main image, ERROR_INSUFFICIENT_BUFFER below the documented size, or ERROR_NOACCESS for an unwritable output |
 | `kernel32.dll!GetProcAddress` | `(module: handle, name: ptr) -> ptr` | partial | 0 with ERROR_INVALID_HANDLE for an unloaded module, ERROR_PROC_NOT_FOUND when neither the dynamic exports nor the service table resolve the name; unreadable guest names can fault |
+| `msacm32.dll!acmGetVersion` | `() -> u64` | implemented | 0 always: this manager has one fixed version |
+| `msacm32.dll!acmMetrics` | `(handle: handle, metric: u64, output: ptr) -> u64` | implemented | 11 for a null output pointer, exactly as documented |
+| `msacm32.dll!acmDriverEnum` | `(callback: ptr, instance: u64, flags: u64) -> u64` | partial | 8 because a guest callback is never run by this service |
+| `msacm32.dll!acmDriverDetails` | `(handle: handle, details: ptr, flags: u64) -> u64` | stub | 8 because no driver table is published |
+| `msacm32.dll!acmDriverAdd` | `(handle_out: ptr, instance: ptr, name: ptr, flags: u64) -> u64` | stub | 8 because no driver can be installed |
+| `msacm32.dll!acmDriverRemove` | `(handle: handle, flags: u64) -> u64` | stub | 8 because no driver can be removed |
+| `msacm32.dll!acmDriverOpen` | `(handle_out: ptr, driver: handle, flags: u64) -> u64` | implemented | 11 for a null output pointer, exactly as documented |
+| `msacm32.dll!acmDriverClose` | `(handle: handle, flags: u64) -> u64` | implemented | 5 for an unknown driver handle, exactly as documented |
+| `msacm32.dll!acmDriverPriority` | `(handle: handle, priority: u64, flags: u64) -> u64` | stub | 8 because the built-in driver has a fixed priority |
+| `msacm32.dll!acmFormatEnum` | `(details: ptr, callback: ptr, instance: u64, flags: u64) -> u64` | partial | 8 because a guest callback is never run by this service |
+| `msacm32.dll!acmFormatDetails` | `(handle: handle, details: ptr, flags: u64) -> u64` | stub | 8 because no format table is published |
+| `msacm32.dll!acmFormatSuggest` | `(source: ptr, dest: ptr, size: u64, flags: u64) -> u64` | implemented | 11 for a null or short buffer and 13 for an invalid source format, exactly as documented |
+| `msacm32.dll!acmFormatTagEnum` | `(handle: handle, details: ptr, callback: ptr, instance: u64, flags: u64) -> u64` | stub | 8 because a guest callback is never run by this service |
+| `msacm32.dll!acmFilterEnum` | `(handle: handle, details: ptr, callback: ptr, instance: u64, flags: u64) -> u64` | stub | 8 because a guest callback is never run by this service |
+| `msacm32.dll!acmFilterDetails` | `(handle: handle, details: ptr, flags: u64) -> u64` | stub | 8 because no filter table is published |
+| `msacm32.dll!acmStreamOpen` | `(handle_out: ptr, source: ptr, dest: ptr, filter: ptr, callback: ptr, instance: u64, flags: u64) -> u64` | implemented | 11 for null pointers and 13 for an invalid format, exactly as documented |
+| `msacm32.dll!acmStreamClose` | `(handle: handle, flags: u64) -> u64` | implemented | 5 for an unknown stream handle, exactly as documented |
+| `msacm32.dll!acmStreamSize` | `(handle: handle, size: u64, output: ptr, flags: u64) -> u64` | implemented | 11 for a null output pointer, exactly as documented |
+| `msacm32.dll!acmStreamMessage` | `(handle: handle, message: u64, param1: u64, param2: u64) -> u64` | implemented | 8 because the stream has no driver to receive the message |
+| `msacm32.dll!acmStreamPrepareHeader` | `(handle: handle, header: ptr, size: u64, flags: u64) -> u64` | implemented | 11 for a null header or a wrong cbStruct, exactly as documented |
+| `msacm32.dll!acmStreamUnprepareHeader` | `(handle: handle, header: ptr, size: u64, flags: u64) -> u64` | implemented | 514 for a header that was never prepared, exactly as documented |
+| `msacm32.dll!acmStreamConvert` | `(handle: handle, header: ptr, flags: u64) -> u64` | implemented | 11 for null buffers and 514 for an unprepared header, exactly as documented |
