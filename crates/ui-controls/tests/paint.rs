@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use xenora_ui_controls::paint::{
-    BUTTON_FACE, BUTTON_SHADOW, CELL_WIDTH, DARK_SHADOW, HIGHLIGHT, HIGHLIGHT_TEXT, Rect,
-    SCROLL_TRACK, Surface, WINDOW, WINDOW_TEXT, draw_button, draw_edit, draw_scrollbar,
-    draw_static, glyph, text_width,
+    BUTTON_FACE, BUTTON_SHADOW, CELL_WIDTH, DARK_SHADOW, GRAY_TEXT, HIGHLIGHT, HIGHLIGHT_TEXT,
+    Rect, SCROLL_TRACK, Surface, WINDOW, WINDOW_TEXT, draw_button, draw_combo_box, draw_edit,
+    draw_list_box, draw_scrollbar, draw_static, glyph, text_width,
 };
 use xenora_ui_controls::scroll::{Orientation, ScrollBar};
 
@@ -126,6 +126,93 @@ fn a_scrollbar_thumb_follows_the_position_and_page() {
     assert!(flat.set_range(0, 0, 0));
     draw_scrollbar(&mut surface, rect, &flat, true);
     assert_eq!(surface.pixel(8, 50), Some(SCROLL_TRACK.rgba()));
+}
+
+#[test]
+fn a_list_box_highlights_one_row_and_stops_at_the_bottom_border() {
+    let mut canvas = surface(70, 40);
+    let rect = Rect::new(2, 2, 60, 36);
+    draw_list_box(&mut canvas, rect, &[b"ONE", b"TWO", b"THREE"], 1, true);
+    assert_eq!(canvas.pixel(2, 2), Some(BUTTON_SHADOW.rgba()));
+    // Row zero starts at (4, 4); O's left column is empty on the top row.
+    assert_eq!(canvas.pixel(4, 5), Some(WINDOW_TEXT.rgba()));
+    // Row one is selected: the band starts one pixel above its glyphs and the
+    // gap after "TWO" stays highlighted.
+    assert_eq!(canvas.pixel(3, 11), Some(HIGHLIGHT.rgba()));
+    assert_eq!(canvas.pixel(16, 12), Some(HIGHLIGHT.rgba()));
+    // T's left column is a full bar, drawn in highlight text.
+    assert_eq!(canvas.pixel(4, 12), Some(HIGHLIGHT_TEXT.rgba()));
+    // Row two is unselected black text again.
+    assert_eq!(canvas.pixel(4, 20), Some(WINDOW_TEXT.rgba()));
+
+    // A disabled box keeps the selection index but paints no band and grey text.
+    let mut disabled = surface(70, 40);
+    draw_list_box(&mut disabled, rect, &[b"ONE", b"TWO", b"THREE"], 1, false);
+    assert_eq!(disabled.pixel(3, 11), Some(WINDOW.rgba()));
+    assert_eq!(disabled.pixel(4, 12), Some(GRAY_TEXT.rgba()));
+
+    // A row that would need pixels past the bottom border is not drawn at all.
+    let mut clipped = surface(70, 20);
+    draw_list_box(
+        &mut clipped,
+        Rect::new(2, 2, 60, 13),
+        &[b"ONE", b"TWO"],
+        0,
+        true,
+    );
+    assert_eq!(clipped.pixel(3, 3), Some(HIGHLIGHT.rgba()));
+    assert_eq!(clipped.pixel(4, 5), Some(HIGHLIGHT_TEXT.rgba()));
+    assert_eq!(clipped.pixel(4, 12), Some(WINDOW.rgba()));
+
+    // Nine pixels leave room for the seven-pixel band above the border; the
+    // border row stays shadow colour.
+    let mut exact = surface(70, 20);
+    draw_list_box(&mut exact, Rect::new(2, 2, 60, 9), &[b"ONE"], 0, true);
+    assert_eq!(exact.pixel(3, 9), Some(HIGHLIGHT.rgba()));
+    assert_eq!(exact.pixel(3, 10), Some(BUTTON_SHADOW.rgba()));
+    // At eight pixels the band would cover the border, so no row is drawn.
+    let mut tight = surface(70, 20);
+    draw_list_box(&mut tight, Rect::new(2, 2, 60, 8), &[b"ONE"], 0, true);
+    assert_eq!(tight.pixel(3, 9), Some(BUTTON_SHADOW.rgba()));
+    assert_eq!(tight.pixel(4, 5), Some(WINDOW.rgba()));
+}
+
+#[test]
+fn a_combo_box_centres_its_text_before_the_arrow_field() {
+    let mut canvas = surface(60, 24);
+    let rect = Rect::new(0, 0, 44, 16);
+    draw_combo_box(&mut canvas, rect, b"TWO", true);
+    assert_eq!(canvas.pixel(0, 0), Some(BUTTON_SHADOW.rgba()));
+    assert_eq!(canvas.pixel(1, 1), Some(BUTTON_FACE.rgba()));
+    // Text starts at (3, (16 - 5) / 2) and T's left column is a full bar.
+    assert_eq!(canvas.pixel(3, 5), Some(WINDOW_TEXT.rgba()));
+    // The arrow field starts 16 pixels before the right border, and its 3x3
+    // mark sits in the middle of the fourteen-pixel inner height.
+    assert_eq!(canvas.pixel(27, 1), Some(BUTTON_SHADOW.rgba()));
+    assert_eq!(canvas.pixel(28, 1), Some(BUTTON_FACE.rgba()));
+    assert_eq!(canvas.pixel(34, 7), Some(DARK_SHADOW.rgba()));
+
+    // A disabled box uses COLOR_GRAYTEXT.
+    let mut disabled = surface(60, 24);
+    draw_combo_box(&mut disabled, rect, b"TWO", false);
+    assert_eq!(disabled.pixel(3, 5), Some(GRAY_TEXT.rgba()));
+
+    // Only three four-pixel cells fit before the arrow field.
+    let mut narrow = surface(60, 24);
+    draw_combo_box(&mut narrow, Rect::new(0, 0, 34, 16), b"ABCD", true);
+    assert_eq!(narrow.pixel(7, 5), Some(WINDOW_TEXT.rgba()));
+    assert_eq!(narrow.pixel(15, 5), Some(BUTTON_FACE.rgba()));
+
+    // A field shorter than the five-pixel glyph shows no text at all, and a
+    // one-pixel-wide arrow field keeps its mark inside the borders.
+    let mut short = surface(60, 24);
+    draw_combo_box(&mut short, Rect::new(0, 0, 44, 4), b"TWO", true);
+    assert_eq!(short.pixel(3, 1), Some(BUTTON_FACE.rgba()));
+    let mut thin = surface(60, 24);
+    draw_combo_box(&mut thin, Rect::new(0, 0, 3, 8), b"TWO", true);
+    assert_eq!(thin.pixel(0, 3), Some(BUTTON_SHADOW.rgba()));
+    assert_eq!(thin.pixel(1, 3), Some(DARK_SHADOW.rgba()));
+    assert_eq!(thin.pixel(2, 3), Some(BUTTON_SHADOW.rgba()));
 }
 
 #[test]

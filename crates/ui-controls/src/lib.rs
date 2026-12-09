@@ -13,7 +13,8 @@
 //! - [`edit`] is a bounded single-line edit buffer with a caret and selection.
 //! - [`scroll`] is a vertical or horizontal scrollbar with track geometry.
 //! - [`paint`] is a deterministic RGBA surface with a 3x5 bitmap font and the
-//!   chrome of the static, button, edit and scrollbar controls.
+//!   chrome of the static, button, edit, list box, combo box and scrollbar
+//!   controls.
 //! - [`clipboard`] is a process clipboard with Unicode and ANSI text formats.
 //!
 //! Every parser validates lengths and alignment before it reads and refuses

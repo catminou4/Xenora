@@ -6,9 +6,9 @@
 //! A window belongs to its creating guest thread and to an optional parent.
 //! A child of a registered guest class runs the guest procedure. A child of a
 //! system class keeps the text and control state that the `WM_*` and `*M_*`
-//! messages read and write. `paint.rs` renders the static, button, edit and
-//! scrollbar controls into an in-memory surface; there is no host device
-//! context, activation or hardware input.
+//! messages read and write. `paint.rs` renders the static, button, edit, list
+//! box, combo box and scrollbar controls into an in-memory surface; there is
+//! no host device context, activation or hardware input.
 
 use super::{MODULE, MSG_SIZE, MessageQueues, WM_CLOSE, discard_window_messages};
 use crate::cpu::ExitReason;
@@ -87,6 +87,11 @@ const LB_SETCURSEL: u64 = 0x0186;
 const LB_GETCURSEL: u64 = 0x0188;
 const LB_GETTEXT: u64 = 0x0189;
 const LB_GETCOUNT: u64 = 0x018b;
+const CB_ADDSTRING: u64 = 0x0143;
+const CB_GETCOUNT: u64 = 0x0146;
+const CB_GETCURSEL: u64 = 0x0147;
+const CB_GETLBTEXT: u64 = 0x0148;
+const CB_SETCURSEL: u64 = 0x014e;
 const SBM_SETPOS: u64 = 0x00e0;
 const SBM_GETPOS: u64 = 0x00e1;
 const SBM_SETRANGE: u64 = 0x00e2;
@@ -1344,6 +1349,8 @@ pub(super) fn dispatch_system_message(
     }
     let window = windows.windows.get_mut(&hwnd)?;
     let mut repaint = false;
+    let is_list_box = matches!(window.kind, WindowKind::System(SystemClass::ListBox));
+    let is_combo_box = matches!(window.kind, WindowKind::System(SystemClass::ComboBox));
     let result = match message {
         WM_SETTEXT => {
             let text = read_ansi_text(memory, lparam, MAX_WINDOW_TEXT_BYTES).ok()?;
@@ -1419,26 +1426,57 @@ pub(super) fn dispatch_system_message(
             let (start, end) = ordered_selection(window.selection);
             Some(u64::from(start) | (u64::from(end) << 16))
         }
-        LB_ADDSTRING => {
+        // A list box answers LB_* only; a combo box answers CB_*. The same
+        // item vector backs both, so an item message sent to the other class
+        // must not change it. Both controls repaint their parent when an item
+        // or the current selection changes.
+        LB_ADDSTRING if is_list_box => {
             let text = read_ansi_text(memory, lparam, MAX_WINDOW_TEXT_BYTES).ok()?;
             window.items.push(text);
+            repaint = true;
             Some((window.items.len() - 1) as u64)
         }
-        LB_GETCOUNT => Some(window.items.len() as u64),
-        LB_GETTEXT => {
+        CB_ADDSTRING if is_combo_box => {
+            let text = read_ansi_text(memory, lparam, MAX_WINDOW_TEXT_BYTES).ok()?;
+            // CBS_SORT is not modelled, so items keep insertion order.
+            window.items.push(text);
+            repaint = true;
+            Some((window.items.len() - 1) as u64)
+        }
+        LB_GETCOUNT if is_list_box => Some(window.items.len() as u64),
+        CB_GETCOUNT if is_combo_box => Some(window.items.len() as u64),
+        LB_GETTEXT if is_list_box => {
             let index = wparam as usize;
             let item = window.items.get(index)?.clone();
             let copied = write_ansi_text(memory, lparam, u32::MAX, &item).ok()?;
             Some(u64::from(copied))
         }
-        LB_GETCURSEL => Some(window.selected as i64 as u64),
-        LB_SETCURSEL => {
+        CB_GETLBTEXT if is_combo_box => {
+            let index = wparam as usize;
+            let item = window.items.get(index)?.clone();
+            let copied = write_ansi_text(memory, lparam, u32::MAX, &item).ok()?;
+            Some(u64::from(copied))
+        }
+        LB_GETCURSEL if is_list_box => Some(window.selected as i64 as u64),
+        CB_GETCURSEL if is_combo_box => Some(window.selected as i64 as u64),
+        LB_SETCURSEL if is_list_box => {
             let index = wparam as i32;
             if index >= window.items.len() as i32 {
                 return Some(u64::MAX);
             }
             let previous = window.selected;
             window.selected = index;
+            repaint = true;
+            Some(previous as i64 as u64)
+        }
+        CB_SETCURSEL if is_combo_box => {
+            let index = wparam as i32;
+            if index >= window.items.len() as i32 {
+                return Some(u64::MAX);
+            }
+            let previous = window.selected;
+            window.selected = index;
+            repaint = true;
             Some(previous as i64 as u64)
         }
         SBM_SETPOS => {

@@ -3,19 +3,28 @@
 """Independent oracle for the headless desktop paint path.
 
 This script does not import the Rust crate and does not read its source. It
-builds the documented paint scene from the public Microsoft Learn colour and
-control rules, the font metrics and character set in
+builds the paint scenes from Xenora's fixed headless geometry, the public
+Microsoft Learn colour relationships, the font metrics and character set in
 ``docs/runtime/desktop-ui.md``, and its own 3x5 glyph table (the docs do not
 list per-pixel glyph data), then writes the expected RGBA surface, geometry
-and glyph chart as fixtures.
+and glyph chart as fixtures. The geometry is a project policy, not a Windows
+measurement; this is a second implementation, not an external renderer.
 
-The scene is one 160x96 window with a white client area and four children:
+The first scene is one 160x96 window with a white client area and four
+children:
 
 * a static at (8, 8, 60, 9) with the text ``HELLO``;
 * a checked button at (8, 24, 48, 20) with the text ``OK``;
 * an edit at (8, 52, 120, 20) with the text ``Item`` and bytes 0..2 selected;
 * a vertical scrollbar at (136, 8, 16, 80) with range 0..100, page 10 and
   position 50.
+
+The second scene is one 120x64 window with a white client area and two
+children:
+
+* a list box at (4, 4, 60, 52) with the items ``ONE``, ``TWO`` and ``THREE``
+  and index 1 selected;
+* a combo box at (72, 4, 44, 16) with the selected text ``TWO``.
 
 Usage:
     python3 scripts/audit/ui_paint_oracle.py --write  # rebuild the fixtures
@@ -33,22 +42,29 @@ ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = ROOT / "crates" / "ui-controls" / "tests" / "fixtures"
 SURFACE_NAME = "paint-scene.rgba"
 GEOMETRY_NAME = "paint-scene.json"
+CONTROLS_SURFACE_NAME = "controls-scene.rgba"
+CONTROLS_GEOMETRY_NAME = "controls-scene.json"
 FONT_NAME = "font-chart.txt"
 
 WIDTH = 160
 HEIGHT = 96
+CONTROLS_WIDTH = 120
+CONTROLS_HEIGHT = 64
 
 WHITE = (255, 255, 255)
 BLACK = (0, 0, 0)
 FACE = (240, 240, 240)
 SHADOW = (160, 160, 160)
 DARK = (105, 105, 105)
+GRAY = (109, 109, 109)
 TRACK = (227, 227, 227)
 HIGHLIGHT = (0, 120, 215)
 HIGHLIGHT_TEXT = (255, 255, 255)
 
 CELL_WIDTH = 4
 GLYPH_HEIGHT = 5
+LIST_ITEM_HEIGHT = 8
+COMBO_ARROW_WIDTH = 16
 
 # The 3x5 font chart from docs/runtime/desktop-ui.md: three columns per
 # glyph, bit 0 is the top row. Lower-case letters use the upper-case shape.
@@ -269,6 +285,115 @@ def build_surface():
     return bytes(canvas.pixels), geometry
 
 
+def draw_list_box(canvas, x, y, width, height, items, selected, enabled=True):
+    """White client, shadow border, one eight-pixel row per item.
+
+    The selected row gets a seven-pixel highlight band starting one pixel
+    above its text. Text is clipped to the client, a row that does not fit is
+    not drawn at all, and a disabled box uses gray text and no band.
+    """
+    canvas.fill(x, y, width, height, WHITE)
+    canvas.stroke(x, y, width, height, SHADOW)
+    if width <= 2 or height <= 2:
+        return
+    left = x + 2
+    right = x + width - 1
+    columns = max(right - left, 0) // CELL_WIDTH
+    bottom = y + height - 1
+    for index, item in enumerate(items):
+        top = y + 2 + index * LIST_ITEM_HEIGHT
+        # The seven-pixel band stays above the bottom border.
+        if top + LIST_ITEM_HEIGHT - 2 > bottom:
+            break
+        chosen = enabled and selected >= 0 and index == selected
+        if chosen:
+            canvas.fill(x + 1, top - 1, width - 2, LIST_ITEM_HEIGHT - 1, HIGHLIGHT)
+        if not enabled:
+            ink = GRAY
+        elif chosen:
+            ink = HIGHLIGHT_TEXT
+        else:
+            ink = BLACK
+        canvas.text(left, top, item[:columns], ink)
+
+
+def draw_combo_box(canvas, x, y, width, height, text, enabled=True):
+    """Face client, shadow border, a sixteen-pixel arrow field at the right,
+    vertically centred selected text at x + 3, and a 3x3 mark in the arrow.
+
+    The text is clipped before the arrow field. The drop-down list and the
+    editable field are not modelled.
+    """
+    canvas.fill(x, y, width, height, FACE)
+    canvas.stroke(x, y, width, height, SHADOW)
+    if width <= 2 or height <= 2:
+        return
+    arrow_width = min(COMBO_ARROW_WIDTH, width - 2)
+    arrow_x = x + width - 1 - arrow_width
+    arrow_y = y + 1
+    arrow_height = height - 2
+    canvas.fill(arrow_x, arrow_y, 1, arrow_height, SHADOW)
+    mark_width = min(3, arrow_width)
+    mark_height = min(3, arrow_height)
+    mark_x = arrow_x + arrow_width // 2 - mark_width // 2
+    mark_y = arrow_y + arrow_height // 2 - mark_height // 2
+    canvas.fill(mark_x, mark_y, mark_width, mark_height, DARK)
+    left = x + 3
+    columns = max(arrow_x - left, 0) // CELL_WIDTH
+    if arrow_height < GLYPH_HEIGHT:
+        return
+    text_y = arrow_y + (arrow_height - GLYPH_HEIGHT) // 2
+    canvas.text(left, text_y, text[:columns], BLACK if enabled else GRAY)
+
+
+def build_controls_scene():
+    canvas = Canvas(CONTROLS_WIDTH, CONTROLS_HEIGHT)
+    canvas.fill(0, 0, CONTROLS_WIDTH, CONTROLS_HEIGHT, WHITE)
+
+    lx, ly, lw, lh = 4, 4, 60, 52
+    draw_list_box(canvas, lx, ly, lw, lh, ["ONE", "TWO", "THREE"], 1)
+
+    cx, cy, cw, ch = 72, 4, 44, 16
+    draw_combo_box(canvas, cx, cy, cw, ch, "TWO")
+
+    arrow_x = cx + cw - 1 - COMBO_ARROW_WIDTH
+    arrow_y = cy + 1
+    mark_x = arrow_x + COMBO_ARROW_WIDTH // 2 - 1
+    mark_y = arrow_y + (ch - 2) // 2 - 1
+    geometry = {
+        "surface": {"width": CONTROLS_WIDTH, "height": CONTROLS_HEIGHT},
+        "window": {"background": list(WHITE) + [255]},
+        "list_box": {
+            "rect": [lx, ly, lw, lh],
+            "items": ["ONE", "TWO", "THREE"],
+            "selected": 1,
+            "item_height": LIST_ITEM_HEIGHT,
+            "text_origin": [lx + 2, ly + 2],
+            "selection_band": [lx + 1, ly + 2 + LIST_ITEM_HEIGHT - 1, lw - 2, LIST_ITEM_HEIGHT - 1],
+            "key_pixels": [
+                {"point": [lx, ly], "color": list(SHADOW) + [255]},
+                {"point": [lx + 2, ly + 3], "color": list(BLACK) + [255]},
+                {"point": [lx + 1, ly + 10], "color": list(HIGHLIGHT) + [255]},
+                {"point": [lx + 2, ly + 10], "color": list(HIGHLIGHT_TEXT) + [255]},
+                {"point": [lx + 2, ly + 18], "color": list(BLACK) + [255]},
+            ],
+        },
+        "combo_box": {
+            "rect": [cx, cy, cw, ch],
+            "text": "TWO",
+            "text_origin": [cx + 3, cy + max(ch - GLYPH_HEIGHT, 0) // 2],
+            "arrow": [arrow_x, arrow_y, COMBO_ARROW_WIDTH, ch - 2],
+            "key_pixels": [
+                {"point": [cx, cy], "color": list(SHADOW) + [255]},
+                {"point": [cx + 3, cy + 5], "color": list(BLACK) + [255]},
+                {"point": [arrow_x, arrow_y], "color": list(SHADOW) + [255]},
+                {"point": [mark_x, mark_y], "color": list(DARK) + [255]},
+            ],
+        },
+    }
+    return bytes(canvas.pixels), geometry
+
+
 def font_chart() -> bytes:
     """One line per documented glyph: code point and three column bytes."""
     lines = [
@@ -280,9 +405,14 @@ def font_chart() -> bytes:
 
 def expected_files():
     pixels, geometry = build_surface()
+    controls, controls_geometry = build_controls_scene()
     return {
         SURFACE_NAME: pixels,
         GEOMETRY_NAME: (json.dumps(geometry, indent=2, sort_keys=True) + "\n").encode(),
+        CONTROLS_SURFACE_NAME: controls,
+        CONTROLS_GEOMETRY_NAME: (
+            json.dumps(controls_geometry, indent=2, sort_keys=True) + "\n"
+        ).encode(),
         FONT_NAME: font_chart(),
     }
 
@@ -300,6 +430,7 @@ def main() -> int:
         for name, data in files.items():
             (FIXTURES / name).write_bytes(data)
         print(json.dumps(build_surface()[1], indent=2, sort_keys=True))
+        print(json.dumps(build_controls_scene()[1], indent=2, sort_keys=True))
         return 0
 
     errors = []

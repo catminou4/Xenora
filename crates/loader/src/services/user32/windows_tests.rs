@@ -787,3 +787,121 @@ fn bm_setcheck_repaints_a_checked_button_on_a_dialog_face() {
     let surface = table.windows[&parent].paint.as_ref().unwrap();
     assert_eq!(surface.pixel(9, 9), Some([240, 240, 240, 255]));
 }
+
+#[test]
+fn a_list_box_and_combo_box_paint_the_controls_oracle_scene() {
+    let (_, state, windows, mut memory) = setup();
+    let parent = insert_window(&windows, &state, 0);
+    let list = insert_window(&windows, &state, 1001);
+    let combo = insert_window(&windows, &state, 1002);
+    {
+        let mut table = windows.lock().expect("guest windows");
+        let window = table.windows.get_mut(&parent).unwrap();
+        window.rect = WindowRect {
+            x: 0,
+            y: 0,
+            width: 120,
+            height: 64,
+        };
+        window.visible = true;
+        {
+            let child = table.windows.get_mut(&list).unwrap();
+            child.kind = WindowKind::System(SystemClass::ListBox);
+            child.rect = WindowRect {
+                x: 4,
+                y: 4,
+                width: 60,
+                height: 52,
+            };
+            child.visible = true;
+            child.parent = parent;
+        }
+        {
+            let child = table.windows.get_mut(&combo).unwrap();
+            child.kind = WindowKind::System(SystemClass::ComboBox);
+            child.rect = WindowRect {
+                x: 72,
+                y: 4,
+                width: 44,
+                height: 16,
+            };
+            child.visible = true;
+            child.parent = parent;
+        }
+        let window = table.windows.get_mut(&parent).unwrap();
+        window.children.push(list);
+        window.children.push(combo);
+    }
+    // Each control is populated and selected through the same dispatcher
+    // that `SendMessageA` reaches, so the painted state is reachable from a
+    // guest message and not only from a test.
+    memory.write_bytes(0x1000, b"ONE\0").unwrap();
+    memory.write_bytes(0x1010, b"TWO\0").unwrap();
+    memory.write_bytes(0x1020, b"THREE\0").unwrap();
+    for (index, address) in [0x1000u64, 0x1010, 0x1020].into_iter().enumerate() {
+        assert_eq!(
+            dispatch_system_message(&windows, list, 0x0180, 0, address, &mut memory),
+            Some(index as u64)
+        );
+    }
+    // LB_SETCURSEL answers the previous index, -1 when none was selected.
+    assert_eq!(
+        dispatch_system_message(&windows, list, 0x0186, 1, 0, &mut memory),
+        Some(u64::MAX)
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, combo, 0x0143, 0, 0x1000, &mut memory),
+        Some(0)
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, combo, 0x0143, 0, 0x1010, &mut memory),
+        Some(1)
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, combo, 0x014e, 1, 0, &mut memory),
+        Some(u64::MAX)
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, combo, 0x0147, 0, 0, &mut memory),
+        Some(1)
+    );
+    // The item messages are class-gated: LB_ADDSTRING on the combo box does
+    // nothing and CB_GETCOUNT on the list box is not handled.
+    assert_eq!(
+        dispatch_system_message(&windows, combo, 0x0180, 0, 0x1000, &mut memory),
+        None
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, combo, 0x0146, 0, 0, &mut memory),
+        Some(2)
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, list, 0x0146, 0, 0, &mut memory),
+        None
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, combo, 0x0148, 1, 0x1100, &mut memory),
+        Some(3)
+    );
+    let mut selected = [0; 4];
+    memory.read_bytes(0x1100, &mut selected).unwrap();
+    assert_eq!(&selected[..3], b"TWO");
+    assert_eq!(
+        dispatch_system_message(&windows, parent, 0x000f, 0, 0, &mut memory),
+        Some(0)
+    );
+    let table = windows.lock().expect("guest windows");
+    let surface = table.windows[&parent].paint.as_ref().unwrap();
+    assert_eq!(surface.pixel(4, 4), Some([160, 160, 160, 255]));
+    assert_eq!(surface.pixel(5, 13), Some([0, 120, 215, 255]));
+    assert_eq!(surface.pixel(6, 14), Some([255, 255, 255, 255]));
+    assert_eq!(surface.pixel(6, 22), Some([0, 0, 0, 255]));
+    assert_eq!(surface.pixel(72, 4), Some([160, 160, 160, 255]));
+    assert_eq!(surface.pixel(75, 9), Some([0, 0, 0, 255]));
+    assert_eq!(surface.pixel(99, 5), Some([160, 160, 160, 255]));
+    assert_eq!(surface.pixel(106, 11), Some([105, 105, 105, 255]));
+    assert_eq!(
+        surface.pixels(),
+        include_bytes!("../../../../ui-controls/tests/fixtures/controls-scene.rgba")
+    );
+}

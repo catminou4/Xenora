@@ -66,6 +66,10 @@ pub const HIGHLIGHT: Color = Color::rgb(0, 120, 215);
 pub const HIGHLIGHT_TEXT: Color = Color::rgb(255, 255, 255);
 /// `COLOR_3DLIGHT`, used as the scrollbar track.
 pub const SCROLL_TRACK: Color = Color::rgb(227, 227, 227);
+/// Height of one list-box row: the glyph, one pixel above and two below.
+pub const LIST_ITEM_HEIGHT: i32 = 8;
+/// Width of a combo box's drop-down arrow field.
+pub const COMBO_ARROW_WIDTH: i32 = 16;
 
 /// A rectangle in pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -413,4 +417,112 @@ pub fn scrollbar_track(rect: Rect) -> TrackRect {
         width: (rect.width - 2).max(0),
         height: (rect.height - 2).max(0),
     }
+}
+
+/// Draw a list box: white client, one-pixel shadow border and one eight-pixel
+/// row per item starting two pixels inside the border. A selected row gets a
+/// highlight band with one pixel above and below its glyphs. Text is clipped
+/// to the client, and a disabled box uses `COLOR_GRAYTEXT` and draws no
+/// highlight.
+///
+/// The window model keeps one selected index, so the extended and multiple
+/// selection styles paint like the single selection style.
+pub fn draw_list_box(
+    surface: &mut Surface,
+    rect: Rect,
+    items: &[&[u8]],
+    selected: i32,
+    enabled: bool,
+) {
+    surface.fill_rect(rect, WINDOW);
+    surface.stroke_rect(rect, BUTTON_SHADOW);
+    if rect.width <= 2 || rect.height <= 2 {
+        return;
+    }
+    let left = rect.x.saturating_add(2);
+    let right = rect.x.saturating_add(rect.width).saturating_sub(1);
+    let columns = usize::try_from((right.saturating_sub(left)).max(0) / CELL_WIDTH).unwrap_or(0);
+    let bottom = rect.y.saturating_add(rect.height).saturating_sub(1);
+    for (index, item) in items.iter().enumerate() {
+        let Ok(index) = i32::try_from(index) else {
+            break;
+        };
+        let top = rect
+            .y
+            .saturating_add(2)
+            .saturating_add(index.saturating_mul(LIST_ITEM_HEIGHT));
+        // A row shows nothing unless its highlight band stays above the bottom
+        // border: the band has one pixel above the glyphs and one below.
+        if top.saturating_add(LIST_ITEM_HEIGHT - 2) > bottom {
+            break;
+        }
+        let chosen = enabled && selected >= 0 && index == selected;
+        if chosen {
+            surface.fill_rect(
+                Rect::new(
+                    rect.x.saturating_add(1),
+                    top.saturating_sub(1),
+                    rect.width.saturating_sub(2),
+                    LIST_ITEM_HEIGHT.saturating_sub(1),
+                ),
+                HIGHLIGHT,
+            );
+        }
+        let ink = if !enabled {
+            GRAY_TEXT
+        } else if chosen {
+            HIGHLIGHT_TEXT
+        } else {
+            WINDOW_TEXT
+        };
+        surface.draw_text(left, top, &item[..item.len().min(columns)], ink);
+    }
+}
+
+/// Draw a combo box: face client, one-pixel shadow border, one sixteen-pixel
+/// drop-down field at the right with a 3x3 mark, and the selected text
+/// vertically centred at the left. The drop-down list and the editable field
+/// of the drop-down style are not modelled, and the list never opens.
+///
+/// Text is clipped before the arrow field. A disabled box uses
+/// `COLOR_GRAYTEXT`.
+pub fn draw_combo_box(surface: &mut Surface, rect: Rect, text: &[u8], enabled: bool) {
+    surface.fill_rect(rect, BUTTON_FACE);
+    surface.stroke_rect(rect, BUTTON_SHADOW);
+    if rect.width <= 2 || rect.height <= 2 {
+        return;
+    }
+    let arrow_width = COMBO_ARROW_WIDTH.min(rect.width.saturating_sub(2));
+    let arrow_x = rect
+        .x
+        .saturating_add(rect.width)
+        .saturating_sub(1)
+        .saturating_sub(arrow_width);
+    let arrow_y = rect.y.saturating_add(1);
+    let arrow_height = rect.height.saturating_sub(2);
+    // One shadow line separates the text field from the arrow field.
+    surface.fill_rect(Rect::new(arrow_x, arrow_y, 1, arrow_height), BUTTON_SHADOW);
+    // The mark is centred but never wider than a narrow arrow field, so it
+    // cannot spill onto a border.
+    let mark_width = 3.min(arrow_width);
+    let mark_height = 3.min(arrow_height);
+    let mark_x = arrow_x
+        .saturating_add(arrow_width / 2)
+        .saturating_sub(mark_width / 2);
+    let mark_y = arrow_y
+        .saturating_add(arrow_height / 2)
+        .saturating_sub(mark_height / 2);
+    surface.fill_rect(
+        Rect::new(mark_x, mark_y, mark_width, mark_height),
+        DARK_SHADOW,
+    );
+    let left = rect.x.saturating_add(3);
+    let columns = usize::try_from((arrow_x.saturating_sub(left)).max(0) / CELL_WIDTH).unwrap_or(0);
+    // The glyph must fit the inner height; a shorter field shows no text.
+    if arrow_height < GLYPH_HEIGHT {
+        return;
+    }
+    let y = arrow_y.saturating_add((arrow_height - GLYPH_HEIGHT) / 2);
+    let ink = if enabled { WINDOW_TEXT } else { GRAY_TEXT };
+    surface.draw_text(left, y, &text[..text.len().min(columns)], ink);
 }

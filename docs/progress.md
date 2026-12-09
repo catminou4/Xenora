@@ -61,6 +61,18 @@ and Alt-letter selection, the edit-box non-steal case, a guest-class
 without the flag selected, and duplicate mnemonics resolved by tab order in
 both directions, at scheduler quanta 1, 64 and 1024.
 
+The painted system classes now include `ListBox` and `ComboBox`. A list box
+paints one eight-pixel row per item, clips text to its client and marks the
+selected index with a seven-pixel band; a combo box paints its sixteen-pixel
+arrow field and the selected item text. A combo box is populated and selected
+through `CB_ADDSTRING`, `CB_GETCOUNT`, `CB_GETCURSEL`, `CB_GETLBTEXT` and
+`CB_SETCURSEL`, and list-box messages are limited to a list box. A second
+independent Python paint scene rebuilds both controls pixel by pixel, and a
+loader test fills, selects and paints them through the control message
+dispatcher before it compares the whole surface. The combo box never opens, a
+list box has no scrolling or multiple selection, and both still need a Windows
+comparison.
+
 The desktop still has no host window or input, no IME, no compositor and no
 common-control classes; `comctl32`, `uxtheme`, `dwmapi` and `imm32` are bounded
 documented stubs. `WM_NEXTDLGCTL` does not change the default identifier or

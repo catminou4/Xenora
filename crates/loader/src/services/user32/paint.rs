@@ -5,17 +5,19 @@
 //! A window owns one RGBA client surface. [`render`] fills it with the window
 //! background, then paints each visible child with the chrome documented in
 //! `xenora_ui_controls::paint`: a static's text, a button's face and border,
-//! an edit's text and selection, and a scrollbar's thumb from its live range.
+//! an edit's text and selection, a list box's rows and selection, a combo
+//! box's field, arrow and selected text, and a scrollbar's thumb from its live
+//! range.
 //!
 //! `BeginPaint` and `EndPaint` drive this path, and so does `GetDC`/`ReleaseDC`
 //! and a `WM_PAINT` sent to a system control. The surface is kept in the window
 //! table, so a test can read the exact pixels instead of losing them.
 //!
 //! There is no device context, no clipping region, no font other than the
-//! 3x5 bitmap font, no theme and no menu bar. Only the four control classes
+//! 3x5 bitmap font, no theme and no menu bar. Only the six control classes
 //! named above paint. A window of any class fills its background; a child of
-//! another class paints nothing, so a list box or combo box child stays empty
-//! on the parent's background.
+//! another class paints nothing, so an unmodelled child stays empty on the
+//! parent's background.
 
 use super::windows::{ERROR_INVALID_WINDOW_HANDLE, SystemClass, WindowKind, WindowState};
 use super::{ERROR_INVALID_PARAMETER, ERROR_NOACCESS, MODULE, MessageQueues};
@@ -27,7 +29,8 @@ use std::sync::{Arc, Mutex};
 use xenora_ui_controls::clipboard::wide_from_ansi;
 use xenora_ui_controls::edit::EditBuffer;
 use xenora_ui_controls::paint::{
-    BUTTON_FACE, Rect, Surface, WINDOW, draw_button, draw_edit, draw_scrollbar, draw_static,
+    BUTTON_FACE, Rect, Surface, WINDOW, draw_button, draw_combo_box, draw_edit, draw_list_box,
+    draw_scrollbar, draw_static,
 };
 
 const FIRST_DC: u64 = 0x4443_0000_0000;
@@ -112,6 +115,21 @@ pub(super) fn render(windows: &mut WindowState, hwnd: u64) -> bool {
                     buffer.selection(),
                     child.enabled,
                 );
+            }
+            WindowKind::System(SystemClass::ListBox) => {
+                let items: Vec<&[u8]> = child.items.iter().map(Vec::as_slice).collect();
+                draw_list_box(&mut surface, rect, &items, child.selected, child.enabled);
+            }
+            WindowKind::System(SystemClass::ComboBox) => {
+                let text = if child.selected >= 0 {
+                    child
+                        .items
+                        .get(child.selected as usize)
+                        .map_or(child.text.as_slice(), Vec::as_slice)
+                } else {
+                    child.text.as_slice()
+                };
+                draw_combo_box(&mut surface, rect, text, child.enabled);
             }
             WindowKind::System(SystemClass::ScrollBar) => {
                 draw_scrollbar(&mut surface, rect, &child.scroll, child.enabled);

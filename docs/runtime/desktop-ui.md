@@ -70,8 +70,15 @@ regenerated for this change.
   `GetWindowTextA`, `GetWindowTextLengthA`, `SetDlgItemTextA`,
   `GetDlgItemTextA`, `EnableWindow`, `IsWindowEnabled`, `IsWindow`.
 - State per control: text, id, parent, children, rectangle, style, menu,
-  enabled/visible flags, check state, list-box items and selection, `EM_SETSEL`
-  selection, and a `ScrollBar` with range, page and position.
+  enabled/visible flags, check state, list-box or combo-box items and
+  selection, `EM_SETSEL` selection, and a `ScrollBar` with range, page and
+  position.
+- Item messages: a list box answers `LB_ADDSTRING`, `LB_GETCOUNT`,
+  `LB_GETTEXT`, `LB_GETCURSEL` and `LB_SETCURSEL`; a combo box answers
+  `CB_ADDSTRING`, `CB_GETCOUNT`, `CB_GETLBTEXT`, `CB_GETCURSEL` and
+  `CB_SETCURSEL`. Each message is refused by the other class, an item or
+  selection change repaints the parent, and both keep insertion order.
+  `CBS_SORT`, multiple selection and list-box scrolling are not modelled.
 
 ## Messages
 
@@ -132,6 +139,20 @@ Client rendering per class:
 - **Edit**: white fill, one-pixel shadow border, `EditBuffer` text at (3, 3);
   selected cells fill with the highlight colour and draw white glyphs. The
   buffer clamps `EM_SETSEL` offsets, so a wrong selection shows wrong pixels.
+- **ListBox**: white fill, one-pixel shadow border and one eight-pixel row per
+  item starting two pixels inside the border. The selected index gets a
+  seven-pixel highlight band with white glyphs; text is clipped to the client,
+  and a row is not drawn when its band would touch or cross the bottom border.
+  A disabled box draws no band and uses `COLOR_GRAYTEXT`. The model stores one
+  selected index, so the extended and multiple selection styles paint like the
+  single selection style, and the box has no top index or scroll position.
+- **ComboBox**: face fill, one-pixel shadow border, a sixteen-pixel arrow field
+  at the right with a shadow divider and a 3x3 dark mark, and the selected
+  item's text vertically centred in the inner height at `x + 3`. Text is
+  clipped before the arrow field and is not drawn when the inner height is less
+  than five pixels; a narrow arrow field shrinks the mark so it stays inside
+  the border. The drop-down list never opens and the editable field of the
+  drop-down style is not modelled.
 - **ScrollBar**: track fill, one-pixel shadow border, two 16-pixel arrow boxes
   with a 3x3 mark, and the thumb from `ScrollBar::thumb_rect`: page over span
   for the length, then the position over `max - page + 1` for the offset. The
@@ -158,9 +179,8 @@ is accepted and marks the control dirty, but it does not change the 3x5
 bitmap font, and no host font is measured.
 
 Not painted: title bar, frame, menu bar, a clip region (a child is clipped by
-the surface bounds only), list box, combo box, dialog children other than the
-four classes above, and any window that never receives `WM_PAINT` or
-`BeginPaint`. `crates/render2d` does not exist at this revision, so `paint.rs`
+the surface bounds only), dialog children other than the six classes above,
+and any window that never receives `WM_PAINT` or `BeginPaint`. `crates/render2d` does not exist at this revision, so `paint.rs`
 is the only raster path.
 
 `desktop.rs` owns the shared input state and the clipboard:
@@ -325,9 +345,10 @@ procedure with `WM_COMMAND` and bit 16 of `wParam` set; it does not post.
 
 - Painting is a headless raster path, not GDI: no device context can draw, no
   brush or pen or font object exists, there is no clip region, and only Static,
-  Button, Edit and ScrollBar paint. Chrome is a simplified one-pixel border, not
-  the native control drawing, and the 3x5 bitmap font covers only the
-  characters listed above.
+  Button, Edit, ListBox, ComboBox and ScrollBar paint. Chrome is a simplified
+  one-pixel border, not the native control drawing, and the 3x5 bitmap font
+  covers only the characters listed above. The combo box never opens and a list
+  box has no scrolling or multiple selection.
 - No host input: the pointer never moves, no key is down and the clipboard is
   process-local. A posted message is the only way to continue a modal dialog or
   to feed `IsDialogMessage`.
@@ -368,15 +389,16 @@ procedure with `WM_COMMAND` and bit 16 of `wParam` set; it does not post.
 
 ## Evidence
 
-- `cargo test -p xenora-ui-controls`: 34 tests (21 unit, 8 paint and 5 template
+- `cargo test -p xenora-ui-controls`: 36 tests (21 unit, 10 paint and 5 template
   fixture tests).
 - `cargo clippy -p xenora-ui-controls --all-targets -- -D warnings`: clean.
 - `python3 scripts/audit/ui_paint_oracle.py --check`: passes against
-  `crates/ui-controls/tests/fixtures/paint-scene.rgba`, `paint-scene.json` and
-  `font-chart.txt`.
+  `crates/ui-controls/tests/fixtures/paint-scene.rgba`, `paint-scene.json`,
+  `controls-scene.rgba`, `controls-scene.json` and `font-chart.txt`. The second
+  scene is a 120x64 white window with a list box and a combo box.
 - `python3 scripts/audit/ui_template_oracle.py --check`: passes.
 - `cargo build -p xenora-loader`: clean, no warnings.
-- `cargo test -p xenora-loader --lib`: 650 passed, 0 failed, 7 ignored. The new
+- `cargo test -p xenora-loader --lib`: 651 passed, 0 failed, 7 ignored. The new
   `a_real_wm_paint_renders_the_oracle_scene` test sends `WM_PAINT` to a 160x96
   window, checks literal pixels for the static glyph, the checked button, the
   edit selection and the scrollbar thumb, compares all 61,440 bytes with the
@@ -394,7 +416,15 @@ procedure with `WM_COMMAND` and bit 16 of `wParam` set; it does not post.
   sunken edge and that the dialog parent paints face colour 240. The
   `xenora-ui-controls` paint suite also compares all 43 documented glyphs with
   the Python oracle's font chart, so the font claim does not rest on the eight
-  letters of the scene.
+  letters of the scene. A sixth test builds a 120x64 window with a list box at
+  (4, 4, 60, 52) and a combo box at (72, 4, 44, 16). It fills both and selects
+  index 1 through the control dispatcher, proves that `LB_ADDSTRING` is not
+  handled by the combo box and that `CB_GETCOUNT` is not handled by the list
+  box, reads `CB_GETLBTEXT`, sends `WM_PAINT`, asserts the list border, the
+  selection band,
+  the white selected glyph, an unselected row, the combo border and text, its
+  arrow divider and its mark, then compares all 30,720 surface bytes with
+  `controls-scene.rgba`.
 - The tests ran locally on Apple Silicon with the sibling
   `xenora-shader` dev-dependency temporarily disabled because that crate does
   not build at this revision and is outside this change; the manifest was
