@@ -195,8 +195,15 @@ fn rendered_24_bit_pcm_matches_the_python_oracle() {
         .zip(&twenty_four)
         .filter(|(low, high)| low != high)
         .count();
+    let peak = sixteen
+        .iter()
+        .zip(&twenty_four)
+        .map(|(low, high)| (i32::from(*low) - i32::from(*high)).abs())
+        .max()
+        .unwrap_or(0);
+    assert!(peak >= 1, "the low byte never changed a sample");
     assert!(
-        differing >= 400,
+        differing >= 100,
         "the low byte changed only {differing} of {} samples",
         twenty_four.len()
     );

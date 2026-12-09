@@ -17,8 +17,10 @@
 //! - a region plays when the key and the velocity fall inside both the preset
 //!   zone range and the instrument zone range.
 //!
-//! Modulators (`pmod`, `imod`) are read but not applied: the synthesiser has
-//! no modulation matrix. The `smpl` chunk holds 16-bit little-endian samples.
+//! Modulators (`pmod`, `imod`) are attached to the region that owns them: the
+//! instrument list first, then the preset list, where a preset modulator with
+//! the same source and destination replaces the instrument one. The synthesiser
+//! applies them per voice. The `smpl` chunk holds 16-bit little-endian samples.
 //! An optional `sm24` chunk holds the low eight bits of 24-bit samples, so one
 //! pool sample is `smpl + sm24 / 256` in 16-bit units. The chunk is used only
 //! when `ifil` declares version 2.04 or later and its size is one byte per
@@ -48,6 +50,22 @@ pub struct SampleHeader {
     pub correction: i8,
     /// The kind of sample: mono, right, left, linked or ROM.
     pub sample_type: u16,
+}
+
+/// One `pmod` or `imod` record: a modulation rule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Modulator {
+    /// Source enumeration: index, CC flag, direction and polarity bits, and
+    /// the curve in bits 10 to 15.
+    pub source: u16,
+    /// Destination generator number.
+    pub destination: u16,
+    /// Amount, in the destination's units.
+    pub amount: i16,
+    /// Secondary source enumeration, or zero for no secondary source.
+    pub amount_source: u16,
+    /// Transform: 0 linear, 2 absolute value.
+    pub transform: u16,
 }
 
 /// One playable zone of a preset.
@@ -96,6 +114,14 @@ pub struct Region {
     pub sustain: f32,
     /// Release time, in timecents of a second.
     pub release: f32,
+    /// Low-pass cutoff, in absolute cents above 8.176 Hz.
+    pub filter_fc: f32,
+    /// Low-pass resonance at the cutoff, in centibels.
+    pub filter_q: f32,
+    /// Vibrato LFO rate, in absolute cents above 8.176 Hz.
+    pub vib_rate: f32,
+    /// Modulators of this region, instrument list then preset list.
+    pub modulators: Vec<Modulator>,
 }
 
 /// One preset with its flattened regions.
@@ -256,6 +282,15 @@ impl SoundFont {
         let inst = records(pdta, b"inst", 22)?;
         let ibag = records(pdta, b"ibag", 4)?;
         let igen = chunk(pdta, b"igen", false).ok_or(CodecError::Format("missing igen"))?;
+        let pmod = records(pdta, b"pmod", 10)?;
+        let imod = records(pdta, b"imod", 10)?;
+        let modulator_of = |record: &[u8]| Modulator {
+            source: le16(record, 0),
+            destination: le16(record, 2),
+            amount: le16(record, 4) as i16,
+            amount_source: le16(record, 6),
+            transform: le16(record, 8),
+        };
         if phdr.len() < 2 || inst.len() < 2 {
             return Err(CodecError::Format("no presets or instruments"));
         }
@@ -289,6 +324,16 @@ impl SoundFont {
                     pgen.len() / 4
                 };
                 let preset_gens = bag_generators(pgen, gen_from, gen_to);
+                let preset_mod_from = usize::from(le16(zone_record, 2));
+                let preset_mod_to = if zone + 1 < pbag.len() {
+                    usize::from(le16(pbag[zone + 1], 2))
+                } else {
+                    pmod.len()
+                };
+                let preset_mods: Vec<Modulator> = pmod
+                    .get(preset_mod_from..preset_mod_to.min(pmod.len()))
+                    .map(|slice| slice.iter().map(|record| modulator_of(record)).collect())
+                    .unwrap_or_default();
                 let instrument = value_of(&preset_gens, 41, -1);
                 if instrument < 0 || usize::from(instrument as u16) + 1 >= inst.len() {
                     continue;
@@ -308,6 +353,25 @@ impl SoundFont {
                         igen.len() / 4
                     };
                     let gens = bag_generators(igen, gen_from, gen_to);
+                    let mod_from = usize::from(le16(ibag_record, 2));
+                    let mod_to = if zone_index + 1 < ibag.len() {
+                        usize::from(le16(ibag[zone_index + 1], 2))
+                    } else {
+                        imod.len()
+                    };
+                    let mut modulators: Vec<Modulator> = imod
+                        .get(mod_from..mod_to.min(imod.len()))
+                        .map(|slice| slice.iter().map(|record| modulator_of(record)).collect())
+                        .unwrap_or_default();
+                    for modulator in &preset_mods {
+                        match modulators.iter_mut().find(|old| {
+                            old.source == modulator.source
+                                && old.destination == modulator.destination
+                        }) {
+                            Some(slot) => *slot = *modulator,
+                            None => modulators.push(*modulator),
+                        }
+                    }
                     let sample_index = value_of(&gens, 53, -1);
                     if sample_index < 0 || usize::from(sample_index as u16) >= samples.len() {
                         continue;
@@ -348,6 +412,10 @@ impl SoundFont {
                         decay: f32::from(value_of(&gens, 36, -12000)),
                         sustain: f32::from(value_of(&gens, 37, 0)),
                         release: f32::from(value_of(&gens, 38, -12000)),
+                        filter_fc: f32::from(value_of(&gens, 8, 13500)),
+                        filter_q: f32::from(value_of(&gens, 9, 0)),
+                        vib_rate: f32::from(value_of(&gens, 24, 0)),
+                        modulators,
                     };
                     if let Some((low, high)) = range_of(&gens, 43) {
                         region.key_low = low;

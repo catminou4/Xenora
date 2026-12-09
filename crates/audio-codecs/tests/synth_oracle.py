@@ -477,7 +477,10 @@ def render(sound_font, midi, rate):
                 continue
             cents = (key - region["root"]) * region["scale"] + region["tune"] + (bend[channel] - 8192) * (200.0 / 8192.0)
             step = (region["sample"]["rate"] / rate) * 2.0 ** (cents / 1200.0)
-            pan = max(-1.0, min(1.0, region["pan"] / 500.0))
+            # Default CC10 is 64, and its bipolar default modulator adds
+            # 1000 * (2 * 64 / 127 - 1) tenths of a percent to pan.
+            pan_value = region["pan"] + 1000.0 * (2.0 * (64.0 / 127.0) - 1.0)
+            pan = max(-1.0, min(1.0, pan_value / 500.0))
             theta = (pan + 1.0) * math.pi / 4.0
             voices.append(
                 {
@@ -495,7 +498,11 @@ def render(sound_font, midi, rate):
                     "decay": seconds_of(region["decay"]) * rate,
                     "release": seconds_of(region["release"]) * rate,
                     "sustain": centibels_to_gain(region["sustain"]),
-                    "gain": centibels_to_gain(region["attenuation"]) * velocity / 127.0,
+                    # Default velocity-to-attenuation modulator: concave curve,
+                    # direction flipped, 960 cB at zero velocity.
+                    "gain": centibels_to_gain(
+                        region["attenuation"] + 960.0 * (1.0 - velocity / 127.0) ** 2
+                    ),
                     "left": math.cos(theta),
                     "right": math.sin(theta),
                     "released": False,

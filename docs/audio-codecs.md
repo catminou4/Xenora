@@ -227,18 +227,33 @@ the instrument range. A pool sample is `smpl + sm24/256` in 16-bit units, so a
 `sm24` chunk is ignored, as the specification requires, when `ifil` is older
 than 2.04, when `smpl` is absent and when its size is not one byte per sample
 (plus one byte for an odd count); the bank then plays `smpl` alone. Modulators
-are read but not applied.
-`SoundFont::find` returns a preset by bank and program.
+are read and combined: the defaults of section 8.4, then the instrument
+modulators, then the preset modulators, where an entry with the same source and
+destination replaces the earlier one. `SoundFont::find` returns a preset by
+bank and program.
 
 `synth::Synth` renders a bank with MIDI events. Its own documented design uses
-nearest-sample playback, a linear amplitude envelope with attack, hold, decay,
-sustain and release lengths taken as `2^(timecents/1200)` seconds, gain
-`10^(-attenuation/200) * velocity/127`, equal-power panning, a pitch wheel range
-of two semitones, bank 128 on channel 9, and a 16-bit interleaved stereo
-output. `render_smf` applies every event at its tick.
+four-point Catmull-Rom interpolation with the loop neighbours wrapped, a linear
+amplitude envelope with attack and release lengths taken as
+`2^(timecents/1200)` seconds, gain `10^(-attenuation/200)` after the modulators,
+equal-power panning, a pitch wheel range of two semitones, bank 128 on channel
+9, and a 16-bit interleaved stereo output. A two-pole RBJ low-pass at
+`8.176 * 2^(initialFilterFc/1200)` Hz with `Q = 10^(initialFilterQ/20)` and a
+DC gain of `10^(-initialFilterQ/200)` shapes each voice; a cutoff at or above
+0.45 of the output rate bypasses it. `render_smf` applies every event at its
+tick.
 
-Limits: no modulator or filter is applied, no reverb or chorus send, no
-interpolation and no sample-rate conversion beyond the pitch step. The
+Choices where the specification gives no formula: the curve types are linear
+`x`, concave `1-(1-x)^2`, convex `x^2` and a switch at `x >= 0.5`; the
+pitch-wheel default modulator is replaced by the two-semitone bend; the
+effect-send destinations reach no bus; Q is clamped to 25 and to 240 cB for
+numerical stability at 96 kHz; channels default to CC7 = 127, CC11 = 127 and
+CC10 = 64. The default velocity, CC and pressure modulators, explicit
+`pmod`/`imod` entries, the filter and the interpolation are covered by
+`tests/voice_oracle.py` and `tests/voice.rs` at one LSB.
+
+Limits: no reverb or chorus bus, no sample-rate conversion beyond the pitch
+step, and the envelope has no stage timers beyond attack and release. The
 synthesiser is a reference for correctness, not a production instrument.
 
 
