@@ -62,17 +62,34 @@ pub const MFS_CHECKED: u32 = 0x0008;
 /// A menu template or menu-tree failure.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MenuError {
-    Truncated { offset: usize, needed: usize },
-    UnterminatedString { offset: usize },
-    InvalidString { offset: usize },
-    UnsupportedVersion { version: u16 },
-    InvalidHeaderSize { size: u16 },
+    Truncated {
+        offset: usize,
+        needed: usize,
+    },
+    UnterminatedString {
+        offset: usize,
+    },
+    InvalidString {
+        offset: usize,
+    },
+    UnsupportedVersion {
+        version: u16,
+    },
+    InvalidHeaderSize {
+        size: u16,
+    },
     /// The extended template's item offset is smaller than its own header.
-    InvalidOffset { offset: u16 },
-    TooManyItems { level: usize },
+    InvalidOffset {
+        offset: u16,
+    },
+    TooManyItems {
+        level: usize,
+    },
     TooDeep,
     /// An index does not name an item of this menu.
-    NoSuchItem { index: usize },
+    NoSuchItem {
+        index: usize,
+    },
     /// One menu level is already at [`MAX_MENU_ITEMS`].
     Full,
 }
@@ -87,7 +104,10 @@ impl fmt::Display for MenuError {
                 write!(f, "menu string at offset {offset} is not terminated")
             }
             Self::InvalidString { offset } => {
-                write!(f, "menu string at offset {offset} holds an unpaired surrogate")
+                write!(
+                    f,
+                    "menu string at offset {offset} holds an unpaired surrogate"
+                )
             }
             Self::UnsupportedVersion { version } => {
                 write!(f, "menu template version {version} is not supported")
@@ -99,7 +119,10 @@ impl fmt::Display for MenuError {
                 write!(f, "menu template item offset {offset} is too small")
             }
             Self::TooManyItems { level } => {
-                write!(f, "menu level {level} holds more than {MAX_MENU_ITEMS} items")
+                write!(
+                    f,
+                    "menu level {level} holds more than {MAX_MENU_ITEMS} items"
+                )
             }
             Self::TooDeep => write!(f, "menu nesting exceeds {MAX_MENU_DEPTH} levels"),
             Self::NoSuchItem { index } => write!(f, "menu item {index} does not exist"),
@@ -292,13 +315,10 @@ impl<'a> Reader<'a> {
     }
 
     fn take(&mut self, count: usize) -> Result<&'a [u8], MenuError> {
-        let end = self
-            .offset
-            .checked_add(count)
-            .ok_or(MenuError::Truncated {
-                offset: self.offset,
-                needed: count,
-            })?;
+        let end = self.offset.checked_add(count).ok_or(MenuError::Truncated {
+            offset: self.offset,
+            needed: count,
+        })?;
         let bytes = self
             .bytes
             .get(self.offset..end)
@@ -317,9 +337,7 @@ impl<'a> Reader<'a> {
 
     fn u32(&mut self) -> Result<u32, MenuError> {
         let bytes = self.take(4)?;
-        Ok(u32::from_le_bytes([
-            bytes[0], bytes[1], bytes[2], bytes[3],
-        ]))
+        Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
     }
 
     /// Skip the zero padding up to the next `DWORD`, as MENUEX items require.
@@ -336,9 +354,9 @@ impl<'a> Reader<'a> {
             if units.len() >= MAX_TEMPLATE_STRING_UNITS {
                 return Err(MenuError::UnterminatedString { offset: start });
             }
-            let unit = self.u16().map_err(|_| MenuError::UnterminatedString {
-                offset: start,
-            })?;
+            let unit = self
+                .u16()
+                .map_err(|_| MenuError::UnterminatedString { offset: start })?;
             if unit == 0 {
                 break;
             }
@@ -597,7 +615,10 @@ mod tests {
         assert_eq!(menu.remove(5), Err(MenuError::NoSuchItem { index: 5 }));
         menu.set_checked(0, true).unwrap();
         assert!(menu.item(0).unwrap().checked);
-        assert_eq!(menu.clone().set_enabled(9, false), Err(MenuError::NoSuchItem { index: 9 }));
+        assert_eq!(
+            menu.clone().set_enabled(9, false),
+            Err(MenuError::NoSuchItem { index: 9 })
+        );
     }
 
     #[test]

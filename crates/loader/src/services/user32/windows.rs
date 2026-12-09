@@ -85,7 +85,7 @@ pub(super) enum SystemClass {
     ListBox,
     ScrollBar,
     ComboBox,
-    /// The predefined dialog class, `#32770`, used by `CreateDialogIndirectParamA`.
+    /// The predefined dialog class, `#32770`, used by the dialog entry points.
     Dialog,
 }
 

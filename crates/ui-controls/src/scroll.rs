@@ -331,9 +331,6 @@ mod tests {
             bar.hit_test(track, Orientation::Vertical, 8, 30),
             Some(ScrollBarPart::PageDecrement)
         );
-        assert_eq!(
-            bar.hit_test(track, Orientation::Vertical, 8, 200),
-            None
-        );
+        assert_eq!(bar.hit_test(track, Orientation::Vertical, 8, 200), None);
     }
 }

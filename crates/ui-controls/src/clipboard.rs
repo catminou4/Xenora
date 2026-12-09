@@ -75,7 +75,9 @@ impl fmt::Display for ClipboardError {
                 None => write!(f, "clipboard has no owner"),
             },
             Self::InvalidFormat { format } => write!(f, "clipboard format {format} is refused"),
-            Self::TooLarge { bytes } => write!(f, "clipboard payload of {bytes} bytes is too large"),
+            Self::TooLarge { bytes } => {
+                write!(f, "clipboard payload of {bytes} bytes is too large")
+            }
             Self::FormatTableFull => write!(f, "no registered clipboard format is free"),
             Self::InvalidName => write!(f, "clipboard format name is invalid"),
         }
@@ -183,7 +185,8 @@ impl Clipboard {
                 bytes: units.len() * 2,
             });
         }
-        self.entries.insert(CF_UNICODETEXT, ClipboardData::Text(units));
+        self.entries
+            .insert(CF_UNICODETEXT, ClipboardData::Text(units));
         self.bump();
         Ok(())
     }
@@ -263,7 +266,11 @@ impl Clipboard {
 
     /// The wide text, from either text format.
     pub fn wide_text(&self) -> Option<String> {
-        let units = match self.entries.get(&CF_UNICODETEXT).or_else(|| self.entries.get(&CF_TEXT)) {
+        let units = match self
+            .entries
+            .get(&CF_UNICODETEXT)
+            .or_else(|| self.entries.get(&CF_TEXT))
+        {
             Some(ClipboardData::Text(units)) => units,
             _ => return None,
         };
@@ -275,7 +282,11 @@ impl Clipboard {
     /// Returns the bytes without the terminating null; the loader appends it
     /// when it copies the handle into guest memory.
     pub fn ansi_text(&self) -> Option<Vec<u8>> {
-        let units = match self.entries.get(&CF_UNICODETEXT).or_else(|| self.entries.get(&CF_TEXT)) {
+        let units = match self
+            .entries
+            .get(&CF_UNICODETEXT)
+            .or_else(|| self.entries.get(&CF_TEXT))
+        {
             Some(ClipboardData::Text(units)) => units,
             _ => return None,
         };
@@ -342,9 +353,7 @@ impl Clipboard {
         if let Some(&format) = self.names.get(&key) {
             return Ok(format);
         }
-        if self.names.len() >= MAX_REGISTERED_FORMATS
-            || self.next_format > LAST_REGISTERED_FORMAT
-        {
+        if self.names.len() >= MAX_REGISTERED_FORMATS || self.next_format > LAST_REGISTERED_FORMAT {
             return Err(ClipboardError::FormatTableFull);
         }
         let format = self.next_format;
@@ -448,10 +457,7 @@ mod tests {
         clipboard.open(3).unwrap();
         let format = clipboard.register_format("Xenora.Sample").unwrap();
         assert_eq!(format, FIRST_REGISTERED_FORMAT);
-        assert_eq!(
-            clipboard.register_format("xenora.sample").unwrap(),
-            format
-        );
+        assert_eq!(clipboard.register_format("xenora.sample").unwrap(), format);
         assert_eq!(clipboard.format_name(format), Some("Xenora.Sample"));
         clipboard.set_bytes(3, format, vec![1, 2, 3]).unwrap();
         assert_eq!(clipboard.payload(format), Some(vec![1, 2, 3]));
@@ -463,6 +469,9 @@ mod tests {
         clipboard.empty(3).unwrap();
         assert!(clipboard.formats().is_empty());
         assert_eq!(clipboard.sequence_number(), before + 1);
-        assert_eq!(clipboard.register_format(""), Err(ClipboardError::InvalidName));
+        assert_eq!(
+            clipboard.register_format(""),
+            Err(ClipboardError::InvalidName)
+        );
     }
 }

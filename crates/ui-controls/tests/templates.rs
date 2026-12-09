@@ -49,7 +49,12 @@ fn the_extended_dialog_fixture_matches_the_independent_decoder() {
     assert_eq!(button.class, TemplateReference::Ordinal(0x80));
     assert_eq!(button.title, TemplateReference::Name("OK".into()));
     assert_eq!(
-        (button.rect.x, button.rect.y, button.rect.width, button.rect.height),
+        (
+            button.rect.x,
+            button.rect.y,
+            button.rect.width,
+            button.rect.height
+        ),
         (10, 10, 60, 14)
     );
     assert!(button.creation_data.is_empty());

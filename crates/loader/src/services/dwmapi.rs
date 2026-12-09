@@ -42,9 +42,7 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
     // Composition cannot be switched on either; both calls succeed without
     // changing the answer of `DwmIsCompositionEnabled`, as on Windows 8+.
     for symbol in ["DwmEnableComposition", "DwmFlush"] {
-        registry.register_with_status(MODULE, symbol, ServiceStatus::Partial, |_, _, _| {
-            Ok(S_OK)
-        });
+        registry.register_with_status(MODULE, symbol, ServiceStatus::Partial, |_, _, _| Ok(S_OK));
     }
 
     for symbol in [

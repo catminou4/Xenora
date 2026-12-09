@@ -40,9 +40,7 @@ pub(super) fn register(registry: &mut ImportRegistry, _state: &Arc<ServicesState
     }
 
     for symbol in ["CloseThemeData", "SetWindowTheme"] {
-        registry.register_with_status(MODULE, symbol, ServiceStatus::Partial, |_, _, _| {
-            Ok(S_OK)
-        });
+        registry.register_with_status(MODULE, symbol, ServiceStatus::Partial, |_, _, _| Ok(S_OK));
     }
 
     for symbol in [

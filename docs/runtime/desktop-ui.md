@@ -17,7 +17,7 @@ rules:
   classic, including one whose style happens to be 1 (`DS_ABSALIGN`). The parser reads the
   variable `sz_Or_Ord` fields (menu, class, title), the `DS_SETFONT` /
   `DS_SHELLFONT` font block, each `DLGITEMTEMPLATE` with `DWORD` alignment and
-  its `extraCount` creation data, and rejects truncated or reserved data.
+  its `extraCount` creation data, and rejects truncated input.
   `map_dialog_rect` converts dialog units with Microsoft's exact rounding:
   `MulDiv(x, baseunitX, 4)` and `MulDiv(y, baseunitY, 8)`, half away from zero.
 - **Menus** (`menu.rs`): classic `MENUITEMTEMPLATE` and `MENUEX_TEMPLATE_HEADER`
@@ -171,9 +171,10 @@ procedure with `WM_COMMAND` and bit 16 of `wParam` set; it does not post.
 
 - `GetDialogBaseUnits` answers the 6x11 system cell.
 - `MapDialogRect` converts the rectangle of a dialog created from a template.
-- `CreateDialogIndirectParamA` parses the template, creates the dialog and its
-  controls, delivers `WM_INITDIALOG` to the guest procedure and returns the
-  dialog handle. `EndDialog` ends a modeless dialog.
+- `CreateDialogIndirectParamA` and `CreateDialogIndirectParamW` parse the
+  template, create the dialog and its controls, deliver `WM_INITDIALOG` to the
+  guest procedure and return the dialog handle. The template is always Unicode,
+  so both names share one implementation. `EndDialog` ends a modeless dialog.
 - `DialogBoxIndirectParamA/W` return `ERROR_CALL_NOT_IMPLEMENTED` (120) and
   `-1`, because this runtime has no nested modal message loop.
 - `MessageBoxA/W` is documented as a headless policy: it validates the text and
@@ -223,16 +224,17 @@ procedure with `WM_COMMAND` and bit 16 of `wParam` set; it does not post.
 - No resource lookup for menu or title ordinals: such a control starts with
   empty text.
 - No modal dialog loop, no themed drawing, no compositor and no IME.
-- The dialog creation service exists only as `CreateDialogIndirectParamA`;
-  `DialogBoxIndirectParamW` is a stub and there is no `CreateDialogIndirectParamW`.
-  `MessageBoxA/W` accepts a terminated caption or text string only.
+- `CreateDialogIndirectParamA/W` create a modeless dialog. No modal dialog loop
+  exists, so `DialogBoxIndirectParamA/W` are stubs. `MessageBoxA/W` accepts a
+  terminated caption or text string only.
 - The window table has no Z-order, so `GetWindow(GW_HWNDFIRST/GW_HWNDNEXT)`
   walks creation order, not stacking order.
 - `CreateWindowExA` refuses a non-zero extended style and per-class extra
   bytes (icon, cursor, background), because the non-client frame is not painted.
-- There is no `*W` menu, accelerator or dialog-creation form. Only one scroll
-  state exists per window; the `SB_*` bar argument is checked but all bars share
-  that state. `ShowScrollBar` with `SB_CTL` hides the control itself.
+- There is no `*W` menu or accelerator form; `CreateDialogIndirectParamW`
+  shares the A form's template path. Only one scroll state exists per window;
+  the `SB_*` bar argument is checked but all bars share that state.
+  `ShowScrollBar` with `SB_CTL` hides the control itself.
 - Dialog base units from a font use the half-width assumption above.
 
 ## Evidence
@@ -245,7 +247,7 @@ procedure with `WM_COMMAND` and bit 16 of `wParam` set; it does not post.
   `font-chart.txt`.
 - `python3 scripts/audit/ui_template_oracle.py --check`: passes.
 - `cargo build -p xenora-loader`: clean, no warnings.
-- `cargo test -p xenora-loader --lib`: 649 passed, 0 failed, 7 ignored. The new
+- `cargo test -p xenora-loader --lib`: 650 passed, 0 failed, 7 ignored. The new
   `a_real_wm_paint_renders_the_oracle_scene` test sends `WM_PAINT` to a 160x96
   window, checks literal pixels for the static glyph, the checked button, the
   edit selection and the scrollbar thumb, compares all 61,440 bytes with the

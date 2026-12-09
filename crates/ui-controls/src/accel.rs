@@ -52,7 +52,10 @@ impl fmt::Display for AccelError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::TruncatedRecord { length } => {
-                write!(f, "accelerator bytes of length {length} are not whole records")
+                write!(
+                    f,
+                    "accelerator bytes of length {length} are not whole records"
+                )
             }
             Self::InvalidCount { count } => {
                 write!(f, "accelerator count {count} is outside 1..=32767")
@@ -237,11 +240,12 @@ mod tests {
             None
         );
         assert_eq!(
-            table.find(AcceleratorMessage::Character {
-                key: u16::from(b'A')
-            })
-            .unwrap()
-            .command,
+            table
+                .find(AcceleratorMessage::Character {
+                    key: u16::from(b'A')
+                })
+                .unwrap()
+                .command,
             40002
         );
     }

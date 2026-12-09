@@ -83,11 +83,7 @@ fn map_clipboard_error(state: &ServicesState, teb: u64, error: ClipboardError) -
 
 /// Read the bytes of one process-heap block, which is how Xenora models an
 /// `HGLOBAL` value.
-fn read_heap_block(
-    memory: &GuestMemory,
-    address: u64,
-    limit: usize,
-) -> Result<Vec<u8>, u32> {
+fn read_heap_block(memory: &GuestMemory, address: u64, limit: usize) -> Result<Vec<u8>, u32> {
     let size = memory
         .heap_allocation_size(PROCESS_HEAP, address)
         .ok_or(ERROR_INVALID_HANDLE)?;
@@ -118,13 +114,18 @@ fn clipboard_text_payload(bytes: &[u8], unicode: bool) -> Result<String, u32> {
         }
         String::from_utf16(&units).map_err(|_| ERROR_INVALID_DATA)
     } else {
-        let end = bytes.iter().position(|byte| *byte == 0).unwrap_or(bytes.len());
+        let end = bytes
+            .iter()
+            .position(|byte| *byte == 0)
+            .unwrap_or(bytes.len());
         let mut text = String::new();
         for &byte in &bytes[..end] {
-            text.push(char::from_u32(u32::from(
-                xenora_ui_controls::clipboard::wide_from_ansi(byte),
-            ))
-            .unwrap_or('\u{fffd}'));
+            text.push(
+                char::from_u32(u32::from(xenora_ui_controls::clipboard::wide_from_ansi(
+                    byte,
+                )))
+                .unwrap_or('\u{fffd}'),
+            );
         }
         Ok(text)
     }
@@ -310,11 +311,7 @@ fn register_focus(
                                     );
                                 }
                                 None => {
-                                    return capture_state.fail(
-                                        teb,
-                                        ERROR_INVALID_WINDOW_HANDLE,
-                                        0,
-                                    );
+                                    return capture_state.fail(teb, ERROR_INVALID_WINDOW_HANDLE, 0);
                                 }
                             }
                         }
@@ -379,19 +376,14 @@ fn register_pointer(
 
     for symbol in ["SetCursor", "GetCursor"] {
         let cursor_shared = Arc::clone(shared);
-        registry.register_with_status(
-            MODULE,
-            symbol,
-            ServiceStatus::Partial,
-            move |args, _, _| {
-                let mut shared = cursor_shared.lock().expect("desktop state");
-                let previous = shared.cursor.handle;
-                if symbol == "SetCursor" {
-                    shared.cursor.handle = args.rcx;
-                }
-                Ok(previous)
-            },
-        );
+        registry.register_with_status(MODULE, symbol, ServiceStatus::Partial, move |args, _, _| {
+            let mut shared = cursor_shared.lock().expect("desktop state");
+            let previous = shared.cursor.handle;
+            if symbol == "SetCursor" {
+                shared.cursor.handle = args.rcx;
+            }
+            Ok(previous)
+        });
     }
 
     let load_state = Arc::clone(state);
@@ -462,7 +454,11 @@ fn register_pointer(
                 .get(&thread)
                 .copied();
             let _ = memory;
-            let window = if args.rcx != 0 { args.rcx } else { owner.unwrap_or(0) };
+            let window = if args.rcx != 0 {
+                args.rcx
+            } else {
+                owner.unwrap_or(0)
+            };
             if window == 0 {
                 return create_state.fail(teb, ERROR_INVALID_WINDOW_HANDLE, 0);
             }
@@ -481,22 +477,17 @@ fn register_pointer(
     for (symbol, visible) in [("ShowCaret", true), ("HideCaret", false)] {
         let caret_state = Arc::clone(state);
         let caret_shared = Arc::clone(shared);
-        registry.register_with_status(
-            MODULE,
-            symbol,
-            ServiceStatus::Partial,
-            move |_, cpu, _| {
-                let thread = caret_state.thread_id_of(cpu.gs_base);
-                let mut shared = caret_shared.lock().expect("desktop state");
-                match shared.caret.get_mut(&thread) {
-                    Some(caret) => {
-                        caret.visible = visible;
-                        Ok(1)
-                    }
-                    None => caret_state.fail(cpu.gs_base, ERROR_INVALID_WINDOW_HANDLE, 0),
+        registry.register_with_status(MODULE, symbol, ServiceStatus::Partial, move |_, cpu, _| {
+            let thread = caret_state.thread_id_of(cpu.gs_base);
+            let mut shared = caret_shared.lock().expect("desktop state");
+            match shared.caret.get_mut(&thread) {
+                Some(caret) => {
+                    caret.visible = visible;
+                    Ok(1)
                 }
-            },
-        );
+                None => caret_state.fail(cpu.gs_base, ERROR_INVALID_WINDOW_HANDLE, 0),
+            }
+        });
     }
 
     let destroy_state = Arc::clone(state);
@@ -574,29 +565,22 @@ fn register_clipboard(
     for symbol in ["OpenClipboard", "CloseClipboard", "EmptyClipboard"] {
         let clipboard_state = Arc::clone(state);
         let clipboard_shared = Arc::clone(shared);
-        registry.register_with_status(
-            MODULE,
-            symbol,
-            ServiceStatus::Partial,
-            move |_, cpu, _| {
-                let teb = cpu.gs_base;
-                let thread = clipboard_state.thread_id_of(teb);
-                let mut shared = clipboard_shared.lock().expect("desktop state");
-                let result = match symbol {
-                    "OpenClipboard" => shared.clipboard.open(thread),
-                    "CloseClipboard" => shared.clipboard.close(thread),
-                    _ => shared.clipboard.empty(thread),
-                };
-                match result {
-                    Ok(()) => Ok(1),
-                    Err(error) => clipboard_state.fail(
-                        teb,
-                        map_clipboard_error(&clipboard_state, teb, error),
-                        0,
-                    ),
+        registry.register_with_status(MODULE, symbol, ServiceStatus::Partial, move |_, cpu, _| {
+            let teb = cpu.gs_base;
+            let thread = clipboard_state.thread_id_of(teb);
+            let mut shared = clipboard_shared.lock().expect("desktop state");
+            let result = match symbol {
+                "OpenClipboard" => shared.clipboard.open(thread),
+                "CloseClipboard" => shared.clipboard.close(thread),
+                _ => shared.clipboard.empty(thread),
+            };
+            match result {
+                Ok(()) => Ok(1),
+                Err(error) => {
+                    clipboard_state.fail(teb, map_clipboard_error(&clipboard_state, teb, error), 0)
                 }
-            },
-        );
+            }
+        });
     }
 
     let set_state = Arc::clone(state);
@@ -628,7 +612,10 @@ fn register_clipboard(
                     }
                 },
                 CF_TEXT => {
-                    let end = bytes.iter().position(|byte| *byte == 0).unwrap_or(bytes.len());
+                    let end = bytes
+                        .iter()
+                        .position(|byte| *byte == 0)
+                        .unwrap_or(bytes.len());
                     shared.clipboard.set_ansi_text(thread, &bytes[..end])
                 }
                 _ => shared.clipboard.set_bytes(thread, format, bytes),
@@ -682,7 +669,9 @@ fn register_clipboard(
         ServiceStatus::Partial,
         move |args, _, _| {
             let shared = available_shared.lock().expect("desktop state");
-            Ok(u64::from(shared.clipboard.is_format_available(args.rcx as u32)))
+            Ok(u64::from(
+                shared.clipboard.is_format_available(args.rcx as u32),
+            ))
         },
     );
 
@@ -784,12 +773,7 @@ mod tests {
         let windows = Arc::new(Mutex::new(WindowState::default()));
         let queues = Arc::new(Mutex::new(MessageQueues::new()));
         let mut registry = ImportRegistry::new();
-        super::super::register_with_windows(
-            &mut registry,
-            &state,
-            Arc::clone(&windows),
-            queues,
-        );
+        super::super::register_with_windows(&mut registry, &state, Arc::clone(&windows), queues);
         (registry, state, windows)
     }
 
@@ -818,18 +802,66 @@ mod tests {
         memory
             .map_region(0x1000, 0x2000, MemoryPermissions::READ_WRITE)
             .unwrap();
-        assert_eq!(call(&registry, &mut memory, MODULE, "SetCursorPos", [40, 30, 0, 0]), 1);
-        assert_eq!(call(&registry, &mut memory, MODULE, "GetCursorPos", [0x1000, 0, 0, 0]), 1);
-        assert_eq!(memory.read_u32(0x1000).unwrap(), 40);
-        assert_eq!(memory.read_u32(0x1004).unwrap(), 30);
-        assert_eq!(call(&registry, &mut memory, MODULE, "ShowCursor", [0, 0, 0, 0]), 0);
-        assert_eq!(call(&registry, &mut memory, MODULE, "ShowCursor", [1, 0, 0, 0]), 1);
-        assert_eq!(call(&registry, &mut memory, MODULE, "GetKeyState", [0x10, 0, 0, 0]), 0);
         assert_eq!(
-            call(&registry, &mut memory, MODULE, "GetKeyboardState", [0x1000, 0, 0, 0]),
+            call(
+                &registry,
+                &mut memory,
+                MODULE,
+                "SetCursorPos",
+                [40, 30, 0, 0]
+            ),
             1
         );
-        assert_eq!(call(&registry, &mut memory, MODULE, "LoadCursorA", [0, 32512, 0, 0]), 32512);
+        assert_eq!(
+            call(
+                &registry,
+                &mut memory,
+                MODULE,
+                "GetCursorPos",
+                [0x1000, 0, 0, 0]
+            ),
+            1
+        );
+        assert_eq!(memory.read_u32(0x1000).unwrap(), 40);
+        assert_eq!(memory.read_u32(0x1004).unwrap(), 30);
+        assert_eq!(
+            call(&registry, &mut memory, MODULE, "ShowCursor", [0, 0, 0, 0]),
+            0
+        );
+        assert_eq!(
+            call(&registry, &mut memory, MODULE, "ShowCursor", [1, 0, 0, 0]),
+            1
+        );
+        assert_eq!(
+            call(
+                &registry,
+                &mut memory,
+                MODULE,
+                "GetKeyState",
+                [0x10, 0, 0, 0]
+            ),
+            0
+        );
+        assert_eq!(
+            call(
+                &registry,
+                &mut memory,
+                MODULE,
+                "GetKeyboardState",
+                [0x1000, 0, 0, 0]
+            ),
+            1
+        );
+        assert_eq!(
+            call(
+                &registry,
+                &mut memory,
+                MODULE,
+                "LoadCursorA",
+                [0, 32512, 0, 0]
+            ),
+            32512
+        );
         let _ = state;
     }
 
@@ -841,39 +873,145 @@ mod tests {
             .map_region(0x1000, 0x4000, MemoryPermissions::READ_WRITE)
             .unwrap();
         // Map a heap block the way GlobalAlloc does, then hand it over.
-        let text: Vec<u8> = "Hi \u{20ac}".encode_utf16().flat_map(u16::to_le_bytes).chain([0, 0]).collect();
+        let text: Vec<u8> = "Hi \u{20ac}"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .chain([0, 0])
+            .collect();
         let handle = memory
             .map_heap_allocation(crate::memory::PROCESS_HEAP, text.len())
             .unwrap();
         assert_ne!(handle, 0);
         memory.write_bytes(handle, &text).unwrap();
         assert_eq!(
-            call(&registry, &mut memory, MODULE, "SetClipboardData", [13, handle, 0, 0]),
+            call(
+                &registry,
+                &mut memory,
+                MODULE,
+                "SetClipboardData",
+                [13, handle, 0, 0]
+            ),
             0,
             "the clipboard is not open yet"
         );
-        assert_eq!(call(&registry, &mut memory, MODULE, "OpenClipboard", [0, 0, 0, 0]), 1);
         assert_eq!(
-            call(&registry, &mut memory, MODULE, "SetClipboardData", [13, handle, 0, 0]),
+            call(
+                &registry,
+                &mut memory,
+                MODULE,
+                "OpenClipboard",
+                [0, 0, 0, 0]
+            ),
+            1
+        );
+        assert_eq!(
+            call(
+                &registry,
+                &mut memory,
+                MODULE,
+                "SetClipboardData",
+                [13, handle, 0, 0]
+            ),
             handle
         );
-        assert_eq!(call(&registry, &mut memory, MODULE, "IsClipboardFormatAvailable", [1, 0, 0, 0]), 1);
-        assert_eq!(call(&registry, &mut memory, MODULE, "IsClipboardFormatAvailable", [13, 0, 0, 0]), 1);
-        let ansi = call(&registry, &mut memory, MODULE, "GetClipboardData", [1, 0, 0, 0]);
+        assert_eq!(
+            call(
+                &registry,
+                &mut memory,
+                MODULE,
+                "IsClipboardFormatAvailable",
+                [1, 0, 0, 0]
+            ),
+            1
+        );
+        assert_eq!(
+            call(
+                &registry,
+                &mut memory,
+                MODULE,
+                "IsClipboardFormatAvailable",
+                [13, 0, 0, 0]
+            ),
+            1
+        );
+        let ansi = call(
+            &registry,
+            &mut memory,
+            MODULE,
+            "GetClipboardData",
+            [1, 0, 0, 0],
+        );
         assert_ne!(ansi, 0);
         assert_eq!(memory.read_u8(ansi).unwrap(), b'H');
         assert_eq!(memory.read_u8(ansi + 3).unwrap(), 0x80);
         assert_eq!(memory.read_u8(ansi + 4).unwrap(), 0);
-        assert_eq!(call(&registry, &mut memory, MODULE, "EnumClipboardFormats", [0, 0, 0, 0]), 1);
-        assert_eq!(call(&registry, &mut memory, MODULE, "EnumClipboardFormats", [1, 0, 0, 0]), 13);
-        assert_eq!(call(&registry, &mut memory, MODULE, "EnumClipboardFormats", [13, 0, 0, 0]), 0);
-        let format = call(&registry, &mut memory, MODULE, "RegisterClipboardFormatA", [0x1100, 0, 0, 0]);
+        assert_eq!(
+            call(
+                &registry,
+                &mut memory,
+                MODULE,
+                "EnumClipboardFormats",
+                [0, 0, 0, 0]
+            ),
+            1
+        );
+        assert_eq!(
+            call(
+                &registry,
+                &mut memory,
+                MODULE,
+                "EnumClipboardFormats",
+                [1, 0, 0, 0]
+            ),
+            13
+        );
+        assert_eq!(
+            call(
+                &registry,
+                &mut memory,
+                MODULE,
+                "EnumClipboardFormats",
+                [13, 0, 0, 0]
+            ),
+            0
+        );
+        let format = call(
+            &registry,
+            &mut memory,
+            MODULE,
+            "RegisterClipboardFormatA",
+            [0x1100, 0, 0, 0],
+        );
         let _ = format;
         memory.write_bytes(0x1100, b"Xenora.Private\0").unwrap();
-        let format = call(&registry, &mut memory, MODULE, "RegisterClipboardFormatA", [0x1100, 0, 0, 0]);
+        let format = call(
+            &registry,
+            &mut memory,
+            MODULE,
+            "RegisterClipboardFormatA",
+            [0x1100, 0, 0, 0],
+        );
         assert_eq!(format, 0xC000);
-        assert_eq!(call(&registry, &mut memory, MODULE, "CloseClipboard", [0, 0, 0, 0]), 1);
-        assert_eq!(call(&registry, &mut memory, MODULE, "GetClipboardData", [13, 0, 0, 0]), 0);
+        assert_eq!(
+            call(
+                &registry,
+                &mut memory,
+                MODULE,
+                "CloseClipboard",
+                [0, 0, 0, 0]
+            ),
+            1
+        );
+        assert_eq!(
+            call(
+                &registry,
+                &mut memory,
+                MODULE,
+                "GetClipboardData",
+                [13, 0, 0, 0]
+            ),
+            0
+        );
         let _ = state;
     }
 
@@ -897,13 +1035,52 @@ mod tests {
             window.owner = state.thread_id + 1;
             windows.windows.insert(0x5555, window);
         }
-        assert_eq!(call(&registry, &mut memory, MODULE, "SetFocus", [0x5555, 0, 0, 0]), 0);
-        assert_eq!(call(&registry, &mut memory, MODULE, "GetFocus", [0, 0, 0, 0]), 0);
-        assert_eq!(call(&registry, &mut memory, MODULE, "SetCapture", [0x5555, 0, 0, 0]), 0);
+        assert_eq!(
+            call(
+                &registry,
+                &mut memory,
+                MODULE,
+                "SetFocus",
+                [0x5555, 0, 0, 0]
+            ),
+            0
+        );
+        assert_eq!(
+            call(&registry, &mut memory, MODULE, "GetFocus", [0, 0, 0, 0]),
+            0
+        );
+        assert_eq!(
+            call(
+                &registry,
+                &mut memory,
+                MODULE,
+                "SetCapture",
+                [0x5555, 0, 0, 0]
+            ),
+            0
+        );
         // A caret belongs to the calling thread, so its window may be any
         // window; only focus and capture belong to one thread.
-        assert_eq!(call(&registry, &mut memory, MODULE, "CreateCaret", [0x5555, 0, 2, 16]), 1);
-        assert_eq!(call(&registry, &mut memory, MODULE, "ShowCaret", [0x5555, 0, 0, 0]), 1);
+        assert_eq!(
+            call(
+                &registry,
+                &mut memory,
+                MODULE,
+                "CreateCaret",
+                [0x5555, 0, 2, 16]
+            ),
+            1
+        );
+        assert_eq!(
+            call(
+                &registry,
+                &mut memory,
+                MODULE,
+                "ShowCaret",
+                [0x5555, 0, 0, 0]
+            ),
+            1
+        );
         let _ = state;
     }
 }

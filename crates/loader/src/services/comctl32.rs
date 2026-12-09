@@ -269,28 +269,48 @@ mod tests {
         memory.write_u32(0x1000, 8).unwrap();
         memory.write_u32(0x1004, 0x0000_4000).unwrap();
         assert_eq!(
-            call(&registry, &mut memory, "InitCommonControlsEx", [0x1000, 0, 0, 0]),
+            call(
+                &registry,
+                &mut memory,
+                "InitCommonControlsEx",
+                [0x1000, 0, 0, 0]
+            ),
             1,
             "the standard classes exist"
         );
         // A list view class does not exist here, so its bit is refused.
         memory.write_u32(0x1004, 0x0000_00ff).unwrap();
         assert_eq!(
-            call(&registry, &mut memory, "InitCommonControlsEx", [0x1000, 0, 0, 0]),
+            call(
+                &registry,
+                &mut memory,
+                "InitCommonControlsEx",
+                [0x1000, 0, 0, 0]
+            ),
             0
         );
         assert_eq!(state.last_error(0), ERROR_NOT_SUPPORTED);
         memory.write_u32(0x1000, 12).unwrap();
         memory.write_u32(0x1004, 0x0000_4000).unwrap();
         assert_eq!(
-            call(&registry, &mut memory, "InitCommonControlsEx", [0x1000, 0, 0, 0]),
+            call(
+                &registry,
+                &mut memory,
+                "InitCommonControlsEx",
+                [0x1000, 0, 0, 0]
+            ),
             0
         );
         assert_eq!(state.last_error(0), ERROR_INVALID_PARAMETER);
         memory.write_u32(0x1000, 8).unwrap();
         memory.write_u32(0x1004, 0x8000_0000).unwrap();
         assert_eq!(
-            call(&registry, &mut memory, "InitCommonControlsEx", [0x1000, 0, 0, 0]),
+            call(
+                &registry,
+                &mut memory,
+                "InitCommonControlsEx",
+                [0x1000, 0, 0, 0]
+            ),
             0
         );
     }
@@ -298,18 +318,38 @@ mod tests {
     #[test]
     fn an_image_list_counts_images_and_reports_its_size() {
         let (registry, state, mut memory) = setup();
-        let list = call(&registry, &mut memory, "ImageList_Create", [16, 16, 0x20, 3]);
+        let list = call(
+            &registry,
+            &mut memory,
+            "ImageList_Create",
+            [16, 16, 0x20, 3],
+        );
         assert_ne!(list, 0);
         assert_eq!(
-            call(&registry, &mut memory, "ImageList_GetImageCount", [list, 0, 0, 0]),
+            call(
+                &registry,
+                &mut memory,
+                "ImageList_GetImageCount",
+                [list, 0, 0, 0]
+            ),
             3
         );
         assert_eq!(
-            call(&registry, &mut memory, "ImageList_SetImageCount", [list, 5, 0, 0]),
+            call(
+                &registry,
+                &mut memory,
+                "ImageList_SetImageCount",
+                [list, 5, 0, 0]
+            ),
             1
         );
         assert_eq!(
-            call(&registry, &mut memory, "ImageList_GetImageCount", [list, 0, 0, 0]),
+            call(
+                &registry,
+                &mut memory,
+                "ImageList_GetImageCount",
+                [list, 0, 0, 0]
+            ),
             5
         );
         assert_eq!(
@@ -333,7 +373,12 @@ mod tests {
             1
         );
         assert_eq!(
-            call(&registry, &mut memory, "ImageList_GetImageCount", [list, 0, 0, 0]),
+            call(
+                &registry,
+                &mut memory,
+                "ImageList_GetImageCount",
+                [list, 0, 0, 0]
+            ),
             0
         );
     }
@@ -347,7 +392,12 @@ mod tests {
         );
         assert_eq!(state.last_error(0), ERROR_INVALID_PARAMETER);
         assert_eq!(
-            call(&registry, &mut memory, "ImageList_Create", [16, 16, 0x1_0000, 0]),
+            call(
+                &registry,
+                &mut memory,
+                "ImageList_Create",
+                [16, 16, 0x1_0000, 0]
+            ),
             0
         );
     }

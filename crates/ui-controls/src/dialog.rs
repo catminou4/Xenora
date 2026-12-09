@@ -81,7 +81,10 @@ impl fmt::Display for TemplateError {
                 write!(f, "creation data of {bytes} bytes is too large")
             }
             Self::InvalidSignature { signature } => {
-                write!(f, "extended template signature {signature:#06x} is not 0xffff")
+                write!(
+                    f,
+                    "extended template signature {signature:#06x} is not 0xffff"
+                )
             }
             Self::UnsupportedVersion { version } => {
                 write!(f, "extended template version {version} is not 1")
@@ -247,9 +250,7 @@ impl<'a> Reader<'a> {
 
     fn u32(&mut self) -> Result<u32, TemplateError> {
         let bytes = self.take(4)?;
-        Ok(u32::from_le_bytes([
-            bytes[0], bytes[1], bytes[2], bytes[3],
-        ]))
+        Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
     }
 
     /// Skip the zero to three padding bytes that align the next item.
@@ -276,9 +277,9 @@ impl<'a> Reader<'a> {
             if units.len() >= MAX_TEMPLATE_STRING_UNITS {
                 return Err(TemplateError::UnterminatedString { offset: start });
             }
-            let unit = self.u16().map_err(|_| TemplateError::UnterminatedString {
-                offset: start,
-            })?;
+            let unit = self
+                .u16()
+                .map_err(|_| TemplateError::UnterminatedString { offset: start })?;
             if unit == 0 {
                 break;
             }
@@ -383,9 +384,8 @@ pub fn parse_template(bytes: &[u8]) -> Result<DialogTemplate, TemplateError> {
     // Microsoft's rule: a template is extended only when `dlgVer` is 1 *and*
     // `signature` is 0xFFFF. A classic template can have style 1 (DS_ABSALIGN),
     // so the low word alone does not decide.
-    let extended = first == 1
-        && bytes.len() >= 4
-        && u16::from_le_bytes([bytes[2], bytes[3]]) == 0xffff;
+    let extended =
+        first == 1 && bytes.len() >= 4 && u16::from_le_bytes([bytes[2], bytes[3]]) == 0xffff;
     let mut reader = Reader::new(bytes);
     if extended {
         let _version = reader.u16()?;
@@ -507,7 +507,11 @@ impl BaseUnits {
     /// Xenora's documented half-width assumption. Returns `None` when the
     /// resolution is zero or the result does not fit.
     pub fn from_font(point_size: u16, dots_per_inch: u32) -> Option<Self> {
-        let height = mul_div(i32::from(point_size), i32::try_from(dots_per_inch).ok()?, 72)?;
+        let height = mul_div(
+            i32::from(point_size),
+            i32::try_from(dots_per_inch).ok()?,
+            72,
+        )?;
         let height = height.max(1);
         let width = (height + 1) / 2;
         Some(Self::new(width, height))
@@ -607,12 +611,15 @@ mod tests {
         assert_eq!(template.kind, DialogKind::Extended);
         assert_eq!(template.help_id, 0x1234);
         assert_eq!(template.title, "Caption");
-        assert_eq!(template.rect, DialogRect {
-            x: 0,
-            y: 0,
-            width: 180,
-            height: 90
-        });
+        assert_eq!(
+            template.rect,
+            DialogRect {
+                x: 0,
+                y: 0,
+                width: 180,
+                height: 90
+            }
+        );
         let font = template.font.unwrap();
         assert_eq!(font.point_size, 9);
         assert_eq!(font.weight, 400);

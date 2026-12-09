@@ -133,7 +133,8 @@ impl EditBuffer {
         {
             accepted -= 1;
         }
-        self.units.splice(start..end, replacement[..accepted].iter().copied());
+        self.units
+            .splice(start..end, replacement[..accepted].iter().copied());
         self.caret = start + accepted;
         self.anchor = self.caret;
         accepted
@@ -155,7 +156,9 @@ impl EditBuffer {
             return false;
         }
         let mut start = self.caret - 1;
-        if start > 0 && is_low_surrogate(self.units[start]) && is_high_surrogate(self.units[start - 1])
+        if start > 0
+            && is_low_surrogate(self.units[start])
+            && is_high_surrogate(self.units[start - 1])
         {
             start -= 1;
         }

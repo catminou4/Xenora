@@ -99,12 +99,9 @@ pub(super) fn register(registry: &mut ImportRegistry, _state: &Arc<ServicesState
         |_, _, _| Ok(0),
     );
 
-    registry.register_with_status(
-        MODULE,
-        "ImmEscapeW",
-        ServiceStatus::Partial,
-        |_, _, _| Ok(S_OK),
-    );
+    registry.register_with_status(MODULE, "ImmEscapeW", ServiceStatus::Partial, |_, _, _| {
+        Ok(S_OK)
+    });
 
     // A window handle needs no context to be released, and Windows accepts
     // `ImmDestroyContext` for a context that never existed with FALSE.
@@ -141,8 +138,14 @@ mod tests {
         register(&mut registry, &state);
         assert_eq!(call(&registry, "ImmGetContext"), 0);
         assert_eq!(call(&registry, "ImmGetOpenStatus"), 0);
-        assert_eq!(call(&registry, "ImmGetCompositionStringW"), IMM_ERROR_NODATA);
-        assert_eq!(call(&registry, "ImmGetCompositionStringA"), IMM_ERROR_NODATA);
+        assert_eq!(
+            call(&registry, "ImmGetCompositionStringW"),
+            IMM_ERROR_NODATA
+        );
+        assert_eq!(
+            call(&registry, "ImmGetCompositionStringA"),
+            IMM_ERROR_NODATA
+        );
         assert_eq!(call(&registry, "ImmGetDescriptionW"), 0);
     }
 }

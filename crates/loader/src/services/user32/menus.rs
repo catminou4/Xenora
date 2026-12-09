@@ -11,22 +11,18 @@
 use super::windows::{Desktop, ERROR_INVALID_WINDOW_HANDLE, WindowState, write_ansi_text};
 use super::{MODULE, MessageQueues};
 use crate::cpu::ExitReason;
-use crate::imports::{
-    CallbackStart, CallbackStep, CallbackTask, ImportRegistry, ServiceStatus,
-};
+use crate::imports::{CallbackStart, CallbackStep, CallbackTask, ImportRegistry, ServiceStatus};
 use crate::memory::GuestMemory;
 use crate::services::{
     ERROR_INVALID_PARAMETER, ERROR_NOACCESS, ERROR_NOT_SUPPORTED, ServicesState,
 };
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
-use xenora_ui_controls::accel::{
-    AcceleratorMessage, AcceleratorTable, MAX_ENTRIES, MIN_ENTRIES,
-};
+use xenora_ui_controls::accel::{AcceleratorMessage, AcceleratorTable, MAX_ENTRIES, MIN_ENTRIES};
 use xenora_ui_controls::clipboard::ansi_from_wide;
 use xenora_ui_controls::menu::{
-    MF_BYPOSITION, MF_CHECKED, MF_DISABLED, MF_ENABLED, MF_GRAYED, MF_POPUP, MF_SEPARATOR,
-    Menu, MenuItem, parse_any,
+    MF_BYPOSITION, MF_CHECKED, MF_DISABLED, MF_ENABLED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, Menu,
+    MenuItem, parse_any,
 };
 
 const ERROR_MENU_ITEM_NOT_FOUND: u32 = 1456;
@@ -124,7 +120,9 @@ fn shift_popup_handles(
 
 fn item_index(menu: &Menu, flags: u32, item: u64) -> Option<usize> {
     if flags & MF_BYPOSITION != 0 {
-        usize::try_from(item).ok().filter(|index| *index < menu.len())
+        usize::try_from(item)
+            .ok()
+            .filter(|index| *index < menu.len())
     } else {
         menu.find_command(item as u32).map(|(index, _)| index)
     }
@@ -141,12 +139,7 @@ fn previous_state(item: &MenuItem) -> u64 {
 struct ReturnOne;
 
 impl CallbackTask for ReturnOne {
-    fn resume(
-        &mut self,
-        _: u64,
-        _: u64,
-        _: &mut GuestMemory,
-    ) -> Result<CallbackStep, ExitReason> {
+    fn resume(&mut self, _: u64, _: u64, _: &mut GuestMemory) -> Result<CallbackStep, ExitReason> {
         Ok(CallbackStep::Return(1))
     }
 }
@@ -168,21 +161,16 @@ pub(super) fn register(
     for symbol in ["CreateMenu", "CreatePopupMenu"] {
         let menu_state = Arc::clone(state);
         let menu_shared = Arc::clone(&shared);
-        registry.register_with_status(
-            MODULE,
-            symbol,
-            ServiceStatus::Partial,
-            move |_, cpu, _| {
-                match menu_shared
-                    .lock()
-                    .expect("menu state")
-                    .insert_menu(Menu::new())
-                {
-                    Some(handle) => Ok(handle),
-                    None => menu_state.fail(cpu.gs_base, ERROR_NOT_SUPPORTED, 0),
-                }
-            },
-        );
+        registry.register_with_status(MODULE, symbol, ServiceStatus::Partial, move |_, cpu, _| {
+            match menu_shared
+                .lock()
+                .expect("menu state")
+                .insert_menu(Menu::new())
+            {
+                Some(handle) => Ok(handle),
+                None => menu_state.fail(cpu.gs_base, ERROR_NOT_SUPPORTED, 0),
+            }
+        });
     }
 
     let append_state = Arc::clone(state);
@@ -242,7 +230,12 @@ pub(super) fn register(
         MODULE,
         "GetMenuItemCount",
         ServiceStatus::Partial,
-        move |args, cpu, _| match count_shared.lock().expect("menu state").menus.get(&args.rcx) {
+        move |args, cpu, _| match count_shared
+            .lock()
+            .expect("menu state")
+            .menus
+            .get(&args.rcx)
+        {
             Some(menu) => Ok(menu.len() as u64),
             None => count_state.fail(cpu.gs_base, ERROR_INVALID_PARAMETER, u64::MAX),
         },
@@ -302,9 +295,8 @@ pub(super) fn register(
             let text = {
                 let shared = string_shared.lock().expect("menu state");
                 shared.menus.get(&args.rcx).and_then(|menu| {
-                    item_index(menu, flags, args.rdx).map(|index| {
-                        menu.item(index).expect("menu index").text.clone()
-                    })
+                    item_index(menu, flags, args.rdx)
+                        .map(|index| menu.item(index).expect("menu index").text.clone())
                 })
             };
             let Some(text) = text else {
@@ -427,15 +419,14 @@ pub(super) fn register(
                 let item = menu.item(index).expect("menu index");
                 if check {
                     let checked = flags & MF_CHECKED != 0;
-                    let previous = u64::from(MF_ENABLED | if item.checked { MF_CHECKED } else { 0 });
-                    menu.set_checked(index, checked)
-                        .expect("checked menu item");
+                    let previous =
+                        u64::from(MF_ENABLED | if item.checked { MF_CHECKED } else { 0 });
+                    menu.set_checked(index, checked).expect("checked menu item");
                     Ok(previous)
                 } else {
                     let previous = previous_state(item);
                     let enabled = flags & (MF_GRAYED | MF_DISABLED) == 0;
-                    menu.set_enabled(index, enabled)
-                        .expect("enabled menu item");
+                    menu.set_enabled(index, enabled).expect("enabled menu item");
                     Ok(previous)
                 }
             },
@@ -652,12 +643,7 @@ pub(super) fn register(
             Ok(CallbackStart::Call {
                 task: Box::new(ReturnOne),
                 entry: entry_point,
-                args: [
-                    hwnd,
-                    WM_COMMAND,
-                    u64::from(entry.command) | (1 << 16),
-                    0,
-                ],
+                args: [hwnd, WM_COMMAND, u64::from(entry.command) | (1 << 16), 0],
             })
         },
     );

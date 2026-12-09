@@ -23,12 +23,7 @@ fn setup() -> (ImportRegistry, GuestMemory) {
     (registry, memory)
 }
 
-fn call(
-    registry: &ImportRegistry,
-    memory: &mut GuestMemory,
-    symbol: &str,
-    args: [u64; 4],
-) -> u64 {
+fn call(registry: &ImportRegistry, memory: &mut GuestMemory, symbol: &str, args: [u64; 4]) -> u64 {
     let descriptor = registry
         .resolve(MODULE, &ImportName::Name(symbol.into()))
         .unwrap();
@@ -136,7 +131,9 @@ fn call_stack(
     cpu.set(Register::R9, args[3]);
     cpu.set(Register::Rsp, 0x1800);
     for (index, value) in extra.iter().enumerate() {
-        memory.write_u64(0x1800 + 40 + 8 * index as u64, *value).unwrap();
+        memory
+            .write_u64(0x1800 + 40 + 8 * index as u64, *value)
+            .unwrap();
     }
     (descriptor.handler)(&Win64Args::new(&cpu), &mut cpu, memory).unwrap()
 }
@@ -255,7 +252,12 @@ fn a_classic_template_becomes_a_menu() {
     let bytes = std::fs::read(path).unwrap();
     assert!(bytes.len() < 0x2000);
     memory.write_bytes(0x1000, &bytes).unwrap();
-    let menu = call(&registry, &mut memory, "LoadMenuIndirectA", [0x1000, 0, 0, 0]);
+    let menu = call(
+        &registry,
+        &mut memory,
+        "LoadMenuIndirectA",
+        [0x1000, 0, 0, 0],
+    );
     assert_ne!(menu, 0);
     assert_eq!(
         call(&registry, &mut memory, "GetMenuItemCount", [menu, 0, 0, 0]),
