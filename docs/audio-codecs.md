@@ -196,8 +196,8 @@ and it returns interleaved 16-bit PCM in the stream channel order of section
 Limits: floor type 0 is refused with `Unsupported`, because its curve equations
 are images in the published specification and no independent bitstream here
 uses them. Chained logical streams are refused. One to eight channels are
-verified; above six channels the reference PCM must come from `ogg123`, because
-`oggdec` 1.4.3 writes a corrupt multichannel WAVE.
+verified; above six channels the comparison uses `ogg123`, because `oggdec`
+1.4.3 cannot write a valid multichannel WAVE.
 
 
 ### MIDI files, SoundFont banks and synthesis (`midi`, `sf2`, `synth`)
@@ -398,9 +398,8 @@ Not done and not claimed:
   of them is installed and `afconvert` cannot write FLAC on this machine:
   its FLAC writer produces a file that it cannot reopen.
 - No MIDI or SoundFont support, and no RIFF reader in this crate.
-- `oggdec` 1.4.3 corrupts the WAVE file it writes above six channels, so the
-  seven- and eight-channel comparisons use `ogg123 -d wav` from the same
-  package. Those streams are generated locally and none is committed.
+- The seven- and eight-channel reference streams come from `ogg123 -d wav`
+  and are generated locally; none is committed.
 - Floor type 0 is refused, so a stream that uses it is not decoded.
 - No Vorbis encoder is provided; the crate decodes only.
 - No independent reviewer has accepted this component.
