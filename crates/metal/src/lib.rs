@@ -10,6 +10,12 @@ pub mod dxbc;
 mod compute;
 
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+pub mod capability;
+
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+pub mod dxil_execution;
+
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 pub mod presentation;
 
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
@@ -45,6 +51,14 @@ pub use compute::{
     TranslatedStencilAttachment, TranslatedStencilFace, TranslatedStencilOperation,
     TranslatedSurfaceBindings, TranslatedSurfaceCache, TranslatedSurfaceCacheStats,
     validate_msl_source,
+};
+
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+pub use capability::{Capability, CapabilityProfile};
+
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+pub use dxil_execution::{
+    BindlessHeapInput, ComputeExecution, ComputeUnsupported, RayInstanceInput, RaySceneInput,
 };
 
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]

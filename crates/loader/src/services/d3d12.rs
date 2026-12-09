@@ -768,10 +768,13 @@ impl xenora_dxil::interp::RayQueryBackend for D3d12RayBackend {
 }
 
 #[derive(Clone)]
-pub(crate) struct MeshPipeline {
-    amplification: Option<xenora_dxil::dxil::Module>,
-    mesh: xenora_dxil::dxil::Module,
-    pixel: xenora_dxil::dxil::Module,
+pub struct MeshPipeline {
+    /// Optional amplification stage of the bounded mesh pipeline.
+    pub amplification: Option<xenora_dxil::dxil::Module>,
+    /// Mesh stage of the bounded mesh pipeline.
+    pub mesh: xenora_dxil::dxil::Module,
+    /// Pixel stage of the bounded mesh pipeline.
+    pub pixel: xenora_dxil::dxil::Module,
 }
 
 /// Narrow injectable execution backend for the bounded empty-root mesh profile.
@@ -779,13 +782,18 @@ pub(crate) struct MeshPipeline {
 /// Owned RGBA8 texture/sampler heap inputs for the bounded native mesh backend.
 /// Texture entries must be contiguous RGBA8 shader-resource views; every sampler
 /// entry is the bounded nearest/clamp sampler accepted by this service.
-#[allow(dead_code)] // Read by the gpu-tests-injected backend; production selection is still absent.
-pub(crate) struct MeshHeapResources {
-    textures: Vec<(usize, usize, Vec<u8>)>,
-    sampler_count: usize,
+pub struct MeshHeapResources {
+    /// Contiguous RGBA8 texture2D entries as (width, height, texels).
+    pub textures: Vec<(usize, usize, Vec<u8>)>,
+    /// Number of nearest/clamp sampler entries in the heap.
+    pub sampler_count: usize,
 }
 
-pub(crate) trait MeshExecutionBackend: Send + Sync {
+/// Injectable execution backend for the bounded mesh profile. Production
+/// installs the native Metal implementation from `xenora-metal` through the
+/// CLI; the deterministic CPU reference remains the default and the
+/// validation backend when no backend is installed.
+pub trait MeshExecutionBackend: Send + Sync {
     fn render_mesh(
         &self,
         pipeline: &MeshPipeline,
@@ -797,18 +805,28 @@ pub(crate) trait MeshExecutionBackend: Send + Sync {
     ) -> Result<Vec<u8>, String>;
 }
 
-/// Decoded triangle scene input for the bounded native compute backend. It is
-/// derived from the service's current CPU-reference acceleration-structure
-/// state, including completed refits and TLAS updates.
-#[allow(dead_code)] // Fields are read by the gpu-tests-injected backend.
-pub(crate) struct ComputeRayScene {
-    blas: Vec<(Vec<[[f32; 3]; 3]>, bool)>,
-    instances: Vec<(raytracing::Instance, u32)>,
+/// One neutral top-level instance description for the bounded native compute
+/// raytracing profile.
+#[derive(Clone, Copy, Debug)]
+pub struct ComputeRayInstance {
+    pub transform: [[f32; 4]; 3],
+    pub structure_index: u32,
+    pub mask: u32,
 }
 
-#[allow(dead_code)] // Variants are currently constructed only by gpu-tests backends.
+/// Decoded triangle scene input for the bounded native compute backend. It is
+/// derived from the service's current CPU-reference acceleration-structure
+/// state, including completed refits and TLAS updates. This is a neutral host
+/// contract, not a DXR or Xbox layout.
+pub struct ComputeRayScene {
+    /// Bottom-level triangle geometry and opaque flag per BLAS, in BLAS order.
+    pub blas: Vec<(Vec<[[f32; 3]; 3]>, bool)>,
+    /// Top-level instances referencing the BLAS list.
+    pub instances: Vec<ComputeRayInstance>,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ComputeBackendOutcome {
+pub enum ComputeBackendOutcome {
     Executed,
     Unsupported,
 }
@@ -816,7 +834,7 @@ pub(crate) enum ComputeBackendOutcome {
 /// Narrow injectable execution backend for the bounded one-dimensional DXIL
 /// compute ABI. Unsupported profiles explicitly defer to the CPU reference;
 /// execution errors remain errors.
-pub(crate) trait ComputeExecutionBackend: Send + Sync {
+pub trait ComputeExecutionBackend: Send + Sync {
     fn execute_compute(
         &self,
         module: &xenora_dxil::dxil::Module,
@@ -824,6 +842,46 @@ pub(crate) trait ComputeExecutionBackend: Send + Sync {
         bindings: &mut xenora_dxil::interp::Bindings,
         ray_scene: Option<&ComputeRayScene>,
     ) -> Result<ComputeBackendOutcome, String>;
+}
+
+/// Aggregate execution evidence for the D3D12 service. Every dispatch and mesh
+/// render is classified exactly once: native execution committed output,
+/// reference execution committed output because no native backend is
+/// installed, or reference execution committed output because the workload is
+/// outside the installed backend's bounded native profile. CPU execution is
+/// never reported as native GPU execution.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ExecutionEvidence {
+    /// Mesh renders committed by the native backend.
+    pub mesh_native: u64,
+    /// Mesh renders committed by the CPU reference with no backend installed.
+    pub mesh_reference: u64,
+    /// Mesh renders committed by the CPU reference because the installed
+    /// backend does not cover the bound descriptor-heap shape.
+    pub mesh_reference_fallback: u64,
+    /// Compute dispatches committed by the native backend.
+    pub compute_native: u64,
+    /// Compute dispatches committed by the CPU reference with no backend
+    /// installed.
+    pub compute_reference: u64,
+    /// Compute dispatches committed by the CPU reference after the installed
+    /// backend explicitly declined the workload profile.
+    pub compute_reference_fallback: u64,
+}
+
+impl ExecutionEvidence {
+    /// One-line evidence summary for diagnostics.
+    pub fn evidence_line(&self) -> String {
+        format!(
+            "mesh native={} reference={} reference-fallback={}; compute native={} reference={} reference-fallback={}",
+            self.mesh_native,
+            self.mesh_reference,
+            self.mesh_reference_fallback,
+            self.compute_native,
+            self.compute_reference,
+            self.compute_reference_fallback,
+        )
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -928,6 +986,7 @@ pub(crate) struct D3d12 {
     software_blas: BTreeMap<u64, u64>,
     software_tlas: BTreeMap<u64, u64>,
     vtables: BTreeMap<Iface, Vec<u64>>,
+    evidence: ExecutionEvidence,
 }
 
 impl D3d12 {
@@ -3585,9 +3644,19 @@ impl D3d12 {
                 resource.bytes.clone(),
             )
         };
+        // Execution classification is decided before any execution and
+        // recorded exactly once output commits. CPU execution is never
+        // reported as native GPU execution. The bounded native mesh profile
+        // requires an amplification stage because the native Metal object
+        // pipeline is an object/mesh pair; mesh-only pipelines execute
+        // through the deterministic CPU reference with classified evidence
+        // rather than failing or reporting false native execution.
+        let mut reference_fallback = false;
         if let Some(backend) = self.mesh_backend.clone() {
             let heap_resources = self.native_mesh_heap_resources(descriptor_heaps);
-            if descriptor_heaps.is_empty() || heap_resources.is_some() {
+            let admissible = pipeline.amplification.is_some()
+                && (descriptor_heaps.is_empty() || heap_resources.is_some());
+            if admissible {
                 let rendered = backend
                     .render_mesh(
                         &pipeline,
@@ -3606,8 +3675,10 @@ impl D3d12 {
                 {
                     resource.bytes.copy_from_slice(&rendered);
                 }
+                self.evidence.mesh_native += 1;
                 return Ok(());
             }
+            reference_fallback = true;
         }
         let mut bindings = xenora_dxil::interp::Bindings::default();
         let mut resource_heap_bound = false;
@@ -3734,6 +3805,11 @@ impl D3d12 {
         .map_err(|_| E_FAIL)?;
         if let Kind::Resource(resource) = &mut self.live_mut(resource).ok_or(E_INVALIDARG)?.kind {
             resource.bytes.copy_from_slice(&image);
+        }
+        if reference_fallback {
+            self.evidence.mesh_reference_fallback += 1;
+        } else {
+            self.evidence.mesh_reference += 1;
         }
         Ok(())
     }
@@ -4331,7 +4407,11 @@ impl D3d12 {
                 indices.insert(instance.blas, index);
                 index
             };
-            instances.push((*instance, index));
+            instances.push(ComputeRayInstance {
+                transform: instance.transform,
+                structure_index: index,
+                mask: instance.mask,
+            });
         }
         Some(ComputeRayScene { blas, instances })
     }
@@ -4485,11 +4565,15 @@ impl D3d12 {
                 _ => return Err(E_NOTIMPL),
             }
         }
+        // Execution classification is decided before execution and recorded
+        // exactly once output commits. CPU execution is never reported as
+        // native GPU execution.
         let mut executed = false;
+        let mut reference_fallback = false;
         if let Some(backend) = self.compute_backend.clone() {
             match backend.execute_compute(module, groups, &mut bindings, ray_scene.as_ref()) {
                 Ok(ComputeBackendOutcome::Executed) => executed = true,
-                Ok(ComputeBackendOutcome::Unsupported) => {}
+                Ok(ComputeBackendOutcome::Unsupported) => reference_fallback = true,
                 Err(_) => return Err(E_FAIL),
             }
         }
@@ -4516,6 +4600,13 @@ impl D3d12 {
             {
                 resource.bytes[offset..end].copy_from_slice(&bytes);
             }
+        }
+        if executed {
+            self.evidence.compute_native += 1;
+        } else if reference_fallback {
+            self.evidence.compute_reference_fallback += 1;
+        } else {
+            self.evidence.compute_reference += 1;
         }
         Ok(())
     }
@@ -5480,6 +5571,32 @@ pub(crate) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
     state.d3d12.lock().expect("D3D12 state").vtables = tables;
 }
 
+/// Install a native mesh execution backend. The deterministic CPU reference
+/// remains the default validation backend for workloads outside the native
+/// profile; every execution is classified in [`ExecutionEvidence`].
+pub fn install_mesh_backend(state: &ServicesState, backend: Arc<dyn MeshExecutionBackend>) {
+    state.d3d12.lock().expect("D3D12 state").mesh_backend = Some(backend);
+}
+
+/// Install a native compute execution backend. The deterministic CPU
+/// reference remains the default validation backend for workloads outside the
+/// native profile; every execution is classified in [`ExecutionEvidence`].
+pub fn install_compute_backend(state: &ServicesState, backend: Arc<dyn ComputeExecutionBackend>) {
+    state.d3d12.lock().expect("D3D12 state").compute_backend = Some(backend);
+}
+
+/// Whether a native mesh or compute execution backend is installed.
+pub fn has_native_backends(state: &ServicesState) -> bool {
+    let state = state.d3d12.lock().expect("D3D12 state");
+    state.mesh_backend.is_some() || state.compute_backend.is_some()
+}
+
+/// Aggregate execution evidence for the D3D12 service. CPU execution is never
+/// reported as native GPU execution.
+pub fn execution_evidence(state: &ServicesState) -> ExecutionEvidence {
+    state.d3d12.lock().expect("D3D12 state").evidence
+}
+
 use crate::runtime::ServiceContext;
 
 /// Typed `services.txt` handler for `d3d12.dll!D3D12CreateDevice`.
@@ -5562,6 +5679,9 @@ mod tests {
 
     #[cfg(feature = "gpu-tests")]
     impl MeshExecutionBackend for NativeMeshBackend {
+        // The gpu-tests harness delegates to the single production execution
+        // engine in xenora-metal; no separate test-only implementation of the
+        // native pipeline exists.
         fn render_mesh(
             &self,
             pipeline: &MeshPipeline,
@@ -5572,85 +5692,38 @@ mod tests {
             heaps: Option<&MeshHeapResources>,
         ) -> Result<Vec<u8>, String> {
             self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let amplification = pipeline
-                .amplification
-                .as_ref()
-                .ok_or("missing amplification")?;
-            let payload_bytes = pipeline
-                .mesh
-                .mesh
-                .as_ref()
-                .ok_or("missing mesh state")?
-                .payload_bytes as usize;
-            if let Some(heaps) = heaps {
-                let source = xenora_dxil::msl::compile_mesh_pipeline_bindless(
-                    amplification,
+            let heap_input;
+            let heaps = match heaps {
+                Some(heaps) => {
+                    heap_input = xenora_metal::dxil_execution::BindlessHeapInput {
+                        textures: &heaps.textures,
+                        sampler_count: heaps.sampler_count,
+                    };
+                    Some(&heap_input)
+                }
+                None => None,
+            };
+            self.device
+                .render_dxil_mesh_pipeline(
+                    pipeline.amplification.as_ref(),
                     &pipeline.mesh,
                     &pipeline.pixel,
-                    heaps.textures.len() as u32,
-                    heaps.sampler_count as u32,
+                    groups,
+                    width,
+                    height,
+                    initial,
+                    heaps,
                 )
-                .map_err(|error| error.to_string())?;
-                let sampler = xenora_metal::MetalSampler::new(
-                    self.device.device(),
-                    xenora_texture::SamplerDesc::nearest_clamp(),
-                )
-                .map_err(|error| error.to_string())?;
-                let textures = heaps
-                    .textures
-                    .iter()
-                    .map(|(width, height, rgba8)| xenora_metal::BindlessTexture2D {
-                        width: *width,
-                        height: *height,
-                        rgba8,
-                    })
-                    .collect::<Vec<_>>();
-                let samplers = vec![&sampler; heaps.sampler_count];
-                self.device
-                    .render_bindless_mesh_rgba8(xenora_metal::BindlessMeshDraw {
-                        draw: xenora_metal::MeshDraw {
-                            source: &source,
-                            entries: ["dxil_object", "dxil_mesh", "dxil_mesh_fragment"],
-                            object_threadgroups: groups,
-                            object_threads: amplification.threads,
-                            mesh_threads: pipeline.mesh.threads,
-                            payload_bytes,
-                            extent: [width, height],
-                            clear: [0, 0, 0, 0],
-                            initial: Some(initial),
-                            indirect: false,
-                        },
-                        textures: &textures,
-                        samplers: &samplers,
-                    })
-                    .map_err(|error| error.to_string())
-            } else {
-                let source = xenora_dxil::msl::compile_mesh_pipeline(
-                    amplification,
-                    &pipeline.mesh,
-                    &pipeline.pixel,
-                )
-                .map_err(|error| error.to_string())?;
-                self.device
-                    .render_mesh_rgba8(xenora_metal::MeshDraw {
-                        source: &source,
-                        entries: ["dxil_object", "dxil_mesh", "dxil_mesh_fragment"],
-                        object_threadgroups: groups,
-                        object_threads: amplification.threads,
-                        mesh_threads: pipeline.mesh.threads,
-                        payload_bytes,
-                        extent: [width, height],
-                        clear: [0, 0, 0, 0],
-                        initial: Some(initial),
-                        indirect: false,
-                    })
-                    .map_err(|error| error.to_string())
-            }
+                .map_err(|error| error.to_string())
         }
     }
 
     #[cfg(feature = "gpu-tests")]
     impl ComputeExecutionBackend for NativeMeshBackend {
+        // The gpu-tests harness delegates to the single production execution
+        // engine in xenora-metal; the adapter only converts the loader's
+        // acceleration-structure state into the engine's neutral scene input
+        // and commits the engine's UAV outputs back into the bindings.
         fn execute_compute(
             &self,
             module: &xenora_dxil::dxil::Module,
@@ -5658,108 +5731,42 @@ mod tests {
             bindings: &mut xenora_dxil::interp::Bindings,
             ray_scene: Option<&ComputeRayScene>,
         ) -> Result<ComputeBackendOutcome, String> {
-            fn four_slots(values: &[Vec<u32>]) -> [Vec<u32>; 4] {
-                std::array::from_fn(|index| values.get(index).cloned().unwrap_or_default())
-            }
-
-            if !bindings.resource_heap.is_empty()
-                || !bindings.sampler_heap.is_empty()
-                || bindings.texture.is_some()
-                || bindings.cbv.len() > 1
-                || bindings.srv.len() > 4
-                || bindings.uav.len() > 4
-                || module.threads[1] != 1
-                || module.threads[2] != 1
-                || module.threads[0] == 0
-                || !module.threads[0].is_multiple_of(32)
-            {
-                return Ok(ComputeBackendOutcome::Unsupported);
-            }
-            if bindings.raytracing.is_some() && ray_scene.is_none() {
-                return Ok(ComputeBackendOutcome::Unsupported);
-            }
-            let source = match xenora_dxil::msl::compile(module) {
-                Ok(source) => source,
-                Err(_) => return Ok(ComputeBackendOutcome::Unsupported),
-            };
-            let dispatch = xenora_ref::guest_compute::Dispatch {
-                thread_group_count: groups,
-                group_width: module.threads[0],
-                cbv: bindings.cbv.first().cloned().unwrap_or_default(),
-                srv: four_slots(&bindings.srv),
-                uav: four_slots(&bindings.uav),
-            };
-            let output = if bindings.raytracing.is_some() {
-                use xenora_metal::raytracing::{
-                    BuildOptions, Instance, InstanceOptions, RaytracingContext, TriangleGeometry,
-                    TriangleIndices,
-                };
-                let scene_input = ray_scene.expect("checked ray scene");
-                let raytracing =
-                    RaytracingContext::new(&self.device).map_err(|error| error.to_string())?;
-                let mut bottom_levels = Vec::with_capacity(scene_input.blas.len());
-                for (triangles, opaque) in &scene_input.blas {
-                    let mut vertices = Vec::with_capacity(triangles.len() * 36);
-                    for triangle in triangles {
-                        for point in triangle {
-                            for value in point {
-                                vertices.extend_from_slice(&value.to_le_bytes());
-                            }
-                        }
-                    }
-                    let indices = (0..triangles.len() as u32 * 3).collect::<Vec<_>>();
-                    bottom_levels.push(
-                        raytracing
-                            .build_bottom_level(
-                                &TriangleGeometry {
-                                    vertices: &vertices,
-                                    vertex_count: triangles.len() * 3,
-                                    vertex_stride: 12,
-                                    indices: TriangleIndices::U32(&indices),
-                                    opaque: *opaque,
-                                },
-                                BuildOptions::default(),
-                            )
-                            .map_err(|error| error.to_string())?,
-                    );
-                }
-                let bottom_refs = bottom_levels.iter().collect::<Vec<_>>();
-                let instances = scene_input
+            use xenora_metal::dxil_execution::{ComputeExecution, RayInstanceInput, RaySceneInput};
+            let instance_list = ray_scene.map(|scene| {
+                scene
                     .instances
                     .iter()
-                    .map(|(instance, structure_index)| {
-                        Ok(Instance {
-                            transform: instance.transform,
-                            structure_index: *structure_index,
-                            mask: u8::try_from(instance.mask)
-                                .map_err(|_| "instance mask outside u8".to_owned())?,
-                            options: InstanceOptions {
-                                opaque: scene_input.blas[*structure_index as usize].1,
-                                disable_triangle_culling: false,
-                            },
-                        })
+                    .map(|instance| RayInstanceInput {
+                        transform: instance.transform,
+                        structure_index: instance.structure_index,
+                        mask: instance.mask,
                     })
-                    .collect::<Result<Vec<_>, String>>()?;
-                let scene = raytracing
-                    .build_top_level(&bottom_refs, &instances)
-                    .map_err(|error| error.to_string())?;
-                self.device
-                    .run_guest_dispatch_raytracing(&source, &dispatch, &scene)
-                    .map_err(|error| error.to_string())?
-            } else {
-                self.device
-                    .run_guest_dispatch(&source, &dispatch)
-                    .map_err(|error| error.to_string())?
-            };
-            for (slot, words) in output.iter().enumerate() {
-                if bindings.uav.len() <= slot {
-                    bindings.uav.resize(slot + 1, Vec::new());
+                    .collect::<Vec<_>>()
+            });
+            let scene_input = ray_scene
+                .zip(instance_list.as_ref())
+                .map(|(scene, instances)| RaySceneInput {
+                    blas: &scene.blas,
+                    instances,
+                });
+            let execution = self
+                .device
+                .execute_dxil_compute(module, groups, bindings, scene_input.as_ref())
+                .map_err(|error| error.to_string())?;
+            match execution {
+                ComputeExecution::Executed(output) => {
+                    for (slot, words) in output.iter().enumerate() {
+                        if bindings.uav.len() <= slot {
+                            bindings.uav.resize(slot + 1, Vec::new());
+                        }
+                        bindings.uav[slot] = words.clone();
+                    }
+                    self.compute_calls
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Ok(ComputeBackendOutcome::Executed)
                 }
-                bindings.uav[slot] = words.clone();
+                ComputeExecution::Unsupported(_) => Ok(ComputeBackendOutcome::Unsupported),
             }
-            self.compute_calls
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Ok(ComputeBackendOutcome::Executed)
         }
     }
 

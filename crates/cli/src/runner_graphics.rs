@@ -97,6 +97,8 @@ pub fn install_metal_profiled(
 
 #[path = "d3d11_metal_backend.rs"]
 mod d3d11_metal_backend;
+#[path = "d3d12_metal_backend.rs"]
+mod d3d12_metal_backend;
 #[path = "d3d9_metal_backend.rs"]
 mod d3d9_metal_backend;
 
@@ -109,6 +111,13 @@ fn install_metal_backend(
     let gpu = Arc::new(NativeCompute::new()?);
     d3d11_metal_backend::install(state, Arc::clone(&gpu));
     d3d9_metal_backend::install(state, Arc::clone(&gpu));
+    // Production native execution backends for the D3D12 service's bounded
+    // DXIL mesh and compute profiles. CPU execution is never reported as
+    // native GPU execution: workloads outside the bounded profile degrade to
+    // the deterministic CPU reference with classified evidence inside the
+    // loader service.
+    let evidence = d3d12_metal_backend::install(state, Arc::clone(&gpu))?;
+    eprintln!("trace {evidence}");
     let presenter = Arc::new(MetalGuestPresenter::new(Arc::clone(&gpu))?);
     let d3d9_presenter = Arc::clone(&presenter);
     use xenora_loader::services::d3d9::{self, PresentRequest};
@@ -445,6 +454,11 @@ pub fn trace(state: &ServicesState) {
         "trace graphics backend={backend} frames={} last_draws={} width={} height={}",
         frame.frame_index, frame.draw_count, frame.width, frame.height,
     );
+    // D3D12 DXIL execution evidence: native execution, reference execution
+    // and classified reference fallback are reported separately so CPU
+    // execution is never mistaken for native GPU execution.
+    let evidence = xenora_loader::services::d3d12::execution_evidence(state);
+    eprintln!("trace d3d12-execution {}", evidence.evidence_line());
 }
 
 #[cfg(test)]

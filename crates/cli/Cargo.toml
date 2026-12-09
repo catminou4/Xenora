@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 xenora-decoder = { path = "../decoder" }
+xenora-dxil = { path = "../dxil" }
 xenora-isa = { path = "../isa" }
 xenora-metal = { path = "../metal" }
 xenora-ref = { path = "../ref" }

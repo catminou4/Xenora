@@ -46,6 +46,7 @@ xenora-shader = { path = "../shader" }
 
 [target.'cfg(all(target_arch = "aarch64", target_os = "macos"))'.dependencies]
 xenora-d3d9 = { path = "../d3d9" }
+xenora-dxil = { path = "../dxil" }
 xenora-ref = { path = "../ref" }
 xenora-texture = { path = "../texture" }
 xenora-frame = { path = "../frame" }

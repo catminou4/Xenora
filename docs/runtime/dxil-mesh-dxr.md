@@ -205,20 +205,33 @@ pipeline through the DXIL CPU mesh implementation and writes the bound render
 target. A focused test compares the result with an independently calculated
 triangle coverage and interpolation oracle.
 
-The service has a narrow crate-internal mesh-backend injection point. The CPU
-interpreter remains the default semantic oracle. In gpu-tests builds, focused
-tests install a Metal backend and prove it was called; production automatic
-backend selection does not exist. The first injected path covers the empty-root
-mesh pipeline with no descriptor heaps and preserves existing render-target
-bytes through exact initial-image upload. A second injected path covers the
-bounded SM 6.6 fragment bindless profile when the shader-visible resource heap
-is a contiguous table of RGBA8 texture2D SRVs and the sampler heap contains the
-service's bounded nearest/clamp sampler entries. The payload-select
-amplification/mesh pipeline using `bindless-pixel.dxil` then executes through
-native Metal and exactly matches the analytic two-triangle red/blue coverage
-oracle. Unsupported heap shapes continue to use the CPU-reference path. This is
-not production automatic backend selection and not general rooted or bindless
-D3D12 execution.
+The service exposes public mesh/compute execution-backend traits plus the
+neutral `MeshPipeline`, `MeshHeapResources`, `ComputeRayScene` and
+`ExecutionEvidence` types. The CPU interpreter remains the default semantic
+oracle and validation backend. Production native backend selection exists:
+`xenora run --graphics-backend metal` probes the device once into a
+`CapabilityProfile` (Apple GPU family 7 object/mesh pipelines, family 9 mesh
+indirect command buffers, argument-buffers tier 2, raytracing) and installs
+native Metal backends implemented once in `xenora-metal`'s DXIL execution
+engine. The empty-root mesh path covers pipelines with no descriptor heaps and
+preserves existing render-target bytes through exact initial-image upload; the
+bounded SM 6.6 fragment bindless path covers a shader-visible resource heap of
+contiguous RGBA8 texture2D SRVs with the service's bounded nearest/clamp
+sampler entries. The payload-select amplification/mesh pipeline using
+`bindless-pixel.dxil` then executes through native Metal and exactly matches
+the analytic two-triangle red/blue coverage oracle. The native mesh profile
+requires an amplification stage because the Metal object/mesh pipeline is an
+object/mesh pair; mesh-only pipelines execute through the CPU reference.
+Unsupported heap shapes and mesh-only pipelines degrade to the CPU reference
+with classified evidence rather than failing or reporting false native
+execution: the service counts native executions, no-backend reference
+executions and backend-declined reference fallbacks separately, the CLI prints
+the evidence line at exit, and CPU execution is never reported as native GPU
+execution. The gpu-tests harness verifies exact backend call counts through
+the same production engine implementation; there is no separate test-only
+native implementation. This is bounded production execution of the synthetic
+research profiles, not general rooted or bindless D3D12 execution and not game
+compatibility.
 
 The command-signature parser covers the public x64 layouts and strict argument
 ordering/stride/root-compatibility rules. CPU-reference `ExecuteIndirect`
@@ -262,22 +275,29 @@ binary translator at scheduler quanta 1 and 64. This is CPU-reference D3D12
 execution of an original synthetic guest by default, not native Metal indirect
 execution and not game compatibility.
 
-A gpu-tests-only service test additionally injects bounded Metal mesh and
-compute backends into `ServicesState` before running that same PE32+ guest. The
-indirect-argument compute shader fits the bounded one-dimensional direct-UAV
-ABI and executes through native Metal. The backend also rebuilds the bounded
-triangle BLAS/TLAS scene from the service's current CPU-reference metadata and
-executes all three forced-opaque/non-opaque RayQuery dispatches through native
-Metal. Indirect count/argument expansion and all COM/resource bookkeeping still
-execute through the CPU-reference service. Once the positive indirect record is
-expanded, its mesh rasterization uses native Metal; the later direct
-`DispatchMesh` rasterization also uses native Metal. Atomic backend counters
-require exactly four native compute dispatches and exactly two native mesh
-calls, and the unmodified guest reaches its final exit-66 verification on both
-CPU engines at quantum 64. This is evidence that the synthetic PE32+ COM flow
-can drive the injected native compute/mesh backends. It is not production
-automatic backend selection, native `ExecuteIndirect` command encoding,
-general native compute execution, or game compatibility.
+The same unmodified PE32+ guest now executes natively through the ordinary
+production runtime: `xenora run --pe fixtures/pe/d3d12-mesh-indirect/witness.exe
+--experimental --graphics-backend metal --trace` installs the production Metal
+backends from the probed device capability profile, and the guest reaches its
+final exit-66 verification. On the Apple M1 Max development host the exit
+evidence line reports exactly two native mesh renders and four native compute
+dispatches with zero reference fallback — the indirect-argument compute pass
+and all three forced-opaque/non-opaque RayQuery dispatches execute through
+native Metal, the positive indirect record and the later direct `DispatchMesh`
+rasterize through native Metal, and the zero-count indirect call never reaches
+the backend. The `--graphics-backend reference` control run reports the same
+workload as four reference compute dispatches and two reference mesh renders
+with zero native execution, so the classification never confuses CPU execution
+for native GPU execution. Indirect count/argument expansion and all
+COM/resource bookkeeping still execute through the CPU-reference service, and
+mesh indirect command buffers are capability-refused on Apple family 7/8
+hardware (`meshIndirect=no` in the installation evidence) because they require
+Apple GPU family 9. A gpu-tests service test additionally verifies exact
+backend call counts for the same guest through the same production engine on
+both CPU engines at quantum 64. This is bounded native execution of an original
+synthetic guest through production backend selection. It is not native
+`ExecuteIndirect` command encoding, general native compute execution, or game
+compatibility.
 
 `GetRaytracingAccelerationStructurePrebuildInfo` validates bounded bottom- and
 top-level inputs, checks referenced guest buffers and writes deterministic
