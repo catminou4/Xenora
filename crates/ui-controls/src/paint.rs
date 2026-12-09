@@ -1,0 +1,416 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! A deterministic RGBA surface, a 3x5 bitmap font and the documented chrome
+//! of the system controls.
+//!
+//! Everything here is integer-only. There is no anti-aliasing, no font
+//! shaping, no theme and no host graphics call: [`Surface`] is a vector of
+//! bytes that a caller can compare pixel by pixel. The colours are the
+//! documented Windows system colours (`COLOR_WINDOW`, `COLOR_BTNFACE`,
+//! `COLOR_BTNSHADOW`, `COLOR_3DDKSHADOW`, `COLOR_GRAYTEXT`) expressed as
+//! fixed RGBA values.
+//!
+//! The bitmap font has upper-case shapes only. A lower-case letter is drawn
+//! with its upper-case shape, and a character outside the table is skipped
+//! while its cell keeps the advance. The glyph table covers `A` to `Z`, the
+//! digits, the space and the punctuation `.`, `!`, `?`, `-`, `:` and `&`.
+//! Microsoft documents the control colours in
+//! [`SetSysColors`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setsyscolors)
+//! and the static, button and edit control references.
+
+use crate::scroll::{Orientation, ScrollBar, TrackRect};
+
+/// Width of one character cell in pixels, including the one-pixel gap.
+pub const CELL_WIDTH: i32 = 4;
+/// Height of one glyph bitmap.
+pub const GLYPH_HEIGHT: i32 = 5;
+/// Largest surface edge in pixels.
+pub const MAX_SURFACE_EDGE: u32 = 4096;
+/// Largest surface in bytes.
+pub const MAX_SURFACE_BYTES: usize = 16 * 1024 * 1024;
+
+/// An opaque 8-bit colour, stored as RGBA bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Color {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+}
+
+impl Color {
+    pub const fn rgb(r: u8, g: u8, b: u8) -> Self {
+        Self { r, g, b }
+    }
+
+    /// The RGBA bytes this colour writes on a surface.
+    pub const fn rgba(self) -> [u8; 4] {
+        [self.r, self.g, self.b, 255]
+    }
+}
+
+/// `COLOR_WINDOW`.
+pub const WINDOW: Color = Color::rgb(255, 255, 255);
+/// `COLOR_WINDOWTEXT`.
+pub const WINDOW_TEXT: Color = Color::rgb(0, 0, 0);
+/// `COLOR_BTNFACE`.
+pub const BUTTON_FACE: Color = Color::rgb(240, 240, 240);
+/// `COLOR_BTNSHADOW`.
+pub const BUTTON_SHADOW: Color = Color::rgb(160, 160, 160);
+/// `COLOR_3DDKSHADOW`.
+pub const DARK_SHADOW: Color = Color::rgb(105, 105, 105);
+/// `COLOR_GRAYTEXT`.
+pub const GRAY_TEXT: Color = Color::rgb(109, 109, 109);
+/// `COLOR_HIGHLIGHT`, a Xenora constant, not a claim about a Windows theme.
+pub const HIGHLIGHT: Color = Color::rgb(0, 120, 215);
+/// The text colour on a highlighted selection.
+pub const HIGHLIGHT_TEXT: Color = Color::rgb(255, 255, 255);
+/// `COLOR_3DLIGHT`, used as the scrollbar track.
+pub const SCROLL_TRACK: Color = Color::rgb(227, 227, 227);
+
+/// A rectangle in pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Rect {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+impl Rect {
+    pub const fn new(x: i32, y: i32, width: i32, height: i32) -> Self {
+        Self {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+}
+
+/// An offscreen RGBA surface.
+///
+/// Every pixel starts transparent black, alpha 0. [`Self::new`] refuses a zero
+/// or oversized edge, so a caller cannot allocate an unbounded buffer from
+/// guest data.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Surface {
+    width: u32,
+    height: u32,
+    pixels: Vec<u8>,
+}
+
+impl Surface {
+    pub fn new(width: u32, height: u32) -> Option<Self> {
+        if width == 0 || height == 0 || width > MAX_SURFACE_EDGE || height > MAX_SURFACE_EDGE {
+            return None;
+        }
+        let bytes = usize::try_from(width)
+            .ok()?
+            .checked_mul(usize::try_from(height).ok()?)?
+            .checked_mul(4)?;
+        if bytes > MAX_SURFACE_BYTES {
+            return None;
+        }
+        Some(Self {
+            width,
+            height,
+            pixels: vec![0; bytes],
+        })
+    }
+
+    pub fn pixels(&self) -> &[u8] {
+        &self.pixels
+    }
+
+    /// The RGBA bytes of one pixel, or `None` outside the surface.
+    pub fn pixel(&self, x: i32, y: i32) -> Option<[u8; 4]> {
+        if x < 0 || y < 0 || x as u32 >= self.width || y as u32 >= self.height {
+            return None;
+        }
+        let offset = (y as usize * self.width as usize + x as usize) * 4;
+        self.pixels
+            .get(offset..offset + 4)
+            .map(|bytes| [bytes[0], bytes[1], bytes[2], bytes[3]])
+    }
+
+    /// Fill the part of `rect` that lies inside the surface.
+    pub fn fill_rect(&mut self, rect: Rect, color: Color) {
+        let left = rect.x.max(0);
+        let top = rect.y.max(0);
+        // Guest rectangles can reach i32::MAX; saturate so a paint never panics.
+        let right = rect.x.saturating_add(rect.width).min(self.width as i32);
+        let bottom = rect.y.saturating_add(rect.height).min(self.height as i32);
+        if left >= right || top >= bottom {
+            return;
+        }
+        let pixel = color.rgba();
+        for y in top..bottom {
+            let start = (y as usize * self.width as usize + left as usize) * 4;
+            let end = (y as usize * self.width as usize + right as usize) * 4;
+            for chunk in self.pixels[start..end].as_chunks_mut::<4>().0 {
+                chunk.copy_from_slice(&pixel);
+            }
+        }
+    }
+
+    /// Draw one pixel when it lies inside the surface.
+    pub fn set_pixel(&mut self, x: i32, y: i32, color: Color) {
+        if x < 0 || y < 0 || x as u32 >= self.width || y as u32 >= self.height {
+            return;
+        }
+        let offset = (y as usize * self.width as usize + x as usize) * 4;
+        self.pixels[offset..offset + 4].copy_from_slice(&color.rgba());
+    }
+
+    /// Draw `text` with the top-left of the first cell at `(x, y)`.
+    pub fn draw_text(&mut self, x: i32, y: i32, text: &[u8], color: Color) {
+        for (index, byte) in text.iter().enumerate() {
+            let cell = x.saturating_add((index as i32).saturating_mul(CELL_WIDTH));
+            self.draw_glyph(cell, y, *byte, color);
+        }
+    }
+
+    /// Draw one glyph bitmap, skipping characters without a glyph.
+    pub fn draw_glyph(&mut self, x: i32, y: i32, byte: u8, color: Color) {
+        let Some(columns) = glyph(byte as char) else {
+            return;
+        };
+        for (column, bits) in columns.iter().enumerate() {
+            for row in 0..GLYPH_HEIGHT {
+                if bits & (1 << row) != 0 {
+                    self.set_pixel(
+                        x.saturating_add(column as i32),
+                        y.saturating_add(row),
+                        color,
+                    );
+                }
+            }
+        }
+    }
+
+    /// Draw a one-pixel border inside `rect`.
+    pub fn stroke_rect(&mut self, rect: Rect, color: Color) {
+        if rect.width <= 0 || rect.height <= 0 {
+            return;
+        }
+        self.fill_rect(Rect::new(rect.x, rect.y, rect.width, 1), color);
+        self.fill_rect(
+            Rect::new(
+                rect.x,
+                rect.y.saturating_add(rect.height).saturating_sub(1),
+                rect.width,
+                1,
+            ),
+            color,
+        );
+        self.fill_rect(Rect::new(rect.x, rect.y, 1, rect.height), color);
+        self.fill_rect(
+            Rect::new(
+                rect.x.saturating_add(rect.width).saturating_sub(1),
+                rect.y,
+                1,
+                rect.height,
+            ),
+            color,
+        );
+    }
+}
+
+/// The width in pixels of `text`: one four-pixel cell per byte, minus the gap.
+pub fn text_width(text: &[u8]) -> i32 {
+    if text.is_empty() {
+        0
+    } else {
+        i32::try_from(text.len())
+            .unwrap_or(i32::MAX)
+            .saturating_mul(CELL_WIDTH)
+            .saturating_sub(1)
+    }
+}
+
+/// The 3x5 glyph of one character, or `None` when the font has no shape.
+///
+/// Each byte is one column; bit 0 is the top row. Lower-case letters use the
+/// upper-case shape.
+pub fn glyph(character: char) -> Option<[u8; 3]> {
+    let upper = character.to_ascii_uppercase();
+    Some(match upper {
+        ' ' => [0x00, 0x00, 0x00],
+        'A' => [0x1e, 0x05, 0x1e],
+        'B' => [0x1f, 0x15, 0x0a],
+        'C' => [0x0e, 0x11, 0x11],
+        'D' => [0x1f, 0x11, 0x0e],
+        'E' => [0x1f, 0x15, 0x11],
+        'F' => [0x1f, 0x05, 0x01],
+        'G' => [0x0e, 0x11, 0x1d],
+        'H' => [0x1f, 0x04, 0x1f],
+        'I' => [0x11, 0x1f, 0x11],
+        'J' => [0x08, 0x10, 0x0f],
+        'K' => [0x1f, 0x04, 0x1b],
+        'L' => [0x1f, 0x10, 0x10],
+        'M' => [0x1f, 0x06, 0x1f],
+        'N' => [0x1f, 0x02, 0x1f],
+        'O' => [0x0e, 0x11, 0x0e],
+        'P' => [0x1f, 0x05, 0x02],
+        'Q' => [0x0e, 0x11, 0x1b],
+        'R' => [0x1f, 0x05, 0x1a],
+        'S' => [0x06, 0x11, 0x09],
+        'T' => [0x01, 0x1f, 0x01],
+        'U' => [0x0f, 0x10, 0x0f],
+        'V' => [0x07, 0x18, 0x07],
+        'W' => [0x1f, 0x0c, 0x1f],
+        'X' => [0x1b, 0x04, 0x1b],
+        'Y' => [0x03, 0x1c, 0x03],
+        'Z' => [0x19, 0x15, 0x13],
+        '0' => [0x1f, 0x0e, 0x1f],
+        '1' => [0x11, 0x0f, 0x10],
+        '2' => [0x19, 0x15, 0x13],
+        '3' => [0x11, 0x15, 0x1b],
+        '4' => [0x07, 0x04, 0x1f],
+        '5' => [0x17, 0x15, 0x09],
+        '6' => [0x1e, 0x15, 0x1d],
+        '7' => [0x01, 0x1d, 0x03],
+        '8' => [0x1f, 0x15, 0x1f],
+        '9' => [0x17, 0x05, 0x1f],
+        '.' => [0x00, 0x00, 0x10],
+        ':' => [0x00, 0x0a, 0x00],
+        '-' => [0x00, 0x04, 0x00],
+        '!' => [0x00, 0x17, 0x00],
+        '?' => [0x02, 0x15, 0x02],
+        '&' => [0x0a, 0x15, 0x0a],
+        _ => return None,
+    })
+}
+
+/// Draw the client area of a static control: text only, on the background the
+/// caller already filled. A disabled control uses `COLOR_GRAYTEXT`.
+pub fn draw_static(surface: &mut Surface, rect: Rect, text: &[u8], enabled: bool) {
+    let color = if enabled { WINDOW_TEXT } else { GRAY_TEXT };
+    surface.draw_text(
+        rect.x.saturating_add(1),
+        rect.y.saturating_add(1),
+        text,
+        color,
+    );
+}
+
+/// Draw a button: face, one-pixel shadow border, optional sunken inner edge,
+/// and centred text. Only the checked state has a visible effect.
+pub fn draw_button(surface: &mut Surface, rect: Rect, text: &[u8], checked: bool, enabled: bool) {
+    surface.fill_rect(rect, BUTTON_FACE);
+    surface.stroke_rect(rect, BUTTON_SHADOW);
+    if checked {
+        surface.fill_rect(
+            Rect::new(
+                rect.x.saturating_add(1),
+                rect.y.saturating_add(1),
+                rect.width.saturating_sub(2),
+                1,
+            ),
+            DARK_SHADOW,
+        );
+        surface.fill_rect(
+            Rect::new(
+                rect.x.saturating_add(1),
+                rect.y.saturating_add(1),
+                1,
+                rect.height.saturating_sub(2),
+            ),
+            DARK_SHADOW,
+        );
+    }
+    let color = if enabled { WINDOW_TEXT } else { GRAY_TEXT };
+    let width = text_width(text);
+    let x = rect.x.saturating_add((rect.width - width).max(0) / 2);
+    let y = rect
+        .y
+        .saturating_add((rect.height - GLYPH_HEIGHT).max(0) / 2);
+    surface.draw_text(x, y, text, color);
+}
+
+/// Draw an edit control: white client, one-pixel border, text at (3, 3) and a
+/// highlight over the selected cells. The selection is a byte range already
+/// clamped by the caller's [`crate::edit::EditBuffer`].
+pub fn draw_edit(
+    surface: &mut Surface,
+    rect: Rect,
+    text: &[u8],
+    selection: (usize, usize),
+    enabled: bool,
+) {
+    surface.fill_rect(rect, WINDOW);
+    surface.stroke_rect(rect, BUTTON_SHADOW);
+    let left = rect.x.saturating_add(3);
+    let top = rect.y.saturating_add(3);
+    let (start, end) = selection;
+    for (index, byte) in text.iter().enumerate() {
+        let cell = Rect::new(
+            left.saturating_add((index as i32).saturating_mul(CELL_WIDTH)),
+            top,
+            CELL_WIDTH,
+            GLYPH_HEIGHT,
+        );
+        let selected = index >= start && index < end;
+        if selected {
+            surface.fill_rect(cell, HIGHLIGHT);
+        }
+        let color = if !enabled {
+            GRAY_TEXT
+        } else if selected {
+            HIGHLIGHT_TEXT
+        } else {
+            WINDOW_TEXT
+        };
+        surface.draw_glyph(cell.x, cell.y, *byte, color);
+    }
+}
+
+/// Draw a vertical scrollbar: track, two sixteen-pixel arrow boxes with a 3x3
+/// mark, and a thumb whose rectangle comes from [`ScrollBar::thumb_rect`].
+/// A disabled bar keeps its track and arrows but draws no thumb.
+pub fn draw_scrollbar(surface: &mut Surface, rect: Rect, bar: &ScrollBar, enabled: bool) {
+    surface.fill_rect(rect, SCROLL_TRACK);
+    surface.stroke_rect(rect, BUTTON_SHADOW);
+    let inner = scrollbar_track(rect);
+    if inner.width < 3 || inner.height < 32 {
+        return;
+    }
+    for box_top in [inner.y, inner.y + inner.height - 16] {
+        let arrow = Rect::new(inner.x, box_top, inner.width, 16);
+        surface.fill_rect(arrow, BUTTON_FACE);
+        let mark = Rect::new(
+            arrow.x.saturating_add(arrow.width / 2).saturating_sub(1),
+            arrow.y.saturating_add(16 / 2).saturating_sub(1),
+            3,
+            3,
+        );
+        surface.fill_rect(mark, DARK_SHADOW);
+    }
+    // The thumb travels between the two arrow boxes, never inside them.
+    let travel = TrackRect {
+        x: inner.x,
+        y: inner.y.saturating_add(16),
+        width: inner.width,
+        height: inner.height.saturating_sub(32),
+    };
+    if !enabled {
+        return;
+    }
+    let Some((x, y, width, height)) = bar.thumb_rect(travel, Orientation::Vertical) else {
+        return;
+    };
+    let thumb = Rect::new(x, y, width, height);
+    surface.fill_rect(thumb, BUTTON_FACE);
+    surface.stroke_rect(thumb, DARK_SHADOW);
+}
+
+/// The inner track rectangle a scrollbar control paints into, inside the
+/// one-pixel border and including the two arrow boxes.
+pub fn scrollbar_track(rect: Rect) -> TrackRect {
+    TrackRect {
+        x: rect.x + 1,
+        y: rect.y + 1,
+        width: (rect.width - 2).max(0),
+        height: (rect.height - 2).max(0),
+    }
+}

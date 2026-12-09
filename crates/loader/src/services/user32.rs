@@ -8,6 +8,10 @@ use crate::imports::{ImportRegistry, ServiceStatus};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
+mod desktop;
+mod dialogs;
+mod menus;
+mod paint;
 mod windows;
 
 const MODULE: &str = "user32.dll";
@@ -229,8 +233,23 @@ fn register_message_queues(
 pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
     let windows = Arc::new(Mutex::new(windows::WindowState::default()));
     let queues = Arc::new(Mutex::new(MessageQueues::new()));
+    register_with_windows(registry, state, windows, queues);
+}
+
+/// Register the desktop against caller-supplied state, so a test can create
+/// windows without a guest program.
+fn register_with_windows(
+    registry: &mut ImportRegistry,
+    state: &Arc<ServicesState>,
+    windows: Arc<Mutex<windows::WindowState>>,
+    queues: Arc<Mutex<MessageQueues>>,
+) {
     register_message_queues(registry, state, &windows, &queues);
     windows::register(registry, state, &windows, &queues);
+    desktop::register(registry, state, &windows, &queues);
+    menus::register(registry, state, &windows, &queues);
+    paint::register(registry, state, &windows, &queues);
+    dialogs::register(registry, state, &windows, &queues);
 
     // Ordinary messages do not produce characters. The headless model has
     // no keyboard layout with which to translate virtual-key messages.

@@ -1,0 +1,10 @@
+[package]
+name = "xenora-ui-controls"
+description = "Clean-room Win32 desktop UI models: dialog templates, menus, accelerator tables, edit buffers, scrollbars and clipboard text"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true

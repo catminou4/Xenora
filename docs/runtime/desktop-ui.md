@@ -1,0 +1,287 @@
+# Desktop UI: dialogs, menus, controls and the desktop DLLs
+
+This page describes the headless Win32 desktop surface: the `xenora-ui-controls`
+crate that parses the binary formats, the `user32.dll` desktop services that own
+windows, menus and input state, and the small `comctl32`, `uxtheme`, `dwmapi` and
+`imm32` surfaces. Everything is process-local and deterministic. No window is shown and no host
+input is read, but `WM_PAINT` renders a window and its children into an
+in-memory RGBA surface that a test can read pixel by pixel.
+
+## `xenora-ui-controls`
+
+The crate depends on nothing from the loader and holds the formats and pure
+rules:
+
+- **Dialog templates** (`dialog.rs`): `DLGTEMPLATE` and `DLGTEMPLATEEX` are
+  told apart by `dlgVer == 1 && signature == 0xFFFF`; any other template is
+  classic, including one whose style happens to be 1 (`DS_ABSALIGN`). The parser reads the
+  variable `sz_Or_Ord` fields (menu, class, title), the `DS_SETFONT` /
+  `DS_SHELLFONT` font block, each `DLGITEMTEMPLATE` with `DWORD` alignment and
+  its `extraCount` creation data, and rejects truncated or reserved data.
+  `map_dialog_rect` converts dialog units with Microsoft's exact rounding:
+  `MulDiv(x, baseunitX, 4)` and `MulDiv(y, baseunitY, 8)`, half away from zero.
+- **Menus** (`menu.rs`): classic `MENUITEMTEMPLATE` and `MENUEX_TEMPLATE_HEADER`
+  trees, with `MF_POPUP`, `MF_END`, `MF_SEPARATOR`, `MF_GRAYED`, `MF_DISABLED`,
+  `MF_CHECKED`, `MF_MENUBREAK`, `MF_MENUBARBREAK`, and command lookup by
+  identifier or position. In `MENUEX_TEMPLATE_ITEM`, bit 0 of `wFlags` marks a
+  popup (the classic `MF_POPUP` value is not used there) and every item starts
+  on a `DWORD` boundary.
+- **Accelerators** (`accel.rs`): six-byte `ACCEL` records, the documented
+  `FVIRTKEY`/`FNOINVERT`/`FSHIFT`/`FCONTROL`/`FALT` flags and the matching rule,
+  including character-only entries that cannot match without a keyboard layout.
+- **Edit and scrollbar helpers** (`edit.rs`, `scroll.rs`): a bounded edit buffer
+  with `EM_*` editing rules, scrollbar range arithmetic and `TrackRect`
+  geometry.
+- **Clipboard conversion** (`clipboard.rs`): the standard format identifiers,
+  Windows-1252 text conversion and UTF-16 conversions.
+
+Dialog base units: a template with `DS_SETFONT` uses
+`BaseUnits::from_font(point_size, 96)`, a documented Xenora assumption that the
+cell is twice as high as it is wide (9 pt gives 6x12). A template without a font
+uses 6x11, the shell 8 pt cell. `BaseUnits::SYSTEM` and `SHELL_8PT` are the same
+value. Windows measures the real font; this is a stated approximation, not a
+measurement.
+
+The binary parsers are checked against `scripts/audit/ui_template_oracle.py`, a
+Python encoder and decoder written from the public format pages, not from this
+crate. It writes the fixtures in `crates/ui-controls/tests/fixtures/` and prints
+the expected JSON that the Rust tests assert. `--check` re-decodes the fixtures.
+
+## Registration
+
+These libraries are registered by hand in `crates/loader/src/services/`, exactly
+like `user32.dll`. The typed catalog in `crates/loader/runtime/services.txt` and
+its generated `runtime_table.rs` hold typed adapters only, and `user32.dll` is
+not in that catalog, so the desktop DLLs need no catalog entry. The live
+inventory (`docs/runtime/inventory.md`) lists every registration and was
+regenerated for this change.
+
+## `user32.dll` desktop services
+
+`windows.rs` owns the process window table.
+
+- Classes: `Button`, `Edit`, `Static`, `ListBox`, `ScrollBar`, `ComboBox` and
+  `Dialog` are built in, with the documented ordinals 0x80 to 0x85 and
+  `#32770`.
+- Hierarchy: `GetParent`, `IsChild`, `GetWindow`, `GetDlgItem`, `GetDlgCtrlID`,
+  `GetClientRect`, `GetWindowRect`, `MoveWindow`, `SetWindowTextA`,
+  `GetWindowTextA`, `GetWindowTextLengthA`, `SetDlgItemTextA`,
+  `GetDlgItemTextA`, `EnableWindow`, `IsWindowEnabled`, `IsWindow`.
+- State per control: text, id, parent, children, rectangle, style, menu,
+  enabled/visible flags, check state, list-box items and selection, `EM_SETSEL`
+  selection, and a `ScrollBar` with range, page and position.
+
+## Painting
+
+`crates/ui-controls/src/paint.rs` is a self-contained raster surface: no
+graphics crate, no GDI device context and no macOS window. `user32/paint.rs`
+renders one window into an RGBA8 buffer of its client size and keeps it as
+`Window::paint`, so a test reads the pixels instead of losing them.
+
+The guest-visible path is `BeginPaint` or `GetDC`, which run `render` before
+they answer; `GetDC` paints even when nothing is dirty. The `WM_PAINT` branch
+of `dispatch_system_message` runs the same `render`; the tests call that
+dispatcher directly, because there is no `SendMessageA` service that could post
+a message synchronously. `EndPaint` releases the context that `BeginPaint` put in
+the `PAINTSTRUCT`; `ReleaseDC` releases a context from `GetDC`. `InvalidateRect`
+sets the dirty flag and `UpdateWindow` repaints when it is set. `SetScrollInfo`,
+`GetScrollInfo`, `SetScrollPos`, `GetScrollPos`, `ShowScrollBar` and the
+`SBM_*` messages move the real `ScrollBar`; the redraw argument of
+`SetScrollInfo` and `SetScrollPos` repaints the parent surface that shows a
+scrollbar control. `ShowScrollBar` with `SB_CTL` hides or shows the control and
+repaints the parent, so the retained surface never keeps the removed pixels.
+
+Background: the dialog class fills 240, every other window fills white (255);
+a test paints a dialog parent and asserts the 240 corner pixel.
+Control colours are fixed process-local constants: text black, button face 240,
+shadow 160, dark shadow 105, disabled text 109, scroll track 227, highlight
+RGB(0, 120, 215) and highlight text white. They follow the documented
+system-colour relationships; they are not a measurement of a Windows theme.
+
+Client rendering per class:
+
+- **Static**: text at (1, 1) of its rectangle, with no background of its own.
+- **Button**: face fill, one-pixel shadow border; a checked button adds one
+  dark inner line on the top and left; text is centred with
+  `(width - text_width) / 2` and `(height - 5) / 2`. Only the checked state is
+  reachable from a guest message; a test sends `BM_SETCHECK` and asserts the
+  sunken top and left edge appear and disappear.
+- **Edit**: white fill, one-pixel shadow border, `EditBuffer` text at (3, 3);
+  selected cells fill with the highlight colour and draw white glyphs. The
+  buffer clamps `EM_SETSEL` offsets, so a wrong selection shows wrong pixels.
+- **ScrollBar**: track fill, one-pixel shadow border, two 16-pixel arrow boxes
+  with a 3x3 mark, and the thumb from `ScrollBar::thumb_rect`: page over span
+  for the length, then the position over `max - page + 1` for the offset. The
+  thumb travels between the two arrow boxes and never overlaps them. A disabled
+  bar draws no thumb; a `WM_ENABLE` test asserts the thumb border is replaced
+  by track pixels while the border and an arrow stay.
+
+Font: a 3x5 bitmap, one bit per pixel, 4-pixel advance and 5-pixel height.
+`A`-`Z`, `0`-`9`, space, `.`, `!`, `?`, `-`, `:` and `&` have glyphs; lowercase
+folds to uppercase; any other byte draws nothing and its cell stays blank.
+The letters used by the paint fixtures:
+
+```
+H   E   L   O   K   I   T   M
+#.#   ###   #..   .#.   #.#   ###   ###   #.#
+#.#   #..   #..   #.#   #.#   .#.   .#.   ###
+###   ##.   #..   #.#   ##.   .#.   .#.   ###
+#.#   #..   #..   #.#   #.#   .#.   .#.   #.#
+#.#   ###   ###   .#.   #.#   ###   .#.   #.#
+```
+
+There is no anti-aliasing, no ClearType, no font resource, no `WM_SETFONT` and
+no measurement of a host font.
+
+Not painted: title bar, frame, menu bar, a clip region (a child is clipped by
+the surface bounds only), list box, combo box, dialog children other than the
+four classes above, and any window that never receives `WM_PAINT` or
+`BeginPaint`. `crates/render2d` does not exist at this revision, so `paint.rs`
+is the only raster path.
+
+`desktop.rs` owns the shared input state and the clipboard:
+
+- Focus, active window, capture and caret are per thread; a window of another
+  thread is refused with `ERROR_WINDOW_OF_OTHER_THREAD`. A caret belongs to the
+  thread, so `CreateCaret` accepts a window of any thread.
+- Cursor position, cursor visibility count, `LoadCursorA` for `IDC_ARROW` and a
+  zeroed `GetKeyboardState`; no host pointer or keyboard is read.
+- Clipboard: `OpenClipboard`, `CloseClipboard`, `EmptyClipboard`,
+  `SetClipboardData`, `GetClipboardData`, `IsClipboardFormatAvailable`,
+  `EnumClipboardFormats`, `RegisterClipboardFormatA`,
+  `GetClipboardFormatNameA` and `GetClipboardSequenceNumber`. An `HGLOBAL` is a
+  process-heap address. `SetClipboardData` copies the block and frees the
+  caller's allocation, as the ownership transfer documents; `GetClipboardData`
+  returns a fresh heap block that the caller frees.
+
+`menus.rs` owns menu trees and accelerator tables: `CreateMenu`,
+`CreatePopupMenu`, `AppendMenuA`, `InsertMenuA`, `DeleteMenu`,
+`GetMenuItemCount`, `GetMenuItemID`, `GetSubMenu`, `GetMenuStringA`,
+`EnableMenuItem`, `CheckMenuItem`, `DestroyMenu`, `SetMenu`, `GetMenu`,
+`LoadMenuIndirectA`, `TrackPopupMenu`, `CreateAcceleratorTableA`,
+`DestroyAcceleratorTable` and `TranslateAcceleratorA`.
+`CheckMenuItem` returns the previous check state (`MF_CHECKED` or zero);
+`EnableMenuItem` returns `MF_GRAYED` or `MF_ENABLED`. `GetSubMenu` answers the
+handle the caller appended as a popup, so a guest can keep editing that
+submenu. `TranslateAcceleratorA` matches only an entry with no modifiers,
+because no key is down before a posted message, and then calls the window
+procedure with `WM_COMMAND` and bit 16 of `wParam` set; it does not post.
+
+`dialogs.rs` owns dialog templates and message boxes:
+
+- `GetDialogBaseUnits` answers the 6x11 system cell.
+- `MapDialogRect` converts the rectangle of a dialog created from a template.
+- `CreateDialogIndirectParamA` parses the template, creates the dialog and its
+  controls, delivers `WM_INITDIALOG` to the guest procedure and returns the
+  dialog handle. `EndDialog` ends a modeless dialog.
+- `DialogBoxIndirectParamA/W` return `ERROR_CALL_NOT_IMPLEMENTED` (120) and
+  `-1`, because this runtime has no nested modal message loop.
+- `MessageBoxA/W` is documented as a headless policy: it validates the text and
+  caption pointers and the button and icon bits, then returns the identifier of
+  the box's default button (the first button, or the one named by
+  `MB_DEFBUTTON2/3/4`). It shows nothing. The identifiers follow the public
+  `MB_*` values: `IDOK` 1, `IDCANCEL` 2, `IDABORT` 3, `IDRETRY` 4, `IDIGNORE` 5,
+  `IDYES` 6, `IDNO` 7, `IDTRYAGAIN` 10, `IDCONTINUE` 11.
+
+## Desktop DLLs
+
+- **`comctl32.dll`**: `InitCommonControlsEx` checks the structure size (8) and
+  the class mask (bits 0 to 15), accepts `ICC_STANDARD_CLASSES` (0x4000) and
+  refuses every other class group with `ERROR_NOT_SUPPORTED`, because no list
+  view, tree view, toolbar or other common control class exists.
+  `ImageList_Create`, `ImageList_Destroy`,
+  `ImageList_GetImageCount`, `ImageList_SetImageCount` and
+  `ImageList_GetIconSize` keep width, height and a bounded image count.
+  `ImageList_Add` returns `-1` with `ERROR_NOT_SUPPORTED`, because there is no
+  bitmap object to add.
+- **`uxtheme.dll`**: visual styles are inactive. `IsThemeActive`, `IsAppThemed`
+  and `IsCompositionActive` are zero; `OpenThemeData` and `GetWindowTheme` are
+  zero; `CloseThemeData` and `SetWindowTheme` return `S_OK`; drawing,
+  `GetThemeColor` and `EnableThemeDialogTexture` return `E_NOTIMPL`;
+  `GetThemeSysColor` returns `CLR_INVALID`.
+- **`dwmapi.dll`**: desktop composition is off. `DwmIsCompositionEnabled` writes
+  `FALSE` and returns `S_OK`; `DwmSetWindowAttribute`, `DwmGetWindowAttribute`
+  and `DwmExtendFrameIntoClientArea` return `DWM_E_COMPOSITIONDISABLED`
+  (`0x80263001`); `DwmEnableComposition` and `DwmFlush` return `S_OK` without
+  changing the answer; the present parameters and colorization calls return
+  `E_NOTIMPL`.
+- **`imm32.dll`**: no input method is installed. `ImmGetContext` is `NULL`,
+  `ImmGetOpenStatus` and `ImmGetConversionStatus` are zero,
+  `ImmGetCompositionStringA/W` return `IMM_ERROR_NODATA` (`-1`), and the
+  registration and configuration calls report failure. `ImmDestroyContext`
+  answers `FALSE`.
+
+## Limits
+
+- Painting is a headless raster path, not GDI: no device context can draw, no
+  brush or pen or font object exists, there is no clip region, and only Static,
+  Button, Edit and ScrollBar paint. Chrome is a simplified one-pixel border, not
+  the native control drawing, and the 3x5 bitmap font covers only the
+  characters listed above.
+- No host input: the pointer never moves, no key is down and the clipboard is
+  process-local.
+- No resource lookup for menu or title ordinals: such a control starts with
+  empty text.
+- No modal dialog loop, no themed drawing, no compositor and no IME.
+- The dialog creation service exists only as `CreateDialogIndirectParamA`;
+  `DialogBoxIndirectParamW` is a stub and there is no `CreateDialogIndirectParamW`.
+  `MessageBoxA/W` accepts a terminated caption or text string only.
+- The window table has no Z-order, so `GetWindow(GW_HWNDFIRST/GW_HWNDNEXT)`
+  walks creation order, not stacking order.
+- `CreateWindowExA` refuses a non-zero extended style and per-class extra
+  bytes (icon, cursor, background), because the non-client frame is not painted.
+- There is no `*W` menu, accelerator or dialog-creation form. Only one scroll
+  state exists per window; the `SB_*` bar argument is checked but all bars share
+  that state. `ShowScrollBar` with `SB_CTL` hides the control itself.
+- Dialog base units from a font use the half-width assumption above.
+
+## Evidence
+
+- `cargo test -p xenora-ui-controls`: 34 tests (21 unit, 8 paint and 5 template
+  fixture tests).
+- `cargo clippy -p xenora-ui-controls --all-targets -- -D warnings`: clean.
+- `python3 scripts/audit/ui_paint_oracle.py --check`: passes against
+  `crates/ui-controls/tests/fixtures/paint-scene.rgba`, `paint-scene.json` and
+  `font-chart.txt`.
+- `python3 scripts/audit/ui_template_oracle.py --check`: passes.
+- `cargo build -p xenora-loader`: clean, no warnings.
+- `cargo test -p xenora-loader --lib`: 649 passed, 0 failed, 7 ignored. The new
+  `a_real_wm_paint_renders_the_oracle_scene` test sends `WM_PAINT` to a 160x96
+  window, checks literal pixels for the static glyph, the checked button, the
+  edit selection and the scrollbar thumb, compares all 61,440 bytes with the
+  fixture in the tree, then moves the thumb through `SetScrollInfo` and
+  `SetScrollPos`, including both endpoints (row 25 at the top, row 63 at the
+  bottom, so it never enters an arrow box). A second test,
+  `a_painted_edit_uses_the_buffer_selection_rules`, paints a reversed,
+  out-of-range `EM_SETSEL` state and checks that the cells selected by the
+  clamped `EditBuffer` selection are the highlighted ones. A third test drives
+  `SBM_SETRANGE` (minimum in `wParam`, maximum in `lParam`) and `SBM_SETPOS`
+  with a redraw, and checks the thumb at both ends. A fourth sends
+  `WM_ENABLE(FALSE)` and `WM_ENABLE(TRUE)` to the bar and asserts literal
+  pixels: the thumb border becomes track colour and the border and arrow stay,
+  then the thumb returns. A fifth sends `BM_SETCHECK` and asserts the checked
+  sunken edge and that the dialog parent paints face colour 240. The
+  `xenora-ui-controls` paint suite also compares all 43 documented glyphs with
+  the Python oracle's font chart, so the font claim does not rest on the eight
+  letters of the scene.
+- The tests ran locally on Apple Silicon with the sibling
+  `xenora-shader` dev-dependency temporarily disabled because that crate does
+  not build at this revision and is outside this change; the manifest was
+  restored afterwards. The loader test target does not compile while that crate
+  is broken.
+- `cargo clippy -p xenora-loader --lib -- -D warnings`: clean in this working
+  tree, which carries an unrelated `needless_borrow` fix in
+  `crates/loader/src/dbt.rs`. That fix is not part of this commit, so the
+  committed tree alone still reports the lint at `dbt.rs:1072`; strict loader
+  clippy is therefore not clean on the commit without it.
+- `python3 scripts/audit/runtime_inventory.py` regenerated
+  `docs/runtime/inventory.md` and `inventory.json`; `--check` passes. Like the
+  loader tests, it needed the broken `xenora-shader` dev-dependency
+  temporarily disabled, and because the script passes `--locked`, the matching
+  `xenora-loader` `xenora-shader` entry was temporarily removed from
+  `Cargo.lock`. Both files were restored byte-identically afterwards.
+- The Rust renderer and the Python oracle were written separately from the same
+  documented colour rules and font chart. Both implementations and the font
+  chart come from this change, so this is an independent second implementation,
+  not an external reference renderer. No Windows execution comparison was made,
+  and the simplified chrome was not compared with native control drawing.

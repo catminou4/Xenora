@@ -277,6 +277,7 @@ dependencies = [
  "xenora-metal",
  "xenora-shader",
  "xenora-texture",
+ "xenora-ui-controls",
  "xenora-xaudio2",
 ]
 
@@ -327,6 +328,10 @@ dependencies = [
 
 [[package]]
 name = "xenora-texture"
+version = "0.1.0"
+
+[[package]]
+name = "xenora-ui-controls"
 version = "0.1.0"
 
 [[package]]

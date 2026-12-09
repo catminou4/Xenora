@@ -62,6 +62,7 @@ retired prototype's fixture and coverage record is in
 - [COM base services](runtime/com.md) — Partial apartment, GUID, task allocation and class lookup behavior, with explicit object-model limits.
 - [Guest threads](runtime/threads.md) — Deterministic scheduler, thread services, limits and tests.
 - [USER32 windows and posted messages](runtime/thread-messages.md) — Headless guest windows, procedure callbacks, per-thread queues and lifecycle limits.
+- [Desktop UI: dialogs, menus and controls](runtime/desktop-ui.md) — The `xenora-ui-controls` binary parsers, dialog units, system controls, menus, accelerators, clipboard, and the `comctl32`, `uxtheme`, `dwmapi` and `imm32` answers.
 - [Guest graphics command path](runtime/guest-graphics.md) — The guest-callable graphics ABI, ordered resource destruction, and the path from a guest program to a rendered framebuffer.
 - [Live guest presentation](runtime/live-guest-presentation.md) — The `XPF1` Rust-to-Swift frame transport, pending-frame pacing, Metal surface, input forwarding, statistics and honest limits of showing an authored guest's frames as it renders them.
 - [Packaged scene fixture](../fixtures/pe/package-scene/README.md) — Relocate a guest DLL, render two reference frames and export the guest file through the CLI.

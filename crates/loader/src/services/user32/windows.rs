@@ -1,6 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Bounded, process-local ANSI windows and synchronous guest callbacks.
+//! Bounded, process-local windows, child controls and synchronous guest
+//! callbacks.
+//!
+//! A window belongs to its creating guest thread and to an optional parent.
+//! A child of a registered guest class runs the guest procedure. A child of a
+//! system class keeps the text and control state that the `WM_*` and `*M_*`
+//! messages read and write. `paint.rs` renders the static, button, edit and
+//! scrollbar controls into an in-memory surface; there is no host device
+//! context, activation or hardware input.
 
 use super::{MODULE, MSG_SIZE, MessageQueues, WM_CLOSE, discard_window_messages};
 use crate::cpu::ExitReason;
@@ -14,10 +22,12 @@ use crate::services::{
 };
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+use xenora_ui_controls::paint::Surface;
+use xenora_ui_controls::scroll::ScrollBar;
 
-const ERROR_INVALID_WINDOW_HANDLE: u32 = 1400;
+pub(super) const ERROR_INVALID_WINDOW_HANDLE: u32 = 1400;
 const ERROR_CANNOT_FIND_WND_CLASS: u32 = 1407;
-const ERROR_WINDOW_OF_OTHER_THREAD: u32 = 1408;
+pub(super) const ERROR_WINDOW_OF_OTHER_THREAD: u32 = 1408;
 const ERROR_CLASS_ALREADY_EXISTS: u32 = 1410;
 const ERROR_CLASS_DOES_NOT_EXIST: u32 = 1411;
 const ERROR_CLASS_HAS_WINDOWS: u32 = 1412;
@@ -27,6 +37,37 @@ const CLASS_ATOMS: std::ops::Range<u16> = 0xc000..0xc040;
 const MAX_WINDOWS: usize = 128;
 const FIRST_WINDOW: u64 = 0x5757_0000_0000;
 const WS_OVERLAPPEDWINDOW: u32 = 0x00cf_0000;
+const WS_CHILD: u32 = 0x4000_0000;
+const WS_VISIBLE: u32 = 0x1000_0000;
+const WS_DISABLED: u32 = 0x0800_0000;
+const MAX_WINDOW_TEXT_BYTES: usize = 65_536;
+
+const GW_HWNDFIRST: u32 = 0;
+const GW_HWNDLAST: u32 = 1;
+const GW_HWNDNEXT: u32 = 2;
+const GW_HWNDPREV: u32 = 3;
+const GW_OWNER: u32 = 4;
+const GW_CHILD: u32 = 5;
+const GW_ENABLEDPOPUP: u32 = 6;
+
+const WM_PAINT: u64 = 0x000f;
+const WM_SETTEXT: u64 = 0x000c;
+const WM_GETTEXT: u64 = 0x000d;
+const WM_GETTEXTLENGTH: u64 = 0x000e;
+const WM_ENABLE: u64 = 0x000a;
+const WM_CHAR: u64 = 0x0102;
+const BM_GETCHECK: u64 = 0x00f0;
+const BM_SETCHECK: u64 = 0x00f1;
+const EM_GETSEL: u64 = 0x00b0;
+const EM_SETSEL: u64 = 0x00b1;
+const LB_ADDSTRING: u64 = 0x0180;
+const LB_SETCURSEL: u64 = 0x0186;
+const LB_GETCURSEL: u64 = 0x0188;
+const LB_GETTEXT: u64 = 0x0189;
+const LB_GETCOUNT: u64 = 0x018b;
+const SBM_SETPOS: u64 = 0x00e0;
+const SBM_GETPOS: u64 = 0x00e1;
+const SBM_SETRANGE: u64 = 0x00e2;
 
 const WM_CREATE: u64 = 0x0001;
 const WM_DESTROY: u64 = 0x0002;
@@ -34,28 +75,144 @@ const WM_SHOWWINDOW: u64 = 0x0018;
 const WM_NCCREATE: u64 = 0x0081;
 const WM_NCDESTROY: u64 = 0x0082;
 
-struct WindowClass {
+/// The six predefined control classes. Their ordinals are the template
+/// `sz_Or_Ord` values 0x80 to 0x85.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SystemClass {
+    Button,
+    Edit,
+    Static,
+    ListBox,
+    ScrollBar,
+    ComboBox,
+    /// The predefined dialog class, `#32770`, used by `CreateDialogIndirectParamA`.
+    Dialog,
+}
+
+impl SystemClass {
+    pub(super) fn from_ordinal(ordinal: u16) -> Option<Self> {
+        match ordinal {
+            0x0080 => Some(Self::Button),
+            0x0081 => Some(Self::Edit),
+            0x0082 => Some(Self::Static),
+            0x0083 => Some(Self::ListBox),
+            0x0084 => Some(Self::ScrollBar),
+            0x0085 => Some(Self::ComboBox),
+            _ => None,
+        }
+    }
+
+    pub(super) fn from_name(name: &[u8]) -> Option<Self> {
+        let upper: Vec<u8> = name.iter().map(u8::to_ascii_uppercase).collect();
+        match upper.as_slice() {
+            b"BUTTON" => Some(Self::Button),
+            b"EDIT" => Some(Self::Edit),
+            b"STATIC" => Some(Self::Static),
+            b"LISTBOX" => Some(Self::ListBox),
+            b"SCROLLBAR" => Some(Self::ScrollBar),
+            b"COMBOBOX" => Some(Self::ComboBox),
+            b"#32770" => Some(Self::Dialog),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum WindowKind {
+    Guest(u16),
+    System(SystemClass),
+}
+
+/// A window rectangle in pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub(super) struct WindowRect {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+pub(super) struct Window {
+    pub kind: WindowKind,
+    pub owner: u32,
+    pub parent: u64,
+    pub children: Vec<u64>,
+    pub id: u32,
+    pub rect: WindowRect,
+    pub style: u32,
+    pub ex_style: u32,
+    pub text: Vec<u8>,
+    pub menu: u64,
+    pub enabled: bool,
+    pub visible: bool,
+    pub showing: bool,
+    pub destroying: bool,
+    pub check: u32,
+    pub items: Vec<Vec<u8>>,
+    pub selected: i32,
+    /// `EM_SETSEL` state: anchor first, then caret.
+    pub selection: (u32, u32),
+    /// The vertical scrollbar of a `SCROLLBAR` control.
+    pub scroll: ScrollBar,
+    /// The last client surface this window painted, kept for tests and for a
+    /// later `GetDC` read. `None` before the first paint.
+    pub paint: Option<Surface>,
+    /// Set by `InvalidateRect` and by a state change that needs a repaint.
+    pub dirty: bool,
+}
+
+impl Window {
+    pub(super) fn new(kind: WindowKind, owner: u32, parent: u64, id: u32) -> Self {
+        Self {
+            kind,
+            owner,
+            parent,
+            children: Vec::new(),
+            id,
+            rect: WindowRect::default(),
+            style: 0,
+            ex_style: 0,
+            text: Vec::new(),
+            menu: 0,
+            enabled: true,
+            visible: false,
+            showing: false,
+            destroying: false,
+            check: 0,
+            items: Vec::new(),
+            selected: -1,
+            selection: (0, 0),
+            scroll: ScrollBar::new(),
+            paint: None,
+            dirty: false,
+        }
+    }
+
+    pub(super) fn guest_entry(&self, state: &WindowState) -> Option<u64> {
+        match self.kind {
+            WindowKind::Guest(atom) => state.classes.get(&atom).map(|class| class.entry),
+            WindowKind::System(_) => None,
+        }
+    }
+}
+
+pub(super) struct WindowClass {
     name: Vec<u8>,
     instance: u64,
     entry: u64,
 }
 
-struct Window {
-    atom: u16,
-    owner: u32,
-    visible: bool,
-    showing: bool,
-    destroying: bool,
-}
-
 #[derive(Default)]
 pub(super) struct WindowState {
-    classes: BTreeMap<u16, WindowClass>,
-    windows: BTreeMap<u64, Window>,
-    last_window: u64,
+    pub classes: BTreeMap<u16, WindowClass>,
+    pub windows: BTreeMap<u64, Window>,
+    pub last_window: u64,
     // An abandoned callback task can retire its guest allocation on the
     // next creation, when guest memory is available again.
-    retired_scratch: Vec<u64>,
+    pub retired_scratch: Vec<u64>,
+    // Device-context handles handed out by `BeginPaint` and `GetDC`.
+    pub dcs: BTreeMap<u64, u64>,
+    pub next_dc: u64,
 }
 
 impl WindowState {
@@ -77,7 +234,19 @@ impl WindowState {
         }
     }
 
-    fn owned_window(&mut self, hwnd: u64, owner: u32) -> Result<&mut Window, u32> {
+    fn resolve_class(&self, selector: &ClassSelector, instance: u64) -> Option<WindowKind> {
+        let system = match selector {
+            ClassSelector::Atom(atom) => SystemClass::from_ordinal(*atom),
+            ClassSelector::Name(name) => SystemClass::from_name(name),
+        };
+        if let Some(system) = system {
+            return Some(WindowKind::System(system));
+        }
+        self.class_atom(selector.clone(), instance)
+            .map(WindowKind::Guest)
+    }
+
+    pub(super) fn owned_window(&mut self, hwnd: u64, owner: u32) -> Result<&mut Window, u32> {
         let window = self
             .windows
             .get_mut(&hwnd)
@@ -87,8 +256,60 @@ impl WindowState {
         }
         Ok(window)
     }
+
+    /// Find a child window of `parent` whose control identifier is `id`.
+    pub(super) fn dialog_item(&self, parent: u64, id: u32) -> Option<u64> {
+        self.windows.get(&parent).and_then(|window| {
+            window
+                .children
+                .iter()
+                .copied()
+                .find(|child| self.windows.get(child).is_some_and(|item| item.id == id))
+        })
+    }
+
+    /// Absolute screen origin, summing the relative origins of the parents.
+    pub(super) fn absolute_origin(&self, hwnd: u64) -> (i32, i32) {
+        let mut origin = (0i32, 0i32);
+        let mut cursor = hwnd;
+        let mut guard = 0;
+        while let Some(window) = self.windows.get(&cursor) {
+            origin.0 = origin.0.saturating_add(window.rect.x);
+            origin.1 = origin.1.saturating_add(window.rect.y);
+            if window.parent == 0 || guard >= 64 {
+                break;
+            }
+            cursor = window.parent;
+            guard += 1;
+        }
+        origin
+    }
+
+    fn guest_class_by_name(&self, name: &[u8]) -> Option<u16> {
+        self.classes
+            .iter()
+            .find_map(|(&atom, class)| class.name.eq_ignore_ascii_case(name).then_some(atom))
+    }
+
+    /// Remove `hwnd` and every descendant, returning the removed handles.
+    fn remove_subtree(&mut self, hwnd: u64) -> Vec<u64> {
+        let mut removed = Vec::new();
+        let mut pending = vec![hwnd];
+        while let Some(handle) = pending.pop() {
+            let Some(window) = self.windows.remove(&handle) else {
+                continue;
+            };
+            pending.extend(window.children.iter().copied());
+            if let Some(parent) = self.windows.get_mut(&window.parent) {
+                parent.children.retain(|child| *child != handle);
+            }
+            removed.push(handle);
+        }
+        removed
+    }
 }
 
+#[derive(Clone)]
 enum ClassSelector {
     Atom(u16),
     Name(Vec<u8>),
@@ -127,9 +348,181 @@ fn read_u64(bytes: &[u8], offset: usize) -> u64 {
     u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap())
 }
 
-fn refuse(state: &ServicesState, teb: u64, error: u32) -> CallbackStart {
+pub(super) fn refuse(state: &ServicesState, teb: u64, error: u32) -> CallbackStart {
     state.set_last_error(teb, error);
     CallbackStart::Return(0)
+}
+
+#[cfg(test)]
+#[path = "windows_tests.rs"]
+mod tests;
+
+/// Create a modeless dialog and its controls from a parsed template.
+///
+/// The caller owns the `WM_INITDIALOG` delivery. Control classes are the
+/// template ordinals 0x80 to 0x85, a registered guest class name, or the
+/// static class for an empty class field. A title stored as a resource
+/// ordinal cannot be read because Xenora has no resource loader in this path,
+/// so such a control starts with empty text.
+pub(super) fn create_dialog(
+    windows: &Arc<Mutex<WindowState>>,
+    owner: u32,
+    parent: u64,
+    template: &xenora_ui_controls::dialog::DialogTemplate,
+    base: xenora_ui_controls::dialog::BaseUnits,
+) -> Result<u64, u32> {
+    use xenora_ui_controls::clipboard::ansi_from_wide;
+    use xenora_ui_controls::dialog::{DialogRect, TemplateReference, map_dialog_rect};
+
+    let mut windows = windows.lock().expect("guest windows");
+    if windows
+        .windows
+        .len()
+        .saturating_add(template.items.len() + 1)
+        > MAX_WINDOWS
+    {
+        return Err(ERROR_NOT_ENOUGH_MEMORY);
+    }
+    let next_handle = |windows: &mut WindowState| -> Result<u64, u32> {
+        let handle = windows
+            .last_window
+            .max(FIRST_WINDOW - 1)
+            .checked_add(1)
+            .ok_or(ERROR_NOT_ENOUGH_MEMORY)?;
+        windows.last_window = handle;
+        Ok(handle)
+    };
+    let dialog_rect = map_dialog_rect(
+        DialogRect {
+            x: template.rect.x,
+            y: template.rect.y,
+            width: template.rect.width,
+            height: template.rect.height,
+        },
+        base,
+    )
+    .ok_or(ERROR_INVALID_PARAMETER)?;
+    let hwnd = next_handle(&mut windows)?;
+    let mut dialog = Window::new(WindowKind::System(SystemClass::Dialog), owner, parent, 0);
+    dialog.rect = WindowRect {
+        x: dialog_rect.x,
+        y: dialog_rect.y,
+        width: dialog_rect.width,
+        height: dialog_rect.height,
+    };
+    dialog.style = template.style;
+    dialog.ex_style = template.extended_style;
+    dialog.text = template.title.chars().map(ansi_from_wide).collect();
+    dialog.visible = template.style & WS_VISIBLE != 0;
+    windows.windows.insert(hwnd, dialog);
+    if parent != 0
+        && let Some(parent_window) = windows.windows.get_mut(&parent)
+    {
+        parent_window.children.push(hwnd);
+    }
+    let mut children = Vec::new();
+    for item in &template.items {
+        let kind = match &item.class {
+            TemplateReference::Ordinal(ordinal) => SystemClass::from_ordinal(*ordinal)
+                .map(WindowKind::System)
+                .ok_or(ERROR_CANNOT_FIND_WND_CLASS)?,
+            TemplateReference::Name(name) => {
+                let bytes = name.as_bytes();
+                match SystemClass::from_name(bytes) {
+                    Some(class) => WindowKind::System(class),
+                    None => WindowKind::Guest(
+                        windows
+                            .guest_class_by_name(bytes)
+                            .ok_or(ERROR_CANNOT_FIND_WND_CLASS)?,
+                    ),
+                }
+            }
+            TemplateReference::None => WindowKind::System(SystemClass::Static),
+        };
+        let rect = map_dialog_rect(
+            DialogRect {
+                x: item.rect.x,
+                y: item.rect.y,
+                width: item.rect.width,
+                height: item.rect.height,
+            },
+            base,
+        )
+        .ok_or(ERROR_INVALID_PARAMETER)?;
+        let child = next_handle(&mut windows)?;
+        let mut control = Window::new(kind, owner, hwnd, item.id);
+        control.rect = WindowRect {
+            x: rect.x,
+            y: rect.y,
+            width: rect.width,
+            height: rect.height,
+        };
+        control.style = item.style;
+        control.ex_style = item.extended_style;
+        control.text = match &item.title {
+            TemplateReference::Name(name) => name.chars().map(ansi_from_wide).collect(),
+            _ => Vec::new(),
+        };
+        control.enabled = item.style & WS_DISABLED == 0;
+        control.visible = item.style & WS_VISIBLE != 0;
+        control.check = 0;
+        windows.windows.insert(child, control);
+        if let Some(dialog_window) = windows.windows.get_mut(&hwnd) {
+            dialog_window.children.push(child);
+        }
+        children.push(child);
+    }
+    Ok(hwnd)
+}
+
+/// Read a NUL-terminated ANSI string from guest memory.
+pub(super) fn read_ansi_text(
+    memory: &GuestMemory,
+    address: u64,
+    limit: usize,
+) -> Result<Vec<u8>, u32> {
+    if address == 0 {
+        return Err(ERROR_INVALID_PARAMETER);
+    }
+    let mut text = Vec::new();
+    while text.len() < limit {
+        let byte = memory
+            .read_u8(
+                address
+                    .checked_add(text.len() as u64)
+                    .ok_or(ERROR_NOACCESS)?,
+            )
+            .map_err(|_| ERROR_NOACCESS)?;
+        if byte == 0 {
+            return Ok(text);
+        }
+        text.push(byte);
+    }
+    Err(ERROR_INVALID_PARAMETER)
+}
+
+/// Write one ANSI string with its terminating null, never past `capacity`
+/// bytes. Returns the number of characters copied without the null.
+pub(super) fn write_ansi_text(
+    memory: &mut GuestMemory,
+    address: u64,
+    capacity: u32,
+    text: &[u8],
+) -> Result<u32, u32> {
+    if capacity == 0 {
+        return Ok(0);
+    }
+    if address == 0 {
+        return Err(ERROR_NOACCESS);
+    }
+    let capacity = capacity as usize;
+    let copied = text.len().min(capacity - 1);
+    let mut bytes = text[..copied].to_vec();
+    bytes.push(0);
+    memory
+        .write_bytes(address, &bytes)
+        .map_err(|_| ERROR_NOACCESS)?;
+    Ok(copied as u32)
 }
 
 fn register_class(
@@ -164,6 +557,10 @@ fn register_class(
         Ok(name) => name,
         Err(error) => return state.fail(teb, error, 0),
     };
+    // The predefined control classes always exist and cannot be replaced.
+    if SystemClass::from_name(&name).is_some() {
+        return state.fail(teb, ERROR_CLASS_ALREADY_EXISTS, 0);
+    }
     let instance = read_u64(&bytes, 24);
     let mut windows = windows.lock().expect("guest windows");
     if windows
@@ -191,13 +588,13 @@ fn register_class(
 }
 
 #[derive(Clone)]
-struct Desktop {
-    windows: Arc<Mutex<WindowState>>,
-    queues: Arc<Mutex<MessageQueues>>,
+pub(super) struct Desktop {
+    pub windows: Arc<Mutex<WindowState>>,
+    pub queues: Arc<Mutex<MessageQueues>>,
 }
 
 impl Desktop {
-    fn reap_exited_windows(&self, state: &ServicesState, memory: &mut GuestMemory) {
+    pub(super) fn reap_exited_windows(&self, state: &ServicesState, memory: &mut GuestMemory) {
         let mut windows = self.windows.lock().expect("guest windows");
         for scratch in windows.retired_scratch.drain(..) {
             memory.release_heap_allocation(PROCESS_HEAP, scratch);
@@ -206,17 +603,24 @@ impl Desktop {
         {
             let threads = state.threads.lock().expect("guest thread table");
             let scheduled = state.hooks.is_attached();
-            windows.windows.retain(|&hwnd, window| {
-                let live = if scheduled {
-                    threads.threads.contains_key(&window.owner)
-                } else {
-                    window.owner == state.thread_id
-                };
-                if !live {
-                    retired.push(hwnd);
+            let stale: Vec<u64> = windows
+                .windows
+                .iter()
+                .filter(|(_, window)| {
+                    let live = if scheduled {
+                        threads.threads.contains_key(&window.owner)
+                    } else {
+                        window.owner == state.thread_id
+                    };
+                    !live
+                })
+                .map(|(&hwnd, _)| hwnd)
+                .collect();
+            for hwnd in stale {
+                if windows.windows.contains_key(&hwnd) {
+                    retired.extend(windows.remove_subtree(hwnd));
                 }
-                live
-            });
+            }
         }
         if !retired.is_empty() {
             let mut queues = self.queues.lock().expect("guest message queues");
@@ -226,13 +630,16 @@ impl Desktop {
         }
     }
 
-    fn remove_window(&self, hwnd: u64, retired_scratch: Option<u64>) {
+    pub(super) fn remove_window(&self, hwnd: u64, retired_scratch: Option<u64>) {
         let mut windows = self.windows.lock().expect("guest windows");
         if let Some(scratch) = retired_scratch {
             windows.retired_scratch.push(scratch);
         }
-        windows.windows.remove(&hwnd);
-        discard_window_messages(&mut self.queues.lock().expect("guest message queues"), hwnd);
+        let removed = windows.remove_subtree(hwnd);
+        let mut queues = self.queues.lock().expect("guest message queues");
+        for handle in removed {
+            discard_window_messages(&mut queues, handle);
+        }
     }
 }
 
@@ -337,8 +744,16 @@ fn start_creation(
     let [x, y, width, height, parent, menu, instance, params] = stack;
     let style = args.r9 as u32;
     let exstyle = args.rcx as u32;
-    if exstyle != 0 || style & !WS_OVERLAPPEDWINDOW != 0 || parent != 0 || menu != 0 {
+    if exstyle != 0 {
         return Ok(refuse(state, teb, ERROR_NOT_SUPPORTED));
+    }
+    if parent == 0 {
+        // A top-level window keeps the original bounded shape.
+        if style & !WS_OVERLAPPEDWINDOW != 0 || menu != 0 {
+            return Ok(refuse(state, teb, ERROR_NOT_SUPPORTED));
+        }
+    } else if style & WS_CHILD == 0 {
+        return Ok(refuse(state, teb, ERROR_INVALID_PARAMETER));
     }
     let selector = match class_selector(memory, args.rdx) {
         Ok(selector) => selector,
@@ -347,7 +762,14 @@ fn start_creation(
     let owner = state.thread_id_of(teb);
     desktop.reap_exited_windows(state, memory);
     let mut windows = desktop.windows.lock().expect("guest windows");
-    let Some(atom) = windows.class_atom(selector, instance) else {
+    if parent != 0 {
+        match windows.windows.get(&parent) {
+            Some(window) if window.owner == owner && !window.destroying => {}
+            Some(_) => return Ok(refuse(state, teb, ERROR_INVALID_WINDOW_HANDLE)),
+            None => return Ok(refuse(state, teb, ERROR_INVALID_WINDOW_HANDLE)),
+        }
+    }
+    let Some(kind) = windows.resolve_class(&selector, instance) else {
         return Ok(refuse(state, teb, ERROR_CANNOT_FIND_WND_CLASS));
     };
     if windows.windows.len() >= MAX_WINDOWS {
@@ -356,6 +778,25 @@ fn start_creation(
     let Some(hwnd) = windows.last_window.max(FIRST_WINDOW - 1).checked_add(1) else {
         return Ok(refuse(state, teb, ERROR_NOT_ENOUGH_MEMORY));
     };
+    let mut window = Window::new(kind, owner, parent, menu as u32);
+    window.rect = WindowRect {
+        x: x as i32,
+        y: y as i32,
+        width: width as i32,
+        height: height as i32,
+    };
+    window.style = style;
+    window.ex_style = exstyle;
+    window.visible = style & WS_VISIBLE != 0;
+    window.enabled = style & WS_DISABLED == 0;
+    windows.windows.insert(hwnd, window);
+    if parent != 0
+        && let Some(parent_window) = windows.windows.get_mut(&parent)
+    {
+        parent_window.children.push(hwnd);
+    }
+    windows.last_window = hwnd;
+    let entry = windows.windows[&hwnd].guest_entry(&windows);
     let mut bytes = [0; 80];
     for (offset, value) in [
         (0, params),
@@ -377,26 +818,23 @@ fn start_creation(
     ] {
         bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
     }
+    let Some(entry) = entry else {
+        // A system control runs no guest procedure: its messages are
+        // handled by the host control model.
+        return Ok(CallbackStart::Return(hwnd));
+    };
     let scratch = match memory.map_heap_allocation(PROCESS_HEAP, bytes.len()) {
         Ok(scratch) => scratch,
-        Err(_) => return Ok(refuse(state, teb, ERROR_NOT_ENOUGH_MEMORY)),
+        Err(_) => {
+            windows.windows.remove(&hwnd);
+            return Ok(refuse(state, teb, ERROR_NOT_ENOUGH_MEMORY));
+        }
     };
     if let Err(error) = memory.write_bytes(scratch, &bytes) {
         memory.release_heap_allocation(PROCESS_HEAP, scratch);
+        windows.windows.remove(&hwnd);
         return Err(ExitReason::MemoryFault(error));
     }
-    let entry = windows.classes[&atom].entry;
-    windows.windows.insert(
-        hwnd,
-        Window {
-            atom,
-            owner,
-            visible: false,
-            showing: false,
-            destroying: false,
-        },
-    );
-    windows.last_window = hwnd;
     drop(windows);
     let task = CreateTask {
         window: WindowCallback {
@@ -446,17 +884,22 @@ fn start_destruction(
 ) -> CallbackStart {
     let owner = state.thread_id_of(teb);
     let mut windows = desktop.windows.lock().expect("guest windows");
-    let window = match windows.owned_window(hwnd, owner) {
-        Ok(window) => window,
-        Err(error) => return refuse(state, teb, error),
+    let (entry, destroying) = match windows.windows.get(&hwnd) {
+        Some(window) if window.owner == owner => (window.guest_entry(&windows), window.destroying),
+        Some(_) => return refuse(state, teb, ERROR_WINDOW_OF_OTHER_THREAD),
+        None => return refuse(state, teb, ERROR_INVALID_WINDOW_HANDLE),
     };
-    if window.destroying {
+    if destroying {
         return refuse(state, teb, ERROR_INVALID_WINDOW_HANDLE);
     }
-    window.destroying = true;
-    window.visible = false;
-    let atom = window.atom;
-    let entry = windows.classes[&atom].entry;
+    if let Some(window) = windows.windows.get_mut(&hwnd) {
+        window.destroying = true;
+        window.visible = false;
+    }
+    let Some(entry) = entry else {
+        windows.remove_subtree(hwnd);
+        return CallbackStart::Return(result);
+    };
     let task = DestroyTask {
         window: WindowCallback {
             desktop: desktop.clone(),
@@ -514,6 +957,156 @@ impl CallbackTask for ShowTask {
     }
 }
 
+/// Handle the documented control and window messages a system control owns.
+///
+/// Returns `None` when the message is not part of the model, so the caller
+/// can answer zero without pretending to implement it.
+pub(super) fn dispatch_system_message(
+    windows: &Arc<Mutex<WindowState>>,
+    hwnd: u64,
+    message: u64,
+    wparam: u64,
+    lparam: u64,
+    memory: &mut GuestMemory,
+) -> Option<u64> {
+    let mut windows = windows.lock().expect("guest windows");
+    if message == WM_PAINT {
+        // Painting replaces the mutable borrow of the window, so it runs
+        // before the control message match.
+        super::paint::render(&mut windows, hwnd);
+        return Some(0);
+    }
+    let window = windows.windows.get_mut(&hwnd)?;
+    let mut repaint = false;
+    let result = match message {
+        WM_SETTEXT => {
+            let text = read_ansi_text(memory, lparam, MAX_WINDOW_TEXT_BYTES).ok()?;
+            window.text = text;
+            window.selection = (window.text.len() as u32, window.text.len() as u32);
+            Some(1)
+        }
+        WM_GETTEXT => {
+            let capacity = wparam as u32;
+            let text = window.text.clone();
+            let copied = write_ansi_text(memory, lparam, capacity, &text).ok()?;
+            Some(u64::from(copied))
+        }
+        WM_GETTEXTLENGTH => Some(window.text.len() as u64),
+        WM_ENABLE => {
+            window.enabled = wparam != 0;
+            Some(0)
+        }
+        WM_CHAR => {
+            if window.text.len() >= MAX_WINDOW_TEXT_BYTES {
+                return Some(0);
+            }
+            let character = wparam as u8;
+            if character == 0 {
+                return Some(0);
+            }
+            let (start, end) = ordered_selection(window.selection);
+            let (start, end) = (
+                (start as usize).min(window.text.len()),
+                (end as usize).min(window.text.len()),
+            );
+            window.text.splice(start..end, [character]);
+            let caret = (start + 1) as u32;
+            window.selection = (caret, caret);
+            Some(0)
+        }
+        BM_SETCHECK => {
+            if wparam > 2 {
+                return None;
+            }
+            window.check = wparam as u32;
+            Some(1)
+        }
+        BM_GETCHECK => Some(u64::from(window.check)),
+        EM_SETSEL => {
+            let length = window.text.len() as i64;
+            let resolve = |value: u64| {
+                let value = value as i32 as i64;
+                if value < 0 { length } else { value.min(length) }
+            };
+            window.selection = (resolve(wparam) as u32, resolve(lparam) as u32);
+            Some(1)
+        }
+        EM_GETSEL => {
+            let (start, end) = ordered_selection(window.selection);
+            Some(u64::from(start) | (u64::from(end) << 16))
+        }
+        LB_ADDSTRING => {
+            let text = read_ansi_text(memory, lparam, MAX_WINDOW_TEXT_BYTES).ok()?;
+            window.items.push(text);
+            Some((window.items.len() - 1) as u64)
+        }
+        LB_GETCOUNT => Some(window.items.len() as u64),
+        LB_GETTEXT => {
+            let index = wparam as usize;
+            let item = window.items.get(index)?.clone();
+            let copied = write_ansi_text(memory, lparam, u32::MAX, &item).ok()?;
+            Some(u64::from(copied))
+        }
+        LB_GETCURSEL => Some(window.selected as i64 as u64),
+        LB_SETCURSEL => {
+            let index = wparam as i32;
+            if index >= window.items.len() as i32 {
+                return Some(u64::MAX);
+            }
+            let previous = window.selected;
+            window.selected = index;
+            Some(previous as i64 as u64)
+        }
+        SBM_SETPOS => {
+            let position = wparam as i32;
+            let previous = window.scroll.position();
+            window.scroll.set_position(position);
+            // The control repaints at once when lParam is TRUE.
+            repaint = lparam != 0;
+            // The control answers the previous position only when it moved.
+            Some(if window.scroll.position() == previous {
+                0
+            } else {
+                previous as i64 as u64
+            })
+        }
+        SBM_GETPOS => Some(window.scroll.position() as i64 as u64),
+        SBM_SETRANGE => {
+            // The documented control message takes the minimum in wParam and
+            // the maximum in lParam, and keeps the current page.
+            let minimum = wparam as i32;
+            let maximum = lparam as i32;
+            let previous = window.scroll.position();
+            if !window
+                .scroll
+                .set_range(minimum, maximum, window.scroll.page())
+            {
+                return Some(0);
+            }
+            // The control answers the previous position only when it moved.
+            Some(if window.scroll.position() == previous {
+                0
+            } else {
+                previous as i64 as u64
+            })
+        }
+        _ => None,
+    };
+    let parent = window.parent;
+    if repaint {
+        super::paint::render(&mut windows, if parent != 0 { parent } else { hwnd });
+    }
+    result
+}
+
+fn ordered_selection(selection: (u32, u32)) -> (u32, u32) {
+    if selection.0 <= selection.1 {
+        selection
+    } else {
+        (selection.1, selection.0)
+    }
+}
+
 pub(super) fn register(
     registry: &mut ImportRegistry,
     state: &Arc<ServicesState>,
@@ -553,7 +1146,11 @@ pub(super) fn register(
             let Some(atom) = windows.class_atom(selector, args.rdx) else {
                 return unregister_state.fail(teb, ERROR_CLASS_DOES_NOT_EXIST, 0);
             };
-            if windows.windows.values().any(|window| window.atom == atom) {
+            if windows
+                .windows
+                .values()
+                .any(|window| window.kind == WindowKind::Guest(atom))
+            {
                 return unregister_state.fail(teb, ERROR_CLASS_HAS_WINDOWS, 0);
             }
             windows.classes.remove(&atom);
@@ -588,14 +1185,15 @@ pub(super) fn register(
     );
 
     let default_state = Arc::clone(state);
+    let default_windows = Arc::clone(windows);
     let default_desktop = desktop.clone();
     registry.register_callback_task(
         MODULE,
         "DefWindowProcA",
         ServiceStatus::Partial,
-        move |args, teb, _, _| {
-            let message = args.rdx as u32;
-            if message == WM_CLOSE {
+        move |args, teb, memory, _| {
+            let message = args.rdx;
+            if message == u64::from(WM_CLOSE) {
                 return Ok(start_destruction(
                     &default_desktop,
                     &default_state,
@@ -604,14 +1202,23 @@ pub(super) fn register(
                     0,
                 ));
             }
-            let valid = default_desktop
-                .windows
+            if let Some(result) = dispatch_system_message(
+                &default_windows,
+                args.rcx,
+                message,
+                args.r8,
+                args.r9,
+                memory,
+            ) {
+                return Ok(CallbackStart::Return(result));
+            }
+            let valid = default_windows
                 .lock()
                 .expect("guest windows")
                 .windows
                 .contains_key(&args.rcx);
             Ok(CallbackStart::Return(u64::from(
-                valid && u64::from(message) == WM_NCCREATE,
+                valid && message == WM_NCCREATE,
             )))
         },
     );
@@ -630,28 +1237,52 @@ pub(super) fn register(
                 _ => return Ok(refuse(&show_state, teb, ERROR_NOT_SUPPORTED)),
             };
             let owner = show_state.thread_id_of(teb);
-            let mut windows = show_windows.lock().expect("guest windows");
-            let window = match windows.owned_window(args.rcx, owner) {
-                Ok(window) if !window.destroying => window,
-                Ok(_) => return Ok(refuse(&show_state, teb, ERROR_INVALID_WINDOW_HANDLE)),
+            let snapshot = {
+                let windows = show_windows.lock().expect("guest windows");
+                match windows.windows.get(&args.rcx) {
+                    Some(window) if window.owner == owner => Ok((
+                        window.guest_entry(&windows),
+                        window.visible,
+                        window.showing,
+                        window.destroying,
+                    )),
+                    Some(_) => Err(ERROR_WINDOW_OF_OTHER_THREAD),
+                    None => Err(ERROR_INVALID_WINDOW_HANDLE),
+                }
+            };
+            let (entry, previous, showing, destroying) = match snapshot {
+                Ok(values) => values,
                 Err(error) => return Ok(refuse(&show_state, teb, error)),
             };
-            let previous = window.visible;
+            if destroying {
+                return Ok(refuse(&show_state, teb, ERROR_INVALID_WINDOW_HANDLE));
+            }
             if show == previous {
                 return Ok(CallbackStart::Return(u64::from(previous)));
             }
-            if window.showing {
+            if showing {
                 return Ok(refuse(&show_state, teb, ERROR_NOT_SUPPORTED));
             }
+            let Some(entry) = entry else {
+                let mut windows = show_windows.lock().expect("guest windows");
+                if let Some(window) = windows.windows.get_mut(&args.rcx) {
+                    window.visible = show;
+                }
+                return Ok(CallbackStart::Return(u64::from(previous)));
+            };
             if command == 1 {
-                window.visible = show;
+                let mut windows = show_windows.lock().expect("guest windows");
+                if let Some(window) = windows.windows.get_mut(&args.rcx) {
+                    window.visible = show;
+                }
                 return Ok(CallbackStart::Return(u64::from(previous)));
             }
-            // The callback can inspect the previous visibility until the
-            // staged change commits. Nested destruction can retire it.
-            window.showing = true;
-            let atom = window.atom;
-            let entry = windows.classes[&atom].entry;
+            {
+                let mut windows = show_windows.lock().expect("guest windows");
+                if let Some(window) = windows.windows.get_mut(&args.rcx) {
+                    window.showing = true;
+                }
+            }
             Ok(CallbackStart::Call {
                 task: Box::new(ShowTask {
                     windows: Arc::clone(&show_windows),
@@ -666,13 +1297,14 @@ pub(super) fn register(
     );
 
     let visibility_state = Arc::clone(state);
+    let visibility_desktop = desktop.clone();
     registry.register_with_status(
         MODULE,
         "IsWindowVisible",
         ServiceStatus::Partial,
         move |args, _, memory| {
-            desktop.reap_exited_windows(&visibility_state, memory);
-            let windows = desktop.windows.lock().expect("guest windows");
+            visibility_desktop.reap_exited_windows(&visibility_state, memory);
+            let windows = visibility_desktop.windows.lock().expect("guest windows");
             Ok(u64::from(
                 windows
                     .windows
@@ -699,23 +1331,392 @@ pub(super) fn register(
             if hwnd == 0 {
                 return Ok(CallbackStart::Return(0));
             }
-            let id = read_u32(&message, 8);
+            let id = u64::from(read_u32(&message, 8));
             let lparam = read_u64(&message, 24);
             if id == 0x0113 && lparam != 0 {
                 return Ok(refuse(&dispatch_state, teb, ERROR_NOT_SUPPORTED));
             }
             let owner = dispatch_state.thread_id_of(teb);
-            let mut windows = dispatch.lock().expect("guest windows");
-            let atom = match windows.owned_window(hwnd, owner) {
-                Ok(window) => window.atom,
-                Err(error) => return Ok(refuse(&dispatch_state, teb, error)),
+            let windows = dispatch.lock().expect("guest windows");
+            let entry = match windows.windows.get(&hwnd) {
+                Some(window) if window.owner == owner => window.guest_entry(&windows),
+                Some(_) => return Ok(refuse(&dispatch_state, teb, ERROR_WINDOW_OF_OTHER_THREAD)),
+                None => return Ok(refuse(&dispatch_state, teb, ERROR_INVALID_WINDOW_HANDLE)),
             };
-            let entry = windows.classes[&atom].entry;
+            let Some(entry) = entry else {
+                drop(windows);
+                if let Some(result) = dispatch_system_message(
+                    &dispatch,
+                    hwnd,
+                    id,
+                    read_u64(&message, 16),
+                    lparam,
+                    memory,
+                ) {
+                    return Ok(CallbackStart::Return(result));
+                }
+                return Ok(CallbackStart::Return(0));
+            };
             Ok(CallbackStart::Call {
                 task: Box::new(DispatchTask),
                 entry,
-                args: [hwnd, u64::from(id), read_u64(&message, 16), lparam],
+                args: [hwnd, id, read_u64(&message, 16), lparam],
             })
+        },
+    );
+
+    register_hierarchy_queries(registry, state, windows, desktop);
+}
+
+fn register_hierarchy_queries(
+    registry: &mut ImportRegistry,
+    state: &Arc<ServicesState>,
+    windows: &Arc<Mutex<WindowState>>,
+    desktop: Desktop,
+) {
+    let query = Arc::clone(windows);
+    let query_state = Arc::clone(state);
+    let query_desktop = desktop.clone();
+    registry.register_with_status(
+        MODULE,
+        "IsWindow",
+        ServiceStatus::Partial,
+        move |args, _, memory| {
+            query_desktop.reap_exited_windows(&query_state, memory);
+            let windows = query.lock().expect("guest windows");
+            Ok(u64::from(windows.windows.contains_key(&args.rcx)))
+        },
+    );
+
+    let child_windows = Arc::clone(windows);
+    let child_state = Arc::clone(state);
+    let child_desktop = desktop.clone();
+    registry.register_with_status(
+        MODULE,
+        "IsChild",
+        ServiceStatus::Partial,
+        move |args, _, memory| {
+            child_desktop.reap_exited_windows(&child_state, memory);
+            let windows = child_windows.lock().expect("guest windows");
+            let mut cursor = args.rdx;
+            for _ in 0..64 {
+                let Some(window) = windows.windows.get(&cursor) else {
+                    return Ok(0);
+                };
+                if window.parent == args.rcx {
+                    return Ok(1);
+                }
+                if window.parent == 0 {
+                    break;
+                }
+                cursor = window.parent;
+            }
+            Ok(0)
+        },
+    );
+
+    let parent_windows = Arc::clone(windows);
+    let parent_state = Arc::clone(state);
+    let parent_desktop = desktop.clone();
+    registry.register_with_status(
+        MODULE,
+        "GetParent",
+        ServiceStatus::Partial,
+        move |args, _, memory| {
+            parent_desktop.reap_exited_windows(&parent_state, memory);
+            let windows = parent_windows.lock().expect("guest windows");
+            Ok(windows
+                .windows
+                .get(&args.rcx)
+                .map(|window| window.parent)
+                .unwrap_or(0))
+        },
+    );
+
+    let rect_windows = Arc::clone(windows);
+    let rect_state = Arc::clone(state);
+    for symbol in ["GetClientRect", "GetWindowRect"] {
+        let rect_windows = Arc::clone(&rect_windows);
+        let rect_state = Arc::clone(&rect_state);
+        registry.register_with_status(
+            MODULE,
+            symbol,
+            ServiceStatus::Partial,
+            move |args, cpu, memory| {
+                let teb = cpu.gs_base;
+                let rect = args.rdx;
+                let geometry = {
+                    let windows = rect_windows.lock().expect("guest windows");
+                    windows.windows.get(&args.rcx).map(|window| {
+                        if symbol == "GetClientRect" {
+                            (0, 0, window.rect.width, window.rect.height)
+                        } else {
+                            let (x, y) = windows.absolute_origin(args.rcx);
+                            (x, y, window.rect.width, window.rect.height)
+                        }
+                    })
+                };
+                let Some((x, y, width, height)) = geometry else {
+                    return rect_state.fail(teb, ERROR_INVALID_WINDOW_HANDLE, 0);
+                };
+                if rect == 0 || !memory.can_write(rect, 16) {
+                    return rect_state.fail(teb, ERROR_NOACCESS, 0);
+                }
+                let mut bytes = [0; 16];
+                for (slot, value) in [x, y, x.saturating_add(width), y.saturating_add(height)]
+                    .into_iter()
+                    .enumerate()
+                {
+                    bytes[slot * 4..slot * 4 + 4].copy_from_slice(&value.to_le_bytes());
+                }
+                let _ = memory.write_bytes(rect, &bytes);
+                Ok(1)
+            },
+        );
+    }
+
+    let move_windows = Arc::clone(windows);
+    let move_state = Arc::clone(state);
+    registry.register_with_status(
+        MODULE,
+        "MoveWindow",
+        ServiceStatus::Partial,
+        move |args, cpu, memory| {
+            let width = args.get(4, memory).map_err(ExitReason::MemoryFault)?;
+            let height = args.get(5, memory).map_err(ExitReason::MemoryFault)?;
+            let owner = move_state.thread_id_of(cpu.gs_base);
+            let mut windows = move_windows.lock().expect("guest windows");
+            let window = match windows.owned_window(args.rcx, owner) {
+                Ok(window) => window,
+                Err(error) => return move_state.fail(cpu.gs_base, error, 0),
+            };
+            window.rect = WindowRect {
+                x: args.rdx as i32,
+                y: args.r8 as i32,
+                width: width as i32,
+                height: height as i32,
+            };
+            Ok(1)
+        },
+    );
+
+    let window_windows = Arc::clone(windows);
+    let window_state = Arc::clone(state);
+    let window_desktop = desktop.clone();
+    registry.register_with_status(
+        MODULE,
+        "GetWindow",
+        ServiceStatus::Partial,
+        move |args, _, memory| {
+            window_desktop.reap_exited_windows(&window_state, memory);
+            let windows = window_windows.lock().expect("guest windows");
+            let Some(window) = windows.windows.get(&args.rcx) else {
+                return Ok(0);
+            };
+            let command = args.rdx as u32;
+            if command == GW_CHILD {
+                return Ok(window.children.first().copied().unwrap_or(0));
+            }
+            if command == GW_OWNER {
+                return Ok(0);
+            }
+            if command == GW_ENABLEDPOPUP {
+                return Ok(0);
+            }
+            let siblings: Vec<u64> = if window.parent == 0 {
+                windows.windows.keys().copied().collect()
+            } else {
+                windows
+                    .windows
+                    .get(&window.parent)
+                    .map(|parent| parent.children.clone())
+                    .unwrap_or_default()
+            };
+            let Some(index) = siblings.iter().position(|handle| *handle == args.rcx) else {
+                return Ok(0);
+            };
+            let next = match command {
+                GW_HWNDFIRST => siblings.first().copied(),
+                GW_HWNDLAST => siblings.last().copied(),
+                GW_HWNDNEXT => siblings.get(index + 1).copied(),
+                GW_HWNDPREV => index
+                    .checked_sub(1)
+                    .and_then(|index| siblings.get(index).copied()),
+                _ => return Ok(0),
+            };
+            Ok(next.unwrap_or(0))
+        },
+    );
+
+    for (symbol, enabled) in [("EnableWindow", true), ("IsWindowEnabled", false)] {
+        let enabled_windows = Arc::clone(windows);
+        let enabled_state = Arc::clone(state);
+        let enabled_desktop = desktop.clone();
+        registry.register_with_status(
+            MODULE,
+            symbol,
+            ServiceStatus::Partial,
+            move |args, _cpu, memory| {
+                enabled_desktop.reap_exited_windows(&enabled_state, memory);
+                let mut windows = enabled_windows.lock().expect("guest windows");
+                let Some(window) = windows.windows.get_mut(&args.rcx) else {
+                    return Ok(0);
+                };
+                if !enabled {
+                    return Ok(u64::from(window.enabled));
+                }
+                let previous = window.enabled;
+                window.enabled = args.rdx != 0;
+                Ok(u64::from(previous))
+            },
+        );
+    }
+
+    let text_windows = Arc::clone(windows);
+    let text_state = Arc::clone(state);
+    registry.register_with_status(
+        MODULE,
+        "SetWindowTextA",
+        ServiceStatus::Partial,
+        move |args, cpu, memory| {
+            let teb = cpu.gs_base;
+            let text = match read_ansi_text(memory, args.rdx, MAX_WINDOW_TEXT_BYTES) {
+                Ok(text) => text,
+                Err(error) => return text_state.fail(teb, error, 0),
+            };
+            let mut windows = text_windows.lock().expect("guest windows");
+            let Some(window) = windows.windows.get_mut(&args.rcx) else {
+                return text_state.fail(teb, ERROR_INVALID_WINDOW_HANDLE, 0);
+            };
+            window.text = text;
+            window.selection = (window.text.len() as u32, window.text.len() as u32);
+            Ok(1)
+        },
+    );
+
+    let get_windows = Arc::clone(windows);
+    let get_state = Arc::clone(state);
+    for symbol in ["GetWindowTextA", "GetWindowTextLengthA"] {
+        let get_windows = Arc::clone(&get_windows);
+        let get_state = Arc::clone(&get_state);
+        registry.register_with_status(
+            MODULE,
+            symbol,
+            ServiceStatus::Partial,
+            move |args, cpu, memory| {
+                let teb = cpu.gs_base;
+                let text = {
+                    get_windows
+                        .lock()
+                        .expect("guest windows")
+                        .windows
+                        .get(&args.rcx)
+                        .map(|window| window.text.clone())
+                };
+                let Some(text) = text else {
+                    return get_state.fail(teb, ERROR_INVALID_WINDOW_HANDLE, 0);
+                };
+                if symbol == "GetWindowTextLengthA" {
+                    return Ok(text.len() as u64);
+                }
+                match write_ansi_text(memory, args.rdx, args.r8 as u32, &text) {
+                    Ok(copied) => Ok(u64::from(copied)),
+                    Err(error) => get_state.fail(teb, error, 0),
+                }
+            },
+        );
+    }
+
+    let item_windows = Arc::clone(windows);
+    let item_state = Arc::clone(state);
+    let item_desktop = desktop.clone();
+    registry.register_with_status(
+        MODULE,
+        "GetDlgItem",
+        ServiceStatus::Partial,
+        move |args, cpu, memory| {
+            item_desktop.reap_exited_windows(&item_state, memory);
+            let windows = item_windows.lock().expect("guest windows");
+            if !windows.windows.contains_key(&args.rcx) {
+                return item_state.fail(cpu.gs_base, ERROR_INVALID_WINDOW_HANDLE, 0);
+            }
+            Ok(windows.dialog_item(args.rcx, args.rdx as u32).unwrap_or(0))
+        },
+    );
+
+    let id_windows = Arc::clone(windows);
+    let id_state = Arc::clone(state);
+    registry.register_with_status(
+        MODULE,
+        "GetDlgCtrlID",
+        ServiceStatus::Partial,
+        move |args, cpu, memory| {
+            desktop.reap_exited_windows(&id_state, memory);
+            let windows = id_windows.lock().expect("guest windows");
+            match windows.windows.get(&args.rcx) {
+                Some(window) => Ok(u64::from(window.id)),
+                None => id_state.fail(cpu.gs_base, ERROR_INVALID_WINDOW_HANDLE, 0),
+            }
+        },
+    );
+
+    let set_item_windows = Arc::clone(windows);
+    let set_item_state = Arc::clone(state);
+    registry.register_with_status(
+        MODULE,
+        "SetDlgItemTextA",
+        ServiceStatus::Partial,
+        move |args, cpu, memory| {
+            let teb = cpu.gs_base;
+            let text = match read_ansi_text(memory, args.r8, MAX_WINDOW_TEXT_BYTES) {
+                Ok(text) => text,
+                Err(error) => return set_item_state.fail(teb, error, 0),
+            };
+            let target = set_item_windows
+                .lock()
+                .expect("guest windows")
+                .dialog_item(args.rcx, args.rdx as u32);
+            let Some(target) = target else {
+                return set_item_state.fail(teb, ERROR_INVALID_WINDOW_HANDLE, 0);
+            };
+            let mut windows = set_item_windows.lock().expect("guest windows");
+            if let Some(window) = windows.windows.get_mut(&target) {
+                window.text = text;
+                window.selection = (window.text.len() as u32, window.text.len() as u32);
+                return Ok(1);
+            }
+            set_item_state.fail(teb, ERROR_INVALID_WINDOW_HANDLE, 0)
+        },
+    );
+
+    let get_item_windows = Arc::clone(windows);
+    let get_item_state = Arc::clone(state);
+    registry.register_with_status(
+        MODULE,
+        "GetDlgItemTextA",
+        ServiceStatus::Partial,
+        move |args, cpu, memory| {
+            let teb = cpu.gs_base;
+            let target = get_item_windows
+                .lock()
+                .expect("guest windows")
+                .dialog_item(args.rcx, args.rdx as u32);
+            let Some(target) = target else {
+                return get_item_state.fail(teb, ERROR_INVALID_WINDOW_HANDLE, 0);
+            };
+            let text = {
+                get_item_windows
+                    .lock()
+                    .expect("guest windows")
+                    .windows
+                    .get(&target)
+                    .map(|window| window.text.clone())
+                    .unwrap_or_default()
+            };
+            match write_ansi_text(memory, args.r8, args.r9 as u32, &text) {
+                Ok(copied) => Ok(u64::from(copied)),
+                Err(error) => get_item_state.fail(teb, error, 0),
+            }
         },
     );
 }

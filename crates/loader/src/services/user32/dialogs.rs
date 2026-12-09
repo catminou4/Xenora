@@ -1,0 +1,502 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Dialog templates, the modeless dialog engine and `MessageBox`.
+//!
+//! `CreateDialogIndirectParamA` reads a `DLGTEMPLATE` or `DLGTEMPLATEEX` from
+//! guest memory, creates the dialog and its controls, and sends
+//! `WM_INITDIALOG`. `DialogBoxIndirectParamA` is refused because a modal
+//! dialog needs a nested message loop that this cooperative runtime does not
+//! have.
+//!
+//! `MessageBoxA/W` cannot wait for a user. Xenora's documented headless
+//! policy answers with the box's **default button**: the first button, or the
+//! one `MB_DEFBUTTON2` to `MB_DEFBUTTON4` selects. The caption and text are
+//! read and validated, then shown to no one.
+
+use super::windows::{
+    Desktop, ERROR_INVALID_WINDOW_HANDLE, WindowState, create_dialog, read_ansi_text,
+};
+use super::{MODULE, MessageQueues};
+use crate::cpu::ExitReason;
+use crate::imports::{
+    CallbackStart, CallbackStep, CallbackTask, ImportRegistry, ServiceStatus,
+};
+use crate::memory::GuestMemory;
+use crate::services::{
+    ERROR_INVALID_PARAMETER, ERROR_NOACCESS, ServicesState,
+};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+use xenora_ui_controls::dialog::{BaseUnits, DialogRect, map_dialog_rect, parse_template};
+
+const ERROR_INVALID_DATA: u32 = 13;
+const ERROR_CALL_NOT_IMPLEMENTED: u32 = 120;
+const WM_INITDIALOG: u64 = 0x0110;
+const MAX_TEMPLATE_BYTES: usize = 65_536;
+const RECT_BYTES: u64 = 16;
+
+const MB_OK: u32 = 0x0000;
+const MB_OKCANCEL: u32 = 0x0001;
+const MB_ABORTRETRYIGNORE: u32 = 0x0002;
+const MB_YESNOCANCEL: u32 = 0x0003;
+const MB_YESNO: u32 = 0x0004;
+const MB_RETRYCANCEL: u32 = 0x0005;
+const MB_CANCELTRYCONTINUE: u32 = 0x0006;
+const MB_DEFBUTTON2: u32 = 0x0100;
+const MB_DEFBUTTON3: u32 = 0x0200;
+const MB_DEFBUTTON4: u32 = 0x0300;
+
+const IDOK: u64 = 1;
+const IDCANCEL: u64 = 2;
+const IDABORT: u64 = 3;
+const IDRETRY: u64 = 4;
+const IDIGNORE: u64 = 5;
+const IDYES: u64 = 6;
+const IDNO: u64 = 7;
+const IDTRYAGAIN: u64 = 10;
+const IDCONTINUE: u64 = 11;
+
+struct DialogRecord {
+    base: BaseUnits,
+}
+
+#[derive(Default)]
+pub(super) struct DialogState {
+    dialogs: BTreeMap<u64, DialogRecord>,
+}
+
+fn read_template(memory: &GuestMemory, address: u64) -> Result<Vec<u8>, u32> {
+    if address == 0 {
+        return Err(ERROR_INVALID_PARAMETER);
+    }
+    let mut bytes = Vec::new();
+    for offset in 0..MAX_TEMPLATE_BYTES as u64 {
+        match memory.read_u8(address.checked_add(offset).ok_or(ERROR_NOACCESS)?) {
+            Ok(byte) => bytes.push(byte),
+            Err(_) => break,
+        }
+    }
+    if bytes.is_empty() {
+        return Err(ERROR_NOACCESS);
+    }
+    Ok(bytes)
+}
+
+/// The documented button order of each message-box type.
+fn message_box_buttons(kind: u32) -> Option<&'static [u64]> {
+    match kind {
+        MB_OK => Some(&[IDOK]),
+        MB_OKCANCEL => Some(&[IDOK, IDCANCEL]),
+        MB_ABORTRETRYIGNORE => Some(&[IDABORT, IDRETRY, IDIGNORE]),
+        MB_YESNOCANCEL => Some(&[IDYES, IDNO, IDCANCEL]),
+        MB_YESNO => Some(&[IDYES, IDNO]),
+        MB_RETRYCANCEL => Some(&[IDRETRY, IDCANCEL]),
+        MB_CANCELTRYCONTINUE => Some(&[IDCANCEL, IDTRYAGAIN, IDCONTINUE]),
+        _ => None,
+    }
+}
+
+/// Bits a `MessageBox` call may set. Everything else is refused.
+fn message_box_flags(flags: u32) -> bool {
+    // Type, icon, default button, modality and the documented window hints.
+    // MB_SERVICE_NOTIFICATION would need a desktop that serves another
+    // session, which does not exist here.
+    const KNOWN: u32 = 0x0000_000f // type: OK, OKCANCEL, ABORTRETRYIGNORE, ...
+        | 0x0000_00f0 // MB_USERICON and the other icon values
+        | 0x0000_0f00 // MB_DEFBUTTON1 to MB_DEFBUTTON4
+        | 0x0000_3000 // MB_APPLMODAL, MB_SYSTEMMODAL, MB_TASKMODAL
+        | 0x0000_4000 // MB_HELP
+        | 0x001f_0000; // MB_SETFOREGROUND, MB_DEFAULT_DESKTOP_ONLY,
+                      // MB_TOPMOST, MB_RIGHT, MB_RTLREADING
+    flags & !KNOWN == 0
+}
+
+fn choose_default_button(flags: u32) -> Option<u64> {
+    let kind = flags & 0x0000_000f;
+    let buttons = message_box_buttons(kind)?;
+    let selected = match flags & 0x0000_0300 {
+        MB_DEFBUTTON2 => 1,
+        MB_DEFBUTTON3 => 2,
+        MB_DEFBUTTON4 => 3,
+        _ => 0,
+    };
+    Some(buttons[selected.min(buttons.len() - 1)])
+}
+
+struct InitDialogTask {
+    desktop: Desktop,
+    dialogs: Arc<Mutex<DialogState>>,
+    hwnd: u64,
+    committed: bool,
+}
+
+impl Drop for InitDialogTask {
+    fn drop(&mut self) {
+        if !self.committed {
+            self.dialogs
+                .lock()
+                .expect("dialog state")
+                .dialogs
+                .remove(&self.hwnd);
+            self.desktop.remove_window(self.hwnd, None);
+        }
+    }
+}
+
+impl CallbackTask for InitDialogTask {
+    fn resume(&mut self, _: u64, _: u64, _: &mut GuestMemory) -> Result<CallbackStep, ExitReason> {
+        self.committed = true;
+        Ok(CallbackStep::Return(self.hwnd))
+    }
+}
+
+pub(super) fn register(
+    registry: &mut ImportRegistry,
+    state: &Arc<ServicesState>,
+    windows: &Arc<Mutex<WindowState>>,
+    queues: &Arc<Mutex<MessageQueues>>,
+) {
+    let desktop = Desktop {
+        windows: Arc::clone(windows),
+        queues: Arc::clone(queues),
+    };
+    let shared = Arc::new(Mutex::new(DialogState::default()));
+
+    registry.register_with_status(
+        MODULE,
+        "GetDialogBaseUnits",
+        ServiceStatus::Partial,
+        |_, _, _| {
+            let base = BaseUnits::SYSTEM;
+            Ok(u64::from((base.x as u32 & 0xffff) | ((base.y as u32 & 0xffff) << 16)))
+        },
+    );
+
+    let map_state = Arc::clone(state);
+    let map_shared = Arc::clone(&shared);
+    registry.register_with_status(
+        MODULE,
+        "MapDialogRect",
+        ServiceStatus::Partial,
+        move |args, cpu, memory| {
+            let teb = cpu.gs_base;
+            let base = map_shared
+                .lock()
+                .expect("dialog state")
+                .dialogs
+                .get(&args.rcx)
+                .map(|record| record.base);
+            let Some(base) = base else {
+                // Only a dialog has dialog base units.
+                return map_state.fail(teb, ERROR_INVALID_WINDOW_HANDLE, 0);
+            };
+            if args.rdx == 0 || !memory.can_write(args.rdx, RECT_BYTES as usize) {
+                return map_state.fail(teb, ERROR_NOACCESS, 0);
+            }
+            let mut bytes = [0; RECT_BYTES as usize];
+            if memory.read_bytes(args.rdx, &mut bytes).is_err() {
+                return map_state.fail(teb, ERROR_NOACCESS, 0);
+            }
+            let read = |offset: usize| i32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap());
+            let rect = DialogRect {
+                x: read(0),
+                y: read(4),
+                width: read(8),
+                height: read(12),
+            };
+            let Some(pixels) = map_dialog_rect(rect, base) else {
+                return map_state.fail(teb, ERROR_INVALID_PARAMETER, 0);
+            };
+            for (offset, value) in [pixels.x, pixels.y, pixels.width, pixels.height]
+                .into_iter()
+                .enumerate()
+            {
+                bytes[offset * 4..offset * 4 + 4].copy_from_slice(&value.to_le_bytes());
+            }
+            let _ = memory.write_bytes(args.rdx, &bytes);
+            Ok(1)
+        },
+    );
+
+    let create_state = Arc::clone(state);
+    let create_windows = Arc::clone(windows);
+    let create_shared = Arc::clone(&shared);
+    let create_desktop = desktop.clone();
+    registry.register_callback_task(
+        MODULE,
+        "CreateDialogIndirectParamA",
+        ServiceStatus::Partial,
+        move |args, teb, memory, _| {
+            let owner = create_state.thread_id_of(teb);
+            // RCX hInstance, RDX template, R8 parent, R9 dialog procedure,
+            // stack 4 the init parameter.
+            let template_address = args.rdx;
+            let parent = args.r8;
+            let procedure = args.r9;
+            let init_parameter = args
+                .get(4, memory)
+                .map_err(ExitReason::MemoryFault)?;
+            if procedure == 0 || memory.fetch_instruction_byte(procedure).is_err() {
+                return Ok(super::windows::refuse(&create_state, teb, ERROR_INVALID_PARAMETER));
+            }
+            if parent != 0
+                && !create_windows
+                    .lock()
+                    .expect("guest windows")
+                    .windows
+                    .contains_key(&parent)
+            {
+                return Ok(super::windows::refuse(&create_state, teb, ERROR_INVALID_WINDOW_HANDLE));
+            }
+            let bytes = match read_template(memory, template_address) {
+                Ok(bytes) => bytes,
+                Err(error) => return Ok(super::windows::refuse(&create_state, teb, error)),
+            };
+            let template = match parse_template(&bytes) {
+                Ok(template) => template,
+                Err(_) => return Ok(super::windows::refuse(&create_state, teb, ERROR_INVALID_DATA)),
+            };
+            let base = match template.font.as_ref() {
+                Some(font) => BaseUnits::from_font(font.point_size, 96)
+                    .unwrap_or(BaseUnits::SHELL_8PT),
+                None => BaseUnits::SYSTEM,
+            };
+            let hwnd = match create_dialog(&create_windows, owner, parent, &template, base) {
+                Ok(hwnd) => hwnd,
+                Err(error) => return Ok(super::windows::refuse(&create_state, teb, error)),
+            };
+            let first_control = create_windows
+                .lock()
+                .expect("guest windows")
+                .windows
+                .get(&hwnd)
+                .and_then(|window| window.children.first().copied())
+                .unwrap_or(0);
+            create_shared
+                .lock()
+                .expect("dialog state")
+                .dialogs
+                .insert(hwnd, DialogRecord { base });
+            let task = InitDialogTask {
+                desktop: create_desktop.clone(),
+                dialogs: Arc::clone(&create_shared),
+                hwnd,
+                committed: false,
+            };
+            Ok(CallbackStart::Call {
+                task: Box::new(task),
+                entry: procedure,
+                args: [hwnd, WM_INITDIALOG, first_control, init_parameter],
+            })
+        },
+    );
+
+    let end_state = Arc::clone(state);
+    let end_shared = Arc::clone(&shared);
+    let end_desktop = desktop.clone();
+    registry.register_with_status(
+        MODULE,
+        "EndDialog",
+        ServiceStatus::Partial,
+        move |args, cpu, _| {
+            let teb = cpu.gs_base;
+            let owner = end_desktop
+                .windows
+                .lock()
+                .expect("guest windows")
+                .owner_of(args.rcx);
+            if owner != Some(end_state.thread_id_of(teb)) {
+                return end_state.fail(teb, ERROR_INVALID_WINDOW_HANDLE, 0);
+            }
+            let mut shared = end_shared.lock().expect("dialog state");
+            if shared.dialogs.remove(&args.rcx).is_none() {
+                return end_state.fail(teb, ERROR_INVALID_WINDOW_HANDLE, 0);
+            }
+            drop(shared);
+            end_desktop.remove_window(args.rcx, None);
+            Ok(1)
+        },
+    );
+
+    let stub_state = Arc::clone(state);
+    for symbol in ["DialogBoxIndirectParamA", "DialogBoxIndirectParamW"] {
+        let stub_state = Arc::clone(&stub_state);
+        registry.register_with_status(
+            MODULE,
+            symbol,
+            ServiceStatus::Stub,
+            move |_, cpu, _| {
+                stub_state.set_last_error(cpu.gs_base, ERROR_CALL_NOT_IMPLEMENTED);
+                Ok(u64::MAX)
+            },
+        );
+    }
+
+    for (symbol, unicode) in [("MessageBoxA", false), ("MessageBoxW", true)] {
+        let box_state = Arc::clone(state);
+        registry.register_with_status(
+            MODULE,
+            symbol,
+            ServiceStatus::Partial,
+            move |args, cpu, memory| {
+                let teb = cpu.gs_base;
+                // MessageBox(hwnd, text, caption, type).
+                let flags = args.r9 as u32;
+                if !message_box_flags(flags) {
+                    return box_state.fail(teb, ERROR_INVALID_PARAMETER, 0);
+                }
+                let text_address = args.rdx;
+                let caption_address = args.r8;
+                if unicode {
+                    for address in [text_address, caption_address] {
+                        if address == 0 {
+                            continue;
+                        }
+                        // The string must end inside the window this call reads;
+                        // an unterminated caption is refused like a bad pointer.
+                        let mut terminated = false;
+                        for offset in 0..4096u64 {
+                            match memory.read_u16(address + offset * 2) {
+                                Ok(0) => {
+                                    terminated = true;
+                                    break;
+                                }
+                                Ok(_) => {}
+                                Err(_) => return box_state.fail(teb, ERROR_NOACCESS, 0),
+                            }
+                        }
+                        if !terminated {
+                            return box_state.fail(teb, ERROR_NOACCESS, 0);
+                        }
+                    }
+                } else {
+                    for address in [text_address, caption_address] {
+                        if address != 0 && read_ansi_text(memory, address, 65_536).is_err() {
+                            return box_state.fail(teb, ERROR_NOACCESS, 0);
+                        }
+                    }
+                }
+                match choose_default_button(flags) {
+                    Some(button) => Ok(button),
+                    None => box_state.fail(teb, ERROR_INVALID_PARAMETER, 0),
+                }
+            },
+        );
+    }
+
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cpu::{CpuState, Register};
+    use crate::import_table::ImportName;
+    use crate::imports::Win64Args;
+    use crate::memory::{GuestMemory, MemoryPermissions};
+    use crate::services::MockClock;
+
+    fn setup() -> (ImportRegistry, GuestMemory) {
+        let state = Arc::new(ServicesState::new(Arc::new(MockClock::new(0))));
+        let windows = Arc::new(Mutex::new(super::super::windows::WindowState::default()));
+        let queues = Arc::new(Mutex::new(super::super::MessageQueues::new()));
+        let mut registry = ImportRegistry::new();
+        super::super::register_with_windows(
+            &mut registry,
+            &state,
+            windows,
+            queues,
+        );
+        let mut memory = GuestMemory::new();
+        memory
+            .map_region(0x1000, 0x3000, MemoryPermissions::READ_WRITE)
+            .unwrap();
+        (registry, memory)
+    }
+
+    fn call(
+        registry: &ImportRegistry,
+        memory: &mut GuestMemory,
+        symbol: &str,
+        args: [u64; 4],
+    ) -> u64 {
+        let descriptor = registry
+            .resolve(MODULE, &ImportName::Name(symbol.into()))
+            .unwrap();
+        let mut cpu = CpuState::default();
+        cpu.set(Register::Rcx, args[0]);
+        cpu.set(Register::Rdx, args[1]);
+        cpu.set(Register::R8, args[2]);
+        cpu.set(Register::R9, args[3]);
+        (descriptor.handler)(&Win64Args::new(&cpu), &mut cpu, memory).unwrap()
+    }
+
+    #[test]
+    fn message_box_returns_the_default_button_and_checks_wide_text() {
+        let (registry, mut memory) = setup();
+        memory.write_bytes(0x1000, b"Save?\0").unwrap();
+        memory.write_bytes(0x1020, b"Xenora\0").unwrap();
+        let flags = u64::from(MB_YESNO | MB_DEFBUTTON2);
+        assert_eq!(
+            call(&registry, &mut memory, "MessageBoxA", [0, 0x1000, 0x1020, flags]),
+            7,
+            "MB_YESNO|MB_DEFBUTTON2 answers IDNO"
+        );
+        let wide: Vec<u8> = "Xenora"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .chain([0, 0])
+            .collect();
+        memory.write_bytes(0x1100, &wide).unwrap();
+        assert_eq!(
+            call(
+                &registry,
+                &mut memory,
+                "MessageBoxW",
+                [0, 0x1100, 0x1100, u64::from(MB_OK)]
+            ),
+            1
+        );
+        // A wide text whose 4096-unit window holds no terminator is refused.
+        let unterminated = vec![0x41, 0x00].repeat(4096);
+        memory.write_bytes(0x1200, &unterminated).unwrap();
+        assert_eq!(
+            call(
+                &registry,
+                &mut memory,
+                "MessageBoxW",
+                [0, 0x1200, 0, u64::from(MB_OK)]
+            ),
+            0
+        );
+    }
+
+    #[test]
+    fn the_default_button_follows_the_documented_order() {
+        assert_eq!(choose_default_button(MB_OK), Some(IDOK));
+        assert_eq!(choose_default_button(MB_OKCANCEL), Some(IDOK));
+        assert_eq!(choose_default_button(MB_OKCANCEL | MB_DEFBUTTON2), Some(IDCANCEL));
+        assert_eq!(choose_default_button(MB_ABORTRETRYIGNORE), Some(IDABORT));
+        assert_eq!(
+            choose_default_button(MB_ABORTRETRYIGNORE | MB_DEFBUTTON3),
+            Some(IDIGNORE)
+        );
+        assert_eq!(choose_default_button(MB_YESNO), Some(IDYES));
+        assert_eq!(choose_default_button(MB_YESNO | MB_DEFBUTTON2), Some(IDNO));
+        assert_eq!(choose_default_button(MB_RETRYCANCEL), Some(IDRETRY));
+        assert_eq!(
+            choose_default_button(MB_CANCELTRYCONTINUE),
+            Some(IDCANCEL)
+        );
+        // Only four buttons exist, so MB_DEFBUTTON4 on a two-button box
+        // selects the last one.
+        assert_eq!(choose_default_button(MB_YESNO | MB_DEFBUTTON4), Some(IDNO));
+        assert_eq!(choose_default_button(0x0009), None);
+    }
+
+    #[test]
+    fn unknown_message_box_bits_are_refused() {
+        assert!(message_box_flags(MB_OK | 0x10 | 0x100));
+        assert!(message_box_flags(MB_YESNO | 0x0000_4000 | 0x0004_0000));
+        assert!(!message_box_flags(0x0080_0000));
+    }
+}
