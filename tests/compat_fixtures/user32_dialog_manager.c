@@ -102,6 +102,7 @@ IMPORT __declspec(noreturn) void __stdcall ExitProcess(u32);
 
 #define DLGC_WANTARROWS 0x0001u
 #define DLGC_WANTTAB 0x0002u
+#define DLGC_WANTALLKEYS 0x0004u
 
 #define IDOK 1
 #define IDCANCEL 2
@@ -114,6 +115,7 @@ IMPORT __declspec(noreturn) void __stdcall ExitProcess(u32);
 #define ID_APPLY 14
 #define ID_FILTER1 15
 #define ID_FILTER2 16
+#define ID_FILTER3 19
 #define ID_DISABLED 17
 #define ID_HIDDEN 18
 
@@ -131,6 +133,7 @@ static handle control_check;
 static handle control_apply;
 static handle filter1;
 static handle filter2;
+static handle filter3;
 static int wide_mode;
 
 static struct message message;
@@ -239,6 +242,8 @@ static void build_template(void)
     item_guest("XFilter", "One");
     item_begin(WS_CHILD | WS_VISIBLE | WS_TABSTOP, 40, 70, 30, 14, ID_FILTER2);
     item_guest("XFilter", "Two");
+    item_begin(WS_CHILD | WS_VISIBLE, 110, 70, 25, 14, ID_FILTER3);
+    item_guest("XFilter", "Three");
     item_begin(WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_DISABLED, 75, 70, 50, 14, ID_DISABLED);
     item_system(0x0080, "&Disabled");
     item_begin(WS_CHILD | WS_TABSTOP, 5, 90, 40, 14, ID_HIDDEN);
@@ -249,6 +254,8 @@ static lresult __stdcall filter_procedure(handle hwnd, u32 id, u64 wparam,
                                           lparam parameter)
 {
     (void)parameter;
+    if (id == WM_GETDLGCODE && hwnd == filter3)
+        return DLGC_WANTALLKEYS;
     if (id == WM_GETDLGCODE) {
         // The first filter keeps Tab and the arrows. The second lets the
         // dialog manager handle them.
@@ -379,11 +386,20 @@ static void run_phase(int wide)
     control_apply = GetDlgItem(dialog, ID_APPLY);
     filter1 = GetDlgItem(dialog, ID_FILTER1);
     filter2 = GetDlgItem(dialog, ID_FILTER2);
+    filter3 = GetDlgItem(dialog, ID_FILTER3);
     CHECK(control_edit != 0 && control_ok != 0 && control_cancel != 0 &&
               control_red != 0 && control_green != 0 && control_blue != 0 &&
               control_check != 0 && control_apply != 0 &&
-              filter1 != 0 && filter2 != 0,
+              filter1 != 0 && filter2 != 0 && filter3 != 0,
           101);
+
+    // Plain Tab with the focus outside starts at the first tab stop.
+    SetFocus(0);
+    set_shift(0);
+    reset_records();
+    tab_key(0, 1, 260);
+    check_focus(control_edit, 261);
+    CHECK(focus_event_count == 0, 262);
 
     // Shift+Tab with the focus outside the dialog wraps to the last tab stop.
     SetFocus(0);
@@ -440,6 +456,20 @@ static void run_phase(int wide)
     tab_key(1, 0, 150);
     check_focus(filter1, 151);
     CHECK(focus_event_count == 0, 152);
+
+    // A WANTALLKEYS filter keeps Enter, Escape and the mnemonic character.
+    SetFocus(filter3);
+    reset_records();
+    key(VK_RETURN, 0, 274);
+    check_focus(filter3, 275);
+    CHECK(command_count == 0, 276);
+    key(VK_ESCAPE, 0, 277);
+    check_focus(filter3, 278);
+    CHECK(command_count == 0, 279);
+    mnemonic('a', 0, 280);
+    check_focus(filter3, 281);
+    CHECK(command_count == 0, 282);
+    CHECK(focus_event_count == 0, 283);
 
     // Shift+Tab from the first stop wraps to the last stop.
     SetFocus(control_edit);
@@ -543,6 +573,14 @@ static void run_phase(int wide)
     mnemonic('n', 1, 216);
     check_focus(control_edit, 217);
     CHECK(command_count == 0, 218);
+
+    // The default button's mnemonic focuses it and commands it directly.
+    SetFocus(control_edit);
+    reset_records();
+    mnemonic('o', 1, 268);
+    check_focus(control_ok, 269);
+    expect_command(0, IDOK, control_ok, 270);
+    CHECK(command_count == 1, 273);
 
     // Disabled and invisible labels do not match.
     SetFocus(control_ok);

@@ -316,7 +316,9 @@ procedure with `WM_COMMAND` and bit 16 of `wParam` set; it does not post.
 - `DM_SETDEFID` changes the identifier but does not repaint a default-button
   border; Windows itself documents that the old border can remain. A mouse
   double-click, default-button animation and IME interaction are absent
-  because there is no host input or IME.
+  because there is no host input or IME. A guest `SendMessage(button,
+  BM_CLICK)` to a system button is not handled; the manager's own Space,
+  arrow and mnemonic paths implement the click rules internally.
 - No resource lookup for menu or title ordinals: such a control starts with
   empty text.
 - No themed drawing, no compositor and no IME.
@@ -419,34 +421,37 @@ procedure with `WM_COMMAND` and bit 16 of `wParam` set; it does not post.
   0 and leaves the queue empty. `EndDialog` then removes the dialog and its
   controls. It runs at scheduler quanta 1, 64 and 1024.
 - `cargo test -p xenora-loader --test user32_dialog_manager`: 1 passed. The
-  original compiled guest builds a 13-item dialog with a static mnemonic, an
+  original compiled guest builds a 14-item dialog with a static mnemonic, an
   edit, two push buttons, three automatic option buttons in one `WS_GROUP`
-  group, an automatic checkbox in a second group, a mnemonic button, two
+  group, an automatic checkbox in a second group, a mnemonic button, three
   guest-class filters, and disabled and invisible controls. For both
   `CreateDialogIndirectParamA` and `CreateDialogIndirectParamW` it checks:
-  Shift+Tab from outside wraps to the last tab stop; Tab wraps from the last
-  to the first; the creation-order walk skips the disabled and invisible
-  controls; the first guest filter keeps Tab and Right with
-  `DLGC_WANTTAB | DLGC_WANTARROWS` and answers `FALSE`; Shift+Tab from the
-  second filter moves back and records `WM_KILLFOCUS`/`WM_SETFOCUS` with the
-  documented `wParam`; the arrows move and click the option buttons in both
-  directions and wrap inside the group; `WS_TABSTOP` follows the reached
-  option button; Space toggles the checkbox and clicks the option button;
-  Space on the edit is refused by `DLGC_WANTCHARS`; the `&Apply` mnemonic
-  focuses and clicks the button; the `&Name` static mnemonic focuses the edit;
-  `&Disabled` and `&Hidden` do not match; `DM_GETDEFID` returns
-  `0x534B0001`; `DM_SETDEFID` switches Enter to Cancel and to an identifier
-  with no control; a cleared default makes Enter command `IDOK`; and Escape
-  commands `IDCANCEL`. It runs at scheduler quanta 1, 64 and 1024 and checks
-  clean teardown.
-- `cargo clippy -p xenora-loader --lib -- -D warnings`: clean in this
-  working tree. The exact commit alone still reports the pre-existing
-  `needless_borrow` lint at `crates/loader/src/dbt.rs:1072`, which is not part
-  of this change, so strict loader clippy is not clean on the commit.
+  plain Tab from outside focuses the first tab stop; Shift+Tab from outside
+  wraps to the last tab stop; Tab wraps from the last to the first; the
+  creation-order walk skips the disabled and invisible controls; the first
+  guest filter keeps Tab and Right with `DLGC_WANTTAB | DLGC_WANTARROWS` and
+  answers `FALSE`; the third filter keeps Enter, Escape and the `&Apply`
+  character with `DLGC_WANTALLKEYS`; Shift+Tab from the second filter moves
+  back and records `WM_KILLFOCUS`/`WM_SETFOCUS` with the documented `wParam`;
+  the arrows move and click the option buttons in both directions and wrap
+  inside the group; `WS_TABSTOP` follows the reached option button; Space
+  toggles the checkbox and clicks the option button; Space on the edit is
+  refused by `DLGC_WANTCHARS`; the `&Apply` mnemonic focuses and clicks the
+  button; the `&OK` default mnemonic focuses and commands the default button;
+  the `&Name` static mnemonic focuses the edit; `&Disabled` and `&Hidden` do
+  not match; `DM_GETDEFID` returns `0x534B0001`; `DM_SETDEFID` switches Enter
+  to Cancel and to an identifier with no control; a cleared default makes
+  Enter command `IDOK`; and Escape commands `IDCANCEL`. It runs at scheduler
+  quanta 1, 64 and 1024 and checks clean teardown.
+- `cargo clippy -p xenora-loader --lib -- -D warnings`: the campaign parent
+  `ade55144b` fails at `crates/loader/src/dbt.rs:1072` with
+  `needless_borrow`, and the campaign commit reports the same single lint.
+  The file is unchanged by this campaign, so strict loader clippy is not
+  clean on either commit.
 - The focus messages are observable only on guest-class children, because a
-  predefined control does not call a guest procedure. The fixture uses two
-  guest-class filters to assert both directions; the focus handles of the
-  system controls are checked directly.
+  predefined control does not call a guest procedure. The fixture uses three
+  guest-class filters to assert both directions and the `DLGC_WANTALLKEYS`
+  veto; the focus handles of the system controls are checked directly.
 - `python3 scripts/audit/runtime_inventory.py` regenerated
   `docs/runtime/inventory.md` and `inventory.json` in a clean worktree of this
   commit, and `--check` passes there. Compared with the base commit the
