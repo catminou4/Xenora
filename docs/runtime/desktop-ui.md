@@ -88,8 +88,10 @@ regenerated for this change.
   the 48-byte `MSG`; it answers zero for `WM_QUIT`. This runtime has no host
   input and cannot block a guest thread, so an empty queue answers `-1` with
   `ERROR_NO_MORE_ITEMS` (259) instead of waiting.
-- `PostQuitMessage` posts `WM_QUIT` to the calling thread. A dialog procedure
-  and a guest message loop can both terminate on it.
+- `PostQuitMessage` posts `WM_QUIT` to the calling thread. A guest message loop
+  answers it with zero from `GetMessage`; a modal dialog stops and returns
+  `-1`. `DispatchMessageA` uses the same dispatcher as `SendMessage`, so a
+  posted `WM_COMMAND` reaches a modeless or modal dialog procedure.
 - `SendMessage` refuses a window owned by another guest thread with
   `ERROR_WINDOW_OF_OTHER_THREAD`; blocking cross-thread sends are not modelled.
 
@@ -102,9 +104,8 @@ renders one window into an RGBA8 buffer of its client size and keeps it as
 
 The guest-visible path is `BeginPaint` or `GetDC`, which run `render` before
 they answer; `GetDC` paints even when nothing is dirty. The `WM_PAINT` branch
-of `dispatch_system_message` runs the same `render`; the tests call that
-dispatcher directly, because there is no `SendMessageA` service that could post
-a message synchronously. `EndPaint` releases the context that `BeginPaint` put in
+of `dispatch_system_message` runs the same `render`; the paint tests call that
+  dispatcher directly. `EndPaint` releases the context that `BeginPaint` put in
 the `PAINTSTRUCT`; `ReleaseDC` releases a context from `GetDC`. `InvalidateRect`
 sets the dirty flag and `UpdateWindow` repaints when it is set. `SetScrollInfo`,
 `GetScrollInfo`, `SetScrollPos`, `GetScrollPos`, `ShowScrollBar` and the
@@ -152,8 +153,9 @@ H   E   L   O   K   I   T   M
 #.#   ###   ###   .#.   #.#   ###   .#.   #.#
 ```
 
-There is no anti-aliasing, no ClearType, no font resource, no `WM_SETFONT` and
-no measurement of a host font.
+There is no anti-aliasing, no ClearType and no font resource. `WM_SETFONT`
+is accepted and marks the control dirty, but it does not change the 3x5
+bitmap font, and no host font is measured.
 
 Not painted: title bar, frame, menu bar, a clip region (a child is clipped by
 the surface bounds only), list box, combo box, dialog children other than the
@@ -307,11 +309,16 @@ procedure with `WM_COMMAND` and bit 16 of `wParam` set; it does not post.
   `(15,15)-(105,36)`, its `OK` text, synchronous `WM_SETTEXT`,
   `WM_SETFONT`, `WM_GETTEXTLENGTH` and `WM_COMMAND` through `SendMessageA/W`,
   then posts `WM_SETFONT` and `WM_COMMAND` and requires the modal loop to
-  deliver both before `EndDialog` returns 42 and 43. It also checks that the
+  deliver both before `EndDialog` returns 42 and 43. It runs at scheduler
+  quanta 1, 64 and 1024. It also checks that the
   dialog and child are gone, that the queue is empty, that a thread message is
   retrieved by `GetMessageA`, and that `PostQuitMessage` makes `GetMessageA`
-  return zero. Removing the transport, the dialog procedure dispatch or the
-  posted-message drain makes the guest exit with a non-zero code.
+  return zero. A modeless dialog created by `CreateDialogIndirectParamA` also
+  receives a posted `WM_COMMAND` through `GetMessageA` and `DispatchMessageA`.
+  Each template child keeps its `extraCount` creation data on the window
+  record; the built-in host controls do not interpret it. Removing the
+  transport, the dialog procedure dispatch or the posted-message drain makes
+  the guest exit with a non-zero code.
 - `cargo clippy -p xenora-loader --lib -- -D warnings`: clean in this working
   tree, which carries an unrelated `needless_borrow` fix in
   `crates/loader/src/dbt.rs`. That fix is not part of this commit, so the

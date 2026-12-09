@@ -12,39 +12,20 @@
 //! cannot block: an empty queue answers `-1` with `ERROR_NO_MORE_ITEMS`.
 //! `PostQuitMessage` posts `WM_QUIT`, and `GetMessage` answers zero for it.
 
-use super::windows::{
-    Desktop, ERROR_INVALID_WINDOW_HANDLE, ERROR_WINDOW_OF_OTHER_THREAD, WindowKind, WindowState,
-    dispatch_system_message,
-};
+use super::windows::{Desktop, WindowState, dispatch_to_window};
 use super::{
     ERROR_NOT_ENOUGH_QUOTA, MAX_POSTED_MESSAGES, MODULE, MSG_SIZE, MessageQueues, PostedMessage,
     WM_QUIT, prune_message_queues,
 };
 use crate::cpu::ExitReason;
-use crate::imports::{
-    CallbackStart, CallbackStep, CallbackTask, ImportRegistry, ServiceStatus, Win64Args,
-};
+use crate::imports::{CallbackStart, ImportRegistry, ServiceStatus, Win64Args};
 use crate::memory::GuestMemory;
 use crate::services::{ERROR_NOACCESS, ServicesState};
 use std::sync::{Arc, Mutex};
 
 const ERROR_NOT_SUPPORTED: u32 = 50;
 const ERROR_NO_MORE_ITEMS: u32 = 259;
-const WM_NCCREATE: u64 = 0x0081;
 const HWND_BROADCAST: u64 = 0xffff;
-
-struct SendTask;
-
-impl CallbackTask for SendTask {
-    fn resume(
-        &mut self,
-        result: u64,
-        _: u64,
-        _: &mut GuestMemory,
-    ) -> Result<CallbackStep, ExitReason> {
-        Ok(CallbackStep::Return(result))
-    }
-}
 
 fn send_message(
     desktop: &Desktop,
@@ -58,49 +39,9 @@ fn send_message(
         state.set_last_error(teb, ERROR_NOT_SUPPORTED);
         return Ok(CallbackStart::Return(0));
     }
-    let owner = state.thread_id_of(teb);
-    let target = {
-        let windows = desktop.windows.lock().expect("guest windows");
-        windows.windows.get(&hwnd).map(|window| {
-            (
-                window.owner,
-                window.dialog_proc,
-                window.kind,
-                window.guest_entry(&windows),
-            )
-        })
-    };
-    let Some((window_owner, dialog_proc, kind, entry)) = target else {
-        state.set_last_error(teb, ERROR_INVALID_WINDOW_HANDLE);
-        return Ok(CallbackStart::Return(0));
-    };
-    if window_owner != owner {
-        state.set_last_error(teb, ERROR_WINDOW_OF_OTHER_THREAD);
-        return Ok(CallbackStart::Return(0));
-    }
-    // A dialog procedure handles WM_INITDIALOG and WM_COMMAND, which belong
-    // to no system class. A modeless dialog stores it when it is created.
-    let procedure = if dialog_proc != 0 {
-        Some(dialog_proc)
-    } else if matches!(kind, WindowKind::Guest(_)) {
-        entry
-    } else {
-        None
-    };
-    if let Some(entry) = procedure {
-        return Ok(CallbackStart::Call {
-            task: Box::new(SendTask),
-            entry,
-            args: [hwnd, args.rdx, args.r8, args.r9],
-        });
-    }
-    let message = args.rdx;
-    if let Some(result) =
-        dispatch_system_message(&desktop.windows, hwnd, message, args.r8, args.r9, memory)
-    {
-        return Ok(CallbackStart::Return(result));
-    }
-    Ok(CallbackStart::Return(u64::from(message == WM_NCCREATE)))
+    dispatch_to_window(
+        desktop, state, teb, hwnd, args.rdx, args.r8, args.r9, memory,
+    )
 }
 
 fn get_message(

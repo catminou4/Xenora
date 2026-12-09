@@ -36,6 +36,9 @@ IMPORT lresult __stdcall DialogBoxIndirectParamA(handle, const void *, handle,
                                                  dialog_proc_fn, lparam);
 IMPORT lresult __stdcall DialogBoxIndirectParamW(handle, const void *, handle,
                                                  dialog_proc_fn, lparam);
+IMPORT handle __stdcall CreateDialogIndirectParamA(handle, const void *, handle,
+                                                   dialog_proc_fn, lparam);
+IMPORT lresult __stdcall DispatchMessageA(const struct message *);
 IMPORT lresult __stdcall SendMessageA(handle, u32, u64, lparam);
 IMPORT lresult __stdcall SendMessageW(handle, u32, u64, lparam);
 IMPORT int __stdcall PostMessageA(handle, u32, u64, lparam);
@@ -70,12 +73,15 @@ IMPORT __declspec(noreturn) void __stdcall ExitProcess(u32);
 #define CONTROL_ID 1001
 #define SENT_COMMAND 100
 #define POSTED_COMMAND 200
+#define MODELESS_COMMAND 300
 
 static unsigned char template[512];
 static u32 template_length;
 static int phase;
+static int modeless;
 static int sent_seen;
 static int font_seen;
+static int modeless_seen;
 static handle last_dialog;
 
 static void put16(u32 value)
@@ -145,6 +151,8 @@ static lresult __stdcall dialog_procedure(handle hwnd, u32 message, u64 wparam,
     switch (message) {
     case 0x0110: { // WM_INITDIALOG
         last_dialog = hwnd;
+        if (modeless)
+            return 0;
         handle child = GetDlgItem(hwnd, CONTROL_ID);
         CHECK(child != 0, 10);
         struct rect bounds;
@@ -177,6 +185,11 @@ static lresult __stdcall dialog_procedure(handle hwnd, u32 message, u64 wparam,
         font_seen = 1;
         return 1;
     case WM_COMMAND:
+        if (modeless && wparam == MODELESS_COMMAND) {
+            modeless_seen = 1;
+            CHECK(EndDialog(hwnd, 0), 24);
+            return 1;
+        }
         if (wparam == SENT_COMMAND) {
             sent_seen = 1;
             return 1;
@@ -205,12 +218,31 @@ void entry(void)
     struct message message;
 
     phase = 1;
+    sent_seen = 0;
+    font_seen = 0;
     CHECK(DialogBoxIndirectParamA(0, template, 0, dialog_procedure, 0) == 42, 40);
     check_teardown();
 
     phase = 2;
+    sent_seen = 0;
+    font_seen = 0;
     CHECK(DialogBoxIndirectParamW(0, template, 0, dialog_procedure, 0) == 43, 41);
     check_teardown();
+
+    modeless = 1;
+    handle dialog = CreateDialogIndirectParamA(0, template, 0, dialog_procedure, 0);
+    CHECK(dialog != 0, 50);
+    CHECK(PostMessageA(dialog, WM_COMMAND, MODELESS_COMMAND, 0), 51);
+    CHECK(GetMessageA(&message, 0, 0, 0) == 1, 52);
+    CHECK(message.hwnd == dialog && message.id == WM_COMMAND &&
+              message.wparam == MODELESS_COMMAND,
+          53);
+    CHECK(DispatchMessageA(&message) == 1, 54);
+    CHECK(modeless_seen == 1, 55);
+    CHECK(!IsWindow(dialog), 56);
+    CHECK(GetDlgItem(dialog, CONTROL_ID) == 0, 57);
+    CHECK(!PeekMessageA(&message, 0, 0, 0, PM_REMOVE), 58);
+    modeless = 0;
 
     CHECK(PostThreadMessageA(GetCurrentThreadId(), 0x0407, 0x1234, 0x5678), 42);
     CHECK(GetMessageA(&message, 0, 0, 0) == 1, 43);

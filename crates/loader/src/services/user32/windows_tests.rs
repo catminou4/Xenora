@@ -228,6 +228,11 @@ fn a_dialog_template_creates_pixel_sized_children() {
     let edit = &windows.windows[&dialog.children[1]];
     assert_eq!(edit.id, 1002);
     assert_eq!(
+        edit.creation_data,
+        vec![1, 2, 3],
+        "the fixture's extraCount bytes stay with the child"
+    );
+    assert_eq!(
         (edit.rect.x, edit.rect.y, edit.rect.width, edit.rect.height),
         (15, 45, 150, 18)
     );

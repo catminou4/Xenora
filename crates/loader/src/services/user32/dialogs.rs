@@ -248,7 +248,7 @@ impl CallbackTask for ModalTask {
         };
         if message.message == WM_QUIT {
             self.finish();
-            return Ok(CallbackStep::Return(0));
+            return Ok(CallbackStep::Return(u64::MAX));
         }
         if !self.alive() {
             self.finish();

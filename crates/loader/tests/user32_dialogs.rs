@@ -32,6 +32,8 @@ fn both_modal_dialogs_receive_synchronous_and_posted_commands() {
     for symbol in [
         "DialogBoxIndirectParamA",
         "DialogBoxIndirectParamW",
+        "CreateDialogIndirectParamA",
+        "DispatchMessageA",
         "SendMessageA",
         "SendMessageW",
         "PostMessageA",
@@ -47,25 +49,31 @@ fn both_modal_dialogs_receive_synchronous_and_posted_commands() {
         );
     }
 
-    let clock = Arc::new(MockClock::new(116_444_736_000_000_000));
-    let state = Arc::new(ServicesState::new(clock));
-    let mut registry = ImportRegistry::new();
-    register_standard_services(&mut registry, Arc::clone(&state));
-    let result = run_synthetic_startup_scheduled(
-        &bytes,
-        StartupLayout {
-            image_base: 0x1_5000_0000,
-            stack_top: 0x2_0001_0000,
-            tls_base: 0x3_0000_0000,
-        },
-        registry,
-        Arc::clone(&state),
-        500_000,
-        64,
-        |_| {},
-    )
-    .expect("start the original dialog guest");
-    assert_eq!(result.execution.exit_reason, ExitReason::ProcessExit(0));
-    assert!(result.dbt_metrics.dbt_dispatches > 0);
-    assert_eq!(state.exit_status(), Some(0));
+    for quantum in [1, 64, 1024] {
+        let clock = Arc::new(MockClock::new(116_444_736_000_000_000));
+        let state = Arc::new(ServicesState::new(clock));
+        let mut registry = ImportRegistry::new();
+        register_standard_services(&mut registry, Arc::clone(&state));
+        let result = run_synthetic_startup_scheduled(
+            &bytes,
+            StartupLayout {
+                image_base: 0x1_5000_0000,
+                stack_top: 0x2_0001_0000,
+                tls_base: 0x3_0000_0000,
+            },
+            registry,
+            Arc::clone(&state),
+            500_000,
+            quantum,
+            |_| {},
+        )
+        .expect("start the original dialog guest");
+        assert_eq!(
+            result.execution.exit_reason,
+            ExitReason::ProcessExit(0),
+            "quantum {quantum}"
+        );
+        assert!(result.dbt_metrics.dbt_dispatches > 0, "quantum {quantum}");
+        assert_eq!(state.exit_status(), Some(0), "quantum {quantum}");
+    }
 }

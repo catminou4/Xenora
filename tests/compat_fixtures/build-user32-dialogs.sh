@@ -38,6 +38,8 @@ LIBRARY user32.dll
 EXPORTS
     DialogBoxIndirectParamA
     DialogBoxIndirectParamW
+    CreateDialogIndirectParamA
+    DispatchMessageA
     SendMessageA
     SendMessageW
     PostMessageA

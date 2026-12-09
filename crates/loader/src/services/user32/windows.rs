@@ -144,6 +144,9 @@ pub(super) struct Window {
     pub ex_style: u32,
     pub text: Vec<u8>,
     pub menu: u64,
+    /// The template `extraCount` bytes of a dialog child. The built-in host
+    /// controls keep them but do not interpret them.
+    pub creation_data: Vec<u8>,
     /// The dialog procedure, for a dialog created from a template. Zero for
     /// every other window, which answers through its class or system model.
     pub dialog_proc: u64,
@@ -178,6 +181,7 @@ impl Window {
             ex_style: 0,
             text: Vec::new(),
             menu: 0,
+            creation_data: Vec::new(),
             dialog_proc: 0,
             enabled: true,
             visible: false,
@@ -425,57 +429,63 @@ pub(super) fn create_dialog(
     {
         parent_window.children.push(hwnd);
     }
-    let mut children = Vec::new();
-    for item in &template.items {
-        let kind = match &item.class {
-            TemplateReference::Ordinal(ordinal) => SystemClass::from_ordinal(*ordinal)
-                .map(WindowKind::System)
-                .ok_or(ERROR_CANNOT_FIND_WND_CLASS)?,
-            TemplateReference::Name(name) => {
-                let bytes = name.as_bytes();
-                match SystemClass::from_name(bytes) {
-                    Some(class) => WindowKind::System(class),
-                    None => WindowKind::Guest(
-                        windows
-                            .guest_class_by_name(bytes)
-                            .ok_or(ERROR_CANNOT_FIND_WND_CLASS)?,
-                    ),
+    let created = (|| -> Result<(), u32> {
+        for item in &template.items {
+            let kind = match &item.class {
+                TemplateReference::Ordinal(ordinal) => SystemClass::from_ordinal(*ordinal)
+                    .map(WindowKind::System)
+                    .ok_or(ERROR_CANNOT_FIND_WND_CLASS)?,
+                TemplateReference::Name(name) => {
+                    let bytes = name.as_bytes();
+                    match SystemClass::from_name(bytes) {
+                        Some(class) => WindowKind::System(class),
+                        None => WindowKind::Guest(
+                            windows
+                                .guest_class_by_name(bytes)
+                                .ok_or(ERROR_CANNOT_FIND_WND_CLASS)?,
+                        ),
+                    }
                 }
+                TemplateReference::None => WindowKind::System(SystemClass::Static),
+            };
+            let rect = map_dialog_rect(
+                DialogRect {
+                    x: item.rect.x,
+                    y: item.rect.y,
+                    width: item.rect.width,
+                    height: item.rect.height,
+                },
+                base,
+            )
+            .ok_or(ERROR_INVALID_PARAMETER)?;
+            let child = next_handle(&mut windows)?;
+            let mut control = Window::new(kind, owner, hwnd, item.id);
+            control.rect = WindowRect {
+                x: rect.x,
+                y: rect.y,
+                width: rect.width,
+                height: rect.height,
+            };
+            control.style = item.style;
+            control.ex_style = item.extended_style;
+            control.creation_data = item.creation_data.clone();
+            control.text = match &item.title {
+                TemplateReference::Name(name) => name.chars().map(ansi_from_wide).collect(),
+                _ => Vec::new(),
+            };
+            control.enabled = item.style & WS_DISABLED == 0;
+            control.visible = item.style & WS_VISIBLE != 0;
+            control.check = 0;
+            windows.windows.insert(child, control);
+            if let Some(dialog_window) = windows.windows.get_mut(&hwnd) {
+                dialog_window.children.push(child);
             }
-            TemplateReference::None => WindowKind::System(SystemClass::Static),
-        };
-        let rect = map_dialog_rect(
-            DialogRect {
-                x: item.rect.x,
-                y: item.rect.y,
-                width: item.rect.width,
-                height: item.rect.height,
-            },
-            base,
-        )
-        .ok_or(ERROR_INVALID_PARAMETER)?;
-        let child = next_handle(&mut windows)?;
-        let mut control = Window::new(kind, owner, hwnd, item.id);
-        control.rect = WindowRect {
-            x: rect.x,
-            y: rect.y,
-            width: rect.width,
-            height: rect.height,
-        };
-        control.style = item.style;
-        control.ex_style = item.extended_style;
-        control.text = match &item.title {
-            TemplateReference::Name(name) => name.chars().map(ansi_from_wide).collect(),
-            _ => Vec::new(),
-        };
-        control.enabled = item.style & WS_DISABLED == 0;
-        control.visible = item.style & WS_VISIBLE != 0;
-        control.check = 0;
-        windows.windows.insert(child, control);
-        if let Some(dialog_window) = windows.windows.get_mut(&hwnd) {
-            dialog_window.children.push(child);
         }
-        children.push(child);
+        Ok(())
+    })();
+    if let Err(error) = created {
+        windows.remove_subtree(hwnd);
+        return Err(error);
     }
     Ok(hwnd)
 }
@@ -921,17 +931,100 @@ fn start_destruction(
     }
 }
 
-struct DispatchTask;
+/// Calls a dialog or guest window procedure and gives an unhandled message
+/// the same host fallback as `DefWindowProc`.
+struct MessageTask {
+    desktop: Desktop,
+    hwnd: u64,
+    message: u64,
+    wparam: u64,
+    lparam: u64,
+}
 
-impl CallbackTask for DispatchTask {
+impl CallbackTask for MessageTask {
     fn resume(
         &mut self,
         result: u64,
         _: u64,
-        _: &mut GuestMemory,
+        memory: &mut GuestMemory,
     ) -> Result<CallbackStep, ExitReason> {
+        if result == 0 {
+            if let Some(system) = dispatch_system_message(
+                &self.desktop.windows,
+                self.hwnd,
+                self.message,
+                self.wparam,
+                self.lparam,
+                memory,
+            ) {
+                return Ok(CallbackStep::Return(system));
+            }
+            if self.message == WM_NCCREATE {
+                return Ok(CallbackStep::Return(1));
+            }
+        }
         Ok(CallbackStep::Return(result))
     }
+}
+
+/// Deliver one message to its owner thread's dialog procedure, guest window
+/// procedure or host system model. Both `SendMessage` and `DispatchMessage`
+/// use this path so a posted command reaches a dialog procedure.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn dispatch_to_window(
+    desktop: &Desktop,
+    state: &ServicesState,
+    teb: u64,
+    hwnd: u64,
+    message: u64,
+    wparam: u64,
+    lparam: u64,
+    memory: &mut GuestMemory,
+) -> Result<CallbackStart, ExitReason> {
+    let owner = state.thread_id_of(teb);
+    let target = {
+        let windows = desktop.windows.lock().expect("guest windows");
+        windows.windows.get(&hwnd).map(|window| {
+            (
+                window.owner,
+                window.dialog_proc,
+                window.kind,
+                window.guest_entry(&windows),
+            )
+        })
+    };
+    let Some((window_owner, dialog_proc, kind, entry)) = target else {
+        return Ok(refuse(state, teb, ERROR_INVALID_WINDOW_HANDLE));
+    };
+    if window_owner != owner {
+        return Ok(refuse(state, teb, ERROR_WINDOW_OF_OTHER_THREAD));
+    }
+    let procedure = if dialog_proc != 0 {
+        Some(dialog_proc)
+    } else if matches!(kind, WindowKind::Guest(_)) {
+        entry
+    } else {
+        None
+    };
+    if let Some(entry) = procedure {
+        return Ok(CallbackStart::Call {
+            task: Box::new(MessageTask {
+                desktop: desktop.clone(),
+                hwnd,
+                message,
+                wparam,
+                lparam,
+            }),
+            entry,
+            args: [hwnd, message, wparam, lparam],
+        });
+    }
+    if let Some(result) =
+        dispatch_system_message(&desktop.windows, hwnd, message, wparam, lparam, memory)
+    {
+        return Ok(CallbackStart::Return(result));
+    }
+    Ok(CallbackStart::Return(u64::from(message == WM_NCCREATE)))
 }
 
 struct ShowTask {
@@ -1325,7 +1418,7 @@ pub(super) fn register(
     // The supported show commands cannot minimize windows.
     registry.register_with_status(MODULE, "IsIconic", ServiceStatus::Partial, |_, _, _| Ok(0));
 
-    let dispatch = Arc::clone(windows);
+    let dispatch_desktop = desktop.clone();
     let dispatch_state = Arc::clone(state);
     registry.register_callback_task(
         MODULE,
@@ -1345,32 +1438,16 @@ pub(super) fn register(
             if id == 0x0113 && lparam != 0 {
                 return Ok(refuse(&dispatch_state, teb, ERROR_NOT_SUPPORTED));
             }
-            let owner = dispatch_state.thread_id_of(teb);
-            let windows = dispatch.lock().expect("guest windows");
-            let entry = match windows.windows.get(&hwnd) {
-                Some(window) if window.owner == owner => window.guest_entry(&windows),
-                Some(_) => return Ok(refuse(&dispatch_state, teb, ERROR_WINDOW_OF_OTHER_THREAD)),
-                None => return Ok(refuse(&dispatch_state, teb, ERROR_INVALID_WINDOW_HANDLE)),
-            };
-            let Some(entry) = entry else {
-                drop(windows);
-                if let Some(result) = dispatch_system_message(
-                    &dispatch,
-                    hwnd,
-                    id,
-                    read_u64(&message, 16),
-                    lparam,
-                    memory,
-                ) {
-                    return Ok(CallbackStart::Return(result));
-                }
-                return Ok(CallbackStart::Return(0));
-            };
-            Ok(CallbackStart::Call {
-                task: Box::new(DispatchTask),
-                entry,
-                args: [hwnd, id, read_u64(&message, 16), lparam],
-            })
+            dispatch_to_window(
+                &dispatch_desktop,
+                &dispatch_state,
+                teb,
+                hwnd,
+                id,
+                read_u64(&message, 16),
+                lparam,
+                memory,
+            )
         },
     );
 
