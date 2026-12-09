@@ -360,9 +360,9 @@ pub(super) fn map_view_of_file_typed(
     if !permitted {
         return state.fail(teb, ERROR_ACCESS_DENIED, 0);
     }
-    drop(objects);
     // Preserve the existing named-mapping access subset during backing migration.
     if objects.named_mappings203.values().any(|(_,w,_)|w.upgrade().is_some_and(|v|Arc::ptr_eq(&v,&backing))) && !matches!(access,1|2|0x000f001f){return state.fail(teb,ERROR_NOT_SUPPORTED,0);}
+    drop(objects);
     let (permissions, allocation_protect, copy_on_write) = match access {
         FILE_MAP_COPY => (MemoryPermissions::READ_WRITE, PAGE_WRITECOPY, true),
         FILE_MAP_READ => (MemoryPermissions::READ_ONLY, PAGE_READONLY, false),
@@ -838,7 +838,15 @@ fn mapping_name203(m:&GuestMemory,p:u64,wide:bool)->Result<String,u32>{
 }
 fn insert_mapping203(o:&mut ObjectState,s:&ServicesState,teb:u64,size:u64,backing:Backing,protection:u32)->Result<u64,ExitReason>{
     let Some(h)=o.next_handle()else{return s.fail(teb,ERROR_NOT_ENOUGH_MEMORY,0);};
-    o.insert_handle(h,GuestObject::FileMapping{size,backing,protection,charged_capacity:size});Ok(h)
+    o.insert_handle(h,GuestObject::FileMapping {
+        size,
+        backing,
+        protection,
+        access: FILE_MAP_ALL_ACCESS,
+        section: None,
+        path: None,
+    });
+    Ok(h)
 }
 #[allow(clippy::too_many_arguments)]
 pub(super) fn create_named_mapping203(s:&ServicesState,m:&GuestMemory,teb:u64,file:u64,attrs:u64,protect:u64,hi:u64,lo:u64,p:u64,wide:bool)->Result<u64,ExitReason>{
@@ -856,7 +864,7 @@ pub(super) fn create_named_mapping203(s:&ServicesState,m:&GuestMemory,teb:u64,fi
     if size>MAX_BACKING_SIZE{return s.fail(teb,ERROR_NOT_ENOUGH_MEMORY,0);}
     o.named_mappings203.retain(|_,(_,w,_)|w.strong_count()!=0);
     if o.named_mappings203.len()>=128{return s.fail(teb,ERROR_NOT_ENOUGH_MEMORY,0);}
-    let Some(backing)=reserve_backing(&o,size,limit)else{return s.fail(teb,ERROR_NOT_ENOUGH_MEMORY,0);};
+    let Some(backing)=s.session.backings.lock().expect("section reservations").reserve(size,limit) else{return s.fail(teb,ERROR_NOT_ENOUGH_MEMORY,0);};
     let weak=Arc::downgrade(&backing);
     let h=insert_mapping203(&mut o,s,teb,size,backing,4)?;
     if h!=0{o.named_mappings203.insert((s.process_id,name),(size,weak,4));s.set_last_error(teb,0);}Ok(h)
@@ -878,38 +886,6 @@ pub(super) fn register_named_mapping203(r:&mut crate::imports::ImportRegistry,s:
     if r.binding(API,"OpenFileMappingW").is_none(){r.try_alias(API,"kernel32.dll","OpenFileMappingW").expect("named mapping alias");}
 }
 
-/// Called with the object-table lock held so the accounting and insertion
-/// cannot race another creation.
-pub(super) fn reserve_backing(objects: &ObjectState, size: u64, limit: u64) -> Option<Backing> {
-    let remaining = limit.saturating_sub(backing_capacity(objects));
-    if size > remaining {
-        return None;
-    }
-    Some(Arc::new(Mutex::new(SparsePageStorage {
-        len: size,
-        ..SparsePageStorage::default()
-    })))
-}
 
-/// Count each reserved anonymous backing once, even when both a handle and a
-/// live view retain it, and even after all its handles have closed.
-pub(crate) fn backing_capacity(objects: &ObjectState) -> u64 {
-    let handles = objects.handles.values().filter_map(|object| match object {
-        GuestObject::FileMapping {
-            backing,
-            charged_capacity,
-            ..
-        } => Some((backing, *charged_capacity)),
-        _ => None,
-    });
-    let views = objects
-        .mapping_views
-        .values()
-        .map(|entry| (&entry.backing, entry.charged_capacity));
-    let mut seen = BTreeSet::new();
-    handles
-        .chain(views)
-        .filter(|(backing, _)| seen.insert(Arc::as_ptr(backing)))
-        .map(|(_, charged)| charged)
-        .sum()
-}
+
+
