@@ -203,19 +203,22 @@ verified; above six channels the comparison uses `ogg123`, because `oggdec`
 ### MIDI files, SoundFont banks and synthesis (`midi`, `sf2`, `synth`)
 
 `midi::parse` reads a Standard MIDI File 1.0: the `MThd` header with format 0,
-1 or 2, the tick division, and every `MTrk` chunk with its variable-length
+1 or 2, the metrical or SMPTE tick division, and every `MTrk` chunk with its
+variable-length
 delta times, running status, channel messages, system exclusive payloads and
 meta events. `.tempo_map()` collects the tempo events and starts from 120 beats
 per minute; `samples_at` turns a tick into a sample position for a rate;
 `.merged()` returns every track as one tick-ordered event list and places a
-release before a start on the same tick. A header with the SMPTE time division
-is refused with `Unsupported`.
+release before a start on the same tick. The header division is either
+metrical, in ticks per quarter note, or SMPTE, in frames per second and ticks
+per frame. SMPTE timing ignores the tempo map; -29 frames per second is the
+30000/1001 drop-frame rate, and any other negative frame rate is refused.
 
 `sf2::SoundFont::parse` reads a SoundFont 2.01 bank: the `RIFF`/`sfbk` form,
 the `INFO` text, the `sdta` sample pool as 16-bit values with the optional
 `sm24` low bytes of 24-bit samples, and the `pdta` hydra `phdr`, `pbag`, `pgen`,
-`pmod`, `inst`, `ibag`, `igen`, `imod` and `shdr` records. It flattens the preset tree into playable regions and applies the
-documented rules: instrument generator values are the base, preset values add
+`pmod`, `inst`, `ibag`, `igen`, `imod` and `shdr` records. It flattens the
+preset tree into playable regions and applies the documented rules: instrument generator values are the base, preset values add
 to the attenuation and pan and to the coarse and fine tune, preset values
 replace the envelope times, the sustain level and the scale tuning, and a
 region needs the key and the velocity to fall inside both the preset range and
@@ -381,7 +384,10 @@ Local run on Apple Silicon (macOS, `aarch64-apple-darwin`) on 2026-12-08:
   `tests/vectors/synth24.txt` from `smpl + sm24/256`. The bank declares version
   2.04, the same test compares both banks, and the two renderings differ in 500
   samples; a copy that declares 2.01 ignores the chunk and renders exactly like
-  the 16-bit bank. The Rust unit tests also cover the running status,
+  the 16-bit bank. A third MIDI file uses the SMPTE division at 25 frames per
+  second and 40 ticks per frame; its expected PCM ignores the tempo map, and
+  the same test compares it and asserts that 1000 ticks are one second. The
+  Rust unit tests also cover the running status,
   the tempo map, the release ordering, the SMPTE refusal, the RIFF walk, the
   generator ranges and offsets, and the envelope and gain formulas.
 - `cargo clippy -p xenora-audio-codecs --all-targets -- -D warnings` and

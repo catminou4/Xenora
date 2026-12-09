@@ -5,9 +5,10 @@
 //!
 //! The parser keeps every event in file order with its absolute tick, and
 //! offers a merge of all tracks for format 0 and 1 files. Format 2 files are
-//! returned with their independent sequences untouched. The SMPTE division
-//! (a negative frames-per-second value in the header) is outside the modelled
-//! subset and is refused.
+//! returned with their independent sequences untouched. The header division is
+//! either metrical (ticks per quarter note) or SMPTE (frames per second and
+//! ticks per frame); SMPTE timing ignores the tempo map, and -29 frames per
+//! second means the 30-frame drop-frame rate of 30000/1001.
 
 use crate::CodecError;
 
@@ -119,13 +120,28 @@ pub struct TempoChange {
     pub micros_per_quarter: u32,
 }
 
+/// The time division of a Standard MIDI File header.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TimeDivision {
+    /// Ticks per quarter note; the tempo map gives the length of a quarter.
+    Metrical(u16),
+    /// SMPTE frames per second and ticks per frame; the tempo map does not
+    /// apply.
+    Smpte {
+        /// 24, 25, 29 (30-frame drop frame, 30000/1001) or 30.
+        frames_per_second: u8,
+        /// Ticks in one frame; never zero.
+        ticks_per_frame: u8,
+    },
+}
+
 /// A parsed Standard MIDI File.
 #[derive(Clone, Debug)]
 pub struct Smf {
     /// 0 for one merged track, 1 for simultaneous tracks, 2 for patterns.
     pub format: u16,
-    /// Ticks per quarter note when the high bit is clear.
-    pub division: u16,
+    /// The header time division.
+    pub division: TimeDivision,
     /// One event list per track, each sorted by tick.
     pub tracks: Vec<Vec<Event>>,
 }
@@ -168,16 +184,30 @@ pub fn parse(data: &[u8]) -> Result<Smf, CodecError> {
     }
     let format = be16(&data[8..10]);
     let declared = be16(&data[10..12]);
-    let division = be16(&data[12..14]);
+    let raw_division = be16(&data[12..14]);
     if format > 2 {
         return Err(CodecError::Format("unknown file format"));
     }
-    if division & 0x8000 != 0 {
-        return Err(CodecError::Unsupported("SMPTE time division"));
-    }
-    if division == 0 {
-        return Err(CodecError::Format("zero time division"));
-    }
+    let division = if raw_division & 0x8000 != 0 {
+        // The high byte is the negative SMPTE format; 0xE7 is -25.
+        let frames_per_second = ((raw_division >> 8) as u8).wrapping_neg();
+        let ticks_per_frame = (raw_division & 0xff) as u8;
+        if !matches!(frames_per_second, 24 | 25 | 29 | 30) {
+            return Err(CodecError::Format("unknown SMPTE frame rate"));
+        }
+        if ticks_per_frame == 0 {
+            return Err(CodecError::Format("zero SMPTE ticks per frame"));
+        }
+        TimeDivision::Smpte {
+            frames_per_second,
+            ticks_per_frame,
+        }
+    } else {
+        if raw_division == 0 {
+            return Err(CodecError::Format("zero time division"));
+        }
+        TimeDivision::Metrical(raw_division)
+    };
 
     let mut tracks = Vec::new();
     let mut at = 8 + header_length;
@@ -381,24 +411,49 @@ fn release_first(kind: &EventKind) -> u8 {
 }
 
 /// Convert a tick position to a sample position for a sample rate.
-pub fn samples_at(division: u16, tempo: &[TempoChange], tick: u64, sample_rate: u32) -> u64 {
-    let ticks_per_quarter = u64::from(division.max(1));
-    let mut seconds = 0f64;
-    let mut done = 0u64;
-    let mut current = 500_000u32;
-    for change in tempo {
-        if change.tick >= tick {
-            break;
+///
+/// A metrical division follows the tempo map. An SMPTE division ignores it:
+/// one second holds `frames_per_second * ticks_per_frame` ticks, and the
+/// drop-frame rate 29 is exactly 30000/1001 frames per second.
+pub fn samples_at(
+    division: TimeDivision,
+    tempo: &[TempoChange],
+    tick: u64,
+    sample_rate: u32,
+) -> u64 {
+    let seconds = match division {
+        TimeDivision::Metrical(ticks_per_quarter) => {
+            let ticks_per_quarter = u64::from(ticks_per_quarter.max(1));
+            let mut seconds = 0f64;
+            let mut done = 0u64;
+            let mut current = 500_000u32;
+            for change in tempo {
+                if change.tick >= tick {
+                    break;
+                }
+                if change.tick > done {
+                    seconds += ticks_to_seconds(change.tick - done, current, ticks_per_quarter);
+                    done = change.tick;
+                }
+                current = change.micros_per_quarter;
+            }
+            if tick > done {
+                seconds += ticks_to_seconds(tick - done, current, ticks_per_quarter);
+            }
+            seconds
         }
-        if change.tick > done {
-            seconds += ticks_to_seconds(change.tick - done, current, ticks_per_quarter);
-            done = change.tick;
+        TimeDivision::Smpte {
+            frames_per_second,
+            ticks_per_frame,
+        } => {
+            let frames = if frames_per_second == 29 {
+                30_000.0 / 1001.0
+            } else {
+                f64::from(frames_per_second)
+            };
+            tick as f64 / (f64::from(ticks_per_frame) * frames)
         }
-        current = change.micros_per_quarter;
-    }
-    if tick > done {
-        seconds += ticks_to_seconds(tick - done, current, ticks_per_quarter);
-    }
+    };
     (seconds * f64::from(sample_rate)).round() as u64
 }
 
@@ -451,15 +506,58 @@ mod tests {
         assert_eq!(smf.tracks[0][1].tick, 0x60);
         let tempo = smf.tempo_map();
         assert_eq!(tempo[0].micros_per_quarter, 500_000);
-        assert_eq!(samples_at(480, &tempo, 480, 48_000), 24_000);
-        assert_eq!(samples_at(480, &tempo, 960, 48_000), 48_000);
+        assert_eq!(
+            smf.division,
+            TimeDivision::Metrical(480),
+            "the header division"
+        );
+        assert_eq!(
+            samples_at(TimeDivision::Metrical(480), &tempo, 480, 48_000),
+            24_000
+        );
+        assert_eq!(
+            samples_at(TimeDivision::Metrical(480), &tempo, 960, 48_000),
+            48_000
+        );
     }
 
     #[test]
-    fn refuses_smpte_division() {
-        let mut data = header(0, 1, 0xe250);
-        data.extend_from_slice(&track(&[0x00, 0xff, 0x2f, 0x00]));
-        assert!(matches!(parse(&data), Err(CodecError::Unsupported(_))));
+    fn reads_smpte_division_and_ignores_the_tempo_map() {
+        let events = [
+            0x00, 0xff, 0x51, 0x03, 0x03, 0xd0, 0x90, // 240 beats per minute
+            0x00, 0xff, 0x2f, 0x00,
+        ];
+        let mut data = header(0, 1, 0xe728); // -25 frames per second, 40 ticks per frame
+        data.extend_from_slice(&track(&events));
+        let smf = parse(&data).expect("parsed");
+        assert_eq!(
+            smf.division,
+            TimeDivision::Smpte {
+                frames_per_second: 25,
+                ticks_per_frame: 40,
+            }
+        );
+        let tempo = smf.tempo_map();
+        assert_eq!(samples_at(smf.division, &tempo, 1000, 48_000), 48_000);
+        assert_eq!(samples_at(smf.division, &tempo, 250, 48_000), 12_000);
+    }
+
+    #[test]
+    fn smpte_drop_frame_is_30000_over_1001() {
+        let division = TimeDivision::Smpte {
+            frames_per_second: 29,
+            ticks_per_frame: 25,
+        };
+        assert_eq!(samples_at(division, &[], 750, 48_000), 48_048);
+    }
+
+    #[test]
+    fn refuses_an_unknown_smpte_rate_or_zero_ticks() {
+        for division in [0xe600u16, 0xe700] {
+            let mut data = header(0, 1, division);
+            data.extend_from_slice(&track(&[0x00, 0xff, 0x2f, 0x00]));
+            assert!(matches!(parse(&data), Err(CodecError::Format(_))));
+        }
     }
 
     #[test]

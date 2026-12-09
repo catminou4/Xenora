@@ -61,7 +61,8 @@ device types are:
   without `to` renders the whole decoded sound, so the rounded length never
   shortens it.
 - `sequencer`: the file is parsed as a Standard MIDI File and `status length`
-  comes from its tempo map. No bank is loaded, so `play` queues no samples.
+  comes from its tempo map, or from its SMPTE division, which ignores the tempo
+  map. No bank is loaded, so `play` queues no samples.
 
 The commands are `open`, `close`, `play`, `stop`, `pause`, `resume`, `seek`,
 `set`, `status` and `info`. `play` accepts `from`, `to`, `notify` and `wait`;

@@ -13,8 +13,10 @@ use xenora_audio_codecs::synth::Synth;
 const SOUND_FONT: &[u8] = include_bytes!("vectors/synth.sf2");
 const SOUND_FONT_24: &[u8] = include_bytes!("vectors/synth24.sf2");
 const MIDI: &[u8] = include_bytes!("vectors/synth.mid");
+const SMPTE_MIDI: &[u8] = include_bytes!("vectors/synth_smpte.mid");
 const EXPECTED: &str = include_str!("vectors/synth.txt");
 const EXPECTED_24: &str = include_str!("vectors/synth24.txt");
+const EXPECTED_SMPTE: &str = include_str!("vectors/synth_smpte.txt");
 
 fn expected(text: &str) -> (u32, Vec<i16>) {
     let mut rate = 0u32;
@@ -69,11 +71,15 @@ fn compare(rendered: &[i16], wanted: &[i16]) {
     assert!((our_rms - oracle_rms).abs() < 1.0);
 }
 
-fn render(bank: &[u8], rate: u32) -> Vec<i16> {
+fn render_with(bank: &[u8], midi_file: &[u8], rate: u32) -> Vec<i16> {
     let font = sf2::SoundFont::parse(bank).expect("a SoundFont");
-    let smf = midi::parse(MIDI).expect("a MIDI file");
+    let smf = midi::parse(midi_file).expect("a MIDI file");
     let mut synth = Synth::new(font, rate).expect("a synthesiser");
     synth.render_smf(&smf)
+}
+
+fn render(bank: &[u8], rate: u32) -> Vec<i16> {
+    render_with(bank, MIDI, rate)
 }
 
 #[test]
@@ -96,7 +102,7 @@ fn reads_the_oracle_bank() {
 #[test]
 fn reads_the_oracle_midi_file() {
     let smf = midi::parse(MIDI).expect("a MIDI file");
-    assert_eq!(smf.division, 96);
+    assert_eq!(smf.division, midi::TimeDivision::Metrical(96));
     let merged = smf.merged();
     assert_eq!(merged.len(), 5);
     assert_eq!(smf.tempo_map()[0].micros_per_quarter, 500_000);
@@ -104,6 +110,34 @@ fn reads_the_oracle_midi_file() {
         midi::samples_at(smf.division, &smf.tempo_map(), 48, 4000),
         1000
     );
+}
+
+#[test]
+fn reads_the_smpte_oracle_midi_file() {
+    let smf = midi::parse(SMPTE_MIDI).expect("a MIDI file");
+    assert_eq!(
+        smf.division,
+        midi::TimeDivision::Smpte {
+            frames_per_second: 25,
+            ticks_per_frame: 40,
+        }
+    );
+    // 40 ticks per frame at 25 frames per second: 1000 ticks are one second,
+    // and the 500000-microsecond tempo has no effect.
+    assert_eq!(
+        midi::samples_at(smf.division, &smf.tempo_map(), 1000, 4000),
+        4000
+    );
+}
+
+#[test]
+fn rendered_smpte_pcm_matches_the_python_oracle() {
+    let (rate, wanted) = expected(EXPECTED_SMPTE);
+    assert_eq!(rate, 4000);
+    let smpte = render_with(SOUND_FONT, SMPTE_MIDI, rate);
+    let metrical = render(SOUND_FONT, rate);
+    assert_ne!(smpte, metrical, "SMPTE timing must ignore the tempo map");
+    compare(&smpte, &wanted);
 }
 
 #[test]

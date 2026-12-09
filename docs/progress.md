@@ -26,9 +26,9 @@ reproducible tests, not by estimated game compatibility percentages.
 ## Audio codecs
 
 The `xenora-audio-codecs` crate decodes linear PCM, ITU-T G.711, IMA and
-Microsoft ADPCM, FLAC (RFC 9639) and Ogg Vorbis, and reads Standard MIDI Files
-and SoundFont 2.01 banks with 16- and 24-bit sample pools for its reference
-synthesiser. Each codec is checked against an independent Python oracle in the
+Microsoft ADPCM, FLAC (RFC 9639) and Ogg Vorbis, and reads Standard MIDI Files with
+metrical and SMPTE timing, and SoundFont 2.01 banks with 16- and 24-bit sample
+pools for its reference synthesiser. Each codec is checked against an independent Python oracle in the
 crate's `tests` directory. The loader calls the codecs for `msacm32`, `winmm`
 and the wave resource path; it does not call the FLAC, Vorbis or SoundFont
 synthesis code yet. This is local Apple Silicon evidence, not Windows or Xbox

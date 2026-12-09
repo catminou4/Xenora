@@ -164,8 +164,7 @@ def variable(value):
     return bytes(reversed(out))
 
 
-def build_midi():
-    division = 96
+def build_midi(division=96):
     track = (
         b"\0\xff\x51\x03\x07\xa1\x20"  # tempo 500000
         + b"\0\xc0\x00"  # program 0 on channel 0
@@ -332,7 +331,12 @@ def read_variable(data, at):
 def parse_midi(data):
     assert data[:4] == b"MThd", "missing MThd"
     header_length = struct.unpack(">I", data[4:8])[0]
-    division = struct.unpack(">H", data[12:14])[0]
+    raw_division = struct.unpack(">H", data[12:14])[0]
+    if raw_division & 0x8000:
+        # The high byte is the negative SMPTE format; 0xE7 is -25.
+        division = ("smpte", (-(raw_division >> 8)) & 0xFF, raw_division & 0xFF)
+    else:
+        division = ("metrical", raw_division)
     at = 8 + header_length
     events = []
     while at + 8 <= len(data):
@@ -394,6 +398,12 @@ def tempo_map(events):
 
 
 def samples_at(division, tempo, tick, rate):
+    if division[0] == "smpte":
+        # SMPTE timing ignores the tempo map; -29 is the 30000/1001 drop-frame
+        # rate and the other allowed rates are whole frames per second.
+        frames = 30000.0 / 1001.0 if division[1] == 29 else float(division[1])
+        return int(math.floor(tick / (division[2] * frames) * rate + 0.5))
+    ticks_per_quarter = division[1]
     seconds = 0.0
     done = 0
     current = 500000
@@ -401,11 +411,11 @@ def samples_at(division, tempo, tick, rate):
         if change_tick >= tick:
             break
         if change_tick > done:
-            seconds += (change_tick - done) * current / 1e6 / division
+            seconds += (change_tick - done) * current / 1e6 / ticks_per_quarter
             done = change_tick
         current = change_tempo
     if tick > done:
-        seconds += (tick - done) * current / 1e6 / division
+        seconds += (tick - done) * current / 1e6 / ticks_per_quarter
     return int(math.floor(seconds * rate + 0.5))
 
 
@@ -581,20 +591,24 @@ def main():
     VECTORS.mkdir(parents=True, exist_ok=True)
     sound_font = build_sound_font(False, (2, 1))
     sound_font_24 = build_sound_font(True, (2, 4))
-    midi = build_midi()
+    midi = build_midi(96)
+    smpte = build_midi(0xE728)  # -25 frames per second, 40 ticks per frame
     (VECTORS / "synth.sf2").write_bytes(sound_font)
     (VECTORS / "synth24.sf2").write_bytes(sound_font_24)
     (VECTORS / "synth.mid").write_bytes(midi)
+    (VECTORS / "synth_smpte.mid").write_bytes(smpte)
     parsed_midi = parse_midi(midi)
     pcm = render(parse_sound_font(sound_font), parsed_midi, RATE)
     peak, rms = write_pcm(VECTORS / "synth.txt", pcm)
     pcm_24 = render(parse_sound_font(sound_font_24), parsed_midi, RATE)
     peak_24, rms_24 = write_pcm(VECTORS / "synth24.txt", pcm_24)
+    pcm_smpte = render(parse_sound_font(sound_font), parse_midi(smpte), RATE)
+    peak_s, rms_s = write_pcm(VECTORS / "synth_smpte.txt", pcm_smpte)
     differing = sum(1 for a, b in zip(pcm, pcm_24) if a != b)
     print(
-        f"wrote synth.sf2, synth24.sf2, synth.mid and two PCM files: "
+        f"wrote synth.sf2, synth24.sf2, synth.mid, synth_smpte.mid and three PCM files: "
         f"16-bit peak {peak}, rms {rms:.1f}; 24-bit peak {peak_24}, rms {rms_24:.1f}; "
-        f"{differing} samples differ"
+        f"SMPTE peak {peak_s}, rms {rms_s:.1f}; {differing} samples differ"
     )
 
 
