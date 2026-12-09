@@ -1556,13 +1556,18 @@ mod tests {
                 .parallel_workers,
             Some(64)
         );
+        assert_eq!(
+            parse(&["--parallel-workers", "2", "--package", "dll.dll"])
+                .unwrap()
+                .parallel_workers,
+            Some(2)
+        );
         for invalid in [
             &["--parallel-workers"][..],
             &["--parallel-workers", "0"][..],
             &["--parallel-workers", "65"][..],
             &["--parallel-workers", "two"][..],
             &["--parallel-workers", "2", "--parallel-workers", "2"][..],
-            &["--parallel-workers", "2", "--package", "dll.dll"][..],
         ] {
             assert!(parse(invalid).is_err(), "{invalid:?}");
         }
