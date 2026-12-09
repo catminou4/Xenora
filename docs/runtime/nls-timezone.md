@@ -164,8 +164,8 @@ neither case flag the mapping is the identity. `FoldStringA/W` map case under
 `MAP_EXPAND_LIGATURES`. Title casing, full Unicode special casings
 and word segmentation are refused or left unsupported rather than approximated.
 
-`GetStringTypeW`/`A`/`ExA`/`ExW` serve `CT_CTYPE1`, from the `xenora-nls`
-Unicode tables, and the bounded `CT_CTYPE3` table; the `CT_CTYPE2` bidirectional class table is refused with
+`GetStringTypeW`/`A`/`ExA`/`ExW` serve `CT_CTYPE1` and the bounded
+`CT_CTYPE3` table; the `CT_CTYPE2` bidirectional class table is refused with
 `ERROR_INVALID_FLAGS` rather than answered with zeros.
 
 A negative `cchSrc` puts the terminator in the result: the mapped string, the

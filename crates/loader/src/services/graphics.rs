@@ -3075,14 +3075,13 @@ mod tests {
             rsp: 0,
         };
         let valid = [0u32, 1, 4, 3, 0, 1, 1, 0, 0, 0, 0, 0, 1.0f32.to_bits()];
-        // Translated mip sampling (#2914) made every point or linear
-        // `D3D12_FILTER` (the bits of 0x15), a LOD bias in [-16, 15.99] and an
-        // ordered nonzero MinLOD legal descriptors, and comparison filters
-        // (0x80) are accepted with a comparison function. The authored legacy
-        // draw refuses such a sampler when it executes; see
+        // Translated mip sampling (#2914) made every non-comparison point or
+        // linear `D3D12_FILTER` (the bits of 0x15), a LOD bias in
+        // [-16, 15.99] and an ordered nonzero MinLOD legal descriptors. The
+        // authored legacy draw refuses such a sampler when it executes; see
         // `tests/graphics_textures.rs`. Filter values:
         // https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ne-d3d12-d3d12_filter
-        let accepted = [0x01, 0x04, 0x05, 0x10, 0x11, 0x14, 0x15, 0x95]
+        let accepted = [0x01, 0x04, 0x05, 0x10, 0x11, 0x14, 0x15]
             .map(|filter| (0, filter, ok()))
             .into_iter()
             .chain(
@@ -3097,6 +3096,7 @@ mod tests {
         let refused = [
             (0, 0x02),  // no D3D12_FILTER uses this bit
             (0, 0x55),  // ANISOTROPIC
+            (0, 0x95),  // COMPARISON_MIN_MAG_MIP_LINEAR
             (0, 0x115), // MINIMUM_MIN_MAG_MIP_LINEAR
             (0, 0x195), // MAXIMUM_MIN_MAG_MIP_LINEAR
             (1, 0),
