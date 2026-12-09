@@ -1561,6 +1561,24 @@ fn graphics_sampler_slot(base: u8) -> Option<u8> {
         .map(|slot| slot as u8)
 }
 
+// The synthetic graphics ABI binds four inline CBV descriptors in SGPR quads
+// s[28:31], s[32:35], s[36:39] and s[40:43] to constant-buffer slots 0-3.
+fn cbv_descriptor_slot(resource: u8) -> Option<u8> {
+    match resource {
+        28 => Some(0),
+        32 => Some(1),
+        36 => Some(2),
+        40 => Some(3),
+        _ => None,
+    }
+}
+
+fn overlaps_cbv_descriptors(dst: u8, dwords: u8) -> bool {
+    let first = u32::from(dst);
+    let end = first + u32::from(dwords);
+    (28..44).any(|descriptor| first <= descriptor && descriptor < end)
+}
+
 fn lift(
     stage: Stage,
     decoded: &[DecodedInstruction],
@@ -1655,6 +1673,39 @@ fn lift(
             offset,
             ..
         } = decoded[index];
+        let instruction = match instruction {
+            Instruction::NativeSampleArrayL {
+                dst,
+                coord,
+                resource,
+                sampler,
+                dmask,
+            } => Instruction::ImageSampleGraphics {
+                dst,
+                coord,
+                resource,
+                sampler,
+                dmask,
+                dimension: ImageDimension::D2Array,
+                mode: GraphicsSampleMode::L,
+            },
+            Instruction::NativeGather4Lz {
+                dst,
+                coord,
+                resource,
+                sampler,
+                dmask,
+            } => Instruction::ImageSampleGraphics {
+                dst,
+                coord,
+                resource,
+                sampler,
+                dmask,
+                dimension: ImageDimension::D2Array,
+                mode: GraphicsSampleMode::Gather,
+            },
+            other => other,
+        };
         let error = |reason| CompileError::Verify { offset, reason };
         fuel = fuel.checked_sub(1).ok_or_else(|| {
             error("graphics compile-time loop does not terminate within the lifting budget")
@@ -1726,7 +1777,11 @@ fn lift(
             ($register:expr) => {{
                 let slot = usize::from($register);
                 if scalar_pending[slot] {
-                    Err(error("scalar load result is read before s_waitcnt lgkmcnt(0)"))
+                    Err(error(if synthetic {
+                        "graphics scalar source is uninitialized"
+                    } else {
+                        "scalar load result is read before s_waitcnt lgkmcnt(0)"
+                    }))
                 } else if let Some(value) = scalar_computed[slot] {
                     Ok(value)
                 } else if let Some(bits) = scalar_immediate[slot] {
@@ -2254,6 +2309,80 @@ fn lift(
                 soffset,
                 dwords,
             } if !exporting => {
+                if synthetic {
+                    // Synthetic ABI: SMEM constant-buffer loads lower eagerly to
+                    // byte-addressed CBV ops. The offset must be compile-time
+                    // known and the range stays inside the bounded 4096-byte ABI.
+                    let slot = cbv_descriptor_slot(resource).ok_or_else(|| {
+                        error("SMEM resource descriptor is outside the graphics CBV ABI s[28:43]")
+                    })?;
+                    if overlaps_cbv_descriptors(dst, dwords) {
+                        return Err(error(
+                            "SMEM constant-buffer load overwrites a graphics CBV descriptor",
+                        ));
+                    }
+                    let extra = match soffset {
+                        Some(register) => {
+                            let index = scalar_index(register).map_err(error)?;
+                            if scalar_pending[index] {
+                                return Err(error(
+                                    "SMEM constant-buffer offset reads a pending scalar load",
+                                ));
+                            }
+                            scalar_immediate[index].ok_or_else(|| {
+                                error("SMEM constant-buffer offset is not a compile-time constant")
+                            })?
+                        }
+                        None => 0,
+                    };
+                    let byte_offset = u64::from(offset)
+                        .checked_add(u64::from(extra))
+                        .ok_or_else(|| error("SMEM constant-buffer offset overflows"))?;
+                    if byte_offset > u64::from(u32::MAX) || byte_offset % 4 != 0 {
+                        return Err(error(
+                            "SMEM constant-buffer offset is not a nonnegative aligned dword offset",
+                        ));
+                    }
+                    let byte_end = byte_offset
+                        .checked_add(u64::from(dwords) * 4)
+                        .ok_or_else(|| error("SMEM constant-buffer range overflows"))?;
+                    if byte_end > 4096 {
+                        return Err(error(
+                            "SMEM constant-buffer range exceeds the bounded 4096-byte ABI",
+                        ));
+                    }
+                    let required = usize::try_from(byte_end)
+                        .map_err(|_| error("SMEM constant-buffer range exceeds host usize"))?;
+                    let slot_index = usize::from(slot);
+                    ir.constant_buffers[slot_index] = Some(
+                        ir.constant_buffers[slot_index].map_or(required, |old| old.max(required)),
+                    );
+                    if u16::from(dst) + u16::from(dwords) > 256 {
+                        return Err(error("scalar buffer load destination exceeds s255"));
+                    }
+                    let instruction_offset = decoded[index].offset;
+                    for component in 0..dwords {
+                        let register = usize::from(dst) + usize::from(component);
+                        if scalar_pending[register] {
+                            return Err(error(
+                                "SMEM constant-buffer load overwrites an incomplete scalar load",
+                            ));
+                        }
+                        let value = ir.push(
+                            Some(instruction_offset),
+                            Op::ConstantBufferLoad {
+                                slot,
+                                byte_offset: byte_offset as u32 + u32::from(component) * 4,
+                            },
+                        );
+                        scalar_computed[register] = Some(value);
+                        scalar_values[register] = None;
+                        scalar_immediate[register] = None;
+                        scalar_from_buffer[register] = false;
+                        scalar_pending[register] = true;
+                    }
+                    continue;
+                }
                 let binding = abi
                     .scalar_buffers
                     .iter()
@@ -2701,6 +2830,60 @@ fn lift(
             // root and supplies the shader-derived byte extent before draw.
             // Do not treat a pointer overwritten by a scalar load as the root.
             Instruction::ScalarPointerLoad {dst,base,offset:byte_offset,dwords} if !exporting => {
+                if synthetic {
+                    let slot = cbv_descriptor_slot(base).ok_or_else(|| {
+                        error("SMEM resource descriptor is outside the graphics CBV ABI s[28:43]")
+                    })?;
+                    if overlaps_cbv_descriptors(dst, dwords) {
+                        return Err(error(
+                            "SMEM constant-buffer load overwrites a graphics CBV descriptor",
+                        ));
+                    }
+                    let byte_end = u64::from(byte_offset)
+                        .checked_add(u64::from(dwords) * 4)
+                        .ok_or_else(|| error("SMEM constant-buffer range overflows"))?;
+                    if byte_offset % 4 != 0 {
+                        return Err(error(
+                            "SMEM constant-buffer offset is not a nonnegative aligned dword offset",
+                        ));
+                    }
+                    if byte_end > 4096 {
+                        return Err(error(
+                            "SMEM constant-buffer range exceeds the bounded 4096-byte ABI",
+                        ));
+                    }
+                    let required = usize::try_from(byte_end)
+                        .map_err(|_| error("SMEM constant-buffer range exceeds host usize"))?;
+                    let slot_index = usize::from(slot);
+                    ir.constant_buffers[slot_index] = Some(
+                        ir.constant_buffers[slot_index].map_or(required, |old| old.max(required)),
+                    );
+                    if u16::from(dst) + u16::from(dwords) > 256 {
+                        return Err(error("scalar buffer load destination exceeds s255"));
+                    }
+                    let instruction_offset = decoded[index].offset;
+                    for component in 0..dwords {
+                        let register = usize::from(dst) + usize::from(component);
+                        if scalar_pending[register] {
+                            return Err(error(
+                                "SMEM constant-buffer load overwrites an incomplete scalar load",
+                            ));
+                        }
+                        let value = ir.push(
+                            Some(instruction_offset),
+                            Op::ConstantBufferLoad {
+                                slot,
+                                byte_offset: byte_offset + u32::from(component) * 4,
+                            },
+                        );
+                        scalar_computed[register] = Some(value);
+                        scalar_values[register] = None;
+                        scalar_immediate[register] = None;
+                        scalar_from_buffer[register] = false;
+                        scalar_pending[register] = true;
+                    }
+                    continue;
+                }
                 let b=usize::from(base);let d=usize::from(dst);let n=usize::from(dwords);
                 if b%2!=0||b+2>106||d+n>106||byte_offset%4!=0||!matches!(dwords,1|2|4|8|16){return Err(error("invalid V27 raw scalar pointer load"));}
                 if scalar_values[b..b+2].iter().any(Option::is_some)||scalar_immediate[b..b+2].iter().any(Option::is_some)||scalar_computed[b..b+2].iter().any(Option::is_some)||scalar_pending[b..b+2].iter().any(|v|*v){return Err(error("raw pointer has been overwritten"));}
@@ -2807,19 +2990,32 @@ fn lift(
                 // The ABI maps the resource and sampler register pair to the
                 // Metal texture and sampler slots. The synthetic ABI keeps the
                 // historical four-slot register mapping.
-                let binding = abi
-                    .texture_bindings
-                    .iter()
-                    .find(|binding| binding.resource == resource && binding.sampler == sampler)
-                    .ok_or_else(|| {
-                        if synthetic {
-                            error(
-                                "sampling outside synthetic four-slot resource or sampler binding ABI",
-                            )
-                        } else {
-                            error("sampling register pair is not mapped by the graphics ABI")
-                        }
+                let binding = if synthetic {
+                    // The synthetic ABI resolves slots independently so a
+                    // mismatched pair reports the precise diagnostic.
+                    let texture_index = graphics_texture_slot(resource).ok_or_else(|| {
+                        error("sampling outside synthetic four-slot resource or sampler binding ABI")
                     })?;
+                    let sampler_index = graphics_sampler_slot(sampler).ok_or_else(|| {
+                        error("sampling outside synthetic four-slot resource or sampler binding ABI")
+                    })?;
+                    if texture_index != sampler_index {
+                        return Err(error(
+                            "image sampling requires matching texture and sampler slots",
+                        ));
+                    }
+                    abi.texture_bindings
+                        .iter()
+                        .find(|binding| binding.resource == resource && binding.sampler == sampler)
+                        .expect("the synthetic ABI maps every matched slot pair")
+                } else {
+                    abi.texture_bindings
+                        .iter()
+                        .find(|binding| binding.resource == resource && binding.sampler == sampler)
+                        .ok_or_else(|| {
+                            error("sampling register pair is not mapped by the graphics ABI")
+                        })?
+                };
                 // No mutable/raw descriptor register is silently treated as an
                 // unchanged Metal texture binding.
                 for (base, count) in [(usize::from(resource), 8usize), (usize::from(sampler), 4usize)] {
@@ -3176,7 +3372,7 @@ fn lift(
             // PHOENIX_V59_SYNCHRONOUS_WAITS: SSA samples and exports have
             // no asynchronous VM/EXP queue. A nonzero LGKM count must not
             // release pending scalar loads. Only the existing LGKM=0 path does.
-            Instruction::WaitLoad | Instruction::WaitStore => {},
+            Instruction::WaitLoad | Instruction::WaitStore if !synthetic => {},
             Instruction::NativeWaitCounts { lgkm, .. } if lgkm != 0 => {},
             Instruction::ScalarNop { .. } | Instruction::VectorNop | Instruction::InstructionPrefetch { .. } => {},
             Instruction::EndProgram => {
