@@ -502,8 +502,14 @@ procedure with `WM_COMMAND` and bit 16 of `wParam` set; it does not post.
   The file is unchanged by this campaign, so strict loader clippy is not
   clean on either commit. The changed files pass clippy.
 - The repo-wide `cargo fmt --all -- --check` still fails only in inherited
-  files this work does not touch: `crates/cli/src/runner.rs` and
-  `crates/metal/src/hazards.rs`. The changed files pass `rustfmt --check`.
+  files this work does not touch: `crates/cli/src/runner.rs`,
+  `crates/loader/src/dbt.rs`, `crates/loader/src/exceptions/faults.rs`,
+  `crates/loader/src/module_store.rs`, `crates/loader/src/scheduler.rs`,
+  `crates/loader/src/services/gdk_queue.rs`,
+  `crates/loader/src/services/modules.rs`,
+  `crates/loader/src/services/xasync.rs` and
+  `crates/loader/tests/guest_c_seh.rs`. The changed files pass
+  `rustfmt --check`.
 - The focus messages are observable only on guest-class children, because a
   predefined control does not call a guest procedure. The fixture uses nine
   guest-class controls to assert both directions, the `DLGC_WANTALLKEYS` veto,
