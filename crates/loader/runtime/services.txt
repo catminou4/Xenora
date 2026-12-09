@@ -9202,6 +9202,43 @@ service ntdll.dll RtlRemoveVectoredContinueHandler(handle: ptr) -> bool32
     ref rtl.h RtlRemoveVectoredContinueHandler
     test guest_veh_pageguard::veh_and_page_guard_witness_runs_in_the_interpreter
 
+cpu kernel32.dll RtlCaptureContext(record: ptr) -> void
+    handler rtl_capture_context
+    status implemented
+    alias api-ms-win-core-rtlsupport-l1-1-0.dll
+    fails unreadable or unwritable context memory stops the guest
+    ref winnt.h RtlCaptureContext
+    test guest_rtl_unwind_abi::compiled_guest_captures_and_unwinds_one_relocated_frame
+
+cpu ntdll.dll RtlCaptureContext(record: ptr) -> void
+    handler rtl_capture_context
+    status implemented
+    fails unreadable or unwritable context memory stops the guest
+    ref winnt.h RtlCaptureContext
+    test guest_rtl_unwind_abi::compiled_guest_captures_and_unwinds_one_relocated_frame
+
+context kernel32.dll RtlRestoreContext(record: ptr, exception_record: ptr) -> void
+    handler rtl_restore_context
+    status partial
+    fails unreadable context memory stops the guest; STATUS_UNWIND_CONSOLIDATE records fail closed as unmodeled
+    ref winnt.h RtlRestoreContext
+    test runtime_dynamic_tables::restore_context_service_replaces_the_live_cpu_context
+
+context ntdll.dll RtlRestoreContext(record: ptr, exception_record: ptr) -> void
+    handler rtl_restore_context
+    status partial
+    fails unreadable context memory stops the guest; STATUS_UNWIND_CONSOLIDATE records fail closed as unmodeled
+    ref winnt.h RtlRestoreContext
+    test runtime_dynamic_tables::restore_context_service_replaces_the_live_cpu_context
+
+context kernel32.dll RaiseFailFastException(exception_record: ptr, context_record: ptr, flags: u32) -> void
+    handler raise_fail_fast_exception
+    status partial
+    alias api-ms-win-core-errorhandling-l1-1-0.dll
+    fails unreadable exception-record memory stops the guest; debugger, Windows Error Reporting and second-chance delivery are unmodeled
+    ref errhandlingapi.h RaiseFailFastException
+    test runtime_dynamic_tables::fail_fast_exception_exits_with_the_record_code
+
 service kernel32.dll RtlAddFunctionTable(table: ptr, count: u32, base: ptr) -> bool32
     handler rtl_add_function_table
     status partial

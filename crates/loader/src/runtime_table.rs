@@ -8,7 +8,7 @@ use crate::runtime::{Call, Parameter, Return, ServiceContext, ServiceMetadata};
 use crate::services::{ServicesState, handlers};
 use std::sync::Arc;
 
-pub static SERVICES: [ServiceMetadata; 2064] = [
+pub static SERVICES: [ServiceMetadata; 2069] = [
     ServiceMetadata {
         library: "kernel32.dll",
         symbol: "SetProcessPriorityBoost",
@@ -12094,6 +12094,61 @@ pub static SERVICES: [ServiceMetadata; 2064] = [
         failure: "false when the handle is not registered",
         reference: "rtl.h RtlRemoveVectoredContinueHandler",
         tests: &["guest_veh_pageguard::veh_and_page_guard_witness_runs_in_the_interpreter"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "RtlCaptureContext",
+        parameters: &[Parameter { name: "record", kind: "ptr" }],
+        result: "void",
+        status: ServiceStatus::Implemented,
+        aliases: &["api-ms-win-core-rtlsupport-l1-1-0.dll"],
+        failure: "unreadable or unwritable context memory stops the guest",
+        reference: "winnt.h RtlCaptureContext",
+        tests: &["guest_rtl_unwind_abi::compiled_guest_captures_and_unwinds_one_relocated_frame"],
+    },
+    ServiceMetadata {
+        library: "ntdll.dll",
+        symbol: "RtlCaptureContext",
+        parameters: &[Parameter { name: "record", kind: "ptr" }],
+        result: "void",
+        status: ServiceStatus::Implemented,
+        aliases: &[],
+        failure: "unreadable or unwritable context memory stops the guest",
+        reference: "winnt.h RtlCaptureContext",
+        tests: &["guest_rtl_unwind_abi::compiled_guest_captures_and_unwinds_one_relocated_frame"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "RtlRestoreContext",
+        parameters: &[Parameter { name: "record", kind: "ptr" }, Parameter { name: "exception_record", kind: "ptr" }],
+        result: "void",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "unreadable context memory stops the guest; STATUS_UNWIND_CONSOLIDATE records fail closed as unmodeled",
+        reference: "winnt.h RtlRestoreContext",
+        tests: &["runtime_dynamic_tables::restore_context_service_replaces_the_live_cpu_context"],
+    },
+    ServiceMetadata {
+        library: "ntdll.dll",
+        symbol: "RtlRestoreContext",
+        parameters: &[Parameter { name: "record", kind: "ptr" }, Parameter { name: "exception_record", kind: "ptr" }],
+        result: "void",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "unreadable context memory stops the guest; STATUS_UNWIND_CONSOLIDATE records fail closed as unmodeled",
+        reference: "winnt.h RtlRestoreContext",
+        tests: &["runtime_dynamic_tables::restore_context_service_replaces_the_live_cpu_context"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "RaiseFailFastException",
+        parameters: &[Parameter { name: "exception_record", kind: "ptr" }, Parameter { name: "context_record", kind: "ptr" }, Parameter { name: "flags", kind: "u32" }],
+        result: "void",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-core-errorhandling-l1-1-0.dll"],
+        failure: "unreadable exception-record memory stops the guest; debugger, Windows Error Reporting and second-chance delivery are unmodeled",
+        reference: "errhandlingapi.h RaiseFailFastException",
+        tests: &["runtime_dynamic_tables::fail_fast_exception_exits_with_the_record_code"],
     },
     ServiceMetadata {
         library: "kernel32.dll",
@@ -32685,6 +32740,37 @@ pub fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
         let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
         let result: bool = handlers::remove_vectored_continue_handler(&mut context, a0)?;
         Ok(result.place(cpu))
+    });
+    registry.register_with_status("kernel32.dll", "RtlCaptureContext", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let () = handlers::rtl_capture_context(cpu, memory, a0)?;
+        Ok(0)
+    });
+    registry.register_with_status("ntdll.dll", "RtlCaptureContext", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let () = handlers::rtl_capture_context(cpu, memory, a0)?;
+        Ok(0)
+    });
+    registry.register_context_service("kernel32.dll", "RtlRestoreContext", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        handlers::rtl_restore_context(cpu, memory, a0, a1)
+    });
+    registry.register_context_service("ntdll.dll", "RtlRestoreContext", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        handlers::rtl_restore_context(cpu, memory, a0, a1)
+    });
+    registry.register_context_service("kernel32.dll", "RaiseFailFastException", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        handlers::raise_fail_fast_exception(cpu, memory, a0, a1, a2)
     });
     let s = state.clone();
     registry.register_with_status("kernel32.dll", "RtlAddFunctionTable", ServiceStatus::Partial, move |args, cpu, memory| {

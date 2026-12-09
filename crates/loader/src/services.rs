@@ -5370,6 +5370,34 @@ pub(crate) mod handlers {
         Ok(())
     }
 
+    pub(crate) fn rtl_capture_context(
+        cpu: &crate::cpu::CpuState,
+        memory: &mut GuestMemory,
+        record: u64,
+    ) -> Outcome<()> {
+        crate::exceptions::capture_context_service(cpu, memory, record)
+    }
+
+    pub(crate) fn rtl_restore_context(
+        cpu: &mut crate::cpu::CpuState,
+        memory: &mut GuestMemory,
+        record: u64,
+        exception_record: u64,
+    ) -> Result<(), ExitReason> {
+        crate::exceptions::restore_context_service(cpu, memory, record, exception_record)
+    }
+
+    pub(crate) fn raise_fail_fast_exception(
+        cpu: &mut crate::cpu::CpuState,
+        memory: &mut GuestMemory,
+        exception_record: u64,
+        context_record: u64,
+        flags: u32,
+    ) -> Result<(), ExitReason> {
+        let _ = (cpu, context_record, flags);
+        crate::exceptions::fail_fast_exception(memory, exception_record)
+    }
+
     pub(crate) fn rtl_lookup_function_entry(
         state: &Arc<ServicesState>,
         memory: &mut GuestMemory,

@@ -30,6 +30,13 @@ pub struct Service {
     /// services state and guest memory and returns the variable cell's guest
     /// address, as `ImportRegistry::register_data` expects.
     pub provider: Option<String>,
+    /// CPU-reading service: the handler may inspect the live guest CPU but
+    /// still returns through the ordinary Win64 service continuation.
+    pub cpu_service: bool,
+    /// Context service: the handler may inspect or replace the live guest CPU
+    /// and therefore uses `ImportRegistry::register_context_service`. This is
+    /// reserved for ABI primitives such as context restore.
+    pub context_service: bool,
     /// Callback-task service: the handler may enter a guest callback through
     /// the task machinery instead of returning directly. The generated
     /// registration uses `ImportRegistry::register_callback_task` and the
@@ -150,6 +157,20 @@ pub fn parse_with_test_suites(
             seen_fields.clear();
             continue;
         }
+        if keyword == "cpu" {
+            let mut service = parse_signature(rest).map_err(|message| at(&message))?;
+            service.cpu_service = true;
+            services.push(service);
+            seen_fields.clear();
+            continue;
+        }
+        if keyword == "context" {
+            let mut service = parse_signature(rest).map_err(|message| at(&message))?;
+            service.context_service = true;
+            services.push(service);
+            seen_fields.clear();
+            continue;
+        }
         if matches!(keyword, "callback" | "callback_variadic") {
             // A callback task may also carry the registry-local module
             // catalog, for services that both call guest code and resolve
@@ -228,6 +249,8 @@ fn parse_signature(text: &str) -> Result<Service, String> {
         result: result.trim().to_owned(),
         handler: String::new(),
         provider: None,
+        cpu_service: false,
+        context_service: false,
         callback: false,
         variadic: false,
         module_service: false,
@@ -256,6 +279,8 @@ fn parse_data_signature(text: &str) -> Result<Service, String> {
         result: "data".to_owned(),
         handler: String::new(),
         provider: None,
+        cpu_service: false,
+        context_service: false,
         callback: false,
         variadic: false,
         module_service: false,
@@ -315,6 +340,34 @@ fn validate(
             && let Err(message) = validate_before(before, &service.parameters)
         {
             return fail(format!("invalid before field: {message}"));
+        }
+        if service.cpu_service
+            && (service.context_service
+                || service.callback
+                || service.provider.is_some()
+                || service.before.is_some()
+                || service.module_service)
+        {
+            return fail(
+                "a CPU service cannot also be a context, callback, data, hooked or module service"
+                    .into(),
+            );
+        }
+        if service.context_service {
+            if service.cpu_service
+                || service.callback
+                || service.provider.is_some()
+                || service.before.is_some()
+                || service.module_service
+            {
+                return fail(
+                    "a context service cannot also be a CPU, callback, data, hooked or module service"
+                        .into(),
+                );
+            }
+            if service.result != "void" {
+                return fail("a context service must return void: it owns the continuation".into());
+            }
         }
         if service.callback {
             if service.before.is_some() {
@@ -487,6 +540,79 @@ pub fn generate_rust(services: &[Service]) -> String {
         }
         let count = service.parameters.len();
         let names: String = (0..count).map(|index| format!(", a{index}")).collect();
+        if service.cpu_service {
+            let _ = writeln!(
+                out,
+                "    registry.register_with_status({:?}, {:?}, ServiceStatus::{}, move |args, cpu, memory| {{",
+                service.library,
+                service.symbol,
+                status_variant(&service.status),
+            );
+            if count != 0 {
+                out.push_str("        let call = Call::new(args, cpu, memory);\n");
+            }
+            for (index, parameter) in service.parameters.iter().enumerate() {
+                let read = reader(&parameter.kind, index).unwrap_or_default();
+                let _ = writeln!(out, "        let a{index} = {read};");
+            }
+            let binding = match service.result.as_str() {
+                "void" => "let ()".to_owned(),
+                result => format!("let result: {}", result_type(result)),
+            };
+            let place = if service.result == "void" {
+                "Ok(0)"
+            } else {
+                "Ok(result.place(cpu))"
+            };
+            let _ = writeln!(
+                out,
+                "        {binding} = handlers::{}(cpu, memory{names})?;\n        {place}\n    }});",
+                service.handler
+            );
+            if let Some((ordinal, _)) = &service.ordinal {
+                let _ = writeln!(
+                    out,
+                    "    registry.try_ordinal_alias({:?}, {:?}, {ordinal}).expect(\"validated export ordinal\");",
+                    service.library, service.symbol
+                );
+            }
+            if fixture_guard {
+                out.push_str("    }\n");
+            }
+            continue;
+        }
+        if service.context_service {
+            let _ = writeln!(
+                out,
+                "    registry.register_context_service({:?}, {:?}, ServiceStatus::{}, move |args, cpu, memory| {{",
+                service.library,
+                service.symbol,
+                status_variant(&service.status),
+            );
+            if count != 0 {
+                out.push_str("        let call = Call::new(args, cpu, memory);\n");
+            }
+            for (index, parameter) in service.parameters.iter().enumerate() {
+                let read = reader(&parameter.kind, index).unwrap_or_default();
+                let _ = writeln!(out, "        let a{index} = {read};");
+            }
+            let _ = writeln!(
+                out,
+                "        handlers::{}(cpu, memory{names})\n    }});",
+                service.handler
+            );
+            if let Some((ordinal, _)) = &service.ordinal {
+                let _ = writeln!(
+                    out,
+                    "    registry.try_ordinal_alias({:?}, {:?}, {ordinal}).expect(\"validated export ordinal\");",
+                    service.library, service.symbol
+                );
+            }
+            if fixture_guard {
+                out.push_str("    }\n");
+            }
+            continue;
+        }
         if service.callback {
             // A callback task may enter a guest callback instead of returning
             // directly: the registration is the task kind, and the handler
@@ -966,6 +1092,31 @@ mod tests {
         assert!(
             generated.contains("args.get(0, memory)"),
             "parameters extract from the argument positions:\n{generated}"
+        );
+    }
+
+    #[test]
+    fn cpu_and_context_services_generate_their_machine_boundaries() {
+        let cpu = "cpu kernel32.dll Capture(record: ptr) -> void\nhandler capture\nstatus implemented\nfails memory fault\nref x.h\ntest works\n";
+        let services = parse(cpu, TESTS).unwrap();
+        assert!(services[0].cpu_service && !services[0].context_service);
+        let generated = generate_rust(&services);
+        assert!(generated.contains("registry.register_with_status(\"kernel32.dll\", \"Capture\""));
+        assert!(generated.contains("handlers::capture(cpu, memory, a0)?"));
+        assert!(!generated.contains("register_context_service(\"kernel32.dll\", \"Capture\""));
+
+        let context = "context kernel32.dll Restore(record: ptr) -> void\nhandler restore\nstatus partial\nfails invalid unwind\nref x.h\ntest works\n";
+        let services = parse(context, TESTS).unwrap();
+        assert!(services[0].context_service && !services[0].cpu_service);
+        let generated = generate_rust(&services);
+        assert!(
+            generated.contains("registry.register_context_service(\"kernel32.dll\", \"Restore\"")
+        );
+        assert!(generated.contains("handlers::restore(cpu, memory, a0)"));
+
+        rejects(
+            &context.replace("-> void", "-> u64"),
+            "a context service must return void",
         );
     }
 

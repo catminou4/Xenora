@@ -4,8 +4,9 @@
 //!
 //! `runtime_table.rs` is generated from `runtime/services.txt`. Each adapter
 //! reads typed arguments by position (Microsoft x64 calling convention), calls a
-//! handler that sees only guest memory and service state, and places the typed
-//! result. Handlers never receive the CPU, so they cannot disturb nonvolatile
+//! handler that normally sees only guest memory and service state, and places the
+//! typed result. The catalog must explicitly mark the rare CPU-reading or
+//! continuation-owning boundaries; ordinary handlers cannot disturb nonvolatile
 //! registers.
 
 use crate::cpu::{CpuState, ExitReason};

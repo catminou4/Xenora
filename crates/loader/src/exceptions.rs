@@ -926,6 +926,7 @@ fn eflags(cpu: &CpuState) -> u32 {
         | u32::from(f.af) << 4
         | u32::from(f.zf) << 6
         | u32::from(f.sf) << 7
+        | u32::from(cpu.tf) << 8
         | u32::from(cpu.df) << 10
         | u32::from(f.of) << 11
 }
@@ -1009,6 +1010,7 @@ pub(crate) fn load_registers(
     cpu.flags.af = bit(4);
     cpu.flags.zf = bit(6);
     cpu.flags.sf = bit(7);
+    cpu.tf = bit(8);
     cpu.df = bit(10);
     cpu.flags.of = bit(11);
     cpu.mxcsr = Mxcsr(memory.read_u32(address + 0x34).map_err(fault)?);
@@ -2557,6 +2559,140 @@ pub(crate) fn start_lookup_function_entry(
     })
 }
 
+/// `RtlCaptureContext` at an import-service boundary. The captured frame is
+/// the service caller, not the trampoline's own continuation.
+pub(crate) fn capture_context_service(
+    cpu: &CpuState,
+    memory: &mut GuestMemory,
+    record: u64,
+) -> Result<(), ExitReason> {
+    let (origin, _) = caller(cpu, memory)?;
+    write_context(memory, record, &origin)
+}
+
+/// Copy the documented nonvolatile x64 jump-buffer state into a CONTEXT.
+///
+/// The public `RtlRestoreContext` contract names this merge for
+/// `STATUS_LONGJUMP`. The 256-byte jump-buffer layout is the same public CRT
+/// layout used by `_setjmp`/`longjmp`: the frame word, nonvolatile integer
+/// state, resume stack and instruction pointers, x87/SSE control words and
+/// XMM6 through XMM15. RAX is deliberately absent, so the unwinder's return
+/// value already present in the context survives the merge.
+fn merge_longjmp_state(memory: &mut GuestMemory, record: u64, jump: u64) -> Result<(), ExitReason> {
+    const JUMP_BUFFER_SIZE: u64 = 256;
+    const FIELD_RBX: u64 = 0x08;
+    const FIELD_RSP: u64 = 0x10;
+    const FIELD_RBP: u64 = 0x18;
+    const FIELD_RSI: u64 = 0x20;
+    const FIELD_RDI: u64 = 0x28;
+    const FIELD_R12: u64 = 0x30;
+    const FIELD_R13: u64 = 0x38;
+    const FIELD_R14: u64 = 0x40;
+    const FIELD_R15: u64 = 0x48;
+    const FIELD_RIP: u64 = 0x50;
+    const FIELD_MXCSR: u64 = 0x58;
+    const FIELD_FPCSR: u64 = 0x5C;
+    const FIELD_XMM6: u64 = 0x60;
+
+    span(record, CONTEXT_SIZE)?;
+    span(jump, JUMP_BUFFER_SIZE)?;
+    memory
+        .check_write(record, CONTEXT_SIZE as usize)
+        .map_err(fault)?;
+    let mut bytes = [0; JUMP_BUFFER_SIZE as usize];
+    memory.read_bytes(jump, &mut bytes).map_err(fault)?;
+    let qword = |offset: u64| {
+        u64::from_le_bytes(
+            bytes[offset as usize..offset as usize + 8]
+                .try_into()
+                .expect("jump qword"),
+        )
+    };
+    let context_register = |register: Register| 0x78 + 8 * register as u64;
+    for (offset, register) in [
+        (FIELD_RBX, Register::Rbx),
+        (FIELD_RSP, Register::Rsp),
+        (FIELD_RBP, Register::Rbp),
+        (FIELD_RSI, Register::Rsi),
+        (FIELD_RDI, Register::Rdi),
+        (FIELD_R12, Register::R12),
+        (FIELD_R13, Register::R13),
+        (FIELD_R14, Register::R14),
+        (FIELD_R15, Register::R15),
+    ] {
+        memory
+            .write_u64(record + context_register(register), qword(offset))
+            .map_err(fault)?;
+    }
+    memory
+        .write_u64(record + 0xF8, qword(FIELD_RIP))
+        .map_err(fault)?;
+    let mxcsr = u32::from_le_bytes(
+        bytes[FIELD_MXCSR as usize..FIELD_MXCSR as usize + 4]
+            .try_into()
+            .expect("jump mxcsr"),
+    );
+    // Keep the summary field and the legacy XMM save area coherent for code
+    // that inspects either public CONTEXT location.
+    memory.write_u32(record + 0x34, mxcsr).map_err(fault)?;
+    memory.write_u32(record + 0x118, mxcsr).map_err(fault)?;
+    memory
+        .write_bytes(
+            record + 0x100,
+            &bytes[FIELD_FPCSR as usize..FIELD_FPCSR as usize + 2],
+        )
+        .map_err(fault)?;
+    memory
+        .write_bytes(
+            record + 0x1A0 + 6 * 16,
+            &bytes[FIELD_XMM6 as usize..FIELD_XMM6 as usize + 10 * 16],
+        )
+        .map_err(fault)?;
+    Ok(())
+}
+
+/// Terminal `RaiseFailFastException` behavior. Guest handlers, Windows Error
+/// Reporting and host debuggers are outside the synthetic process, so the
+/// documented bypass becomes immediate process termination with the record's
+/// exception code (or the documented default code for a null record).
+pub(crate) fn fail_fast_exception(memory: &GuestMemory, record: u64) -> Result<(), ExitReason> {
+    let code = if record == 0 {
+        STATUS_FAIL_FAST_EXCEPTION
+    } else {
+        memory.read_u32(record).map_err(fault)?
+    };
+    Err(ExitReason::ProcessExit(code))
+}
+
+/// `RtlRestoreContext` implements the documented long-jump merge and ordinary
+/// context restore. The consolidated-unwind callback protocol is outside the
+/// modeled partial contract and fails closed instead of restoring a guessed
+/// frame hierarchy.
+pub(crate) fn restore_context_service(
+    cpu: &mut CpuState,
+    memory: &mut GuestMemory,
+    record: u64,
+    exception_record: u64,
+) -> Result<(), ExitReason> {
+    const STATUS_LONGJUMP: u32 = 0x8000_0026;
+    const STATUS_UNWIND_CONSOLIDATE: u32 = 0x8000_0029;
+    if exception_record != 0 {
+        let code = memory.read_u32(exception_record).map_err(fault)?;
+        if code == STATUS_UNWIND_CONSOLIDATE {
+            return Err(ExitReason::InvalidUnwind);
+        }
+        if code == STATUS_LONGJUMP {
+            let count = memory.read_u32(exception_record + 0x18).map_err(fault)?;
+            if count == 0 {
+                return Err(ExitReason::InvalidUnwind);
+            }
+            let jump = memory.read_u64(exception_record + 0x20).map_err(fault)?;
+            merge_longjmp_state(memory, record, jump)?;
+        }
+    }
+    load_registers(memory, record, cpu)
+}
+
 pub(crate) fn register(registry: &mut ImportRegistry) {
     registry.register_context_service(
         KERNEL32,
@@ -2569,34 +2705,6 @@ pub(crate) fn register(registry: &mut ImportRegistry) {
     msvc_eh3::register(registry);
     msvc_class_throw::register(registry);
     msvc_eh4::register(registry);
-    for module in [KERNEL32, "ntdll.dll"] {
-        registry.register_with_status(
-            module,
-            "RtlCaptureContext",
-            ServiceStatus::Implemented,
-            |args, cpu, memory| {
-                let (origin, _) = caller(cpu, memory)?;
-                write_context(memory, args.rcx, &origin)?;
-                Ok(0)
-            },
-        );
-    }
-    registry.register_context_service(
-        KERNEL32,
-        "RaiseFailFastException",
-        ServiceStatus::Partial,
-        |args, _, memory| {
-            let code = if args.rcx == 0 {
-                STATUS_FAIL_FAST_EXCEPTION
-            } else {
-                memory.read_u32(args.rcx).map_err(fault)?
-            };
-            // The documented contract bypasses every guest exception handler;
-            // Xenora has no host error-reporting queue, so the terminal action
-            // is the process exit carrying the exception code.
-            Err(ExitReason::ProcessExit(code))
-        },
-    );
     registry.register_with_status(
         KERNEL32,
         "RtlCaptureStackBackTrace",
@@ -2652,17 +2760,6 @@ pub(crate) fn register(registry: &mut ImportRegistry) {
             Ok(handler)
         },
     );
-    for module in [KERNEL32, "ntdll.dll"] {
-        registry.register_context_service(
-            module,
-            "RtlRestoreContext",
-            ServiceStatus::Partial,
-            |args, cpu, memory| {
-                load_registers(memory, args.rcx, cpu)?;
-                Ok(())
-            },
-        );
-    }
     for symbol in [
         "RtlCaptureContext",
         "RtlLookupFunctionEntry",
@@ -3243,7 +3340,7 @@ mod tests {
             .unwrap();
         let mut source = CpuState::new(0x1122_3344, STACK + 0x700);
         source.set(Register::Rax, 0x1122_3344_5566_7788);
-        source.set(Register::R15, 0xFFEEDDCC_BBAA_9988);
+        source.set(Register::R15, 0xFFEE_DDCC_BBAA_9988);
         source.flags.cf = true;
         source.flags.zf = true;
         source.df = true;
