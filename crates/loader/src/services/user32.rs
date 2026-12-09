@@ -248,10 +248,11 @@ fn register_with_windows(
     register_message_queues(registry, state, &windows, &queues);
     message::register(registry, state, &windows, &queues);
     windows::register(registry, state, &windows, &queues);
-    desktop::register(registry, state, &windows, &queues);
+    let desktop_state = Arc::new(Mutex::new(desktop::DesktopState::default()));
+    desktop::register(registry, state, &windows, &queues, &desktop_state);
     menus::register(registry, state, &windows, &queues);
     paint::register(registry, state, &windows, &queues);
-    dialogs::register(registry, state, &windows, &queues);
+    dialogs::register(registry, state, &windows, &queues, &desktop_state);
 
     // Ordinary messages do not produce characters. The headless model has
     // no keyboard layout with which to translate virtual-key messages.

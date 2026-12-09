@@ -66,6 +66,16 @@ pub(super) struct DesktopState {
     clipboard: Clipboard,
 }
 
+impl DesktopState {
+    pub(super) fn focus_of(&self, thread: u32) -> u64 {
+        self.focus.get(&thread).copied().unwrap_or(0)
+    }
+
+    pub(super) fn set_focus(&mut self, thread: u32, hwnd: u64) -> u64 {
+        self.focus.insert(thread, hwnd).unwrap_or(0)
+    }
+}
+
 fn map_clipboard_error(state: &ServicesState, teb: u64, error: ClipboardError) -> u32 {
     let mapped = match error {
         ClipboardError::AlreadyOpen { .. } | ClipboardError::NotOwner { .. } => ERROR_ACCESS_DENIED,
@@ -136,16 +146,16 @@ pub(super) fn register(
     state: &Arc<ServicesState>,
     windows: &Arc<Mutex<WindowState>>,
     queues: &Arc<Mutex<MessageQueues>>,
+    shared: &Arc<Mutex<DesktopState>>,
 ) {
     let desktop = Desktop {
         windows: Arc::clone(windows),
         queues: Arc::clone(queues),
     };
-    let shared = Arc::new(Mutex::new(DesktopState::default()));
 
-    register_focus(registry, state, &desktop, &shared);
-    register_pointer(registry, state, &shared);
-    register_clipboard(registry, state, &shared);
+    register_focus(registry, state, &desktop, shared);
+    register_pointer(registry, state, shared);
+    register_clipboard(registry, state, shared);
 }
 
 fn register_focus(

@@ -213,6 +213,16 @@ procedure with `WM_COMMAND` and bit 16 of `wParam` set; it does not post.
   `MB_DEFBUTTON2/3/4`). It shows nothing. The identifiers follow the public
   `MB_*` values: `IDOK` 1, `IDCANCEL` 2, `IDABORT` 3, `IDRETRY` 4, `IDIGNORE` 5,
   `IDYES` 6, `IDNO` 7, `IDTRYAGAIN` 10, `IDCONTINUE` 11.
+- `IsDialogMessageA/W` implement a documented keyboard subset for a dialog. A
+  `WM_KEYDOWN` for `VK_TAB` moves the calling thread's focus to the next
+  enabled, visible `WS_TABSTOP` child, wrapping after the last and starting at
+  the first when the focus is elsewhere; `VK_RETURN` sends `WM_COMMAND` with
+  the identifier of the enabled, visible `BS_DEFPUSHBUTTON` child (or `IDOK`
+  when there is none) and that child as `lParam`; `VK_ESCAPE` sends
+  `WM_COMMAND` with `IDCANCEL` and a null `lParam`. The message must target the
+  dialog or one of its direct children. A handled key answers `TRUE`; every
+  other message, including `WM_KEYUP`, answers `FALSE`. Because the answer is
+  `TRUE`, the caller must not also dispatch the key message.
 
 ## Desktop DLLs
 
@@ -250,7 +260,13 @@ procedure with `WM_COMMAND` and bit 16 of `wParam` set; it does not post.
   the native control drawing, and the 3x5 bitmap font covers only the
   characters listed above.
 - No host input: the pointer never moves, no key is down and the clipboard is
-  process-local. A posted message is the only way to continue a modal dialog.
+  process-local. A posted message is the only way to continue a modal dialog or
+  to feed `IsDialogMessage`.
+- `IsDialogMessage` covers only `WM_KEYDOWN` with `VK_TAB`, `VK_RETURN` or
+  `VK_ESCAPE`. Shift+Tab, the arrow keys, mnemonics, `VK_SPACE` and
+  `WM_GETDLGCODE` filtering are not implemented, and a control cannot refuse a
+  key. Focus moves without `WM_KILLFOCUS`/`WM_SETFOCUS`, and `DM_SETDEFID` is
+  not applied.
 - No resource lookup for menu or title ordinals: such a control starts with
   empty text.
 - No themed drawing, no compositor and no IME.
@@ -340,17 +356,31 @@ procedure with `WM_COMMAND` and bit 16 of `wParam` set; it does not post.
   still reaches `WM_INITDIALOG`. Removing the transport, the creation
   callbacks or the posted-message drain makes the guest exit with a non-zero
   code.
-- `cargo clippy -p xenora-loader --lib -- -D warnings`: clean in this working
-  tree, which carries an unrelated `needless_borrow` fix in
-  `crates/loader/src/dbt.rs`. That fix is not part of this commit, so the
-  committed tree alone still reports the lint at `dbt.rs:1072`; strict loader
-  clippy is therefore not clean on the commit without it.
+- `cargo test -p xenora-loader --test user32_dialog_keyboard`: 1 passed. The
+  original compiled guest builds a 100x60 dialog template in memory with an
+  `OK` button (`WS_TABSTOP | BS_DEFPUSHBUTTON`, identifier 1) and a `Cancel`
+  button (`WS_TABSTOP`, identifier 2), then runs the same checks through both
+  `CreateDialogIndirectParamA` and `CreateDialogIndirectParamW`. It sets the
+  focus to `OK`, posts `WM_KEYDOWN`/`VK_TAB`, retrieves the message with
+  `GetMessageA/W`, and requires `IsDialogMessageA/W` to answer 1 and move the
+  focus to `Cancel`. It then posts `VK_RETURN` and requires `WM_COMMAND` with
+  `IDOK` and the `OK` child as `lParam`, and `VK_ESCAPE` and requires
+  `WM_COMMAND` with `IDCANCEL` and a null `lParam`. A posted `WM_KEYUP` answers
+  0 and leaves the queue empty. `EndDialog` then removes the dialog and its
+  controls. It runs at scheduler quanta 1, 64 and 1024.
+- `cargo clippy -p xenora-loader --lib -- -D warnings`: the campaign files
+  report no lint. In this working tree the run still stops on unrelated
+  in-progress `winmm` services, and the exact commit alone reports the
+  pre-existing `needless_borrow` lint at `crates/loader/src/dbt.rs:1072`;
+  neither file is part of this change. Strict loader clippy is therefore not
+  clean on the commit.
 - `python3 scripts/audit/runtime_inventory.py` regenerated
-  `docs/runtime/inventory.md` and `inventory.json`; `--check` passes. Like the
-  loader tests, it needed the broken `xenora-shader` dev-dependency
-  temporarily disabled, and because the script passes `--locked`, the matching
-  `xenora-loader` `xenora-shader` entry was temporarily removed from
-  `Cargo.lock`. Both files were restored byte-identically afterwards.
+  `docs/runtime/inventory.md` and `inventory.json` in a clean worktree of this
+  commit, and `--check` passes there. The snapshot adds `IsDialogMessageA` and
+  `IsDialogMessageW` as manual partial `user32.dll` registrations: 1617
+  canonical services and 588 manual registrations, up from 1615 and 586. The
+  example builds no guest target and does not touch the broken
+  `xenora-shader` dev-dependency, so no manifest workaround was needed.
 - The Rust renderer and the Python oracle were written separately from the same
   documented colour rules and font chart. Both implementations and the font
   chart come from this change, so this is an independent second implementation,

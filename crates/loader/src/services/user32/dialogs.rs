@@ -18,11 +18,13 @@
 //! one `MB_DEFBUTTON2` to `MB_DEFBUTTON4` selects. The caption and text are
 //! read and validated, then shown to no one.
 
+use super::desktop::DesktopState;
 use super::dialog_creation::{PreparedChild, prepare};
 use super::windows::{
-    Desktop, ERROR_INVALID_WINDOW_HANDLE, WindowState, create_dialog, read_ansi_text,
+    Desktop, ERROR_INVALID_WINDOW_HANDLE, ERROR_WINDOW_OF_OTHER_THREAD, WindowState, create_dialog,
+    dispatch_to_window, read_ansi_text,
 };
-use super::{MODULE, MessageQueues, WM_QUIT, prune_message_queues};
+use super::{MODULE, MSG_SIZE, MessageQueues, WM_QUIT, prune_message_queues};
 use crate::cpu::ExitReason;
 use crate::imports::{CallbackStart, CallbackStep, CallbackTask, ImportRegistry, ServiceStatus};
 use crate::memory::GuestMemory;
@@ -35,7 +37,14 @@ const ERROR_INVALID_DATA: u32 = 13;
 const ERROR_NO_MORE_ITEMS: u32 = 259;
 const WM_CREATE: u64 = 0x0001;
 const WM_NCCREATE: u64 = 0x0081;
+const WM_KEYDOWN: u64 = 0x0100;
+const WM_COMMAND: u64 = 0x0111;
 const WM_INITDIALOG: u64 = 0x0110;
+const VK_TAB: u32 = 0x09;
+const VK_RETURN: u32 = 0x0d;
+const VK_ESCAPE: u32 = 0x1b;
+const WS_TABSTOP: u32 = 0x0001_0000;
+const BS_DEFPUSHBUTTON: u32 = 0x0000_0001;
 const MAX_TEMPLATE_BYTES: usize = 65_536;
 const RECT_BYTES: u64 = 16;
 
@@ -500,11 +509,163 @@ fn start_modal(
     Ok(start_bootstrap(task))
 }
 
+/// A command dispatched by `IsDialogMessage` always answers TRUE, whatever
+/// the dialog procedure returned for `WM_COMMAND`.
+struct DialogCommandTask {
+    inner: Box<dyn CallbackTask>,
+}
+
+impl CallbackTask for DialogCommandTask {
+    fn resume(
+        &mut self,
+        result: u64,
+        teb: u64,
+        memory: &mut GuestMemory,
+    ) -> Result<CallbackStep, ExitReason> {
+        match self.inner.resume(result, teb, memory)? {
+            CallbackStep::Call { entry, args } => Ok(CallbackStep::Call { entry, args }),
+            CallbackStep::Return(_) => Ok(CallbackStep::Return(1)),
+        }
+    }
+}
+
+fn dialog_command(
+    desktop: &Desktop,
+    state: &ServicesState,
+    teb: u64,
+    hwnd: u64,
+    id: u64,
+    control: u64,
+    memory: &mut GuestMemory,
+) -> Result<CallbackStart, ExitReason> {
+    let start = dispatch_to_window(desktop, state, teb, hwnd, WM_COMMAND, id, control, memory)?;
+    Ok(match start {
+        CallbackStart::Return(_) => CallbackStart::Return(1),
+        CallbackStart::Call { task, entry, args } => CallbackStart::Call {
+            task: Box::new(DialogCommandTask { inner: task }),
+            entry,
+            args,
+        },
+    })
+}
+
+fn tab_stops(windows: &WindowState, dialog: u64) -> Vec<u64> {
+    let Some(parent) = windows.windows.get(&dialog) else {
+        return Vec::new();
+    };
+    parent
+        .children
+        .iter()
+        .copied()
+        .filter(|child| {
+            windows.windows.get(child).is_some_and(|window| {
+                window.enabled && window.visible && window.style & WS_TABSTOP != 0
+            })
+        })
+        .collect()
+}
+
+fn default_push_button(windows: &WindowState, dialog: u64) -> Option<(u64, u64)> {
+    let parent = windows.windows.get(&dialog)?;
+    parent.children.iter().copied().find_map(|child| {
+        windows.windows.get(&child).and_then(|window| {
+            (window.enabled && window.visible && window.style & BS_DEFPUSHBUTTON != 0)
+                .then_some((u64::from(window.id), child))
+        })
+    })
+}
+
+fn is_dialog_message(
+    desktop: &Desktop,
+    state: &ServicesState,
+    desktop_shared: &Arc<Mutex<DesktopState>>,
+    args: &crate::imports::Win64Args,
+    teb: u64,
+    memory: &mut GuestMemory,
+) -> Result<CallbackStart, ExitReason> {
+    let hwnd = args.rcx;
+    if hwnd == 0 {
+        return state.fail(teb, ERROR_INVALID_WINDOW_HANDLE, CallbackStart::Return(0));
+    }
+    if args.rdx == 0 {
+        return state.fail(teb, ERROR_NOACCESS, CallbackStart::Return(0));
+    }
+    let thread = state.thread_id_of(teb);
+    {
+        let windows = desktop.windows.lock().expect("guest windows");
+        let Some(window) = windows.windows.get(&hwnd) else {
+            return state.fail(teb, ERROR_INVALID_WINDOW_HANDLE, CallbackStart::Return(0));
+        };
+        if window.owner != thread {
+            return state.fail(teb, ERROR_WINDOW_OF_OTHER_THREAD, CallbackStart::Return(0));
+        }
+    }
+    let mut bytes = [0u8; MSG_SIZE];
+    if memory.read_bytes(args.rdx, &mut bytes).is_err() {
+        return state.fail(teb, ERROR_NOACCESS, CallbackStart::Return(0));
+    }
+    let read_u64 =
+        |offset: usize| u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap());
+    let read_u32 =
+        |offset: usize| u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap());
+    let message_window = read_u64(0);
+    let message = u64::from(read_u32(8));
+    let key = read_u64(16) as u32;
+    // A thread message has no window and is not a dialog message.
+    if message_window == 0 {
+        return Ok(CallbackStart::Return(0));
+    }
+    if message_window != hwnd {
+        let parent = desktop
+            .windows
+            .lock()
+            .expect("guest windows")
+            .windows
+            .get(&message_window)
+            .map(|window| window.parent);
+        if parent != Some(hwnd) {
+            return Ok(CallbackStart::Return(0));
+        }
+    }
+    if message != WM_KEYDOWN {
+        return Ok(CallbackStart::Return(0));
+    }
+    match key {
+        VK_TAB => {
+            let stops = {
+                let windows = desktop.windows.lock().expect("guest windows");
+                tab_stops(&windows, hwnd)
+            };
+            if stops.is_empty() {
+                return Ok(CallbackStart::Return(0));
+            }
+            let mut shared = desktop_shared.lock().expect("desktop state");
+            let focus = shared.focus_of(thread);
+            let index = stops
+                .iter()
+                .position(|child| *child == focus)
+                .map_or(0, |index| (index + 1) % stops.len());
+            shared.set_focus(thread, stops[index]);
+            Ok(CallbackStart::Return(1))
+        }
+        VK_RETURN => {
+            let (id, control) = {
+                let windows = desktop.windows.lock().expect("guest windows");
+                default_push_button(&windows, hwnd).unwrap_or((IDOK, 0))
+            };
+            dialog_command(desktop, state, teb, hwnd, id, control, memory)
+        }
+        VK_ESCAPE => dialog_command(desktop, state, teb, hwnd, IDCANCEL, 0, memory),
+        _ => Ok(CallbackStart::Return(0)),
+    }
+}
+
 pub(super) fn register(
     registry: &mut ImportRegistry,
     state: &Arc<ServicesState>,
     windows: &Arc<Mutex<WindowState>>,
     queues: &Arc<Mutex<MessageQueues>>,
+    desktop_shared: &Arc<Mutex<DesktopState>>,
 ) {
     let desktop = Desktop {
         windows: Arc::clone(windows),
@@ -570,6 +731,23 @@ pub(super) fn register(
             Ok(1)
         },
     );
+
+    let message_desktop = desktop.clone();
+    let message_state = Arc::clone(state);
+    let message_shared = Arc::clone(desktop_shared);
+    for symbol in ["IsDialogMessageA", "IsDialogMessageW"] {
+        let desktop = message_desktop.clone();
+        let state = Arc::clone(&message_state);
+        let shared = Arc::clone(&message_shared);
+        registry.register_callback_task(
+            MODULE,
+            symbol,
+            ServiceStatus::Partial,
+            move |args, teb, memory, _| {
+                is_dialog_message(&desktop, &state, &shared, args, teb, memory)
+            },
+        );
+    }
 
     // The template is always Unicode, so the A and W entry points share one
     // implementation; only the symbol a guest imports differs.
