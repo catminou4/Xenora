@@ -1,0 +1,558 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Build the SoundFont, MIDI and expected-PCM vectors for the synthesiser test.
+
+The script writes three files into ``tests/vectors``:
+
+- ``synth.sf2``: a SoundFont 2.01 bank with one preset, one instrument and one
+  looping sample, built byte by byte from the SoundFont 2.01 specification;
+- ``synth.mid``: a format 0 Standard MIDI File with a tempo event, a program
+  change, one note and an end-of-track event, built from the Standard MIDI File
+  1.0 specification;
+- ``synth.txt``: the PCM the documented synthesiser design must produce for
+  that pair, computed here from the two files with this script's own parsers.
+
+Nothing in this script calls the Rust code. Run it from the crate directory:
+``python3 tests/synth_oracle.py``.
+"""
+
+import math
+import struct
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+VECTORS = HERE / "vectors"
+
+RATE = 4000
+SAMPLE_RATE_OF_BANK = 48000
+SAMPLE_COUNT = 128
+LOOP_START = 32
+LOOP_END = 96
+
+
+def u16(value):
+    return struct.pack("<H", value & 0xFFFF)
+
+
+def u32(value):
+    return struct.pack("<I", value & 0xFFFFFFFF)
+
+
+def be16(value):
+    return struct.pack(">H", value & 0xFFFF)
+
+
+def be32(value):
+    return struct.pack(">I", value & 0xFFFFFFFF)
+
+
+def name20(text):
+    raw = text.encode("ascii")
+    return raw + b"\0" * (20 - len(raw))
+
+
+def chunk(identifier, body):
+    if len(body) % 2:
+        body += b"\0"
+    return identifier + u32(len(body)) + body
+
+
+def riff_list(form, body):
+    return chunk(b"LIST", form + body)
+
+
+def sample_values():
+    return [int(round(20000 * math.sin(2 * math.pi * 4 * index / SAMPLE_COUNT))) for index in range(SAMPLE_COUNT)]
+
+
+def build_sound_font():
+    values = sample_values()
+    smpl = b"".join(struct.pack("<h", value) for value in values)
+
+    phdr = (
+        name20("oracle piano")
+        + u16(0)  # preset
+        + u16(0)  # bank
+        + u16(0)  # bag index
+        + u32(0)
+        + u32(0)
+        + u32(0)
+        + name20("EOP")
+        + u16(0)
+        + u16(0)
+        + u16(1)
+        + u32(0)
+        + u32(0)
+        + u32(0)
+    )
+    pbag = u16(0) + u16(0) + u16(3) + u16(0)
+    pgen = (
+        u16(41)
+        + u16(0)  # instrument 0
+        + u16(43)
+        + u16(0x7F00)  # key range 0..127
+        + u16(0)
+        + u16(0)  # terminator
+    )
+    pmod = b"\0" * 10
+    inst = name20("oracle tone") + u16(0) + name20("EOI") + u16(1)
+    ibag = u16(0) + u16(0) + u16(4) + u16(0)
+    igen = (
+        u16(43)
+        + u16(0x7F00)  # key range
+        + u16(53)
+        + u16(0)  # sample identifier
+        + u16(54)
+        + u16(1)  # continuous loop
+        + u16(0)
+        + u16(0)  # terminator
+    )
+    imod = b"\0" * 10
+    shdr = (
+        name20("oracle wave")
+        + u32(0)  # start
+        + u32(SAMPLE_COUNT)  # end
+        + u32(LOOP_START)
+        + u32(LOOP_END)
+        + u32(SAMPLE_RATE_OF_BANK)
+        + bytes([60])  # original pitch
+        + bytes([0])  # pitch correction
+        + u16(0)  # sample link
+        + u16(1)  # mono sample
+        + b"\0" * 46  # terminator record
+    )
+
+    info = riff_list(
+        b"INFO",
+        chunk(b"ifil", u16(2) + u16(1))
+        + chunk(b"isng", b"EMU8000\0")
+        + chunk(b"INAM", b"oracle bank\0"),
+    )
+    sdta = riff_list(b"sdta", chunk(b"smpl", smpl))
+    pdta = riff_list(
+        b"pdta",
+        chunk(b"phdr", phdr)
+        + chunk(b"pbag", pbag)
+        + chunk(b"pgen", pgen)
+        + chunk(b"pmod", pmod)
+        + chunk(b"inst", inst)
+        + chunk(b"ibag", ibag)
+        + chunk(b"igen", igen)
+        + chunk(b"imod", imod)
+        + chunk(b"shdr", shdr),
+    )
+    body = b"sfbk" + info + sdta + pdta
+    return b"RIFF" + u32(len(body)) + body
+
+
+def variable(value):
+    out = [value & 0x7F]
+    value >>= 7
+    while value:
+        out.append((value & 0x7F) | 0x80)
+        value >>= 7
+    return bytes(reversed(out))
+
+
+def build_midi():
+    division = 96
+    track = (
+        b"\0\xff\x51\x03\x07\xa1\x20"  # tempo 500000
+        + b"\0\xc0\x00"  # program 0 on channel 0
+        + b"\0\x90\x3c\x64"  # note on, key 60, velocity 100
+        + variable(48)
+        + b"\x80\x3c\x40"  # note off at tick 48
+        + b"\0\xff\x2f\x00"  # end of track
+    )
+    header = b"MThd" + be32(6) + be16(0) + be16(1) + be16(division)
+    return header + b"MTrk" + be32(len(track)) + track
+
+
+def read_chunks(data):
+    at = 0
+    while at + 8 <= len(data):
+        identifier = data[at : at + 4]
+        size = struct.unpack("<I", data[at + 4 : at + 8])[0]
+        body = data[at + 8 : at + 8 + size]
+        yield identifier, body
+        at += 8 + size + (size & 1)
+
+
+def read_list(data, form):
+    for identifier, body in read_chunks(data):
+        if identifier == b"LIST" and body[:4] == form:
+            return body[4:]
+    raise SystemExit(f"missing {form!r} list")
+
+
+def read_records(list_body, identifier, size):
+    for chunk_id, body in read_chunks(list_body):
+        if chunk_id == identifier:
+            return [body[at : at + size] for at in range(0, len(body) - size + 1, size)]
+    raise SystemExit(f"missing {identifier!r} records")
+
+
+def parse_sound_font(data):
+    assert data[:4] == b"RIFF" and data[8:12] == b"sfbk", "not a SoundFont"
+    total = struct.unpack("<I", data[4:8])[0]
+    body = data[12 : 8 + total]
+    sdta = read_list(body, b"sdta")
+    pdta = read_list(body, b"pdta")
+    smpl = None
+    for identifier, payload in read_chunks(sdta):
+        if identifier == b"smpl":
+            smpl = list(struct.unpack("<%dh" % (len(payload) // 2), payload))
+    assert smpl is not None, "missing smpl"
+    shdr = read_records(pdta, b"shdr", 46)
+    samples = []
+    for record in shdr[:-1]:
+        samples.append(
+            {
+                "start": struct.unpack("<I", record[20:24])[0],
+                "end": struct.unpack("<I", record[24:28])[0],
+                "loop_start": struct.unpack("<I", record[28:32])[0],
+                "loop_end": struct.unpack("<I", record[32:36])[0],
+                "rate": struct.unpack("<I", record[36:40])[0],
+                "root": record[40],
+                "correction": struct.unpack("<b", record[41:42])[0],
+            }
+        )
+    phdr = read_records(pdta, b"phdr", 38)
+    pbag = read_records(pdta, b"pbag", 4)
+    pgen = read_records(pdta, b"pgen", 4)
+    inst = read_records(pdta, b"inst", 22)
+    ibag = read_records(pdta, b"ibag", 4)
+    igen = read_records(pdta, b"igen", 4)
+
+    def gens(records, first, last):
+        out = {}
+        for record in records[first:last]:
+            operand = struct.unpack("<H", record[0:2])[0]
+            amount = struct.unpack("<h", record[2:4])[0]
+            out[operand] = amount
+        return out
+
+    def ranges(values, operand):
+        if operand not in values:
+            return (0, 127)
+        amount = values[operand] & 0xFFFF
+        return (amount & 0xFF, amount >> 8)
+
+    presets = []
+    for index in range(len(phdr) - 1):
+        record = phdr[index]
+        bank = struct.unpack("<H", record[22:24])[0]
+        program = struct.unpack("<H", record[20:22])[0]
+        first = struct.unpack("<H", record[24:26])[0]
+        last = struct.unpack("<H", phdr[index + 1][24:26])[0]
+        regions = []
+        for zone in range(first, last):
+            gen_first = struct.unpack("<H", pbag[zone][0:2])[0]
+            gen_last = struct.unpack("<H", pbag[zone + 1][0:2])[0]
+            preset_gens = gens(pgen, gen_first, gen_last)
+            instrument = preset_gens.get(41)
+            if instrument is None:
+                continue
+            bag_first = struct.unpack("<H", inst[instrument][20:22])[0]
+            bag_last = struct.unpack("<H", inst[instrument + 1][20:22])[0]
+            for zone_index in range(bag_first, bag_last):
+                gen_first = struct.unpack("<H", ibag[zone_index][0:2])[0]
+                gen_last = struct.unpack("<H", ibag[zone_index + 1][0:2])[0]
+                values = gens(igen, gen_first, gen_last)
+                sample_index = values.get(53)
+                if sample_index is None:
+                    continue
+                sample = samples[sample_index]
+                key_range = ranges(values, 43)
+                vel_range = ranges(values, 44)
+                regions.append(
+                    {
+                        "key_low": key_range[0],
+                        "key_high": key_range[1],
+                        "vel_low": vel_range[0],
+                        "vel_high": vel_range[1],
+                        "sample": sample,
+                        "loop_mode": values.get(54, 0),
+                        "root": sample["root"],
+                        "tune": values.get(51, 0) * 100.0 + values.get(52, 0) + sample["correction"],
+                        "scale": float(values.get(56, 100)),
+                        "attenuation": float(values.get(48, 0) + preset_gens.get(48, 0)),
+                        "pan": float(values.get(15, 0) + preset_gens.get(15, 0)),
+                        "attack": float(values.get(34, -12000)),
+                        "hold": float(values.get(35, -12000)),
+                        "decay": float(values.get(36, -12000)),
+                        "sustain": float(values.get(37, 0)),
+                        "release": float(values.get(38, -12000)),
+                    }
+                )
+        if regions:
+            presets.append({"bank": bank, "program": program, "regions": regions})
+    return {"presets": presets, "samples": samples, "pool": smpl}
+
+
+def read_variable(data, at):
+    value = 0
+    while True:
+        byte = data[at]
+        at += 1
+        value = (value << 7) | (byte & 0x7F)
+        if not byte & 0x80:
+            return value, at
+
+
+def parse_midi(data):
+    assert data[:4] == b"MThd", "missing MThd"
+    header_length = struct.unpack(">I", data[4:8])[0]
+    division = struct.unpack(">H", data[12:14])[0]
+    at = 8 + header_length
+    events = []
+    while at + 8 <= len(data):
+        identifier = data[at : at + 4]
+        size = struct.unpack(">I", data[at + 4 : at + 8])[0]
+        body = data[at + 8 : at + 8 + size]
+        at += 8 + size
+        if identifier != b"MTrk":
+            continue
+        cursor = 0
+        tick = 0
+        running = None
+        while cursor < len(body):
+            delta, cursor = read_variable(body, cursor)
+            tick += delta
+            status = body[cursor]
+            if status & 0x80:
+                cursor += 1
+                if status < 0xF0:
+                    running = status
+            else:
+                status = running
+            if status == 0xFF:
+                meta = body[cursor]
+                cursor += 1
+                length, cursor = read_variable(body, cursor)
+                payload = body[cursor : cursor + length]
+                cursor += length
+                events.append((tick, "meta", meta, payload, 0))
+            elif status in (0xF0, 0xF7):
+                length, cursor = read_variable(body, cursor)
+                cursor += length
+            else:
+                high = status & 0xF0
+                first = body[cursor] & 0x7F
+                cursor += 1
+                if high in (0xC0, 0xD0):
+                    events.append((tick, "program" if high == 0xC0 else "pressure", status & 0x0F, first, 0))
+                else:
+                    second = body[cursor] & 0x7F
+                    cursor += 1
+                    events.append((tick, high, status & 0x0F, first, second))
+    return {"division": division, "events": events}
+
+
+def tempo_map(events):
+    changes = [(0, 500000)]
+    for tick, kind, first, second, _third in events:
+        if kind == "meta" and first == 0x51 and len(second) == 3:
+            changes.append((tick, (second[0] << 16) | (second[1] << 8) | second[2]))
+    changes.sort()
+    deduped = []
+    for tick, tempo in changes:
+        if deduped and deduped[-1][0] == tick:
+            deduped[-1] = (tick, tempo)
+        else:
+            deduped.append((tick, tempo))
+    return deduped
+
+
+def samples_at(division, tempo, tick, rate):
+    seconds = 0.0
+    done = 0
+    current = 500000
+    for change_tick, change_tempo in tempo:
+        if change_tick >= tick:
+            break
+        if change_tick > done:
+            seconds += (change_tick - done) * current / 1e6 / division
+            done = change_tick
+        current = change_tempo
+    if tick > done:
+        seconds += (tick - done) * current / 1e6 / division
+    return int(math.floor(seconds * rate + 0.5))
+
+
+def seconds_of(timecents):
+    return 2.0 ** (timecents / 1200.0)
+
+
+def centibels_to_gain(centibels):
+    return 10.0 ** (-centibels / 200.0)
+
+
+def level(voice):
+    since = float(voice["age"] - voice["stage_start"])
+    stage = voice["stage"]
+    if stage == "attack":
+        value = 1.0 if voice["attack"] <= 0 else min(since / voice["attack"], 1.0)
+    elif stage == "hold":
+        value = 1.0
+    elif stage == "decay":
+        value = (
+            voice["sustain"]
+            if voice["decay"] <= 0
+            else (1.0 - min(since / voice["decay"], 1.0)) + min(since / voice["decay"], 1.0) * voice["sustain"]
+        )
+    elif stage == "sustain":
+        value = voice["sustain"]
+    else:
+        value = 0.0 if voice["release"] <= 0 else voice["release_level"] * (1.0 - min(since / voice["release"], 1.0))
+    return max(0.0, min(1.0, value))
+
+
+def render(sound_font, midi, rate):
+    division = midi["division"]
+    tempo = tempo_map(midi["events"])
+    voices = []
+    banks = [0] * 16
+    programs = [0] * 16
+    bend = [8192] * 16
+    out = []
+    pool = sound_font["pool"]
+
+    def start(key, velocity, channel):
+        bank = 128 if channel == 9 else banks[channel]
+        program = programs[channel]
+        preset = next(
+            (item for item in sound_font["presets"] if item["bank"] == bank and item["program"] == program),
+            None,
+        )
+        if preset is None:
+            return
+        for region in preset["regions"]:
+            if not region["key_low"] <= key <= region["key_high"]:
+                continue
+            if not region["vel_low"] <= velocity <= region["vel_high"]:
+                continue
+            cents = (key - region["root"]) * region["scale"] + region["tune"] + (bend[channel] - 8192) * (200.0 / 8192.0)
+            step = (region["sample"]["rate"] / rate) * 2.0 ** (cents / 1200.0)
+            pan = max(-1.0, min(1.0, region["pan"] / 500.0))
+            theta = (pan + 1.0) * math.pi / 4.0
+            voices.append(
+                {
+                    "region": region,
+                    "channel": channel,
+                    "key": key,
+                    "position": float(region["sample"]["start"]),
+                    "step": step,
+                    "stage": "attack",
+                    "stage_start": 0,
+                    "age": 0,
+                    "release_level": 0.0,
+                    "attack": seconds_of(region["attack"]) * rate,
+                    "hold": seconds_of(region["hold"]) * rate,
+                    "decay": seconds_of(region["decay"]) * rate,
+                    "release": seconds_of(region["release"]) * rate,
+                    "sustain": centibels_to_gain(region["sustain"]),
+                    "gain": centibels_to_gain(region["attenuation"]) * velocity / 127.0,
+                    "left": math.cos(theta),
+                    "right": math.sin(theta),
+                    "released": False,
+                }
+            )
+
+    def release(key, channel):
+        for voice in voices:
+            if voice["channel"] == channel and voice["key"] == key and not voice["released"]:
+                voice["release_level"] = level(voice)
+                voice["released"] = True
+                voice["stage"] = "release"
+                voice["stage_start"] = voice["age"]
+
+    def to_i16(value):
+        scaled = max(-1.0, min(1.0, value)) * 32767.0
+        return int(math.floor(scaled + 0.5)) if scaled >= 0 else int(math.ceil(scaled - 0.5))
+
+    def render_frames(frames):
+        nonlocal voices
+        for _ in range(frames):
+            left = 0.0
+            right = 0.0
+            kept = []
+            for voice in voices:
+                if not voice["released"]:
+                    age = float(voice["age"])
+                    attack = max(0.0, voice["attack"])
+                    hold_end = attack + max(0.0, voice["hold"])
+                    decay_end = hold_end + max(0.0, voice["decay"])
+                    if age < attack:
+                        voice["stage"] = "attack"
+                    elif age < hold_end:
+                        voice["stage"] = "hold"
+                    elif age < decay_end:
+                        voice["stage"] = "decay"
+                    else:
+                        voice["stage"] = "sustain"
+                current = level(voice)
+                if voice["stage"] == "release" and current <= 0.0:
+                    continue
+                region = voice["region"]
+                sample = region["sample"]
+                index = math.floor(voice["position"])
+                if index < sample["start"] or index >= sample["end"]:
+                    continue
+                value = pool[index] / 32768.0
+                voice["position"] += voice["step"]
+                looping = region["loop_mode"] == 1 or (region["loop_mode"] == 3 and not voice["released"])
+                if looping and sample["loop_end"] > sample["loop_start"] + 1:
+                    length = float(sample["loop_end"] - sample["loop_start"])
+                    while voice["position"] >= sample["loop_end"]:
+                        voice["position"] -= length
+                voice["age"] += 1
+                amplitude = value * voice["gain"] * current
+                left += amplitude * voice["left"]
+                right += amplitude * voice["right"]
+                kept.append(voice)
+            voices = kept
+            out.append(to_i16(left))
+            out.append(to_i16(right))
+
+    now = 0
+    for tick, kind, first, second, third in sorted(midi["events"], key=lambda event: event[0]):
+        at = samples_at(division, tempo, tick, rate)
+        if at > now:
+            render_frames(at - now)
+            now = at
+        if kind == 0x90 and third:
+            start(second, third, first)
+        elif kind == 0x80 or (kind == 0x90 and not third):
+            release(second, first)
+        elif kind == "program":
+            programs[first] = second & 0x7F
+    render_frames(rate // 2)
+    return out
+
+
+def main():
+    VECTORS.mkdir(parents=True, exist_ok=True)
+    sound_font = build_sound_font()
+    midi = build_midi()
+    (VECTORS / "synth.sf2").write_bytes(sound_font)
+    (VECTORS / "synth.mid").write_bytes(midi)
+    pcm = render(parse_sound_font(sound_font), parse_midi(midi), RATE)
+    peak = max(abs(value) for value in pcm)
+    rms = math.sqrt(sum(value * value for value in pcm) / len(pcm))
+    lines = [
+        "# Generated by tests/synth_oracle.py. Do not edit by hand.",
+        f"rate {RATE}",
+        f"frames {len(pcm) // 2}",
+        f"channels 2",
+        f"peak {peak}",
+        f"rms {rms:.3f}",
+        "pcm",
+        ",".join(str(value) for value in pcm),
+    ]
+    (VECTORS / "synth.txt").write_text("\n".join(lines) + "\n")
+    print(f"wrote synth.sf2, synth.mid and synth.txt: {len(pcm)} samples, peak {peak}, rms {rms:.1f}")
+
+
+if __name__ == "__main__":
+    main()

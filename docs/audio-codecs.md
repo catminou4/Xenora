@@ -1,0 +1,383 @@
+# Standalone audio codecs
+
+`crates/audio-codecs` is a library crate named `xenora-audio-codecs`. It holds
+the audio codecs and signal processing that the guest audio path needs, written
+in safe Rust with no dependencies. It reads byte buffers and sample slices
+only: it does not touch guest memory, files, devices or threads.
+
+The crate is not yet called by `xenora-loader`, `xenora-xaudio2` or
+`xenora-audio`. Adding it changes no guest-visible behaviour.
+
+## Public sources
+
+| Area | Source |
+| --- | --- |
+| µ-law and A-law tables, bias, bit order | ITU-T Recommendation G.711 (1988) |
+| `WAVEFORMATEX`, `ADPCMWAVEFORMAT`, block framing, adaptation tables | Microsoft, *Multimedia Data Standards Update*, April 1994 |
+| `WAVE_FORMATEXTENSIBLE`, `SubFormat` GUIDs, `dwChannelMask` | Microsoft Learn, `WAVEFORMATEXTENSIBLE` |
+| ADPCM step and index tables | IMA/DVI ADPCM recommended practices, reproduced by the Microsoft update |
+| Resampler design and mixing weights | This project's own documented design |
+| FLAC container, frame, subframe and CRC rules | RFC 9639, *Free Lossless Audio Codec* (December 2024) |
+| Ogg pages, lacing, granule, CRC-32 | RFC 3533, *The Ogg Encapsulation Format Version 0* |
+| Vorbis I headers, codebooks, floors, residues, coupling, MDCT and windows | Xiph.Org, *Vorbis I Specification*, sections 2 to 10 |
+| MD5 signature | RFC 1321, *The MD5 Message-Digest Algorithm* (1992) |
+
+## Modelled behaviour
+
+### Linear PCM (`pcm`)
+
+`SampleEncoding` covers unsigned 8-bit with a 128 silence offset, signed
+16-bit, packed signed 24-bit, signed 32-bit and IEEE binary32. Decoding returns
+normalised `f32` samples; encoding clamps to full scale, rounds half away from
+zero and refuses non-finite input. Every 16-bit and 8-bit code survives an
+encode/decode round trip exactly.
+
+`WaveFormat::parse` reads a `PCMWAVEFORMAT`, `WAVEFORMATEX`, `ADPCMWAVEFORMAT`
+or `WAVEFORMATEXTENSIBLE` header. A `WAVEFORMATEXTENSIBLE` header must use the
+standard PCM or IEEE-float `SubFormat` GUID, a `dwChannelMask` with one bit per
+channel, and equal valid and container bit widths. Unknown tags and foreign
+GUIDs are reported as `Unsupported`; inconsistent block alignment, channel
+mask or extension size are reported as `Format`.
+
+### G.711 (`g711`)
+
+`encode_mulaw`, `decode_mulaw`, `encode_alaw` and `decode_alaw` implement the
+ITU-T tables for 16-bit linear input. The encoder shifts to the 14-bit µ-law or
+13-bit A-law domain, clips at the outer segment and applies the documented bit
+inversion. Decoding uses the segment expansion and bias arithmetic. Both
+directions are bit exact against the independent oracle for all 256 codes and
+all 65,536 input values.
+
+### ADPCM (`adpcm`)
+
+IMA/DVI ADPCM (`0x0011`) uses a four-byte header per channel and four-byte data
+words taken round-robin across the channels, with the low nibble first. The
+step index is clamped to 0..=88 and the tables are the fixed 89-entry step and
+16-entry index tables.
+
+Microsoft ADPCM (`0x0002`) uses seven-byte headers per channel that store every
+predictor byte, then every 16-bit step, then `iSamp2` and `iSamp1`. The data is
+a bit string in groups of `4 * channels` bits, most significant nibble first,
+so one stereo byte holds both channels of one frame. The seven standard
+predictor pairs and any seven-pair table from the format header are accepted.
+
+Both codecs provide block encoders and decoders:
+
+- The encoders search the IMA step table for the best initial index and select
+  the initial Microsoft ADPCM step from the mean sample difference. These are
+  encoder heuristics; the format does not define them, and only the written
+  codes matter.
+- Microsoft ADPCM clamps only the lower step bound in the specification. This
+  model saturates the step at 2^40 so a crafted block cannot overflow the
+  arithmetic. The bound is documented in the source; no conforming encoder
+  approaches it.
+- Wrong block lengths, out-of-range step indices, predictor indices below the
+  table or steps below 16 are refused with explicit errors.
+
+Local measurements on sine waves, from `cargo test -- --nocapture`: IMA ADPCM
+reaches 43.7 to 46.0 dB signal-to-noise ratio and Microsoft ADPCM 35.5 to
+36.6 dB for one and two channels. These are properties of this encoder
+heuristic, not of the codecs.
+
+### Resampling (`resample`)
+
+`Resampler` is a Kaiser-windowed, polyphase sinc filter for any rate pair from
+1000 Hz to 768000 Hz. It stores 256 phases with linear interpolation between
+them, normalises each phase to unity gain and widens the kernel when
+downsampling. The module documentation states the exact design.
+
+The filter is non-causal, so a streaming caller pushes input before it pulls
+output and sees `half_width` samples of look-ahead latency. `finish` drains the
+tail with zero padding up to `expected_output_frames`. The output depends only
+on absolute source positions, so pushing one chunk or many chunks gives
+bit-identical output; a test checks that for three rate pairs.
+
+Local measurements: a 1 kHz tone at 0.5 amplitude keeps 84.7 to 90.3 dB
+signal-to-noise ratio over four rate pairs, and the largest deviation from the
+oracle's exact-position kernel is about 2e-6.
+
+`InterleavedResampler` runs one resampler per channel for one to eight
+interleaved channels.
+
+### Channel mixing (`mix`)
+
+`ChannelLayout` covers mono, stereo, 5.1 (`0x3F`) and 7.1 (`0x63F`), and
+`ChannelLayout::from_mask` maps a `dwChannelMask` to one of them. The matrix
+rules are:
+
+| From | To | Rule |
+| --- | --- | --- |
+| mono | stereo, 5.1, 7.1 | copy to front left and right |
+| stereo | mono | half of the sum |
+| stereo | 5.1, 7.1 | front left and right only |
+| 5.1 | stereo | left = FL + 0.707·FC + 0.707·BL, right = FR + 0.707·FC + 0.707·BR, LFE dropped |
+| 5.1 | 7.1 | identity for the first six channels |
+| 7.1 | 5.1 | back channels add 0.707·side channels |
+| 7.1 | stereo | as 5.1, with the side pair at 0.354 |
+| 7.1 | mono | the stereo rule, averaged, with weights normalised |
+
+There is no automatic gain normalisation; a caller that needs a quieter
+downmix scales the result. The weights are this project's documented choice,
+not a measurement of any Windows mixer.
+
+### FLAC decoding (`flac`)
+
+`FlacDecoder` is a streaming decoder for RFC 9639. `push` appends bytes,
+`decode_next` returns one decoded frame at a time, `samples` returns the
+interleaved PCM of that frame and `finish` reports a stream that ends inside a
+unit. The stage machine accepts the marker, the metadata and the frames in
+chunks of any size; feeding one byte at a time gives the same PCM and the same
+frame boundaries as a single push, which a test checks for every oracle stream.
+
+Covered details:
+
+- **Metadata.** The `fLaC` marker is required. The first block must be
+  STREAMINFO and there must be only one. Every STREAMINFO field is exposed: the
+  minimum and maximum block size, the minimum and maximum frame size, the
+  sample rate, the channel count, the bit depth, the total sample count and the
+  MD5 signature. Padding, application, seek table, Vorbis comment, cuesheet,
+  picture and reserved blocks are parsed, with the seek points kept in strictly
+  increasing order with the placeholders last, the comment vendor and fields
+  kept as UTF-8, and the cuesheet catalog, lead-in, CD flag, tracks, ISRC and
+  indices kept. Block type 127 is refused and the last-block flag ends the
+  metadata section.
+- **Frame headers.** The 14-bit sync code `0x3FFE` and the reserved bit are
+  validated. Fixed blocking uses a frame number of at most 31 bits and variable
+  blocking a sample number of at most 36 bits; both are decoded with
+  minimal-length and continuation-byte checks, and the coded number must equal
+  the frame counter or the sample counter. The block size comes from codes 0 to
+  15, including the 8-bit and 16-bit forms, and the block size 65536 is refused.
+  The sample rate comes from the header table, the 8-bit kHz, the 16-bit Hz and
+  the 16-bit 10 Hz forms, or falls back to STREAMINFO when the field is zero.
+  The bit depth must match STREAMINFO.
+- **CRC.** CRC-8 over the header bytes and CRC-16 over the whole frame are
+  computed with the RFC polynomials; either mismatch is an error.
+- **Subframes.** CONSTANT, VERBATIM, FIXED for orders 0 to 4 and LPC for orders
+  1 to 32 with 1 to 15 coefficient bits and a non-negative shift are decoded.
+  Rice partitions use the 4-bit and 5-bit parameter forms, escaped partitions
+  and every partition order. Wasted bits are applied per subframe and the
+  reduced value is range checked against the declared depth before the shift
+  back.
+- **Channels and depths.** One to eight independent channels, plus the
+  left/side, side/right and mid/side assignments, are combined into interleaved
+  `i32` output. Bit depths 4 to 32 are accepted, including 12-bit and 20-bit
+  streams; the side channel of a 32-bit stream needs 33 bits internally.
+  Decoded samples are range checked against the STREAMINFO depth.
+- **Memory.** The decoder keeps one input buffer, discards consumed bytes and
+  compacts above 64 KiB, and reuses per-frame channel, residual and output
+  buffers. No allocation happens per sample and nothing grows with the number of
+  frames.
+
+Deliberate limits: the decoder does not verify the STREAMINFO MD5 itself, the
+picture payload is length checked but not retained, and the seek table is
+validated but not used, because the decoder only moves forward through pushed
+bytes. There is no RIFF or Ogg container reader and no FLAC encoder in this
+crate. The MD5 check lives in `tests/flac_files.rs`, which needs local files.
+
+
+### Ogg container and Vorbis I decoding (`ogg`, `vorbis`)
+
+`ogg::PacketReader` reads RFC 3533 pages: the capture pattern, version, header
+type, granule position, serial and sequence numbers, the CRC-32 and the lacing
+table. It joins packet fragments across pages, drops the rest of a packet the
+reader joined in the middle, refuses a page whose CRC or sequence does not
+match, and reports a chained logical stream as unsupported.
+
+`vorbis::VorbisDecoder` decodes a Vorbis I stream. It reads the identification,
+comment and setup headers; codebooks with ordered, unordered and sparse
+codeword lists and lookup types 1 and 2; floor type 1 with the line prediction
+and the integer line drawing of section 7.2.4; residue formats 0, 1 and 2; the
+square polar channel coupling; the floor and residue product; the inverse MDCT
+with the lapping window of section 4.3.1 and the overlap-add of section 4.3.8;
+and it returns interleaved 16-bit PCM in the stream channel order of section
+4.3.9, trimmed to the granule position of the last page. Codewords follow the
+"lowest free codeword of its length, in entry order" rule of section 3.2.1.
+
+Limits: floor type 0 is refused with `Unsupported`, because its curve equations
+are images in the published specification and no independent bitstream here
+uses them. Chained logical streams are refused. A stream with eight channels
+decodes without an error but did not match the reference decoder in this pass,
+so eight-channel streams are not claimed; one to six channels are verified.
+
+
+### MIDI files, SoundFont banks and synthesis (`midi`, `sf2`, `synth`)
+
+`midi::parse` reads a Standard MIDI File 1.0: the `MThd` header with format 0,
+1 or 2, the tick division, and every `MTrk` chunk with its variable-length
+delta times, running status, channel messages, system exclusive payloads and
+meta events. `.tempo_map()` collects the tempo events and starts from 120 beats
+per minute; `samples_at` turns a tick into a sample position for a rate;
+`.merged()` returns every track as one tick-ordered event list and places a
+release before a start on the same tick. A header with the SMPTE time division
+is refused with `Unsupported`.
+
+`sf2::SoundFont::parse` reads a SoundFont 2.01 bank: the `RIFF`/`sfbk` form,
+the `INFO` text, the `sdta` sample pool as 16-bit values, and the `pdta` hydra
+`phdr`, `pbag`, `pgen`, `pmod`, `inst`, `ibag`, `igen`, `imod` and `shdr`
+records. It flattens the preset tree into playable regions and applies the
+documented rules: instrument generator values are the base, preset values add
+to the attenuation and pan and to the coarse and fine tune, preset values
+replace the envelope times, the sustain level and the scale tuning, and a
+region needs the key and the velocity to fall inside both the preset range and
+the instrument range. Modulators are read but not applied. `SoundFont::find`
+returns a preset by bank and program.
+
+`synth::Synth` renders a bank with MIDI events. Its own documented design uses
+nearest-sample playback, a linear amplitude envelope with attack, hold, decay,
+sustain and release lengths taken as `2^(timecents/1200)` seconds, gain
+`10^(-attenuation/200) * velocity/127`, equal-power panning, a pitch wheel range
+of two semitones, bank 128 on channel 9, and a 16-bit interleaved stereo
+output. `render_smf` applies every event at its tick.
+
+Limits: no modulator or filter is applied, no reverb or chorus send, no
+interpolation, no 24-bit sample pool, no compressed `sm24` records and no
+sample-rate conversion beyond the pitch step. The synthesiser is a reference
+for correctness, not a production instrument.
+
+## Independent oracle
+
+`tests/codecs_oracle.py` re-derives every expectation from the published tables
+and formulas. It does not call the Rust code. It prints:
+
+- the decoded value of all 256 G.711 codes and the encoding of all 65,536
+  input values, for both laws;
+- encode and decode vectors for the five linear encodings;
+- six ADPCM blocks, including adversarial headers, with their decoded samples;
+- the input and expected output of six resampling rate pairs, evaluated at the
+  exact fractional positions instead of from the Rust phase table.
+
+`tests/oracle.rs` compares Rust against that output. `tests/codecs.rs` holds the
+behavioural tests that need no Python: published G.711 signature values,
+round trips, refusals, resampler invariants and mixing weights.
+
+`tests/flac_oracle.py streams` is a second independent implementation: it
+builds the FLAC bitstreams itself, with its own bit writer, CRC-8, CRC-16,
+Rice coder, subframe encoder, metadata builders and PCM generator, and prints
+34 cases with their expected samples. It never runs the Rust decoder and never
+reads libFLAC, the `flac` tool or FFmpeg. It covers every subframe type, LPC
+orders 1 to 32, wasted bits present and absent, the 12-, 16-, 20-, 24- and
+32-bit depths, rates from 8000 Hz to 192000 Hz plus the kHz, Hz, 10 Hz and
+STREAMINFO-fallback forms, one to eight channels, all four channel
+assignments, block sizes 192, 576 and 65535, a fixed-block-size stream with a
+short final frame, variable blocking, Rice partition orders 1 and 2, an escaped
+partition, the metadata block types 0 to 6 and 42, and five corrupt or
+truncated streams. `tests/flac.rs` compares the decoder output, the block
+boundaries, the STREAMINFO fields and the metadata against that output, and
+checks that the corrupt cases return `Format` or `Truncated` errors.
+
+`tests/flac_files.rs` is the check against FLAC files that this repository did
+not produce. It reads the paths in `XENORA_FLAC_FILES` (files or directories)
+and, for each file, decodes it and compares the MD5 of the decoded PCM with the
+signature the encoder wrote into STREAMINFO, using an MD5 written from RFC 1321
+in the test code. When a `.wav` file with the same name sits next to the FLAC
+file, the decoded PCM must also equal that source. When `/usr/bin/afconvert`
+exists, the PCM is also compared with Apple's own FLAC decoder, sample for
+sample. The test prints a skip line and returns when the variable is unset,
+because the fixture files must not be committed.
+
+## Verification status
+
+Local run on Apple Silicon (macOS, `aarch64-apple-darwin`) on 2026-12-08:
+
+- `cargo test -p xenora-audio-codecs`: 18 behaviour tests, 6 FLAC tests, 2
+  real-file tests and 5 oracle tests passed.
+- The FLAC tests decode all 29 valid oracle streams bit-exactly, decode each
+  of them again one byte at a time with identical PCM and frame boundaries, and
+  report the five corrupt streams without a panic.
+- `tests/flac_files.rs` decoded 30 tracks of a commercial soundtrack that was
+  already installed on the machine, 29 at 24-bit and one at 16-bit, all
+  44.1 kHz stereo with a 4096-sample block size, 307,454,737 samples in total.
+  Every track matched the MD5 signature written by its encoder into STREAMINFO,
+  and every track matched Apple's own FLAC decoder through `afconvert`, sample
+  for sample. The music files are local-only and are not in this repository.
+- 22 further bitstreams came from a second, independent encoder: the pure-Rust
+  `flacenc` 0.2.7 command-line tool, built in a scratch directory under `/tmp`
+  and never added to `Cargo.toml`. The sources were WAVE files synthesised by a
+  local script, and every file was first checked to encode that source without
+  loss. Together they cover 8-, 16- and 24-bit depths, 1, 2, 3, 5, 6 and 8
+  channels, rates 8000, 11025, 16000, 22050, 44100, 48000, 88200 and 96000 Hz,
+  block sizes 32, 64, 192, 240, 377, 576, 1000, 1508, 2304, 4096, 4608 and
+  32767, the CONSTANT, VERBATIM and FIXED 0 to 4 subframes, LPC orders 1, 6, 8,
+  10, 12, 20 and 24, and the independent, left/side, side/right and mid/side
+  assignments. All 22 decoded bit-identically to their source WAVE file and
+  matched the encoder's STREAMINFO MD5. Apple's decoder agreed on 17 of them;
+  it refused the three 8-bit files and the files with a 32- or 64-sample block.
+- Ogg and Vorbis: 17 unit tests cover the page CRC, the packet assembly across
+  pages and lacing, the canonical codewords of all three codeword lists, the
+  lapping windows, the inverse MDCT against a direct sum, and the floor curve
+  rendering. `tests/vectors/vorbis.txt` is generated by the separate Python
+  script `tests/vorbis_oracle.py`, which recomputes each value from the
+  specification text and shares no code with the crate.
+- Vorbis against an independent decoder: 54 real streams produced by `oggenc`
+  (Xiph libvorbis, installed with `brew install vorbis-tools` and never part of
+  the build) and decoded with `oggdec` from the same package were compared
+  sample by sample. They cover rates 8000, 11025, 16000, 22050, 32000, 44100,
+  48000, 88200 and 96000 Hz, one, two, three, four, five and six channels, and
+  qualities 0, 3, 6 and 10, plus a 269188-frame stereo music track. Every stream
+  matched with a peak difference of 1 and an RMS difference below 0.07 LSB;
+  the synthetic click stream matched exactly. Above two channels the reference
+  writes the WAVE speaker order, so the test matches each decoded channel with
+  the reference channel that carries the same signal before comparing.
+- MIDI, SoundFont and synthesis: the separate Python script
+  `tests/synth_oracle.py` builds a SoundFont 2.01 bank and a Standard MIDI File
+  byte by byte from the two specifications, parses both back with its own
+  readers, and writes the PCM its own renderer expects to
+  `tests/vectors/synth.txt`. The Rust test `tests/synth.rs` reads the same two
+  files with this crate and compares the two renderings: same length, peak
+  difference at or below 2 LSB and RMS difference below 0.5 LSB over 3000
+  stereo frames at 4000 Hz. The Rust unit tests also cover the running status,
+  the tempo map, the release ordering, the SMPTE refusal, the RIFF walk, the
+  generator ranges and offsets, and the envelope and gain formulas.
+- `cargo clippy -p xenora-audio-codecs --all-targets -- -D warnings` and
+  `cargo fmt -p xenora-audio-codecs -- --check`: no findings.
+- The test binaries are `Mach-O 64-bit executable arm64`; the crate has no
+  dependency and no `unsafe`.
+
+Not done and not claimed:
+
+- No comparison with Windows `msacm32`, DirectSound, XAudio2 or WASAPI output.
+- No Xbox or commercial game execution.
+- Apple's own FLAC reader decoded 47 of the 52 checked streams. It refused all
+  three 8-bit streams and the two streams with a 32- or 64-sample block, and it
+  also refused `flacenc` output whose last frame is shorter than the block size.
+  Those streams rest on the source comparison and the STREAMINFO MD5.
+- The independent encoder produces block sizes from 32 to 32767 only, so the
+  65535 block size, 12-bit, 20-bit and 32-bit depths, LPC orders 25 to 32, and
+  wasted bits are still covered only by the RFC-derived oracle. The encoder's
+  own output was also lossy for some block-size choices (it replaced samples
+  after the first 8192 bytes with silence); those variants were discarded by
+  comparing the source MD5 with STREAMINFO before use.
+- No comparison with libFLAC, FFmpeg or the `flac` tool was made, because none
+  of them is installed and `afconvert` cannot write FLAC on this machine:
+  its FLAC writer produces a file that it cannot reopen.
+- No MIDI or SoundFont support, and no RIFF reader in this crate.
+- No eight-channel Vorbis stream matches the reference yet: the decoder runs
+  without an error, but its output differs from `oggdec` by a wide margin. The
+  reference WAVE also carries energy in channels the source left silent, so the
+  comparison itself needs a closer look before either side is trusted.
+- Floor type 0 is refused, so a stream that uses it is not decoded.
+- No Vorbis encoder is provided; the crate decodes only.
+- No independent reviewer has accepted this component.
+
+## Commands
+
+```sh
+cargo test -p xenora-audio-codecs
+cargo clippy -p xenora-audio-codecs --all-targets -- -D warnings
+cargo fmt -p xenora-audio-codecs -- --check
+python3 crates/audio-codecs/tests/codecs_oracle.py g711
+python3 crates/audio-codecs/tests/flac_oracle.py streams
+# Local-only, needs real FLAC files that are not in this repository:
+XENORA_FLAC_FILES=/path/to/album cargo test -p xenora-audio-codecs --release \
+    --test flac_files -- --nocapture
+# Ogg Vorbis: the container and numeric vectors regenerate with Python alone,
+# the real streams need the external `oggenc` and `oggdec` tools:
+python3 crates/audio-codecs/tests/vorbis_oracle.py
+XENORA_VORBIS_FILES=/tmp/vorbisfix/src cargo test -p xenora-audio-codecs --release --test vorbis
+
+# Local-only second encoder for extra parameters, never a crate dependency:
+cargo install flacenc-bin --root /tmp/flacenc-tool
+```
+
+The oracle tests need `python3`; they fail, rather than skip, when it is
+missing.
