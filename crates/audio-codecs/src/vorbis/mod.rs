@@ -242,20 +242,6 @@ impl Stream {
             }
         }
 
-        if std::env::var_os("XENORA_VORBIS_DEBUG").is_some() && state.produced == 0 {
-            for channel in 0..setup.channels {
-                let residue_max = state.spectrum[channel]
-                    .iter()
-                    .fold(0f32, |a, &b| a.max(b.abs()));
-                let curve_max = state.curve[channel]
-                    .iter()
-                    .fold(0f32, |a, &b| a.max(b.abs()));
-                eprintln!(
-                    "debug ch{channel} n={n} residue_max={residue_max} curve_max={curve_max} dnd={}",
-                    state.do_not_decode[channel]
-                );
-            }
-        }
         let window = window_for(
             &mut state.windows,
             setup.short,

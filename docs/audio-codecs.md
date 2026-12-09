@@ -195,9 +195,9 @@ and it returns interleaved 16-bit PCM in the stream channel order of section
 
 Limits: floor type 0 is refused with `Unsupported`, because its curve equations
 are images in the published specification and no independent bitstream here
-uses them. Chained logical streams are refused. A stream with eight channels
-decodes without an error but did not match the reference decoder in this pass,
-so eight-channel streams are not claimed; one to six channels are verified.
+uses them. Chained logical streams are refused. One to eight channels are
+verified; above six channels the reference PCM must come from `ogg123`, because
+`oggdec` 1.4.3 writes a corrupt multichannel WAVE.
 
 
 ### MIDI files, SoundFont banks and synthesis (`midi`, `sf2`, `synth`)
@@ -359,6 +359,12 @@ Local run on Apple Silicon (macOS, `aarch64-apple-darwin`) on 2026-12-08:
   the synthetic click stream matched exactly. Above two channels the reference
   writes the WAVE speaker order, so the test matches each decoded channel with
   the reference channel that carries the same signal before comparing.
+- Vorbis with seven and eight channels: streams encoded by `oggenc` from
+  generated multitone sources at 44.1 kHz, qualities 0, 3, 6 and 10, and
+  eight-channel streams at 48 and 96 kHz, matched `ogg123 -d wav` from the same
+  package with a peak difference of 1 LSB and an RMS difference at or below
+  0.041 LSB. `oggdec` 1.4.3 was not used for these: its seven- and eight-channel
+  WAVE output reaches full scale and matches no source channel.
 - MIDI, SoundFont and synthesis: the separate Python script
   `tests/synth_oracle.py` builds a SoundFont 2.01 bank and a Standard MIDI File
   byte by byte from the two specifications, parses both back with its own
@@ -392,10 +398,9 @@ Not done and not claimed:
   of them is installed and `afconvert` cannot write FLAC on this machine:
   its FLAC writer produces a file that it cannot reopen.
 - No MIDI or SoundFont support, and no RIFF reader in this crate.
-- No eight-channel Vorbis stream matches the reference yet: the decoder runs
-  without an error, but its output differs from `oggdec` by a wide margin. The
-  reference WAVE also carries energy in channels the source left silent, so the
-  comparison itself needs a closer look before either side is trusted.
+- `oggdec` 1.4.3 corrupts the WAVE file it writes above six channels, so the
+  seven- and eight-channel comparisons use `ogg123 -d wav` from the same
+  package. Those streams are generated locally and none is committed.
 - Floor type 0 is refused, so a stream that uses it is not decoded.
 - No Vorbis encoder is provided; the crate decodes only.
 - No independent reviewer has accepted this component.
@@ -412,7 +417,8 @@ python3 crates/audio-codecs/tests/flac_oracle.py streams
 XENORA_FLAC_FILES=/path/to/album cargo test -p xenora-audio-codecs --release \
     --test flac_files -- --nocapture
 # Ogg Vorbis: the container and numeric vectors regenerate with Python alone,
-# the real streams need the external `oggenc` and `oggdec` tools:
+# the real streams need the external `oggenc`, `oggdec` and, above six
+# channels, `ogg123` tools:
 python3 crates/audio-codecs/tests/vorbis_oracle.py
 XENORA_VORBIS_FILES=/tmp/vorbisfix/src cargo test -p xenora-audio-codecs --release --test vorbis
 

@@ -9,9 +9,12 @@
 //!
 //! The reference WAVE files come from an independent decoder, never from this
 //! crate: `oggenc` (the Xiph encoder, built around libvorbis) writes the stream
-//! and `oggdec` (libvorbis) writes the reference PCM. The fixtures stay outside
-//! the repository because they need those tools to be regenerated; the
-//! container and numeric vectors that need no external tool are committed in
+//! and `oggdec` (libvorbis) writes the reference PCM up to six channels. Above
+//! six channels use `ogg123 -d wav` from the same package instead: version
+//! 1.4.3 of `oggdec` writes a corrupt multichannel WAVE, with full-scale peaks
+//! and content that matches no source channel. The fixtures stay outside the
+//! repository because they need those tools to be regenerated; the container
+//! and numeric vectors that need no external tool are committed in
 //! `tests/vectors/vorbis.txt`.
 
 use std::fs;
