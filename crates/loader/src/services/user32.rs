@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 mod desktop;
 mod dialogs;
 mod menus;
+mod message;
 mod paint;
 mod windows;
 
@@ -21,9 +22,9 @@ const ERROR_NOT_ENOUGH_QUOTA: u32 = 1816;
 const MAX_POSTED_MESSAGES: usize = 10_000;
 const MSG_SIZE: usize = 48;
 const WM_CLOSE: u32 = 0x0010;
-const WM_USER: u32 = 0x0400;
-const WM_APP_LAST: u32 = 0xbfff;
 const WM_QUIT: u32 = 0x0012;
+#[cfg(test)]
+const WM_USER: u32 = 0x0400;
 const PM_REMOVE: u32 = 0x0001;
 const PM_NOYIELD: u32 = 0x0002;
 // WinUser.h defines the category selectors as QS flags in the high word.
@@ -182,52 +183,51 @@ fn register_message_queues(
         );
     }
 
-    let windows = Arc::clone(windows);
-    let queues = Arc::clone(queues);
-    let state = Arc::clone(state);
-    registry.register_with_status(
-        MODULE,
-        "PostMessageA",
-        ServiceStatus::Partial,
-        move |args, cpu, _| {
-            // A flat synthetic window can receive WM_CLOSE and application-
-            // defined messages. There is no broadcasting or host input.
-            let message = args.rdx as u32;
-            if matches!(args.rcx, 0 | 0xffff) {
-                return state.fail(cpu.gs_base, ERROR_NOT_SUPPORTED, 0);
-            }
-            if message != WM_CLOSE && !(WM_USER..=WM_APP_LAST).contains(&message) {
-                return state.fail(cpu.gs_base, ERROR_NOT_SUPPORTED, 0);
-            }
-            // Keep ownership validation and insertion ordered with destruction.
-            let windows = windows.lock().expect("guest window state");
-            let Some(owner) = windows.owner_of(args.rcx) else {
-                return state.fail(cpu.gs_base, ERROR_INVALID_WINDOW_HANDLE, 0);
-            };
-            let mut queues = queues.lock().expect("guest message queues");
-            prune_message_queues(&state, &mut queues);
-            let owner_alive = if owner == state.thread_id {
-                state.main_thread_alive()
-            } else {
-                state.worker_object(owner).is_some()
-            };
-            if !owner_alive {
-                return state.fail(cpu.gs_base, ERROR_INVALID_WINDOW_HANDLE, 0);
-            }
-            let queue = queues.entry(owner).or_default();
-            if queue.len() >= MAX_POSTED_MESSAGES {
-                return state.fail(cpu.gs_base, ERROR_NOT_ENOUGH_QUOTA, 0);
-            }
-            queue.push_back(PostedMessage {
-                hwnd: args.rcx,
-                message,
-                wparam: args.r8,
-                lparam: args.r9,
-                time: state.uptime_millis() as u32,
-            });
-            Ok(1)
-        },
-    );
+    for symbol in ["PostMessageA", "PostMessageW"] {
+        let windows = Arc::clone(windows);
+        let queues = Arc::clone(queues);
+        let state = Arc::clone(state);
+        registry.register_with_status(
+            MODULE,
+            symbol,
+            ServiceStatus::Partial,
+            move |args, cpu, _| {
+                // A window can receive any posted message. There is no
+                // broadcasting and no host input.
+                let message = args.rdx as u32;
+                if matches!(args.rcx, 0 | 0xffff) {
+                    return state.fail(cpu.gs_base, ERROR_NOT_SUPPORTED, 0);
+                }
+                // Keep ownership validation and insertion ordered with destruction.
+                let windows = windows.lock().expect("guest window state");
+                let Some(owner) = windows.owner_of(args.rcx) else {
+                    return state.fail(cpu.gs_base, ERROR_INVALID_WINDOW_HANDLE, 0);
+                };
+                let mut queues = queues.lock().expect("guest message queues");
+                prune_message_queues(&state, &mut queues);
+                let owner_alive = if owner == state.thread_id {
+                    state.main_thread_alive()
+                } else {
+                    state.worker_object(owner).is_some()
+                };
+                if !owner_alive {
+                    return state.fail(cpu.gs_base, ERROR_INVALID_WINDOW_HANDLE, 0);
+                }
+                let queue = queues.entry(owner).or_default();
+                if queue.len() >= MAX_POSTED_MESSAGES {
+                    return state.fail(cpu.gs_base, ERROR_NOT_ENOUGH_QUOTA, 0);
+                }
+                queue.push_back(PostedMessage {
+                    hwnd: args.rcx,
+                    message,
+                    wparam: args.r8,
+                    lparam: args.r9,
+                    time: state.uptime_millis() as u32,
+                });
+                Ok(1)
+            },
+        );
+    }
 }
 
 pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
@@ -245,6 +245,7 @@ fn register_with_windows(
     queues: Arc<Mutex<MessageQueues>>,
 ) {
     register_message_queues(registry, state, &windows, &queues);
+    message::register(registry, state, &windows, &queues);
     windows::register(registry, state, &windows, &queues);
     desktop::register(registry, state, &windows, &queues);
     menus::register(registry, state, &windows, &queues);

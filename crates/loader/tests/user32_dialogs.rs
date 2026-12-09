@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! An original compiled PE drives both modal dialog entry points and the
+//! synchronous and posted message paths end to end.
+
+use std::path::Path;
+use std::process::Command;
+use std::sync::Arc;
+
+use xenora_loader::probe::{ProbeConfig, probe_pe_bytes};
+use xenora_loader::startup::{StartupLayout, run_synthetic_startup_scheduled};
+use xenora_loader::{
+    ExitReason, ImportRegistry, MockClock, ServicesState, register_standard_services,
+};
+
+#[test]
+fn both_modal_dialogs_receive_synchronous_and_posted_commands() {
+    let directory = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("user32-dialogs-{}", std::process::id()));
+    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/compat_fixtures/build-user32-dialogs.sh");
+    let build = Command::new("sh")
+        .arg(script)
+        .arg(&directory)
+        .output()
+        .expect("build the original dialog guest");
+    assert!(build.status.success(), "{build:?}");
+
+    let bytes = std::fs::read(directory.join("user32-dialogs.exe")).unwrap();
+    let inspected = probe_pe_bytes(&bytes, &ProbeConfig::default()).expect("inspect fixture PE");
+    assert_eq!(inspected.import_error, None);
+    for symbol in [
+        "DialogBoxIndirectParamA",
+        "DialogBoxIndirectParamW",
+        "SendMessageA",
+        "SendMessageW",
+        "PostMessageA",
+        "PostMessageW",
+        "GetMessageA",
+        "PostQuitMessage",
+    ] {
+        assert!(
+            inspected.imports.iter().any(|entry| {
+                entry.dll.eq_ignore_ascii_case("user32.dll") && entry.symbol == symbol
+            }),
+            "missing user32.dll!{symbol}",
+        );
+    }
+
+    let clock = Arc::new(MockClock::new(116_444_736_000_000_000));
+    let state = Arc::new(ServicesState::new(clock));
+    let mut registry = ImportRegistry::new();
+    register_standard_services(&mut registry, Arc::clone(&state));
+    let result = run_synthetic_startup_scheduled(
+        &bytes,
+        StartupLayout {
+            image_base: 0x1_5000_0000,
+            stack_top: 0x2_0001_0000,
+            tls_base: 0x3_0000_0000,
+        },
+        registry,
+        Arc::clone(&state),
+        500_000,
+        64,
+        |_| {},
+    )
+    .expect("start the original dialog guest");
+    assert_eq!(result.execution.exit_reason, ExitReason::ProcessExit(0));
+    assert!(result.dbt_metrics.dbt_dispatches > 0);
+    assert_eq!(state.exit_status(), Some(0));
+}

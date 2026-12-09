@@ -5,7 +5,9 @@ crate that parses the binary formats, the `user32.dll` desktop services that own
 windows, menus and input state, and the small `comctl32`, `uxtheme`, `dwmapi` and
 `imm32` surfaces. Everything is process-local and deterministic. No window is shown and no host
 input is read, but `WM_PAINT` renders a window and its children into an
-in-memory RGBA surface that a test can read pixel by pixel.
+in-memory RGBA surface that a test can read pixel by pixel. Messages travel
+synchronously through `SendMessageA/W` or through the posted queue that
+`GetMessageA/W` drains; modal dialogs run on that queue.
 
 ## `xenora-ui-controls`
 
@@ -70,6 +72,26 @@ regenerated for this change.
 - State per control: text, id, parent, children, rectangle, style, menu,
   enabled/visible flags, check state, list-box items and selection, `EM_SETSEL`
   selection, and a `ScrollBar` with range, page and position.
+
+## Messages
+
+`message.rs` owns the synchronous and posted transport.
+
+- `SendMessageA/W` calls the target immediately and returns its result. A
+  dialog procedure receives `WM_INITDIALOG`, `WM_COMMAND` and every other
+  message; a guest window calls its window procedure; a system control answers
+  through the host control model, with `DefWindowProc`-style zero for a message
+  the model does not own. `WM_SETFONT` is accepted and marks the control dirty.
+  The template is always Unicode, so the A and W forms share one handler.
+- `PostMessageA/W`, `PostThreadMessageA/W` and `PeekMessageA/W` fill the
+  owner thread's queue. `GetMessageA/W` removes one matching message and writes
+  the 48-byte `MSG`; it answers zero for `WM_QUIT`. This runtime has no host
+  input and cannot block a guest thread, so an empty queue answers `-1` with
+  `ERROR_NO_MORE_ITEMS` (259) instead of waiting.
+- `PostQuitMessage` posts `WM_QUIT` to the calling thread. A dialog procedure
+  and a guest message loop can both terminate on it.
+- `SendMessage` refuses a window owned by another guest thread with
+  `ERROR_WINDOW_OF_OTHER_THREAD`; blocking cross-thread sends are not modelled.
 
 ## Painting
 
@@ -175,8 +197,14 @@ procedure with `WM_COMMAND` and bit 16 of `wParam` set; it does not post.
   template, create the dialog and its controls, deliver `WM_INITDIALOG` to the
   guest procedure and return the dialog handle. The template is always Unicode,
   so both names share one implementation. `EndDialog` ends a modeless dialog.
-- `DialogBoxIndirectParamA/W` return `ERROR_CALL_NOT_IMPLEMENTED` (120) and
-  `-1`, because this runtime has no nested modal message loop.
+- `DialogBoxIndirectParamA/W` parse the same templates, create every child at
+  its `MapDialogRect` geometry, deliver `WM_INITDIALOG`, then run a cooperative
+  modal loop. The loop removes posted messages for the dialog, calls the dialog
+  procedure for each one, and stops when the procedure calls `EndDialog`; the
+  dialog and its children are removed and the `EndDialog` result is returned.
+  The A and W forms share one implementation. With no host input, a dialog that
+  posts no message and does not end during `WM_INITDIALOG` returns `-1` with
+  `ERROR_NO_MORE_ITEMS`.
 - `MessageBoxA/W` is documented as a headless policy: it validates the text and
   caption pointers and the button and icon bits, then returns the identifier of
   the box's default button (the first button, or the one named by
@@ -220,13 +248,14 @@ procedure with `WM_COMMAND` and bit 16 of `wParam` set; it does not post.
   the native control drawing, and the 3x5 bitmap font covers only the
   characters listed above.
 - No host input: the pointer never moves, no key is down and the clipboard is
-  process-local.
+  process-local. A posted message is the only way to continue a modal dialog.
 - No resource lookup for menu or title ordinals: such a control starts with
   empty text.
-- No modal dialog loop, no themed drawing, no compositor and no IME.
-- `CreateDialogIndirectParamA/W` create a modeless dialog. No modal dialog loop
-  exists, so `DialogBoxIndirectParamA/W` are stubs. `MessageBoxA/W` accepts a
-  terminated caption or text string only.
+- No themed drawing, no compositor and no IME.
+- `CreateDialogIndirectParamA/W` create a modeless dialog;
+  `DialogBoxIndirectParamA/W` create a modal one and drive it with posted
+  messages. `MessageBoxA/W` accepts a terminated caption or text string only
+  and still returns the default button without showing a box.
 - The window table has no Z-order, so `GetWindow(GW_HWNDFIRST/GW_HWNDNEXT)`
   walks creation order, not stacking order.
 - `CreateWindowExA` refuses a non-zero extended style and per-class extra
@@ -271,6 +300,18 @@ procedure with `WM_COMMAND` and bit 16 of `wParam` set; it does not post.
   not build at this revision and is outside this change; the manifest was
   restored afterwards. The loader test target does not compile while that crate
   is broken.
+- `cargo test -p xenora-loader --test user32_dialogs`: 1 passed. The original
+  compiled guest builds a classic `DLGTEMPLATE` in memory and calls
+  `DialogBoxIndirectParamA` and then `DialogBoxIndirectParamW`. Inside
+  `WM_INITDIALOG` it checks the button at the `MapDialogRect` geometry
+  `(15,15)-(105,36)`, its `OK` text, synchronous `WM_SETTEXT`,
+  `WM_SETFONT`, `WM_GETTEXTLENGTH` and `WM_COMMAND` through `SendMessageA/W`,
+  then posts `WM_SETFONT` and `WM_COMMAND` and requires the modal loop to
+  deliver both before `EndDialog` returns 42 and 43. It also checks that the
+  dialog and child are gone, that the queue is empty, that a thread message is
+  retrieved by `GetMessageA`, and that `PostQuitMessage` makes `GetMessageA`
+  return zero. Removing the transport, the dialog procedure dispatch or the
+  posted-message drain makes the guest exit with a non-zero code.
 - `cargo clippy -p xenora-loader --lib -- -D warnings`: clean in this working
   tree, which carries an unrelated `needless_borrow` fix in
   `crates/loader/src/dbt.rs`. That fix is not part of this commit, so the

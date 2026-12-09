@@ -53,6 +53,7 @@ const GW_ENABLEDPOPUP: u32 = 6;
 const WM_PAINT: u64 = 0x000f;
 const WM_SETTEXT: u64 = 0x000c;
 const WM_GETTEXT: u64 = 0x000d;
+const WM_SETFONT: u64 = 0x0030;
 const WM_GETTEXTLENGTH: u64 = 0x000e;
 const WM_ENABLE: u64 = 0x000a;
 const WM_CHAR: u64 = 0x0102;
@@ -143,6 +144,9 @@ pub(super) struct Window {
     pub ex_style: u32,
     pub text: Vec<u8>,
     pub menu: u64,
+    /// The dialog procedure, for a dialog created from a template. Zero for
+    /// every other window, which answers through its class or system model.
+    pub dialog_proc: u64,
     pub enabled: bool,
     pub visible: bool,
     pub showing: bool,
@@ -174,6 +178,7 @@ impl Window {
             ex_style: 0,
             text: Vec::new(),
             menu: 0,
+            dialog_proc: 0,
             enabled: true,
             visible: false,
             showing: false,
@@ -992,6 +997,10 @@ pub(super) fn dispatch_system_message(
             Some(u64::from(copied))
         }
         WM_GETTEXTLENGTH => Some(window.text.len() as u64),
+        WM_SETFONT => {
+            window.dirty = true;
+            Some(1)
+        }
         WM_ENABLE => {
             window.enabled = wparam != 0;
             Some(0)

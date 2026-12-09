@@ -3,11 +3,15 @@
 //! Dialog templates, the modeless dialog engine and `MessageBox`.
 //!
 //! `CreateDialogIndirectParamA` and `CreateDialogIndirectParamW` read a
-//! `DLGTEMPLATE` or `DLGTEMPLATEEX` from
-//! guest memory, creates the dialog and its controls, and sends
-//! `WM_INITDIALOG`. `DialogBoxIndirectParamA` is refused because a modal
-//! dialog needs a nested message loop that this cooperative runtime does not
-//! have.
+//! `DLGTEMPLATE` or `DLGTEMPLATEEX` from guest memory, create the dialog and
+//! its controls, and send `WM_INITDIALOG`.
+//!
+//! `DialogBoxIndirectParamA` and `DialogBoxIndirectParamW` use the same
+//! creation path and then run a cooperative modal loop. The loop takes posted
+//! messages for the dialog from the owner thread's queue and calls the dialog
+//! procedure until it calls `EndDialog`. It has no host input: a dialog that
+//! posts no message and does not end during `WM_INITDIALOG` returns `-1` with
+//! `ERROR_NO_MORE_ITEMS`.
 //!
 //! `MessageBoxA/W` cannot wait for a user. Xenora's documented headless
 //! policy answers with the box's **default button**: the first button, or the
@@ -17,7 +21,7 @@
 use super::windows::{
     Desktop, ERROR_INVALID_WINDOW_HANDLE, WindowState, create_dialog, read_ansi_text,
 };
-use super::{MODULE, MessageQueues};
+use super::{MODULE, MessageQueues, WM_QUIT, prune_message_queues};
 use crate::cpu::ExitReason;
 use crate::imports::{CallbackStart, CallbackStep, CallbackTask, ImportRegistry, ServiceStatus};
 use crate::memory::GuestMemory;
@@ -27,7 +31,7 @@ use std::sync::{Arc, Mutex};
 use xenora_ui_controls::dialog::{BaseUnits, DialogRect, map_dialog_rect, parse_template};
 
 const ERROR_INVALID_DATA: u32 = 13;
-const ERROR_CALL_NOT_IMPLEMENTED: u32 = 120;
+const ERROR_NO_MORE_ITEMS: u32 = 259;
 const WM_INITDIALOG: u64 = 0x0110;
 const MAX_TEMPLATE_BYTES: usize = 65_536;
 const RECT_BYTES: u64 = 16;
@@ -55,11 +59,26 @@ const IDCONTINUE: u64 = 11;
 
 struct DialogRecord {
     base: BaseUnits,
+    modal: bool,
 }
 
 #[derive(Default)]
 pub(super) struct DialogState {
     dialogs: BTreeMap<u64, DialogRecord>,
+    /// Results written by `EndDialog` for a modal dialog, until its task reads
+    /// them. A modeless dialog never inserts one.
+    results: BTreeMap<u64, u64>,
+}
+
+fn set_dialog_proc(windows: &Arc<Mutex<WindowState>>, hwnd: u64, procedure: u64) {
+    if let Some(window) = windows
+        .lock()
+        .expect("guest windows")
+        .windows
+        .get_mut(&hwnd)
+    {
+        window.dialog_proc = procedure;
+    }
 }
 
 fn read_template(memory: &GuestMemory, address: u64) -> Result<Vec<u8>, u32> {
@@ -145,6 +164,178 @@ impl CallbackTask for InitDialogTask {
         self.committed = true;
         Ok(CallbackStep::Return(self.hwnd))
     }
+}
+
+fn modal_refuse(state: &ServicesState, teb: u64, error: u32) -> CallbackStart {
+    state.set_last_error(teb, error);
+    CallbackStart::Return(u64::MAX)
+}
+
+struct ModalTask {
+    state: Arc<ServicesState>,
+    desktop: Desktop,
+    dialogs: Arc<Mutex<DialogState>>,
+    hwnd: u64,
+    procedure: u64,
+    owner: u32,
+    finished: bool,
+}
+
+impl ModalTask {
+    fn take_result(&self) -> Option<u64> {
+        self.dialogs
+            .lock()
+            .expect("dialog state")
+            .results
+            .remove(&self.hwnd)
+    }
+
+    fn alive(&self) -> bool {
+        self.desktop
+            .windows
+            .lock()
+            .expect("guest windows")
+            .windows
+            .contains_key(&self.hwnd)
+    }
+
+    fn finish(&mut self) {
+        if self.finished {
+            return;
+        }
+        self.finished = true;
+        {
+            let mut shared = self.dialogs.lock().expect("dialog state");
+            shared.dialogs.remove(&self.hwnd);
+            shared.results.remove(&self.hwnd);
+        }
+        self.desktop.remove_window(self.hwnd, None);
+    }
+}
+
+impl Drop for ModalTask {
+    fn drop(&mut self) {
+        self.finish();
+    }
+}
+
+impl CallbackTask for ModalTask {
+    fn resume(
+        &mut self,
+        _: u64,
+        teb: u64,
+        _: &mut GuestMemory,
+    ) -> Result<CallbackStep, ExitReason> {
+        if let Some(result) = self.take_result() {
+            self.finish();
+            return Ok(CallbackStep::Return(result));
+        }
+        let next = {
+            let mut queues = self.desktop.queues.lock().expect("guest message queues");
+            prune_message_queues(&self.state, &mut queues);
+            let queue = queues.entry(self.owner).or_default();
+            let index = queue.iter().position(|message| {
+                message.hwnd == self.hwnd || (message.hwnd == 0 && message.message == WM_QUIT)
+            });
+            index.and_then(|index| queue.remove(index))
+        };
+        let Some(message) = next else {
+            // No host input can arrive, so a dialog that posts nothing cannot
+            // make progress. It ends with the transport's documented failure.
+            self.finish();
+            self.state.set_last_error(teb, ERROR_NO_MORE_ITEMS);
+            return Ok(CallbackStep::Return(u64::MAX));
+        };
+        if message.message == WM_QUIT {
+            self.finish();
+            return Ok(CallbackStep::Return(0));
+        }
+        if !self.alive() {
+            self.finish();
+            self.state.set_last_error(teb, ERROR_INVALID_WINDOW_HANDLE);
+            return Ok(CallbackStep::Return(u64::MAX));
+        }
+        Ok(CallbackStep::Call {
+            entry: self.procedure,
+            args: [
+                self.hwnd,
+                u64::from(message.message),
+                message.wparam,
+                message.lparam,
+            ],
+        })
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn start_modal(
+    desktop: &Desktop,
+    state: &Arc<ServicesState>,
+    windows: &Arc<Mutex<WindowState>>,
+    shared: &Arc<Mutex<DialogState>>,
+    args: &crate::imports::Win64Args,
+    teb: u64,
+    memory: &mut GuestMemory,
+) -> Result<CallbackStart, ExitReason> {
+    let owner = state.thread_id_of(teb);
+    let procedure = args.r9;
+    let init_parameter = args.get(4, memory).map_err(ExitReason::MemoryFault)?;
+    if procedure == 0 || memory.fetch_instruction_byte(procedure).is_err() {
+        return Ok(modal_refuse(state, teb, ERROR_INVALID_PARAMETER));
+    }
+    let parent = args.r8;
+    if parent != 0
+        && !windows
+            .lock()
+            .expect("guest windows")
+            .windows
+            .contains_key(&parent)
+    {
+        return Ok(modal_refuse(state, teb, ERROR_INVALID_WINDOW_HANDLE));
+    }
+    let bytes = match read_template(memory, args.rdx) {
+        Ok(bytes) => bytes,
+        Err(error) => return Ok(modal_refuse(state, teb, error)),
+    };
+    let template = match parse_template(&bytes) {
+        Ok(template) => template,
+        Err(_) => return Ok(modal_refuse(state, teb, ERROR_INVALID_DATA)),
+    };
+    let base = match template.font.as_ref() {
+        Some(font) => BaseUnits::from_font(font.point_size, 96).unwrap_or(BaseUnits::SHELL_8PT),
+        None => BaseUnits::SYSTEM,
+    };
+    let hwnd = match create_dialog(windows, owner, parent, &template, base) {
+        Ok(hwnd) => hwnd,
+        Err(error) => return Ok(modal_refuse(state, teb, error)),
+    };
+    set_dialog_proc(windows, hwnd, procedure);
+    shared
+        .lock()
+        .expect("dialog state")
+        .dialogs
+        .insert(hwnd, DialogRecord { base, modal: true });
+    let first_control = windows
+        .lock()
+        .expect("guest windows")
+        .windows
+        .get(&hwnd)
+        .and_then(|window| window.children.first().copied())
+        .unwrap_or(0);
+    let task = ModalTask {
+        state: Arc::clone(state),
+        desktop: desktop.clone(),
+        dialogs: Arc::clone(shared),
+        hwnd,
+        procedure,
+        owner,
+        finished: false,
+    };
+    Ok(CallbackStart::Call {
+        task: Box::new(task),
+        entry: procedure,
+        args: [hwnd, WM_INITDIALOG, first_control, init_parameter],
+    })
 }
 
 pub(super) fn register(
@@ -288,11 +479,12 @@ pub(super) fn register(
                     .get(&hwnd)
                     .and_then(|window| window.children.first().copied())
                     .unwrap_or(0);
+                set_dialog_proc(&create_windows, hwnd, procedure);
                 create_shared
                     .lock()
                     .expect("dialog state")
                     .dialogs
-                    .insert(hwnd, DialogRecord { base });
+                    .insert(hwnd, DialogRecord { base, modal: false });
                 let task = InitDialogTask {
                     desktop: create_desktop.clone(),
                     dialogs: Arc::clone(&create_shared),
@@ -326,8 +518,11 @@ pub(super) fn register(
                 return end_state.fail(teb, ERROR_INVALID_WINDOW_HANDLE, 0);
             }
             let mut shared = end_shared.lock().expect("dialog state");
-            if shared.dialogs.remove(&args.rcx).is_none() {
+            let Some(record) = shared.dialogs.remove(&args.rcx) else {
                 return end_state.fail(teb, ERROR_INVALID_WINDOW_HANDLE, 0);
+            };
+            if record.modal {
+                shared.results.insert(args.rcx, args.rdx);
             }
             drop(shared);
             end_desktop.remove_window(args.rcx, None);
@@ -335,13 +530,27 @@ pub(super) fn register(
         },
     );
 
-    let stub_state = Arc::clone(state);
     for symbol in ["DialogBoxIndirectParamA", "DialogBoxIndirectParamW"] {
-        let stub_state = Arc::clone(&stub_state);
-        registry.register_with_status(MODULE, symbol, ServiceStatus::Stub, move |_, cpu, _| {
-            stub_state.set_last_error(cpu.gs_base, ERROR_CALL_NOT_IMPLEMENTED);
-            Ok(u64::MAX)
-        });
+        let modal_state = Arc::clone(state);
+        let modal_windows = Arc::clone(windows);
+        let modal_shared = Arc::clone(&shared);
+        let modal_desktop = desktop.clone();
+        registry.register_callback_task(
+            MODULE,
+            symbol,
+            ServiceStatus::Partial,
+            move |args, teb, memory, _| {
+                start_modal(
+                    &modal_desktop,
+                    &modal_state,
+                    &modal_windows,
+                    &modal_shared,
+                    args,
+                    teb,
+                    memory,
+                )
+            },
+        );
     }
 
     for (symbol, unicode) in [("MessageBoxA", false), ("MessageBoxW", true)] {
