@@ -45,6 +45,7 @@ fn dialog_manager_follows_the_documented_keyboard_rules() {
         "GetMessageA",
         "GetMessageW",
         "SetKeyboardState",
+        "GetWindow",
         "SetFocus",
         "GetFocus",
         "EndDialog",

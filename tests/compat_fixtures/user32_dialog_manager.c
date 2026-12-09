@@ -5,7 +5,8 @@
 // public Dialog Box Keyboard Interface rules: creation-order WS_TABSTOP
 // navigation, WM_NEXTDLGCTL, WS_GROUP arrow movement, option-button
 // selection, Space clicks, Alt-letter and plain-letter mnemonic labels,
-// WM_GETDLGCODE filtering (including DLGC_HASSETSEL), focus notifications and
+// tab-order mnemonic selection, per-candidate WM_GETDLGCODE filtering
+// (including DLGC_HASSETSEL on a guest class), focus notifications and
 // DM_SETDEFID. The program does not read Xenora source.
 
 typedef unsigned int u32;
@@ -58,6 +59,7 @@ IMPORT int __stdcall GetMessageW(struct message *, handle, u32, u32);
 IMPORT int __stdcall PeekMessageA(struct message *, handle, u32, u32, u32);
 IMPORT int __stdcall EndDialog(handle, lresult);
 IMPORT handle __stdcall GetDlgItem(handle, int);
+IMPORT handle __stdcall GetWindow(handle, u32);
 IMPORT handle __stdcall SetFocus(handle);
 IMPORT handle __stdcall GetFocus(void);
 IMPORT int __stdcall SetKeyboardState(const unsigned char *);
@@ -94,6 +96,8 @@ IMPORT __declspec(noreturn) void __stdcall ExitProcess(u32);
 #define VK_DOWN 0x28u
 
 #define PM_REMOVE 0x0001u
+#define GW_HWNDNEXT 2u
+#define GW_CHILD 5u
 #define DS_MODALFRAME 0x0080u
 #define WS_POPUP 0x80000000u
 #define WS_CAPTION 0x00c00000u
@@ -126,6 +130,12 @@ IMPORT __declspec(noreturn) void __stdcall ExitProcess(u32);
 #define ID_FILTER1 15
 #define ID_FILTER2 16
 #define ID_FILTER3 19
+#define ID_FILTER4 23
+#define ID_FILTER5 24
+#define ID_FILTER6 25
+#define ID_FILTER7 26
+#define ID_FILTER8 27
+#define ID_FILTER9 28
 #define ID_TRISTATE 20
 #define ID_MANUAL 21
 #define ID_DISABLED 17
@@ -133,6 +143,7 @@ IMPORT __declspec(noreturn) void __stdcall ExitProcess(u32);
 
 static unsigned char template[2048];
 static u32 template_length;
+static u32 template_item_count;
 
 static handle dialog;
 static handle control_edit;
@@ -150,6 +161,12 @@ static handle control_manual;
 static handle filter1;
 static handle filter2;
 static handle filter3;
+static handle filter4;
+static handle filter5;
+static handle filter6;
+static handle filter7;
+static handle filter8;
+static handle filter9;
 static int wide_mode;
 
 static struct message message;
@@ -194,6 +211,7 @@ static void align_dword(void)
 
 static void item_begin(u32 style, u16 x, u16 y, u16 cx, u16 cy, u16 id)
 {
+    ++template_item_count;
     put32(style);
     put32(0);
     put16(x);
@@ -223,13 +241,14 @@ static void item_guest(const char *class_name, const char *text)
 static void build_template(void)
 {
     template_length = 0;
+    template_item_count = 0;
     put32(WS_POPUP | WS_CAPTION | DS_MODALFRAME);
     put32(0);
-    put16(16);
+    put16(0); // cdit, patched after the items are built
     put16(0);
     put16(0);
     put16(140);
-    put16(110);
+    put16(140);
     put16(0);
     put16(0);
     put_text("Manager");
@@ -255,6 +274,18 @@ static void build_template(void)
     item_system(0x0080, "Check &me");
     item_begin(WS_CHILD | WS_VISIBLE | WS_TABSTOP, 70, 52, 40, 14, ID_APPLY);
     item_system(0x0080, "&Apply");
+    item_begin(WS_CHILD | WS_VISIBLE | WS_TABSTOP, 5, 100, 40, 10, ID_FILTER4);
+    item_guest("XFilter", "&Unique");
+    item_begin(WS_CHILD | WS_VISIBLE | WS_TABSTOP, 50, 100, 40, 10, ID_FILTER5);
+    item_guest("XFilter", "&Plain");
+    item_begin(WS_CHILD | WS_VISIBLE, 5, 112, 40, 10, ID_FILTER6);
+    item_guest("XFilter", "&Zed");
+    item_begin(WS_CHILD | WS_VISIBLE | WS_TABSTOP, 50, 112, 40, 10, ID_FILTER7);
+    item_guest("XFilter", "&Zed");
+    item_begin(WS_CHILD | WS_VISIBLE | WS_TABSTOP, 95, 112, 40, 10, ID_FILTER8);
+    item_guest("XFilter", "&View");
+    item_begin(WS_CHILD | WS_VISIBLE, 95, 100, 40, 10, ID_FILTER9);
+    item_guest("XFilter", "&View");
     item_begin(WS_CHILD | WS_VISIBLE | WS_TABSTOP, 5, 70, 30, 14, ID_FILTER1);
     item_guest("XFilter", "One");
     item_begin(WS_CHILD | WS_VISIBLE | WS_TABSTOP, 40, 70, 30, 14, ID_FILTER2);
@@ -269,6 +300,9 @@ static void build_template(void)
     item_system(0x0080, "Tri");
     item_begin(WS_CHILD | WS_VISIBLE | BS_CHECKBOX, 95, 90, 40, 10, ID_MANUAL);
     item_system(0x0080, "Manual");
+    CHECK(template_item_count == 22, 8);
+    template[8] = (unsigned char)(template_item_count & 0xffu);
+    template[9] = (unsigned char)((template_item_count >> 8) & 0xffu);
     CHECK(template_length <= sizeof(template), 7);
 }
 
@@ -284,6 +318,8 @@ static lresult __stdcall filter_procedure(handle hwnd, u32 id, u64 wparam,
     (void)parameter;
     if (id == WM_GETDLGCODE && hwnd == filter3)
         return DLGC_WANTALLKEYS;
+    if (id == WM_GETDLGCODE && hwnd == filter4)
+        return DLGC_HASSETSEL;
     if (id == WM_GETDLGCODE) {
         // The first filter keeps Tab and the arrows. The second lets the
         // dialog manager handle them.
@@ -400,6 +436,19 @@ static void check_focus(handle expected, u32 code)
     CHECK(GetFocus() == expected, code);
 }
 
+static int child_index(handle target)
+{
+    handle child = GetWindow(dialog, GW_CHILD);
+    int index = 0;
+    while (child) {
+        if (child == target)
+            return index;
+        child = GetWindow(child, GW_HWNDNEXT);
+        ++index;
+    }
+    return -1;
+}
+
 static void expect_event(int index, u32 id, handle hwnd, handle wparam, u32 code)
 {
     CHECK(index < focus_event_count, code);
@@ -443,6 +492,12 @@ static void run_phase(int wide)
     filter1 = GetDlgItem(dialog, ID_FILTER1);
     filter2 = GetDlgItem(dialog, ID_FILTER2);
     filter3 = GetDlgItem(dialog, ID_FILTER3);
+    filter4 = GetDlgItem(dialog, ID_FILTER4);
+    filter5 = GetDlgItem(dialog, ID_FILTER5);
+    filter6 = GetDlgItem(dialog, ID_FILTER6);
+    filter7 = GetDlgItem(dialog, ID_FILTER7);
+    filter8 = GetDlgItem(dialog, ID_FILTER8);
+    filter9 = GetDlgItem(dialog, ID_FILTER9);
     CHECK(control_edit != 0 && control_ok != 0 && control_cancel != 0 &&
               control_red != 0 && control_green != 0 && control_blue != 0 &&
               control_check != 0 && control_apply != 0 &&
@@ -453,6 +508,13 @@ static void run_phase(int wide)
     CHECK(filter3 != 0, 503);
     CHECK(control_tri != 0, 504);
     CHECK(control_manual != 0, 505);
+    CHECK(filter4 != 0 && filter5 != 0 && filter6 != 0 && filter7 != 0 &&
+              filter8 != 0 && filter9 != 0,
+          506);
+    CHECK(((u64)send_message(filter4, WM_GETDLGCODE, 0, 0) & DLGC_HASSETSEL) != 0, 507);
+    CHECK(((u64)send_message(filter5, WM_GETDLGCODE, 0, 0) & DLGC_HASSETSEL) == 0, 508);
+    CHECK(child_index(filter6) >= 0 && child_index(filter7) > child_index(filter6), 509);
+    CHECK(child_index(filter8) >= 0 && child_index(filter9) > child_index(filter8), 510);
 
     // Plain Tab with the focus outside starts at the first tab stop.
     SetFocus(0);
@@ -491,10 +553,11 @@ static void run_phase(int wide)
     check_focus(control_apply, 129);
     reset_records();
     tab_key(0, 1, 130);
-    check_focus(filter1, 131);
-    expect_event(0, WM_SETFOCUS, filter1, control_apply, 132);
+    check_focus(filter4, 131);
+    expect_event(0, WM_SETFOCUS, filter4, control_apply, 132);
 
     // The first filter keeps Tab and the arrows through WM_GETDLGCODE.
+    SetFocus(filter1);
     reset_records();
     tab_key(0, 0, 133);
     check_focus(filter1, 134);
@@ -744,6 +807,59 @@ static void run_phase(int wide)
     CHECK(command_count == 0, 443);
     CHECK(focus_event_count == 0, 444);
 
+    // A guest class that answers DLGC_HASSETSEL is refused by both mnemonic
+    // forms, and the refusal leaves focus and the tab-order anchor alone.
+    SetFocus(control_ok);
+    reset_records();
+    char_mnemonic('u', 0, 450);
+    check_focus(control_ok, 451);
+    CHECK(command_count == 0, 452);
+    CHECK(focus_event_count == 0, 453);
+    mnemonic('u', 0, 454);
+    check_focus(control_ok, 455);
+    CHECK(command_count == 0, 456);
+    CHECK(focus_event_count == 0, 457);
+    reset_records();
+    tab_key(0, 1, 476);
+    check_focus(control_cancel, 477);
+    CHECK(focus_event_count == 0, 478);
+
+    // The same guest class without the flag is selectable.
+    SetFocus(control_ok);
+    reset_records();
+    char_mnemonic('p', 1, 458);
+    check_focus(filter5, 459);
+    CHECK(command_count == 0, 460);
+    reset_records();
+    mnemonic('p', 1, 461);
+    check_focus(filter5, 462);
+    CHECK(command_count == 0, 463);
+
+    // A duplicate mnemonic picks the first control in tab order, not the
+    // earlier child: filter6 is a non-tabstop with the lower child index.
+    SetFocus(control_ok);
+    reset_records();
+    char_mnemonic('z', 1, 464);
+    check_focus(filter7, 465);
+    CHECK(command_count == 0, 466);
+    SetFocus(control_ok);
+    reset_records();
+    mnemonic('z', 1, 467);
+    check_focus(filter7, 468);
+    CHECK(command_count == 0, 469);
+
+    // The reverse control case: the tabstop also has the lower child index.
+    SetFocus(control_ok);
+    reset_records();
+    char_mnemonic('v', 1, 470);
+    check_focus(filter8, 471);
+    CHECK(command_count == 0, 472);
+    SetFocus(control_ok);
+    reset_records();
+    mnemonic('v', 1, 473);
+    check_focus(filter8, 474);
+    CHECK(command_count == 0, 475);
+
     // A direct BM_CLICK follows the same automatic button rules and notifies.
     SetFocus(control_edit);
     reset_records();
@@ -812,6 +928,9 @@ static void run_phase(int wide)
     mnemonic('h', 0, 223);
     check_focus(control_ok, 224);
     CHECK(command_count == 0, 225);
+    reset_records();
+    tab_key(0, 1, 226);
+    check_focus(control_cancel, 227);
 
     // The template default push button is DM_GETDEFID, and DM_SETDEFID
     // changes the identifier ENTER commands.

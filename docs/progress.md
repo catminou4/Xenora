@@ -42,21 +42,31 @@ The headless Win32 desktop path now covers the documented dialog keyboard
 manager, not only template creation. `IsDialogMessageA/W` handle
 `WM_NEXTDLGCTL`, `WM_KEYDOWN`, `WM_CHAR` and `WM_SYSCHAR`; the Alt-held
 `WM_CHAR` and `WM_SYSCHAR` forms select the first matching `&` mnemonic in
-creation order, while a focused control can keep a character through
-`DLGC_WANTCHARS`, `DLGC_WANTALLKEYS` or `DLGC_HASSETSEL`. `WM_NEXTDLGCTL`
+tab order. Candidates are enabled, visible tab stops from the first stop with
+wrap, then controls outside the tab walk in creation order; disabled and
+invisible stops are skipped. Each candidate is asked for its own
+`WM_GETDLGCODE`, and a `DLGC_HASSETSEL` answer refuses it whatever its class.
+A focused control can still keep a character through `DLGC_WANTCHARS`,
+`DLGC_WANTALLKEYS` or `DLGC_HASSETSEL`. `WM_NEXTDLGCTL`
 accepts an explicit direct child with a TRUE low word in `lParam`, or the next
 and previous tab stops with a FALSE one, sends the documented focus
 notifications, selects an edit target, and makes a focused push button the
 current default until focus leaves it. The independent C guest checks both A and W dialogs, including
 forward and backward tab wrapping, the explicit and anchor forms, plain-letter
-and Alt-letter selection, the edit-box non-steal case and a system
-`DLGC_HASSETSEL` target refusal, at scheduler quanta 1, 64 and 1024.
+and Alt-letter selection, the edit-box non-steal case, a guest-class
+`DLGC_HASSETSEL` refusal with focus and anchor unchanged, the same guest class
+without the flag selected, and duplicate mnemonics resolved by tab order in
+both directions, at scheduler quanta 1, 64 and 1024.
 
 The desktop still has no host window or input, no IME, no compositor and no
 common-control classes; `comctl32`, `uxtheme`, `dwmapi` and `imm32` are bounded
 documented stubs. `WM_NEXTDLGCTL` does not change the default identifier or
-repaint its border. See [Desktop UI](runtime/desktop-ui.md) for the exact
-rules, evidence and remaining limits.
+repaint its border. The repo-wide `cargo fmt --all -- --check` still fails only
+in inherited files this work does not touch (`crates/cli/src/runner.rs` and
+`crates/metal/src/hazards.rs`); the changed files pass
+`rustfmt --check`. No Windows comparison was made. See
+[Desktop UI](runtime/desktop-ui.md) for the exact rules, evidence and remaining
+limits.
 
 ## Reproduce
 

@@ -23,7 +23,7 @@ use super::dialog_creation::{PreparedChild, prepare};
 use super::windows::{
     Desktop, ERROR_INVALID_WINDOW_HANDLE, ERROR_WINDOW_OF_OTHER_THREAD, SystemClass, Window,
     WindowKind, WindowState, click_system_button, create_dialog, dispatch_to_window, group_bounds,
-    read_ansi_text, system_dialog_code,
+    read_ansi_text,
 };
 use super::{MODULE, MSG_SIZE, MessageQueues, WM_QUIT, prune_message_queues};
 use crate::cpu::ExitReason;
@@ -556,6 +556,7 @@ enum DialogAction {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DialogKeyStage {
     Query,
+    Mnemonic,
     Run,
 }
 
@@ -577,6 +578,10 @@ struct DialogKeyTask {
     required: u32,
     stage: DialogKeyStage,
     actions: VecDeque<DialogAction>,
+    /// Mnemonic candidates in tab order, then controls outside the tab walk.
+    candidates: Vec<u64>,
+    candidate_index: usize,
+    candidate_target: u64,
     /// The dispatcher task that finishes a guest call started by the current
     /// action. It is resumed before the keyboard engine continues.
     inner: Option<Box<dyn CallbackTask>>,
@@ -585,7 +590,7 @@ struct DialogKeyTask {
 impl DialogKeyTask {
     fn begin(&mut self, memory: &mut GuestMemory) -> Result<CallbackStep, ExitReason> {
         if self.focus == 0 {
-            return self.plan_and_run(memory);
+            return self.after_query(0, memory);
         }
         // The documented dialog manager asks the control that has the focus
         // which keyboard input it keeps before it navigates.
@@ -622,7 +627,75 @@ impl DialogKeyTask {
         if self.message == WM_CHAR && code & u64::from(DLGC_HASSETSEL) != 0 {
             return Ok(CallbackStep::Return(0));
         }
+        if matches!(self.message, WM_SYSCHAR | WM_CHAR) {
+            if self.key > 0xff {
+                return Ok(CallbackStep::Return(0));
+            }
+            let character = self.key as u8;
+            let windows = self.desktop.windows.lock().expect("guest windows");
+            self.candidates = mnemonic_candidates(&windows, self.hwnd, character);
+            drop(windows);
+            self.candidate_index = 0;
+            self.stage = DialogKeyStage::Mnemonic;
+            return self.query_next_candidate(memory);
+        }
         self.plan_and_run(memory)
+    }
+
+    /// Ask the next mnemonic candidate for its own `WM_GETDLGCODE`. A guest
+    /// class may answer with a callback, so the task resumes here after it.
+    fn query_next_candidate(
+        &mut self,
+        memory: &mut GuestMemory,
+    ) -> Result<CallbackStep, ExitReason> {
+        loop {
+            let Some(target) = self.candidates.get(self.candidate_index).copied() else {
+                return Ok(CallbackStep::Return(0));
+            };
+            self.candidate_index += 1;
+            self.candidate_target = target;
+            let start = dispatch_to_window(
+                &self.desktop,
+                &self.state,
+                self.teb,
+                target,
+                WM_GETDLGCODE,
+                u64::from(self.key),
+                self.message_pointer,
+                memory,
+            )?;
+            match start {
+                CallbackStart::Return(code) => {
+                    if code & u64::from(DLGC_HASSETSEL) != 0 {
+                        continue;
+                    }
+                    return self.plan_candidate(memory);
+                }
+                CallbackStart::Call { task, entry, args } => {
+                    self.inner = Some(task);
+                    return Ok(CallbackStep::Call { entry, args });
+                }
+            }
+        }
+    }
+
+    fn after_candidate(
+        &mut self,
+        code: u64,
+        memory: &mut GuestMemory,
+    ) -> Result<CallbackStep, ExitReason> {
+        if code & u64::from(DLGC_HASSETSEL) != 0 {
+            return self.query_next_candidate(memory);
+        }
+        self.plan_candidate(memory)
+    }
+
+    fn plan_candidate(&mut self, memory: &mut GuestMemory) -> Result<CallbackStep, ExitReason> {
+        let mut windows = self.desktop.windows.lock().expect("guest windows");
+        self.actions = self.mnemonic_plan(&mut windows, self.candidate_target);
+        drop(windows);
+        self.stage = DialogKeyStage::Run;
+        self.run_actions(memory)
     }
 
     fn plan_and_run(&mut self, memory: &mut GuestMemory) -> Result<CallbackStep, ExitReason> {
@@ -726,29 +799,23 @@ impl DialogKeyTask {
                 ]),
                 _ => finish(0),
             },
-            WM_SYSCHAR | WM_CHAR => self.mnemonic_plan(windows),
             _ => finish(0),
         }
     }
 
-    fn mnemonic_plan(&self, windows: &mut WindowState) -> VecDeque<DialogAction> {
+    fn mnemonic_plan(&self, windows: &mut WindowState, target: u64) -> VecDeque<DialogAction> {
         let finish = |result: u64| VecDeque::from([DialogAction::Finish(result)]);
         if self.key > 0xff {
             return finish(0);
         }
         let character = self.key as u8;
-        let Some((index, target)) = find_mnemonic(windows, self.hwnd, character) else {
+        let Some(index) = windows
+            .windows
+            .get(&self.hwnd)
+            .and_then(|dialog| dialog.children.iter().position(|child| *child == target))
+        else {
             return finish(0);
         };
-        // A control that keeps its own selection, such as an edit box, is not
-        // a mnemonic target even when its text contains a matching `&`.
-        let refuses = windows.windows.get(&target).is_some_and(|window| {
-            matches!(window.kind, WindowKind::System(_))
-                && system_dialog_code(window) & u64::from(DLGC_HASSETSEL) != 0
-        });
-        if refuses {
-            return finish(0);
-        }
         let mut plan = VecDeque::new();
         let is_static = windows
             .windows
@@ -927,13 +994,15 @@ impl CallbackTask for DialogKeyTask {
                 }
                 CallbackStep::Return(value) => result = value,
             }
-            if self.stage == DialogKeyStage::Query {
-                return self.after_query(result, memory);
-            }
-            return self.run_actions(memory);
+            return match self.stage {
+                DialogKeyStage::Query => self.after_query(result, memory),
+                DialogKeyStage::Mnemonic => self.after_candidate(result, memory),
+                DialogKeyStage::Run => self.run_actions(memory),
+            };
         }
         match self.stage {
             DialogKeyStage::Query => self.after_query(result, memory),
+            DialogKeyStage::Mnemonic => self.after_candidate(result, memory),
             DialogKeyStage::Run => self.run_actions(memory),
         }
     }
@@ -1044,6 +1113,9 @@ pub(super) fn begin_next_dialog_control(
         required: 0,
         stage: DialogKeyStage::Run,
         actions,
+        candidates: Vec::new(),
+        candidate_index: 0,
+        candidate_target: 0,
         inner: None,
     };
     let step = task.run_actions(memory)?;
@@ -1237,16 +1309,37 @@ fn mnemonic_matches(window: &Window, character: u8) -> bool {
     mnemonic_of(&window.text) == Some(character.to_ascii_uppercase())
 }
 
-fn find_mnemonic(windows: &WindowState, dialog: u64, character: u8) -> Option<(usize, u64)> {
-    let children = windows.windows.get(&dialog)?.children.clone();
-    for (index, child) in children.iter().enumerate() {
-        if windows.windows.get(child).is_some_and(|window| {
-            window.enabled && window.visible && mnemonic_matches(window, character)
-        }) {
-            return Some((index, *child));
+/// Mnemonic candidates in tab order. The tab-stop walk starts at the first
+/// enabled, visible stop and wraps; controls outside that walk follow in
+/// creation order so a static label can still own a mnemonic.
+fn mnemonic_candidates(windows: &WindowState, dialog: u64, character: u8) -> Vec<u64> {
+    let Some(dialog_window) = windows.windows.get(&dialog) else {
+        return Vec::new();
+    };
+    let children = &dialog_window.children;
+    let mut ordered = Vec::with_capacity(children.len());
+    if let Some(first) = children
+        .iter()
+        .position(|child| is_tab_stop(windows, *child))
+    {
+        for offset in 0..children.len() {
+            let child = children[(first + offset) % children.len()];
+            if is_tab_stop(windows, child) {
+                ordered.push(child);
+            }
         }
     }
-    None
+    for child in children {
+        if !is_tab_stop(windows, *child) {
+            ordered.push(*child);
+        }
+    }
+    ordered.retain(|child| {
+        windows.windows.get(child).is_some_and(|window| {
+            window.enabled && window.visible && mnemonic_matches(window, character)
+        })
+    });
+    ordered
 }
 
 fn count_mnemonic(windows: &WindowState, dialog: u64, character: u8) -> usize {
@@ -1392,6 +1485,9 @@ fn is_dialog_message(
         required,
         stage: DialogKeyStage::Query,
         actions: VecDeque::new(),
+        candidates: Vec::new(),
+        candidate_index: 0,
+        candidate_target: 0,
         inner: None,
     };
     let step = task.begin(memory)?;

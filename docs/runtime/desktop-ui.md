@@ -257,17 +257,21 @@ procedure with `WM_COMMAND` and bit 16 of `wParam` set; it does not post.
   its own notification. A guest `SendMessage` with `BM_CLICK` to a system
   button performs the same automatic check and option-button changes and
   sends the parent `BN_CLICKED`; a disabled or invisible button does nothing.
-- A `WM_SYSCHAR` mnemonic search, or an Alt-held `WM_CHAR` search, scans
-  enabled, visible child labels in creation order. It reads the first unescaped
-  `&` (`&&` is a literal ampersand), ignores `SS_NOPREFIX` statics, and compares
-  case-insensitively. A `WM_CHAR` without Alt is ignored. For `WM_CHAR`, the
-  focused control must not return `DLGC_WANTCHARS`, `DLGC_WANTALLKEYS` or
-  `DLGC_HASSETSEL`; for `WM_SYSCHAR` only `DLGC_WANTALLKEYS` blocks. A system
-  control that returns `DLGC_HASSETSEL` is refused as a target. A static label
-  moves the focus to the first tab stop after it; any other control moves the
-  focus to itself. The default push button then sends its `BN_CLICKED` command;
-  another button with a unique mnemonic gets `BM_CLICK`; a duplicate mnemonic
-  only moves the focus.
+- A `WM_SYSCHAR` mnemonic search, or an Alt-held `WM_CHAR` search, builds
+  candidates from enabled, visible tab stops in tab order, starting at the
+  first stop and wrapping, then appends controls outside that walk in creation
+  order. It reads the first unescaped `&` (`&&` is a literal ampersand),
+  ignores `SS_NOPREFIX` statics, and compares case-insensitively. A `WM_CHAR`
+  without Alt is ignored. For `WM_CHAR`, the focused control must not return
+  `DLGC_WANTCHARS`, `DLGC_WANTALLKEYS` or `DLGC_HASSETSEL`; for `WM_SYSCHAR`
+  only `DLGC_WANTALLKEYS` blocks. Each candidate is asked for its own
+  `WM_GETDLGCODE`; a `DLGC_HASSETSEL` answer refuses that candidate whatever
+  its class. The first accepted candidate is the target, so duplicate
+  mnemonics resolve by tab order. A refusal or no match leaves focus and the
+  anchor unchanged. A static label moves the focus to the first tab stop after
+  it; any other control moves the focus to itself. The default push button then
+  sends its `BN_CLICKED` command; another button with a unique mnemonic gets
+  `BM_CLICK`; a duplicate mnemonic only moves the focus.
 - `VK_RETURN` commands the dialog's default identifier. The dialog starts
   with the first enabled, visible `BS_DEFPUSHBUTTON` identifier.
   `DM_GETDEFID` answers `MAKELONG(id, DC_HASDEFID)` or zero, and
@@ -333,9 +337,9 @@ procedure with `WM_COMMAND` and bit 16 of `wParam` set; it does not post.
   mnemonic.
 - `WM_NEXTDLGCTL` moves the focus, anchor and current default identifier,
   but does not repaint a default-button border. `DLGC_HASSETSEL` is consulted
-  on the focused control and on a system target; a guest-class target is not
-  pre-queried before the move. A disabled default button is still commanded by
-  Enter.
+  on the focused control and on every mnemonic candidate through its own
+  `WM_GETDLGCODE`, including a guest class. A disabled default button is still
+  commanded by Enter.
 - `DM_SETDEFID` changes the identifier but does not repaint a default-button
   border; Windows itself documents that the old border can remain. A mouse
   double-click, default-button animation and IME interaction are absent
@@ -442,11 +446,18 @@ procedure with `WM_COMMAND` and bit 16 of `wParam` set; it does not post.
   0 and leaves the queue empty. `EndDialog` then removes the dialog and its
   controls. It runs at scheduler quanta 1, 64 and 1024.
 - `cargo test -p xenora-loader --test user32_dialog_manager`: 1 passed. The
-  original compiled guest builds a 16-item dialog with a static mnemonic, an
+  original compiled guest builds a 22-item dialog with a static mnemonic, an
   edit carrying the `&Select` text, two push buttons, three automatic option
   buttons in one `WS_GROUP` group, an automatic checkbox in a second group, an
-  automatic three-state button, a manual check box, a mnemonic button, three
-  guest-class filters, and disabled and invisible controls. For both
+  automatic three-state button, a manual check box, a mnemonic button, nine
+  guest-class controls, and disabled and invisible controls. The guest patches
+  the classic template's `cdit` field to 22 and checks that count before it
+  creates the dialog. Six of the guest controls exercise mnemonic selection: a
+  tab-stop `&Unique` that returns `DLGC_HASSETSEL`, a tab-stop `&Plain` that
+  returns zero, a non-tabstop `&Zed` before a tab-stop `&Zed`, and a tab-stop
+  `&View` before a non-tabstop `&View`. `GetWindow(GW_CHILD/GW_HWNDNEXT)`
+  checks that the non-tabstop `&Zed` and `&View` controls have the lower child
+  indices, and direct `WM_GETDLGCODE` calls check the two flag values. For both
   `CreateDialogIndirectParamA` and `CreateDialogIndirectParamW` it checks:
   plain Tab from outside focuses the first tab stop; Shift+Tab from outside
   wraps to the last tab stop; Tab wraps from the last to the first; the
@@ -474,7 +485,11 @@ procedure with `WM_COMMAND` and bit 16 of `wParam` set; it does not post.
   anchor unchanged; Alt-held `WM_CHAR` `a` focuses and clicks `&Apply`, the
   edit keeps the same character through `DLGC_WANTCHARS`, `WM_CHAR` without
   Alt is ignored, and the `&Select` edit is refused as a mnemonic target
-  through `DLGC_HASSETSEL`; focusing the edit through `WM_NEXTDLGCTL` selects
+  through `DLGC_HASSETSEL`; the guest-class `&Unique` control is refused by
+  both plain-letter and Alt-letter forms with focus and the tab anchor
+  unchanged, while `&Plain` is selected; `&Zed` and `&View` select the tab-stop
+  control even when the other duplicate has the lower child index, in both
+  plain-letter and Alt-letter forms; focusing the edit through `WM_NEXTDLGCTL` selects
   all seven of its characters; focusing Cancel makes `DM_GETDEFID` answer
   `0x534B0002` and Enter command Cancel, then focusing a non-button restores
   `0x534B0001`; `DM_SETDEFID` switches Enter
@@ -485,11 +500,16 @@ procedure with `WM_COMMAND` and bit 16 of `wParam` set; it does not post.
   `ade55144b` fails at `crates/loader/src/dbt.rs:1072` with
   `needless_borrow`, and the campaign commit reports the same single lint.
   The file is unchanged by this campaign, so strict loader clippy is not
-  clean on either commit.
+  clean on either commit. The changed files pass clippy.
+- The repo-wide `cargo fmt --all -- --check` still fails only in inherited
+  files this work does not touch: `crates/cli/src/runner.rs` and
+  `crates/metal/src/hazards.rs`. The changed files pass `rustfmt --check`.
 - The focus messages are observable only on guest-class children, because a
-  predefined control does not call a guest procedure. The fixture uses three
-  guest-class filters to assert both directions and the `DLGC_WANTALLKEYS`
-  veto; the focus handles of the system controls are checked directly.
+  predefined control does not call a guest procedure. The fixture uses nine
+  guest-class controls to assert both directions, the `DLGC_WANTALLKEYS` veto,
+  the guest-class `DLGC_HASSETSEL` refusal, the plain guest selection and the
+  duplicate tab-order cases; the focus handles of the system controls are
+  checked directly.
 - `python3 scripts/audit/runtime_inventory.py` regenerated
   `docs/runtime/inventory.md` and `inventory.json` in a clean worktree of this
   commit, and `--check` passes there. Compared with the base commit the

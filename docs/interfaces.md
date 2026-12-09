@@ -3436,8 +3436,13 @@ button becomes the current default identifier; moving to a non-pushbutton
 restores the identifier remembered from the template or the latest
 `DM_SETDEFID`. The fallback does not repaint a default-button border.
 
-A system target that returns `DLGC_HASSETSEL` is refused as a mnemonic target.
-A focused guest class is checked through its `WM_GETDLGCODE`; a guest-class
-target that is not focused is not pre-queried. The default-button border is
-not repainted, and there is no host input, keyboard translation, IME or
-Windows comparison in this contract.
+For a mnemonic, the manager builds candidates from enabled, visible tab stops
+in tab order, starting at the first stop and wrapping, then appends controls
+outside that walk in creation order. It sends each candidate its own
+`WM_GETDLGCODE`; a `DLGC_HASSETSEL` answer refuses that candidate whatever its
+class. The first accepted candidate is the target, so duplicate mnemonics
+resolve by tab order. A refusal or no match changes neither focus nor the
+anchor. The default-button border is not repainted, and there is no host input,
+keyboard translation, IME or Windows comparison in this contract. The
+repo-wide fmt check still fails in inherited files outside this change; the
+changed files pass `rustfmt --check`.

@@ -51,6 +51,7 @@ EXPORTS
     PeekMessageA
     EndDialog
     GetDlgItem
+    GetWindow
     SetFocus
     GetFocus
     SetKeyboardState
