@@ -324,10 +324,13 @@ modulator, the filter and the interpolation each change the output, and that
 the nearest-sample render differs from Catmull-Rom; a separate constant-sample
 vector checks the delay, attack, hold, decay, sustain and release levels at
 fixed frames, so deleting their timing fails. The `voice_preset.sf2` vector
-puts a preset modulator identical to the instrument one (amounts 25 and 25 sum
-to 50) and a preset attack generator (1200 cents) in the preset zone; the PCM
-comparison fails if the preset amount replaces instead of adds, or if the
-preset attack is ignored. A unit test also renders a high-Q voice at 96 kHz,
+puts a preset modulator identical to the instrument one (amounts 30 and 30 sum
+to 60, which differs from the 50-cent default) and a preset attack generator
+(1200 cents) in the preset zone; the PCM comparison fails if the preset amount
+replaces instead of adds, if both regions are ignored and the 50-cent default
+returns, or if the preset attack is ignored. A second open-filter bank carries
+the same CC1 modulator as the filtered bank, so the filter comparison cannot
+pass or fail because of the pitch modulation. A unit test also renders a high-Q voice at 96 kHz,
 and another checks that generator 24 advances the vibrato phase at its own
 rate.
 

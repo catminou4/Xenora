@@ -9,14 +9,16 @@ The script writes into ``tests/vectors``:
 - ``voice_open.sf2``: the same bank with the filter open and no modulator;
 - ``voice_env.sf2``: a bank with a constant sample and a delay, attack, hold,
   decay to 120 cB, sustain, and release, with key-number scaling generators;
+- ``voice_filter_open.sf2``: the filtered bank with the filter open and the
+  same CC1 modulator, so a filter comparison does not also change the pitch;
 - ``voice_preset.sf2``: a bank whose preset zone carries a modulator identical
   to the instrument one and a preset attack generator, so section 9.5 and
   section 8.5 addition are visible in the PCM;
 - ``voice.mid``, ``voice_env.mid`` and ``voice_preset.mid``: format 0 files
   that play one note and stop at tick 48;
-- ``voice.txt``, ``voice_open.txt``, ``voice_env.txt``, ``voice_nearest.txt``
-  and ``voice_preset.txt``: the PCM this script's own parser and renderer
-  expect.
+- ``voice.txt``, ``voice_open.txt``, ``voice_env.txt``, ``voice_nearest.txt``,
+  ``voice_filter_open.txt`` and ``voice_preset.txt``: the PCM this script's own
+  parser and renderer expect.
 
 The renderer is independent of the Rust code. It follows the design written in
 ``src/synth.rs``: the ten default modulators of sections 8.4.1 to 8.4.10,
@@ -645,15 +647,19 @@ def main():
         1,
         13500,
         0,
-        [(0x0081, 6, 25, 0, 0)],
+        [(0x0081, 6, 30, 0, 0)],
         ENVELOPE_GENERATORS,
         preset_generators={34: 1200},
-        preset_modulators=[(0x0081, 6, 25, 0, 0)],
+        preset_modulators=[(0x0081, 6, 30, 0, 0)],
+    )
+    filter_open = build_font(
+        sine_values(), 10000, 1, 13500, 0, [(0x0081, 6, 100, 0, 0)]
     )
     (VECTORS / "voice.sf2").write_bytes(voice)
     (VECTORS / "voice_open.sf2").write_bytes(opened)
     (VECTORS / "voice_env.sf2").write_bytes(shaped)
     (VECTORS / "voice_preset.sf2").write_bytes(preset)
+    (VECTORS / "voice_filter_open.sf2").write_bytes(filter_open)
     (VECTORS / "voice.mid").write_bytes(build_midi(127))
     (VECTORS / "voice_env.mid").write_bytes(build_midi(None))
     (VECTORS / "voice_preset.mid").write_bytes(build_midi(127))
@@ -668,10 +674,12 @@ def main():
     write_pcm(VECTORS / "voice_nearest.txt", pcm_nearest)
     pcm_preset, _ = render(parse_font(preset), 127)
     write_pcm(VECTORS / "voice_preset.txt", pcm_preset)
+    pcm_filter_open, _ = render(parse_font(filter_open), 127)
+    write_pcm(VECTORS / "voice_filter_open.txt", pcm_filter_open)
 
     trace = {frame: pcm_env[2 * frame] for frame in (20, 240, 640, 860, 950, 1100)}
     print(
-        "wrote four banks, three MIDI files and five PCM files: "
+        "wrote five banks, three MIDI files and six PCM files: "
         f"filtered peak {max(abs(v) for v in pcm)}, nearest peak {nearest:.1f}, "
         f"open peak {max(abs(v) for v in pcm_open)}, envelope peak {max(abs(v) for v in pcm_env)}, "
         f"preset peak {max(abs(v) for v in pcm_preset)}, trace {trace}"

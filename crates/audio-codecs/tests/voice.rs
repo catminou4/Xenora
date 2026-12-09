@@ -17,6 +17,8 @@ const VOICE_TXT: &str = include_str!("vectors/voice.txt");
 const OPEN_TXT: &str = include_str!("vectors/voice_open.txt");
 const ENVELOPE_TXT: &str = include_str!("vectors/voice_env.txt");
 const NEAREST_TXT: &str = include_str!("vectors/voice_nearest.txt");
+const FILTER_OPEN: &[u8] = include_bytes!("vectors/voice_filter_open.sf2");
+const FILTER_OPEN_TXT: &str = include_str!("vectors/voice_filter_open.txt");
 const PRESET: &[u8] = include_bytes!("vectors/voice_preset.sf2");
 const PRESET_MIDI: &[u8] = include_bytes!("vectors/voice_preset.mid");
 const PRESET_TXT: &str = include_str!("vectors/voice_preset.txt");
@@ -145,6 +147,7 @@ fn ignoring_the_interpolation_changes_the_voice() {
 #[test]
 fn ignoring_the_default_cc1_modulator_changes_the_voice() {
     let modulated = render(OPEN, MIDI, false);
+    compare(&modulated, &expected(OPEN_TXT));
     let plain = render(OPEN, MIDI, true);
     let peak = difference(&modulated, &plain);
     assert!(
@@ -155,9 +158,10 @@ fn ignoring_the_default_cc1_modulator_changes_the_voice() {
 
 #[test]
 fn ignoring_the_filter_changes_the_voice() {
+    // Both banks carry the same CC1 modulator; only the filter differs.
     let closed = render(VOICE, MIDI, false);
-    let open = render(OPEN, MIDI, false);
-    compare(&open, &expected(OPEN_TXT));
+    let open = render(FILTER_OPEN, MIDI, false);
+    compare(&open, &expected(FILTER_OPEN_TXT));
     let peak = difference(&closed, &open);
     assert!(peak > 100, "the filter changed only {peak} LSB");
 }
