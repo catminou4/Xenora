@@ -480,7 +480,10 @@ fn decode_gfx1030(bytes: &[u8], offset: usize) -> Result<(Instruction, u8), Deco
                 "buffer_load_dwordx4"
             };
             let (data, index, resource, _) = buffer_operands(first, second, mnemonic, false)?;
-            if (store && !data.is_multiple_of(dwords)) || data.checked_add(dwords - 1).is_none() {
+            // Multiword buffer forms need the VGPR range aligned to its
+            // width in both directions (guide: the base register is the
+            // width-aligned first of a consecutive span), not only stores.
+            if !data.is_multiple_of(dwords) || data.checked_add(dwords - 1).is_none() {
                 return Err(unsupported(
                     mnemonic,
                     "expected an aligned consecutive VGPR range",

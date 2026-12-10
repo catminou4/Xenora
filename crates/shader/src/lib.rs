@@ -10796,7 +10796,7 @@ pub fn phoenix_v60_indexed_resources(code:&[u8])->Result<std::collections::BTree
 #[cfg(test)]
 #[test]
 fn phoenix_v60_indexed_census(){
-    let code:Vec<u8>=[0xe0382000u32,0x80000a00,0xbf810000].into_iter().flat_map(u32::to_le_bytes).collect();
+    let code:Vec<u8>=[0xe0382000u32,0x80000c00,0xbf810000].into_iter().flat_map(u32::to_le_bytes).collect();
     assert_eq!(phoenix_v60_indexed_resources(&code).unwrap().into_iter().collect::<Vec<_>>(),vec![0]);
     assert!(phoenix_v33b_graphics_code(&code,false).is_ok());
 }
