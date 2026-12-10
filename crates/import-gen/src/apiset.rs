@@ -127,6 +127,7 @@ pub fn get_api_sets_for_canonical(canonical: &str) -> &'static [&'static str] {
             "api-ms-win-core-handle-l1-1-0.dll",
             "api-ms-win-core-interlocked-l1-1-0.dll",
             "api-ms-win-core-fibers-l1-1-0.dll",
+            "api-ms-win-core-threadpool-legacy-l1-1-0.dll",
             "api-ms-win-core-threadpool-l1-1-0.dll",
             "api-ms-win-core-threadpool-l1-2-0.dll",
             "api-ms-win-core-datetime-l1-1-1.dll",

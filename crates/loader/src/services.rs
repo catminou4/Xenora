@@ -3891,6 +3891,22 @@ pub(crate) mod handlers {
         super::crt_legacy::getpid_typed(context.state)
     }
 
+    pub(crate) fn queue_user_work_item(
+        context: &mut ServiceContext<'_>,
+        callback: u64,
+        parameter: u64,
+        flags: u32,
+    ) -> Outcome<bool> {
+        super::threadpool::queue_user_work_item_service(
+            context.state,
+            context.memory,
+            context.teb,
+            callback,
+            parameter,
+            flags,
+        )
+    }
+
     // Legacy timer-queue services share the cooperative threadpool pump but
     // retain their distinct queue handles, WAITORTIMERCALLBACK ABI and
     // deletion-completion rules.

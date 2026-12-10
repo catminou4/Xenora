@@ -158,6 +158,7 @@ pub(crate) enum InvocationKind {
     Simple,
     Timer,
     LegacyTimer,
+    LegacyWork,
     Wait,
 }
 
@@ -184,6 +185,7 @@ pub(crate) struct ThreadpoolState {
     simple_queue: VecDeque<SimpleObject>,
     timers: BTreeMap<u64, TimerObject>,
     timer_queue: VecDeque<u64>,
+    legacy_jobs: VecDeque<(u64, u64, bool)>,
     legacy_queues: BTreeMap<u64, LegacyTimerQueueObject>,
     legacy_timers: BTreeMap<u64, LegacyTimerObject>,
     legacy_timer_queue: VecDeque<u64>,
@@ -1005,6 +1007,17 @@ impl ThreadpoolState {
                 cleanup_group: simple.environment.cleanup_group,
             });
         }
+        if let Some((callback, context, long_function)) = self.legacy_jobs.pop_front() {
+            return Some(Invocation {
+                kind: InvocationKind::LegacyWork,
+                object: 0,
+                callback,
+                context,
+                wait_result: 0,
+                long_function,
+                cleanup_group: 0,
+            });
+        }
         self.pop_first_work()
             .or_else(|| self.pop_first_timer(now))
             .or_else(|| self.pop_first_legacy_timer(now))
@@ -1042,7 +1055,7 @@ impl ThreadpoolState {
             InvocationKind::Timer => self.finish_timer(invocation.object, now),
             InvocationKind::LegacyTimer => self.finish_legacy_timer(invocation.object, now),
             InvocationKind::Wait => self.finish_wait(invocation.object),
-            InvocationKind::Simple => {}
+            InvocationKind::Simple | InvocationKind::LegacyWork => {}
         }
     }
 
@@ -1373,6 +1386,10 @@ fn invocation_args(instance: u64, invocation: Invocation) -> [u64; 4] {
         // WAITORTIMERCALLBACK receives the caller-supplied parameter first
         // and TRUE in TimerOrWaitFired for every legacy timer-queue callback.
         return [invocation.context, 1, 0, 0];
+    }
+    if invocation.kind == InvocationKind::LegacyWork {
+        // LPTHREAD_START_ROUTINE receives only the caller-supplied parameter.
+        return [invocation.context, 0, 0, 0];
     }
     [
         instance,
@@ -2163,6 +2180,34 @@ fn block_legacy_poll(state: &ServicesState, teb: u64) -> Result<bool, ExitReason
         .waits
         .insert(teb, super::threads::Pending::Threadpool { deadline });
     Err(ExitReason::GuestBlocked)
+}
+
+/// WT_EXECUTELONGFUNCTION is the only flag the cooperative model admits;
+/// WT_EXECUTEONLY_ONCE and the i/o-thread flags have no meaning without a
+/// host worker pool.
+const WT_EXECUTELONGFUNCTION: u32 = 0x0000_0010;
+
+pub(crate) fn queue_user_work_item_service(
+    state: &ServicesState,
+    memory: &mut GuestMemory,
+    teb: u64,
+    callback: u64,
+    context: u64,
+    flags: u32,
+) -> Result<bool, ExitReason> {
+    if callback == 0 || flags & !WT_EXECUTELONGFUNCTION != 0 {
+        return state.fail(teb, ERROR_INVALID_PARAMETER, false);
+    }
+    memory
+        .fetch_instruction_byte(callback)
+        .map_err(ExitReason::MemoryFault)?;
+    state
+        .threadpool()
+        .lock()
+        .expect("threadpool state")
+        .legacy_jobs
+        .push_back((callback, context, flags & WT_EXECUTELONGFUNCTION != 0));
+    Ok(true)
 }
 
 pub(crate) fn create_timer_queue_service(

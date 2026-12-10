@@ -3304,6 +3304,14 @@ service kernel32.dll SetThreadpoolWaitEx(wait: ptr, handle: handle, timeout: ptr
 
 # Legacy timer queues. These retain the pre-Vista queue and timer handle
 # model while sharing Xenora's documented cooperative callback pump.
+service kernel32.dll QueueUserWorkItem(callback: ptr, parameter: ptr, flags: u32) -> bool32
+    handler queue_user_work_item
+    status partial
+    alias api-ms-win-core-threadpool-legacy-l1-1-0.dll
+    fails FALSE with ERROR_INVALID_PARAMETER for a null callback or flags beyond WT_EXECUTELONGFUNCTION
+    ref threadpoollegacyapiset.h QueueUserWorkItem
+    test win32_threadpool::legacy_work_and_timer_callbacks_run_on_guest_threads
+
 service kernel32.dll CreateTimerQueue() -> ptr
     handler create_timer_queue
     status partial

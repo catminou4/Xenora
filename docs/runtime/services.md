@@ -6,15 +6,15 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 
 | Measure | Count |
 | --- | ---: |
-| Services with a declared ABI | 2054 |
+| Services with a declared ABI | 2055 |
 | Data exports (variables, not functions) | 15 |
-| Generated adapters | 2039 |
-| Unique handler implementations | 1933 |
+| Generated adapters | 2040 |
+| Unique handler implementations | 1934 |
 | Implemented | 378 |
-| Partial | 1670 |
+| Partial | 1671 |
 | Stub | 6 |
-| Conformance-tested through guest dispatch | 2054 |
-| API-set aliases (not services) | 1294 |
+| Conformance-tested through guest dispatch | 2055 |
+| API-set aliases (not services) | 1295 |
 | Independently accepted | 0 |
 
 | Service | Signature | Status | Failure |
@@ -388,6 +388,7 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 | `kernel32.dll!WaitForThreadpoolWaitCallbacks` | `(wait: ptr, cancel: bool32) -> void` | partial | never of its own: a null or unknown object has no callbacks to drain |
 | `kernel32.dll!CloseThreadpoolWait` | `(wait: ptr) -> void` | partial | sets ERROR_INVALID_PARAMETER for a null or unknown wait object |
 | `kernel32.dll!SetThreadpoolWaitEx` | `(wait: ptr, handle: handle, timeout: ptr, reserved: ptr) -> bool32` | partial | FALSE with ERROR_INVALID_PARAMETER for a null or unknown object or non-null reserved argument; otherwise the recall result follows the documented previous state |
+| `kernel32.dll!QueueUserWorkItem` | `(callback: ptr, parameter: ptr, flags: u32) -> bool32` | partial | FALSE with ERROR_INVALID_PARAMETER for a null callback or flags beyond WT_EXECUTELONGFUNCTION |
 | `kernel32.dll!CreateTimerQueue` | `() -> ptr` | partial | null with ERROR_NOT_ENOUGH_MEMORY at the bounded queue capacity |
 | `kernel32.dll!CreateTimerQueueTimer` | `(out_timer: ptr, queue: handle, callback: ptr, parameter: ptr, due_ms: u32, period_ms: u32, flags: u32) -> bool32` | partial | FALSE with ERROR_NOACCESS for an invalid output pointer, ERROR_INVALID_PARAMETER for a null callback or unsupported flag combination, ERROR_INVALID_HANDLE for an unknown queue and ERROR_NOT_ENOUGH_MEMORY at the bounded object capacity |
 | `kernel32.dll!ChangeTimerQueueTimer` | `(queue: handle, timer: handle, due_ms: u32, period_ms: u32) -> bool32` | partial | FALSE with ERROR_INVALID_HANDLE for a null or unknown timer or a mismatched queue; an already expired one-shot is the documented successful no-op |

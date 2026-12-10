@@ -8,7 +8,7 @@ use crate::runtime::{Call, Parameter, Return, ServiceContext, ServiceMetadata};
 use crate::services::{ServicesState, handlers};
 use std::sync::Arc;
 
-pub static SERVICES: [ServiceMetadata; 2054] = [
+pub static SERVICES: [ServiceMetadata; 2055] = [
     ServiceMetadata {
         library: "kernel32.dll",
         symbol: "SetProcessPriorityBoost",
@@ -4073,6 +4073,17 @@ pub static SERVICES: [ServiceMetadata; 2054] = [
         failure: "FALSE with ERROR_INVALID_PARAMETER for a null or unknown object or non-null reserved argument; otherwise the recall result follows the documented previous state",
         reference: "threadpoolapiset.h SetThreadpoolWaitEx",
         tests: &["guest_threadpool_full::threadpool_environment_finalizers_and_cleanup_run_in_the_dbt_quantum_64"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "QueueUserWorkItem",
+        parameters: &[Parameter { name: "callback", kind: "ptr" }, Parameter { name: "parameter", kind: "ptr" }, Parameter { name: "flags", kind: "u32" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-core-threadpool-legacy-l1-1-0.dll"],
+        failure: "FALSE with ERROR_INVALID_PARAMETER for a null callback or flags beyond WT_EXECUTELONGFUNCTION",
+        reference: "threadpoollegacyapiset.h QueueUserWorkItem",
+        tests: &["win32_threadpool::legacy_work_and_timer_callbacks_run_on_guest_threads"],
     },
     ServiceMetadata {
         library: "kernel32.dll",
@@ -25859,6 +25870,16 @@ pub fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
         let a3 = call.u64(3)?;
         let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
         let result: bool = handlers::set_threadpool_wait_ex(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "QueueUserWorkItem", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::queue_user_work_item(&mut context, a0, a1, a2)?;
         Ok(result.place(cpu))
     });
     let s = state.clone();
