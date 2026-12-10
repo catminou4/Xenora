@@ -637,6 +637,7 @@ dependencies = [
  "xenora-shader",
  "xenora-streaming",
  "xenora-texture",
+ "xenora-win-inet-shell",
  "xenora-xaudio2",
 ]
 
@@ -714,6 +715,10 @@ dependencies = [
 
 [[package]]
 name = "xenora-texture"
+version = "0.1.0"
+
+[[package]]
+name = "xenora-win-inet-shell"
 version = "0.1.0"
 
 [[package]]

@@ -22,6 +22,7 @@ mod codepages;
 mod com;
 mod com_ext;
 pub mod com_fixture;
+mod comdlg32;
 mod compare;
 mod console;
 pub(crate) mod crt;
@@ -97,10 +98,12 @@ mod msvc_thread_create;
 mod msvc_xnotify;
 mod msvc_xtime;
 mod msvc_yarn;
+mod netapi32;
 mod network;
 mod oleauto;
 mod platform_fixture;
 mod pointer;
+mod powrprof;
 mod process;
 mod registry;
 mod startup_info;
@@ -111,12 +114,16 @@ mod task_fixture;
 mod texture_layout_fixture;
 mod threadpool;
 pub(crate) mod threads;
+mod urlmon;
 mod user32;
+mod userenv;
 pub mod wasapi;
 mod winhttp;
+mod wininet;
 mod winrt;
 mod winrt_activation;
 mod winsock;
+mod wtsapi32;
 mod xapu_queue;
 mod xasync;
 pub mod xaudio2;
@@ -547,6 +554,12 @@ pub struct ServicesState {
     dbghelp: Mutex<dbghelp::DebugHelpState>,
     pub(crate) oleauto: Mutex<oleauto::OleAuto>,
     pub(crate) network: Mutex<network::Network>,
+    pub(crate) comdlg32: Mutex<comdlg32::ComDlg32>,
+    pub(crate) wininet: Mutex<wininet::WinInet>,
+    pub(crate) power: Mutex<powrprof::PowerState>,
+    pub(crate) netapi: Mutex<netapi32::NetApi32>,
+    pub(crate) userenv: Mutex<userenv::UserEnv>,
+    pub(crate) wtsapi32: Mutex<wtsapi32::WtsApi32>,
     pub(crate) eventing: Mutex<eventing::Eventing>,
     /// The process-local DirectStorage COM objects and host queue factory.
     /// Nothing here is global or shared between two `ServicesState` values.
@@ -729,6 +742,16 @@ struct ConsoleState {
 }
 
 impl ServicesState {
+    /// Supply the synthetic common-dialog choice list for a host test. A
+    /// guest supplies the same text through
+    /// `C:\Windows\xenora-dialog.ini` instead.
+    pub fn set_dialog_config(&self, text: impl Into<String>) {
+        self.comdlg32
+            .lock()
+            .expect("comdlg state")
+            .set_host_config(text.into());
+    }
+
     /// Select the host root below which local XGameSave providers persist.
     ///
     /// The root is host configuration, never a guest path. It may be changed
@@ -882,6 +905,12 @@ impl ServicesState {
             com_ext: Mutex::default(),
             oleauto: Mutex::default(),
             network: Mutex::default(),
+            comdlg32: Mutex::default(),
+            wininet: Mutex::default(),
+            power: Mutex::default(),
+            netapi: Mutex::default(),
+            userenv: Mutex::default(),
+            wtsapi32: Mutex::default(),
             eventing: Mutex::default(),
             dstorage: Mutex::default(),
             dxgi: Mutex::default(),
@@ -1210,6 +1239,24 @@ impl ServicesState {
             .expect("GDK queue handle table")
             .open_count();
         objects + internet + sockets + queues
+    }
+
+    /// Replace the bytes of a file on the synthetic `C:` drive. The parent
+    /// directory must already exist. Returns whether the write completed.
+    pub fn write_drive_file(&self, path: &str, bytes: &[u8]) -> bool {
+        let mut objects = self.objects.lock().expect("guest object state");
+        let Some(key) = ObjectState::drive_path(path.as_bytes()) else {
+            return false;
+        };
+        if objects.drive_file_arc(&key).is_none() && !objects.drive_create(&key) {
+            return false;
+        }
+        let Some(storage) = objects.drive_file_arc(&key) else {
+            return false;
+        };
+        let mut storage = storage.lock().expect("synthetic file");
+        storage.clear();
+        storage.write_at(0, bytes).is_ok()
     }
 
     /// A file on the synthetic `C:` drive, named as the guest names it.
@@ -2013,6 +2060,16 @@ pub fn register_standard_services(registry: &mut ImportRegistry, state: Arc<Serv
 /// Implementations behind the generated adapters. A failure the guest can
 /// observe sets its last error; `Err` stops the guest.
 pub(crate) mod handlers {
+
+    // The shell, internet and system DLL surfaces live next to their state in
+    // their own modules; the generated adapters reach them here.
+    pub(crate) use super::comdlg32::handlers::*;
+    pub(crate) use super::netapi32::handlers::*;
+    pub(crate) use super::powrprof::handlers::*;
+    pub(crate) use super::urlmon::handlers::*;
+    pub(crate) use super::userenv::handlers::*;
+    pub(crate) use super::wininet::handlers::*;
+    pub(crate) use super::wtsapi32::handlers::*;
 
     pub(crate) use super::delayload::{resolve_delay_loaded_api, resolve_delay_loads_from_dll};
 

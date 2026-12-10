@@ -234,6 +234,26 @@ Windows or Xbox comparison, or commercial game execution is supported.
 Independent maintainer acceptance remains pending. See
 [Guest DbgHelp diagnostics](runtime/dbghelp.md).
 
+## WinINet URL, cookie and shell-link core
+
+The pure `xenora-win-inet-shell` crate now covers RFC 3986 URL parsing and
+resolution, RFC 6265 cookies, MIME sniffing, a bounded URL cache, byte-exact
+`[MS-SHLLINK]` shell links and the exact 152-byte `OPENFILENAME` record. An
+independent Python oracle cross-checks URL, cookie, MIME and `.lnk` cases. The
+loader adds a bounded `wininet.dll` URL/cookie/cleartext-loopback-HTTP slice, a
+synthetic-choice `comdlg32.dll`, and `powrprof.dll`, `netapi32.dll`,
+`userenv.dll` and `wtsapi32.dll`. A bounded `urlmon.dll` adds `FindMimeFromData`,
+URL parsing/combination and `file://`/loopback-HTTP downloads to the synthetic
+drive. All 195 entry points of those seven modules are declared in
+`crates/loader/runtime/services.txt` with typed Win64 signatures and handlers,
+so `runtime_table.rs` and the runtime inventory are generated from one source.
+The crate's 38 tests pass, and the eighteen guest tests in
+`runtime_wininet_system` pass on native ARM64 macOS. They use the synthetic PE
+dispatch path, not a Clang/LLD witness. `urlmon` monikers and binding callbacks,
+`IShellLink`, PIDLs and shell operations, and the PE32+ witnesses remain
+unimplemented. See
+[WinINet, URL and shell-link core](runtime/wininet.md).
+
 ## Remaining work
 
 - Native parallel guest execution is present only as an experimental opt-in

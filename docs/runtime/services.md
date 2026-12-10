@@ -6,14 +6,14 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 
 | Measure | Count |
 | --- | ---: |
-| Services with a declared ABI | 1186 |
+| Services with a declared ABI | 1381 |
 | Data exports (variables, not functions) | 15 |
-| Generated adapters | 1171 |
-| Unique handler implementations | 1093 |
+| Generated adapters | 1366 |
+| Unique handler implementations | 1277 |
 | Implemented | 299 |
-| Partial | 881 |
-| Stub | 6 |
-| Conformance-tested through guest dispatch | 1186 |
+| Partial | 997 |
+| Stub | 85 |
+| Conformance-tested through guest dispatch | 1381 |
 | API-set aliases (not services) | 969 |
 | Independently accepted | 0 |
 
@@ -1205,3 +1205,198 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 | `crypt32.dll!CertFindCertificateInStore` | `(store: handle, encoding: u32, find_flags: u32, find_type: u32, find_para: ptr, prev: ptr) -> ptr` | partial | with ERROR_NOT_SUPPORTED for find types other than CERT_FIND_ANY and CERT_FIND_SHA1_HASH and ERROR_INVALID_PARAMETER for malformed search criteria |
 | `crypt32.dll!CertDuplicateCertificateContext` | `(cert_context: ptr) -> ptr` | partial | with ERROR_INVALID_PARAMETER for a nonnull context the store never issued |
 | `crypt32.dll!CertFreeCertificateContext` | `(cert_context: ptr) -> bool32` | partial | never fails, exactly as documented |
+| `comdlg32.dll!GetOpenFileNameW` | `(record: ptr) -> bool32` | partial | 0 with FNERR_INVALIDFILENAME for a choice list that names no existing file, FNERR_BUFFERTOOSMALL when the buffer cannot hold the selection, or CDERR_STRUCTSIZE for a bad structure size; CommDlgExtendedError reports the detail |
+| `comdlg32.dll!GetOpenFileNameA` | `(record: ptr) -> bool32` | partial | 0 with FNERR_INVALIDFILENAME for a choice list that names no existing file, FNERR_BUFFERTOOSMALL when the buffer cannot hold the selection, or CDERR_STRUCTSIZE for a bad structure size |
+| `comdlg32.dll!GetSaveFileNameW` | `(record: ptr) -> bool32` | partial | 0 with FNERR_INVALIDFILENAME for a choice list that names no existing file, FNERR_BUFFERTOOSMALL when the buffer cannot hold the selection, or CDERR_STRUCTSIZE for a bad structure size |
+| `comdlg32.dll!GetSaveFileNameA` | `(record: ptr) -> bool32` | partial | 0 with FNERR_INVALIDFILENAME for a choice list that names no existing file, FNERR_BUFFERTOOSMALL when the buffer cannot hold the selection, or CDERR_STRUCTSIZE for a bad structure size |
+| `comdlg32.dll!GetFileTitleW` | `(path: ptr, output: ptr, capacity: u32) -> i32` | partial | the needed count when the buffer is null or too small; 0 on an empty title; stops the guest for a path it cannot read |
+| `comdlg32.dll!GetFileTitleA` | `(path: ptr, output: ptr, capacity: u32) -> i32` | partial | the needed count when the buffer is null or too small; 0 on an empty title; stops the guest for a path it cannot read |
+| `comdlg32.dll!CommDlgExtendedError` | `() -> u32` | partial | never; it answers 0 when the last dialog succeeded |
+| `comdlg32.dll!ChooseColorW` | `(record: ptr) -> bool32` | partial | 0 with CDERR_STRUCTSIZE for a bad structure size |
+| `comdlg32.dll!ChooseColorA` | `(record: ptr) -> bool32` | partial | 0 with CDERR_STRUCTSIZE for a bad structure size |
+| `comdlg32.dll!ChooseFontW` | `(record: ptr) -> bool32` | partial | 0 with CDERR_STRUCTSIZE for a bad structure size |
+| `comdlg32.dll!ChooseFontA` | `(record: ptr) -> bool32` | partial | 0 with CDERR_STRUCTSIZE for a bad structure size |
+| `comdlg32.dll!FindTextW` | `(record: ptr) -> bool32` | stub | 0 with CDERR_DIALOGFAILURE: no modal loop exists |
+| `comdlg32.dll!FindTextA` | `(record: ptr) -> bool32` | stub | 0 with CDERR_DIALOGFAILURE: no modal loop exists |
+| `comdlg32.dll!ReplaceTextW` | `(record: ptr) -> bool32` | stub | 0 with CDERR_DIALOGFAILURE: no modal loop exists |
+| `comdlg32.dll!ReplaceTextA` | `(record: ptr) -> bool32` | stub | 0 with CDERR_DIALOGFAILURE: no modal loop exists |
+| `comdlg32.dll!PrintDlgW` | `(record: ptr) -> bool32` | stub | 0 with CDERR_DIALOGFAILURE: no printer exists |
+| `comdlg32.dll!PrintDlgA` | `(record: ptr) -> bool32` | stub | 0 with CDERR_DIALOGFAILURE: no printer exists |
+| `comdlg32.dll!PrintDlgExW` | `(record: ptr) -> u32` | stub | E_NOTIMPL with CDERR_DIALOGFAILURE: no printer exists |
+| `comdlg32.dll!PrintDlgExA` | `(record: ptr) -> u32` | stub | E_NOTIMPL with CDERR_DIALOGFAILURE: no printer exists |
+| `comdlg32.dll!PageSetupDlgW` | `(record: ptr) -> bool32` | stub | 0 with CDERR_DIALOGFAILURE: no printer exists |
+| `comdlg32.dll!PageSetupDlgA` | `(record: ptr) -> bool32` | stub | 0 with CDERR_DIALOGFAILURE: no printer exists |
+| `wininet.dll!InternetOpenW` | `(agent: ptr, access: u32, proxy: ptr, bypass: ptr, flags: u32) -> handle` | partial | 0 with ERROR_INTERNET_OUT_OF_HANDLES |
+| `wininet.dll!InternetOpenA` | `(agent: ptr, access: u32, proxy: ptr, bypass: ptr, flags: u32) -> handle` | partial | 0 with ERROR_INTERNET_OUT_OF_HANDLES |
+| `wininet.dll!InternetConnectW` | `(session: handle, server: ptr, port: u32, username: ptr, password: ptr, service: u32, flags: u32, context_value: u64) -> handle` | partial | 0 with ERROR_INVALID_HANDLE, ERROR_INTERNET_INVALID_URL, ERROR_INTERNET_NOT_SUPPORTED, ERROR_INTERNET_CANNOT_CONNECT or ERROR_INTERNET_OUT_OF_HANDLES |
+| `wininet.dll!InternetConnectA` | `(session: handle, server: ptr, port: u32, username: ptr, password: ptr, service: u32, flags: u32, context_value: u64) -> handle` | partial | 0 with ERROR_INVALID_HANDLE, ERROR_INTERNET_INVALID_URL, ERROR_INTERNET_NOT_SUPPORTED, ERROR_INTERNET_CANNOT_CONNECT or ERROR_INTERNET_OUT_OF_HANDLES |
+| `wininet.dll!InternetCloseHandle` | `(request: handle) -> bool32` | partial | 0 for a handle this session never issued |
+| `wininet.dll!InternetOpenUrlW` | `(session: handle, url: ptr, headers: ptr, headers_length: u32, flags: u32, context_value: u64) -> handle` | partial | 0 with ERROR_INVALID_HANDLE, ERROR_INTERNET_INVALID_URL, ERROR_INTERNET_INVALID_HEADER, ERROR_INTERNET_CANNOT_CONNECT, ERROR_INTERNET_TIMEOUT or ERROR_INTERNET_INVALID_SERVER_RESPONSE |
+| `wininet.dll!InternetOpenUrlA` | `(session: handle, url: ptr, headers: ptr, headers_length: u32, flags: u32, context_value: u64) -> handle` | partial | 0 with ERROR_INVALID_HANDLE, ERROR_INTERNET_INVALID_URL, ERROR_INTERNET_INVALID_HEADER, ERROR_INTERNET_CANNOT_CONNECT, ERROR_INTERNET_TIMEOUT or ERROR_INTERNET_INVALID_SERVER_RESPONSE |
+| `wininet.dll!HttpOpenRequestW` | `(connect: handle, verb: ptr, object: ptr, version: ptr, referrer: ptr, accept_types: ptr, flags: u32, context_value: u64) -> handle` | partial | 0 with ERROR_INTERNET_INCORRECT_HANDLE_TYPE, ERROR_INTERNET_INCORRECT_HANDLE_STATE, ERROR_INTERNET_INVALID_URL or ERROR_INTERNET_OUT_OF_HANDLES |
+| `wininet.dll!HttpOpenRequestA` | `(connect: handle, verb: ptr, object: ptr, version: ptr, referrer: ptr, accept_types: ptr, flags: u32, context_value: u64) -> handle` | partial | 0 with ERROR_INTERNET_INCORRECT_HANDLE_TYPE, ERROR_INTERNET_INCORRECT_HANDLE_STATE, ERROR_INTERNET_INVALID_URL or ERROR_INTERNET_OUT_OF_HANDLES |
+| `wininet.dll!HttpAddRequestHeadersW` | `(request: handle, headers: ptr, length: u32, modifiers: u32) -> bool32` | partial | 0 with ERROR_INVALID_HANDLE, ERROR_INTERNET_INCORRECT_HANDLE_TYPE or ERROR_INTERNET_INVALID_HEADER |
+| `wininet.dll!HttpAddRequestHeadersA` | `(request: handle, headers: ptr, length: u32, modifiers: u32) -> bool32` | partial | 0 with ERROR_INVALID_HANDLE, ERROR_INTERNET_INCORRECT_HANDLE_TYPE or ERROR_INTERNET_INVALID_HEADER |
+| `wininet.dll!HttpSendRequestW` | `(request: handle, headers: ptr, headers_length: u32, optional: ptr, optional_length: u32) -> bool32` | partial | 0 with ERROR_INTERNET_INCORRECT_HANDLE_TYPE, ERROR_INTERNET_INVALID_HEADER, ERROR_INTERNET_INCORRECT_HANDLE_STATE or a documented transport error |
+| `wininet.dll!HttpSendRequestA` | `(request: handle, headers: ptr, headers_length: u32, optional: ptr, optional_length: u32) -> bool32` | partial | 0 with ERROR_INTERNET_INCORRECT_HANDLE_TYPE, ERROR_INTERNET_INVALID_HEADER, ERROR_INTERNET_INCORRECT_HANDLE_STATE or a documented transport error |
+| `wininet.dll!HttpQueryInfoW` | `(request: handle, info: u32, buffer: ptr, length: ptr, index: u32) -> bool32` | partial | 0 with ERROR_INVALID_HANDLE, ERROR_INTERNET_INCORRECT_HANDLE_TYPE, ERROR_INTERNET_INCORRECT_HANDLE_STATE, ERROR_INTERNET_INVALID_OPTION or ERROR_INSUFFICIENT_BUFFER |
+| `wininet.dll!HttpQueryInfoA` | `(request: handle, info: u32, buffer: ptr, length: ptr, index: u32) -> bool32` | partial | 0 with ERROR_INVALID_HANDLE, ERROR_INTERNET_INCORRECT_HANDLE_TYPE, ERROR_INTERNET_INCORRECT_HANDLE_STATE, ERROR_INTERNET_INVALID_OPTION or ERROR_INSUFFICIENT_BUFFER |
+| `wininet.dll!InternetReadFile` | `(file: handle, buffer: ptr, requested: u32, read: ptr) -> bool32` | partial | 0 with ERROR_INVALID_HANDLE, ERROR_INTERNET_INCORRECT_HANDLE_TYPE, ERROR_INTERNET_INCORRECT_HANDLE_STATE or ERROR_INTERNET_INVALID_PARAMETER |
+| `wininet.dll!InternetQueryDataAvailable` | `(file: handle, available: ptr, size: u32, reserved: u32) -> bool32` | partial | 0 with ERROR_INVALID_HANDLE, ERROR_INTERNET_INCORRECT_HANDLE_TYPE, ERROR_INTERNET_INCORRECT_HANDLE_STATE or ERROR_INTERNET_INVALID_PARAMETER |
+| `wininet.dll!InternetSetFilePointer` | `(file: handle, distance: i32, method: u32, position: ptr, context_value: u32) -> u32` | partial | 0xFFFFFFFF with ERROR_INVALID_HANDLE, ERROR_INTERNET_INCORRECT_HANDLE_STATE, ERROR_INTERNET_INVALID_PARAMETER or 87 for a position outside the body |
+| `wininet.dll!InternetCrackUrlW` | `(url: ptr, record: ptr, length: u32, flags: u32) -> bool32` | partial | 0 with ERROR_INTERNET_INVALID_URL or ERROR_INTERNET_INVALID_PARAMETER |
+| `wininet.dll!InternetCrackUrlA` | `(url: ptr, record: ptr, length: u32, flags: u32) -> bool32` | partial | 0 with ERROR_INTERNET_INVALID_URL or ERROR_INTERNET_INVALID_PARAMETER |
+| `wininet.dll!InternetCreateUrlW` | `(record: ptr, flags: u32, url: ptr, length: ptr) -> bool32` | partial | 0 with ERROR_INTERNET_INVALID_PARAMETER, ERROR_INTERNET_INVALID_URL or ERROR_INSUFFICIENT_BUFFER |
+| `wininet.dll!InternetCreateUrlA` | `(record: ptr, flags: u32, url: ptr, length: ptr) -> bool32` | partial | 0 with ERROR_INTERNET_INVALID_PARAMETER, ERROR_INTERNET_INVALID_URL or ERROR_INSUFFICIENT_BUFFER |
+| `wininet.dll!InternetCanonicalizeUrlW` | `(url: ptr, output: ptr, length: ptr, flags: u32) -> bool32` | partial | 0 with ERROR_INTERNET_INVALID_URL or ERROR_INSUFFICIENT_BUFFER |
+| `wininet.dll!InternetCanonicalizeUrlA` | `(url: ptr, output: ptr, length: ptr, flags: u32) -> bool32` | partial | 0 with ERROR_INTERNET_INVALID_URL or ERROR_INSUFFICIENT_BUFFER |
+| `wininet.dll!InternetCombineUrlW` | `(base: ptr, relative: ptr, output: ptr, length: ptr, flags: u32) -> bool32` | partial | 0 with ERROR_INTERNET_INVALID_URL or ERROR_INSUFFICIENT_BUFFER |
+| `wininet.dll!InternetCombineUrlA` | `(base: ptr, relative: ptr, output: ptr, length: ptr, flags: u32) -> bool32` | partial | 0 with ERROR_INTERNET_INVALID_URL or ERROR_INSUFFICIENT_BUFFER |
+| `wininet.dll!InternetSetCookieW` | `(url: ptr, name: ptr, data: ptr) -> bool32` | partial | 0 with ERROR_INTERNET_INVALID_URL or ERROR_INTERNET_INVALID_PARAMETER |
+| `wininet.dll!InternetSetCookieA` | `(url: ptr, name: ptr, data: ptr) -> bool32` | partial | 0 with ERROR_INTERNET_INVALID_URL or ERROR_INTERNET_INVALID_PARAMETER |
+| `wininet.dll!InternetGetCookieW` | `(url: ptr, name: ptr, data: ptr, size: ptr) -> bool32` | partial | 0 with ERROR_INTERNET_INVALID_PARAMETER or ERROR_INSUFFICIENT_BUFFER |
+| `wininet.dll!InternetGetCookieA` | `(url: ptr, name: ptr, data: ptr, size: ptr) -> bool32` | partial | 0 with ERROR_INTERNET_INVALID_PARAMETER or ERROR_INSUFFICIENT_BUFFER |
+| `wininet.dll!InternetAttemptConnect` | `(reserved: u32) -> bool32` | partial | never fails; answers 0 always, as the modeled success value |
+| `wininet.dll!InternetGetConnectedState` | `(flags: ptr, reserved: u32) -> bool32` | partial | never fails; writes 0x42 only when the flags pointer is nonnull |
+| `wininet.dll!InternetCheckConnectionW` | `(url: ptr, flags: u32, reserved: u32) -> bool32` | partial | 0 with ERROR_INTERNET_INVALID_URL or ERROR_INTERNET_CANNOT_CONNECT |
+| `wininet.dll!InternetCheckConnectionA` | `(url: ptr, flags: u32, reserved: u32) -> bool32` | partial | 0 with ERROR_INTERNET_INVALID_URL or ERROR_INTERNET_CANNOT_CONNECT |
+| `wininet.dll!InternetSetStatusCallbackA` | `(session: handle, callback: ptr) -> ptr` | partial | 0 with ERROR_INTERNET_INVALID_STATUS_CALLBACK (12006): callbacks need the scheduler |
+| `wininet.dll!InternetSetStatusCallbackW` | `(session: handle, callback: ptr) -> ptr` | partial | 0 with ERROR_INTERNET_INVALID_STATUS_CALLBACK (12006): callbacks need the scheduler |
+| `wininet.dll!InternetQueryOptionW` | `(handle: handle, option: u32, buffer: ptr, length: ptr) -> bool32` | partial | 0 with ERROR_INTERNET_INVALID_OPTION, ERROR_INTERNET_INVALID_PARAMETER, ERROR_INVALID_HANDLE or ERROR_INSUFFICIENT_BUFFER |
+| `wininet.dll!InternetQueryOptionA` | `(handle: handle, option: u32, buffer: ptr, length: ptr) -> bool32` | partial | 0 with ERROR_INTERNET_INVALID_OPTION, ERROR_INTERNET_INVALID_PARAMETER, ERROR_INVALID_HANDLE or ERROR_INSUFFICIENT_BUFFER |
+| `wininet.dll!InternetSetOptionW` | `(handle: handle, option: u32, buffer: ptr, length: u32) -> bool32` | partial | 0 with ERROR_INVALID_HANDLE or ERROR_INTERNET_INVALID_OPTION |
+| `wininet.dll!InternetSetOptionA` | `(handle: handle, option: u32, buffer: ptr, length: u32) -> bool32` | partial | 0 with ERROR_INVALID_HANDLE or ERROR_INTERNET_INVALID_OPTION |
+| `wininet.dll!HttpSendRequestExW` | `(request: handle, buffers_in: ptr, buffers_out: ptr, flags: u32, context_value: u64) -> ptr` | stub | 0 with ERROR_INTERNET_NOT_SUPPORTED |
+| `wininet.dll!HttpSendRequestExA` | `(request: handle, buffers_in: ptr, buffers_out: ptr, flags: u32, context_value: u64) -> ptr` | stub | 0 with ERROR_INTERNET_NOT_SUPPORTED |
+| `wininet.dll!HttpEndRequestW` | `(request: handle, buffers_out: ptr, flags: u32, context_value: u64) -> ptr` | stub | 0 with ERROR_INTERNET_NOT_SUPPORTED |
+| `wininet.dll!HttpEndRequestA` | `(request: handle, buffers_out: ptr, flags: u32, context_value: u64) -> ptr` | stub | 0 with ERROR_INTERNET_NOT_SUPPORTED |
+| `wininet.dll!InternetReadFileExA` | `(file: handle, buffers_out: ptr, flags: u32, context_value: u64) -> ptr` | stub | 0 with ERROR_INTERNET_NOT_SUPPORTED |
+| `wininet.dll!InternetReadFileExW` | `(file: handle, buffers_out: ptr, flags: u32, context_value: u64) -> ptr` | stub | 0 with ERROR_INTERNET_NOT_SUPPORTED |
+| `wininet.dll!InternetWriteFile` | `(file: handle, buffer: ptr, to_write: u32, written: ptr) -> ptr` | stub | 0 with ERROR_INTERNET_NOT_SUPPORTED |
+| `wininet.dll!InternetSetCookieExW` | `(url: ptr, name: ptr, data: ptr, flags: u32, reserved: u64) -> ptr` | stub | 0 with ERROR_INTERNET_NOT_SUPPORTED |
+| `wininet.dll!InternetSetCookieExA` | `(url: ptr, name: ptr, data: ptr, flags: u32, reserved: u64) -> ptr` | stub | 0 with ERROR_INTERNET_NOT_SUPPORTED |
+| `wininet.dll!InternetGetCookieExW` | `(url: ptr, name: ptr, data: ptr, size: ptr, flags: u32, reserved: u64) -> ptr` | stub | 0 with ERROR_INTERNET_NOT_SUPPORTED |
+| `wininet.dll!InternetGetCookieExA` | `(url: ptr, name: ptr, data: ptr, size: ptr, flags: u32, reserved: u64) -> ptr` | stub | 0 with ERROR_INTERNET_NOT_SUPPORTED |
+| `wininet.dll!CreateUrlCacheEntryW` | `(url: ptr, expected_size: u32, extension: ptr, file_name: ptr, reserved: u32) -> ptr` | stub | 0 with ERROR_INTERNET_NOT_SUPPORTED |
+| `wininet.dll!CreateUrlCacheEntryA` | `(url: ptr, expected_size: u32, extension: ptr, file_name: ptr, reserved: u32) -> ptr` | stub | 0 with ERROR_INTERNET_NOT_SUPPORTED |
+| `wininet.dll!CommitUrlCacheEntryW` | `(url: ptr, local_file: ptr, expire: u64, modified: u64, kind: u32, header: ptr, header_chars: u32, extension: ptr, extension_chars: u32, context: ptr, context_chars: u32) -> ptr` | stub | 0 with ERROR_INTERNET_NOT_SUPPORTED |
+| `wininet.dll!CommitUrlCacheEntryA` | `(url: ptr, local_file: ptr, expire: u64, modified: u64, kind: u32, header: ptr, header_chars: u32, extension: ptr, extension_chars: u32, context: ptr, context_chars: u32) -> ptr` | stub | 0 with ERROR_INTERNET_NOT_SUPPORTED |
+| `wininet.dll!RetrieveUrlCacheEntryFileW` | `(url: ptr, info: ptr, size: ptr, reserved: u32) -> ptr` | stub | 0 with ERROR_INTERNET_NOT_SUPPORTED |
+| `wininet.dll!RetrieveUrlCacheEntryFileA` | `(url: ptr, info: ptr, size: ptr, reserved: u32) -> ptr` | stub | 0 with ERROR_INTERNET_NOT_SUPPORTED |
+| `wininet.dll!UnlockUrlCacheEntryFileW` | `(url: ptr, reserved: u32) -> ptr` | stub | 0 with ERROR_INTERNET_NOT_SUPPORTED |
+| `wininet.dll!UnlockUrlCacheEntryFileA` | `(url: ptr, reserved: u32) -> ptr` | stub | 0 with ERROR_INTERNET_NOT_SUPPORTED |
+| `wininet.dll!FindFirstUrlCacheEntryW` | `(pattern: ptr, info: ptr, size: ptr) -> ptr` | stub | 0 with ERROR_INTERNET_NOT_SUPPORTED |
+| `wininet.dll!FindFirstUrlCacheEntryA` | `(pattern: ptr, info: ptr, size: ptr) -> ptr` | stub | 0 with ERROR_INTERNET_NOT_SUPPORTED |
+| `wininet.dll!FindNextUrlCacheEntryW` | `(handle: handle, info: ptr, size: ptr) -> ptr` | stub | 0 with ERROR_INTERNET_NOT_SUPPORTED |
+| `wininet.dll!FindNextUrlCacheEntryA` | `(handle: handle, info: ptr, size: ptr) -> ptr` | stub | 0 with ERROR_INTERNET_NOT_SUPPORTED |
+| `wininet.dll!FindCloseUrlCache` | `(handle: handle) -> ptr` | stub | 0 with ERROR_INTERNET_NOT_SUPPORTED |
+| `wininet.dll!DeleteUrlCacheEntryW` | `(url: ptr) -> ptr` | stub | 0 with ERROR_INTERNET_NOT_SUPPORTED |
+| `wininet.dll!DeleteUrlCacheEntryA` | `(url: ptr) -> ptr` | stub | 0 with ERROR_INTERNET_NOT_SUPPORTED |
+| `wininet.dll!GetUrlCacheEntryInfoW` | `(url: ptr, info: ptr, size: ptr) -> ptr` | stub | 0 with ERROR_INTERNET_NOT_SUPPORTED |
+| `wininet.dll!GetUrlCacheEntryInfoA` | `(url: ptr, info: ptr, size: ptr) -> ptr` | stub | 0 with ERROR_INTERNET_NOT_SUPPORTED |
+| `wininet.dll!FtpOpenFileW` | `(connect: handle, file_name: ptr, access: u32, flags: u32, context_value: u64) -> ptr` | stub | 0 with ERROR_INTERNET_NOT_SUPPORTED |
+| `wininet.dll!FtpOpenFileA` | `(connect: handle, file_name: ptr, access: u32, flags: u32, context_value: u64) -> ptr` | stub | 0 with ERROR_INTERNET_NOT_SUPPORTED |
+| `wininet.dll!FtpGetFileW` | `(connect: handle, remote: ptr, new_file: ptr, fail_if_exists: u32, attributes: u32, flags: u32, context_value: u64) -> ptr` | stub | 0 with ERROR_INTERNET_NOT_SUPPORTED |
+| `wininet.dll!FtpGetFileA` | `(connect: handle, remote: ptr, new_file: ptr, fail_if_exists: u32, attributes: u32, flags: u32, context_value: u64) -> ptr` | stub | 0 with ERROR_INTERNET_NOT_SUPPORTED |
+| `wininet.dll!FtpPutFileW` | `(connect: handle, local: ptr, remote: ptr, flags: u32, context_value: u64) -> ptr` | stub | 0 with ERROR_INTERNET_NOT_SUPPORTED |
+| `wininet.dll!FtpPutFileA` | `(connect: handle, local: ptr, remote: ptr, flags: u32, context_value: u64) -> ptr` | stub | 0 with ERROR_INTERNET_NOT_SUPPORTED |
+| `wininet.dll!FtpFindFirstFileW` | `(connect: handle, search: ptr, find_data: ptr, flags: u32, context_value: u64) -> ptr` | stub | 0 with ERROR_INTERNET_NOT_SUPPORTED |
+| `wininet.dll!FtpFindFirstFileA` | `(connect: handle, search: ptr, find_data: ptr, flags: u32, context_value: u64) -> ptr` | stub | 0 with ERROR_INTERNET_NOT_SUPPORTED |
+| `wininet.dll!InternetFindNextFileW` | `(find: handle, find_data: ptr) -> ptr` | stub | 0 with ERROR_INTERNET_NOT_SUPPORTED |
+| `wininet.dll!InternetFindNextFileA` | `(find: handle, find_data: ptr) -> ptr` | stub | 0 with ERROR_INTERNET_NOT_SUPPORTED |
+| `wininet.dll!FtpSetCurrentDirectoryW` | `(connect: handle, directory: ptr) -> ptr` | stub | 0 with ERROR_INTERNET_NOT_SUPPORTED |
+| `wininet.dll!FtpSetCurrentDirectoryA` | `(connect: handle, directory: ptr) -> ptr` | stub | 0 with ERROR_INTERNET_NOT_SUPPORTED |
+| `wininet.dll!FtpGetCurrentDirectoryW` | `(connect: handle, directory: ptr, length: ptr) -> ptr` | stub | 0 with ERROR_INTERNET_NOT_SUPPORTED |
+| `wininet.dll!FtpGetCurrentDirectoryA` | `(connect: handle, directory: ptr, length: ptr) -> ptr` | stub | 0 with ERROR_INTERNET_NOT_SUPPORTED |
+| `wininet.dll!FtpCreateDirectoryW` | `(connect: handle, directory: ptr) -> ptr` | stub | 0 with ERROR_INTERNET_NOT_SUPPORTED |
+| `wininet.dll!FtpCreateDirectoryA` | `(connect: handle, directory: ptr) -> ptr` | stub | 0 with ERROR_INTERNET_NOT_SUPPORTED |
+| `wininet.dll!FtpRemoveDirectoryW` | `(connect: handle, directory: ptr) -> ptr` | stub | 0 with ERROR_INTERNET_NOT_SUPPORTED |
+| `wininet.dll!FtpRemoveDirectoryA` | `(connect: handle, directory: ptr) -> ptr` | stub | 0 with ERROR_INTERNET_NOT_SUPPORTED |
+| `wininet.dll!FtpDeleteFileW` | `(connect: handle, file_name: ptr) -> ptr` | stub | 0 with ERROR_INTERNET_NOT_SUPPORTED |
+| `wininet.dll!FtpDeleteFileA` | `(connect: handle, file_name: ptr) -> ptr` | stub | 0 with ERROR_INTERNET_NOT_SUPPORTED |
+| `wininet.dll!FtpRenameFileW` | `(connect: handle, existing: ptr, new_name: ptr) -> ptr` | stub | 0 with ERROR_INTERNET_NOT_SUPPORTED |
+| `wininet.dll!FtpRenameFileA` | `(connect: handle, existing: ptr, new_name: ptr) -> ptr` | stub | 0 with ERROR_INTERNET_NOT_SUPPORTED |
+| `wininet.dll!FtpGetFileSize` | `(file: handle, size_high: ptr) -> ptr` | stub | 0 with ERROR_INTERNET_NOT_SUPPORTED |
+| `wininet.dll!FtpCommandW` | `(connect: handle, expect_response: u32, flags: u32, command: ptr, context_value: u64, ftp_command: ptr) -> ptr` | stub | 0 with ERROR_INTERNET_NOT_SUPPORTED |
+| `wininet.dll!FtpCommandA` | `(connect: handle, expect_response: u32, flags: u32, command: ptr, context_value: u64, ftp_command: ptr) -> ptr` | stub | 0 with ERROR_INTERNET_NOT_SUPPORTED |
+| `urlmon.dll!FindMimeFromData` | `(bind_ctx: ptr, url: ptr, data: ptr, size: u32, proposed: ptr, flags: u32, mime_out: ptr, reserved: u32) -> u64` | partial | E_POINTER for a null output, E_INVALIDARG for an oversized or unmapped buffer or a proposal the sniffer cannot read, E_OUTOFMEMORY when the CoTaskMem answer cannot be allocated |
+| `urlmon.dll!IsValidURL` | `(bind_ctx: ptr, url: ptr, reserved: u32) -> u64` | partial | never; a null or unreadable URL answers S_FALSE |
+| `urlmon.dll!ObtainUserAgentString` | `(option: u32, user_agent: ptr, size: ptr) -> u64` | partial | E_POINTER for a null buffer or count, and HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER) with the required count when the buffer is too small |
+| `urlmon.dll!CoInternetParseUrl` | `(url: ptr, action: u32, flags: u32, result: ptr, capacity: u32, length: ptr, reserved: u32) -> u64` | partial | S_FALSE for a null or short result buffer, E_INVALIDARG for an unknown parse action, and the URL error HRESULT for an unsupported scheme |
+| `urlmon.dll!CoInternetParseUrlA` | `(url: ptr, action: u32, flags: u32, result: ptr, capacity: u32, length: ptr, reserved: u32) -> u64` | partial | S_FALSE for a null or short result buffer, E_INVALIDARG for an unknown parse action, and the URL error HRESULT for an unsupported scheme |
+| `urlmon.dll!CoInternetCombineUrl` | `(base: ptr, relative: ptr, flags: u32, result: ptr, capacity: u32, length: ptr, reserved: u32) -> u64` | partial | S_FALSE for a null or short result buffer, E_INVALIDARG for a relative reference the parser cannot read, and INET_E_INVALID_URL for a base the parser rejects |
+| `urlmon.dll!CoInternetCompareUrl` | `(first: ptr, second: ptr, flags: u32) -> u64` | partial | E_INVALIDARG for a URL the parser rejects; S_OK when the canonical forms match ignoring ASCII case, S_FALSE otherwise |
+| `urlmon.dll!URLDownloadToFileW` | `(caller: ptr, url: ptr, file_name: ptr, reserved: u32, callback: ptr) -> u64` | partial | INET_E_RESOURCE_NOT_FOUND for a missing file URL, INET_E_DOWNLOAD_FAILURE for an unmodelled scheme or a rejected target, E_INVALIDARG for an empty target |
+| `urlmon.dll!URLDownloadToFileA` | `(caller: ptr, url: ptr, file_name: ptr, reserved: u32, callback: ptr) -> u64` | partial | INET_E_RESOURCE_NOT_FOUND for a missing file URL, INET_E_DOWNLOAD_FAILURE for an unmodelled scheme or a rejected target, E_INVALIDARG for an empty target |
+| `urlmon.dll!URLDownloadToCacheFileW` | `(caller: ptr, url: ptr, file_name: ptr, capacity: u32, reserved: u32, callback: ptr) -> u64` | partial | HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER) for a null or short name buffer, E_INVALIDARG for a URL the parser rejects, and the download error HRESULT |
+| `urlmon.dll!CreateURLMoniker` | `(bind_ctx: ptr, url: ptr, moniker_out: ptr) -> u64` | stub | E_NOTIMPL always |
+| `urlmon.dll!CreateURLMonikerEx` | `(bind_ctx: ptr, url: ptr, moniker_out: ptr, flags: u32) -> u64` | stub | E_NOTIMPL always |
+| `urlmon.dll!URLOpenBlockingStreamA` | `(caller: ptr, url: ptr, stream_out: ptr, reserved: u32, callback: ptr) -> u64` | stub | E_NOTIMPL always |
+| `urlmon.dll!URLOpenBlockingStreamW` | `(caller: ptr, url: ptr, stream_out: ptr, reserved: u32, callback: ptr) -> u64` | stub | E_NOTIMPL always |
+| `urlmon.dll!URLOpenStreamA` | `(caller: ptr, url: ptr, reserved: u32, callback: ptr) -> u64` | stub | E_NOTIMPL always |
+| `urlmon.dll!URLOpenStreamW` | `(caller: ptr, url: ptr, reserved: u32, callback: ptr) -> u64` | stub | E_NOTIMPL always |
+| `urlmon.dll!URLOpenPullStreamA` | `(caller: ptr, url: ptr, reserved: u32, callback: ptr) -> u64` | stub | E_NOTIMPL always |
+| `urlmon.dll!URLOpenPullStreamW` | `(caller: ptr, url: ptr, reserved: u32, callback: ptr) -> u64` | stub | E_NOTIMPL always |
+| `urlmon.dll!RegisterBindStatusCallback` | `(bind_ctx: ptr, callback: ptr, previous_out: ptr, reserved: u32) -> u64` | stub | E_NOTIMPL always |
+| `urlmon.dll!RevokeBindStatusCallback` | `(bind_ctx: ptr, callback: ptr) -> u64` | stub | E_NOTIMPL always |
+| `urlmon.dll!CreateAsyncBindCtx` | `(reserved: u32, callback: ptr, format_enum: ptr, bind_ctx_out: ptr) -> u64` | stub | E_NOTIMPL always |
+| `urlmon.dll!CoInternetCreateSecurityManager` | `(provider: ptr, manager_out: ptr, reserved: u32) -> u64` | stub | E_NOTIMPL always |
+| `urlmon.dll!CoInternetCreateZoneManager` | `(provider: ptr, manager_out: ptr, reserved: u32) -> u64` | stub | E_NOTIMPL always |
+| `urlmon.dll!CoInternetCombineIUri` | `(base: ptr, relative: ptr, flags: u32, combined_out: ptr, reserved: u64) -> u64` | stub | E_NOTIMPL always |
+| `urlmon.dll!CoInternetIsFeatureEnabled` | `(feature: u32, flags: u32) -> u64` | stub | E_NOTIMPL always |
+| `urlmon.dll!CoInternetSetFeatureEnabled` | `(feature: u32, flags: u32, enable: bool32) -> u64` | stub | E_NOTIMPL always |
+| `netapi32.dll!NetApiBufferAllocate` | `(bytes: u32, buffer: ptr) -> u32` | partial | ERROR_INVALID_PARAMETER for a zero size or a null output; ERROR_NOT_ENOUGH_MEMORY above 16 MiB or when the private heap refuses |
+| `netapi32.dll!NetApiBufferFree` | `(buffer: ptr) -> u32` | partial | NERR_SUCCESS for a null buffer, exactly as documented; ERROR_INVALID_PARAMETER for a pointer this module never allocated |
+| `netapi32.dll!NetApiBufferReallocate` | `(old_buffer: ptr, new_bytes: u32, new_buffer: ptr) -> u32` | partial | ERROR_INVALID_PARAMETER for a zero size, a null output or a buffer this module never allocated; ERROR_NOT_ENOUGH_MEMORY above 16 MiB or when the private heap refuses |
+| `netapi32.dll!NetApiBufferSize` | `(buffer: ptr, bytes: ptr) -> u32` | partial | ERROR_INVALID_PARAMETER for a null output or a buffer this module never allocated |
+| `netapi32.dll!NetWkstaGetInfo` | `(server: ptr, level: u32, output: ptr) -> u32` | partial | ERROR_INVALID_PARAMETER for level zero; ERROR_INVALID_LEVEL for a level other than 100, 101 or 102; ERROR_NOT_ENOUGH_MEMORY when the heap refuses |
+| `netapi32.dll!NetServerGetInfo` | `(server: ptr, level: u32, output: ptr) -> u32` | partial | ERROR_INVALID_PARAMETER for level zero; ERROR_INVALID_LEVEL for a level other than 100 or 101; ERROR_NOT_ENOUGH_MEMORY when the heap refuses |
+| `netapi32.dll!NetUserGetInfo` | `(server: ptr, user: ptr, level: u32, output: ptr) -> u32` | partial | NERR_USER_NOT_FOUND for a name other than the one synthetic local user, with the output cleared; ERROR_INVALID_PARAMETER for a null output or unreadable name; ERROR_INVALID_LEVEL outside 0, 1, 2, 10 and 20 |
+| `netapi32.dll!NetUserEnum` | `(server: ptr, level: u32, filter: u32, output: ptr, pref: u32, entries: ptr, total: ptr, resume: ptr) -> u32` | partial | ERROR_INVALID_PARAMETER for a null output, entries or total pointer; ERROR_INVALID_LEVEL above 1; NERR_BUF_TOO_SMALL when the preferred size cannot hold the single record |
+| `netapi32.dll!NetLocalGroupEnum` | `(server: ptr, level: u32, output: ptr, pref: u32, entries: ptr, total: ptr, resume: ptr) -> u32` | partial | ERROR_INVALID_PARAMETER for a null output, entries or total pointer; ERROR_INVALID_LEVEL above 1; NERR_BUF_TOO_SMALL when the preferred size cannot hold the single record |
+| `netapi32.dll!NetShareEnum` | `(server: ptr, level: u32, output: ptr, pref: u32, entries: ptr, total: ptr, resume: ptr) -> u32` | partial | ERROR_INVALID_PARAMETER for a null output, entries or total pointer |
+| `netapi32.dll!NetGetJoinInformation` | `(server: ptr, name_buffer: ptr, buffer_type: ptr) -> u32` | partial | ERROR_INVALID_PARAMETER for a null output or type pointer; ERROR_NOT_ENOUGH_MEMORY when the heap refuses |
+| `netapi32.dll!NetStatisticsGet` | `(server: ptr, service: ptr, level: u32, options: u32, output: ptr) -> u32` | partial | ERROR_INVALID_PARAMETER for a null server, a nonzero level, a null output or a service other than LanmanWorkstation; ERROR_NOT_ENOUGH_MEMORY when the heap refuses |
+| `netapi32.dll!DsGetDcNameW` | `(computer: ptr, domain: ptr, guid: ptr, site: ptr, flags: u32, output: ptr) -> u32` | partial | ERROR_INVALID_PARAMETER for a null output; ERROR_NO_SUCH_DOMAIN for WORKGROUP, with the output cleared; ERROR_NOT_ENOUGH_MEMORY when the heap refuses |
+| `netapi32.dll!DsGetDcNameA` | `(computer: ptr, domain: ptr, guid: ptr, site: ptr, flags: u32, output: ptr) -> u32` | partial | ERROR_INVALID_PARAMETER for a null output; ERROR_NO_SUCH_DOMAIN for WORKGROUP, with the output cleared; ERROR_NOT_ENOUGH_MEMORY when the heap refuses |
+| `powrprof.dll!CallNtPowerInformation` | `(information_level: u32, input: ptr, input_length: u32, output: ptr, output_length: u32) -> i32` | partial | STATUS_INVALID_PARAMETER for a level outside the modelled five or a missing length, STATUS_BUFFER_TOO_SMALL for a too-small output, STATUS_ACCESS_VIOLATION when guest memory cannot be read or written; the answer is a synchronous NTSTATUS, never a last-error |
+| `powrprof.dll!GetPwrCapabilities` | `(capabilities: ptr) -> bool32` | partial | 0 with ERROR_INVALID_PARAMETER for a null output; stops the guest on an unreadable SYNTHETIC structure |
+| `powrprof.dll!GetActivePwrScheme` | `(scheme: ptr) -> bool32` | partial | 0 with ERROR_INVALID_PARAMETER for a null output; stops the guest on an unreadable output |
+| `powrprof.dll!SetActivePwrScheme` | `(scheme: u32, global_policy: ptr, power_policy: ptr) -> u32` | partial | 0 with ERROR_INVALID_PARAMETER for a scheme identifier above 2; the two policy pointers are accepted but not modelled |
+| `powrprof.dll!PowerGetActiveScheme` | `(root_power_key: ptr, scheme_guid: ptr) -> u32` | partial | ERROR_INVALID_PARAMETER for a null output, ERROR_NOT_ENOUGH_MEMORY when the GUID cannot be allocated, a guest fault for an unreadable output pointer |
+| `powrprof.dll!PowerSetActiveScheme` | `(root_power_key: ptr, scheme_guid: ptr) -> u32` | partial | ERROR_INVALID_PARAMETER for a null or unreadable GUID or a scheme identifier above 2 |
+| `powrprof.dll!PowerReadACValueIndex` | `(root_power_key: ptr, scheme_guid: ptr, subgroup_guid: ptr, power_setting_guid: ptr, value_index: ptr) -> u32` | partial | ERROR_INVALID_PARAMETER for a user root key, a null or unreadable GUID, or a null output; stops the guest on an unreadable output pointer |
+| `powrprof.dll!PowerReadDCValueIndex` | `(root_power_key: ptr, scheme_guid: ptr, subgroup_guid: ptr, power_setting_guid: ptr, value_index: ptr) -> u32` | partial | ERROR_INVALID_PARAMETER for a user root key, a null or unreadable GUID, or a null output; stops the guest on an unreadable output pointer |
+| `powrprof.dll!PowerWriteACValueIndex` | `(root_power_key: ptr, scheme_guid: ptr, subgroup_guid: ptr, power_setting_guid: ptr, value_index: ptr) -> u32` | partial | ERROR_INVALID_PARAMETER for a user root key or a null or unreadable GUID |
+| `powrprof.dll!PowerWriteDCValueIndex` | `(root_power_key: ptr, scheme_guid: ptr, subgroup_guid: ptr, power_setting_guid: ptr, value_index: ptr) -> u32` | partial | ERROR_INVALID_PARAMETER for a user root key or a null or unreadable GUID |
+| `powrprof.dll!PowerRegisterSuspendResumeNotification` | `(flags: u32, recipient: ptr, registration: ptr) -> u32` | partial | ERROR_INVALID_PARAMETER for a null recipient or output, an unknown flag value, ERROR_NOT_ENOUGH_MEMORY when the registration identifier overflows |
+| `powrprof.dll!PowerUnregisterSuspendResumeNotification` | `(handle: handle) -> u32` | partial | ERROR_INVALID_PARAMETER for a registration the process never made |
+| `powrprof.dll!IsPwrSuspendAllowed` | `() -> bool32` | partial | never: the synthetic machine permits suspend |
+| `powrprof.dll!IsPwrHibernateAllowed` | `() -> bool32` | partial | never: the synthetic machine permits hibernate |
+| `powrprof.dll!IsPwrShutdownAllowed` | `() -> bool32` | partial | never: the synthetic machine permits shutdown |
+| `userenv.dll!GetUserProfileDirectoryW` | `(token: handle, directory: ptr, size: ptr) -> bool32` | partial | 0 with ERROR_INVALID_HANDLE for a null token, ERROR_INVALID_PARAMETER for a null directory or null size, and ERROR_INSUFFICIENT_BUFFER when the buffer is too small, storing the required count |
+| `userenv.dll!GetUserProfileDirectoryA` | `(token: handle, directory: ptr, size: ptr) -> bool32` | partial | 0 with ERROR_INVALID_HANDLE for a null token, ERROR_INVALID_PARAMETER for a null directory or null size, and ERROR_INSUFFICIENT_BUFFER when the buffer is too small, storing the required count |
+| `userenv.dll!GetAllUsersProfileDirectoryW` | `(token: handle, directory: ptr, size: ptr) -> bool32` | partial | 0 with ERROR_INVALID_HANDLE for a null token, ERROR_INVALID_PARAMETER for a null directory or null size, and ERROR_INSUFFICIENT_BUFFER when the buffer is too small, storing the required count |
+| `userenv.dll!GetAllUsersProfileDirectoryA` | `(token: handle, directory: ptr, size: ptr) -> bool32` | partial | 0 with ERROR_INVALID_HANDLE for a null token, ERROR_INVALID_PARAMETER for a null directory or null size, and ERROR_INSUFFICIENT_BUFFER when the buffer is too small, storing the required count |
+| `userenv.dll!GetDefaultUserProfileDirectoryW` | `(token: handle, directory: ptr, size: ptr) -> bool32` | partial | 0 with ERROR_INVALID_HANDLE for a null token, ERROR_INVALID_PARAMETER for a null directory or null size, and ERROR_INSUFFICIENT_BUFFER when the buffer is too small, storing the required count |
+| `userenv.dll!GetDefaultUserProfileDirectoryA` | `(token: handle, directory: ptr, size: ptr) -> bool32` | partial | 0 with ERROR_INVALID_HANDLE for a null token, ERROR_INVALID_PARAMETER for a null directory or null size, and ERROR_INSUFFICIENT_BUFFER when the buffer is too small, storing the required count |
+| `userenv.dll!GetProfilesDirectoryW` | `(directory: ptr, size: ptr) -> bool32` | partial | 0 with ERROR_INVALID_PARAMETER for a null directory or null size, and ERROR_INSUFFICIENT_BUFFER when the buffer is too small, storing the required count |
+| `userenv.dll!GetProfilesDirectoryA` | `(directory: ptr, size: ptr) -> bool32` | partial | 0 with ERROR_INVALID_PARAMETER for a null directory or null size, and ERROR_INSUFFICIENT_BUFFER when the buffer is too small, storing the required count |
+| `userenv.dll!CreateEnvironmentBlock` | `(environment: ptr, token: handle, inherit: bool32) -> bool32` | partial | 0 with ERROR_INVALID_PARAMETER for a null output pointer and ERROR_NOT_ENOUGH_MEMORY when the block cannot be allocated; the token and inherit arguments do not act |
+| `userenv.dll!DestroyEnvironmentBlock` | `(block: ptr) -> bool32` | partial | 0 with ERROR_INVALID_PARAMETER for a null or foreign block |
+| `userenv.dll!ExpandEnvironmentStringsForUserW` | `(token: handle, source: ptr, destination: ptr, size: u32) -> bool32` | partial | 0 with ERROR_INVALID_PARAMETER for a null token or source, and ERROR_INSUFFICIENT_BUFFER when the destination is null or cannot hold the expansion |
+| `userenv.dll!ExpandEnvironmentStringsForUserA` | `(token: handle, source: ptr, destination: ptr, size: u32) -> bool32` | partial | 0 with ERROR_INVALID_PARAMETER for a null token or source, and ERROR_INSUFFICIENT_BUFFER when the destination is null or cannot hold the expansion |
+| `userenv.dll!GetProfileType` | `(profile_type: ptr) -> bool32` | partial | 0 with ERROR_INVALID_PARAMETER for a null output pointer |
+| `userenv.dll!LoadUserProfileW` | `(token: handle, profile_info: ptr) -> bool32` | partial | 0 with ERROR_INVALID_PARAMETER for a null token, a null record or one shorter than 56 bytes, and ERROR_NOT_ENOUGH_MEMORY when no profile handle is free |
+| `userenv.dll!UnloadUserProfile` | `(token: handle, profile: handle) -> bool32` | partial | 0 with ERROR_INVALID_PARAMETER for a null token or profile, and ERROR_INVALID_HANDLE for a profile this process did not load |
+| `wtsapi32.dll!WTSEnumerateSessionsW` | `(server: handle, reserved: u32, version: u32, sessions: ptr, count: ptr) -> bool32` | partial | 0 with ERROR_INVALID_PARAMETER for a null output, a nonzero reserved argument or a version other than 1, and ERROR_NOT_ENOUGH_MEMORY when the session array cannot be allocated |
+| `wtsapi32.dll!WTSEnumerateSessionsA` | `(server: handle, reserved: u32, version: u32, sessions: ptr, count: ptr) -> bool32` | partial | 0 with ERROR_INVALID_PARAMETER for a null output, a nonzero reserved argument or a version other than 1, and ERROR_NOT_ENOUGH_MEMORY when the session array cannot be allocated |
+| `wtsapi32.dll!WTSEnumerateProcessesW` | `(server: handle, reserved: u32, version: u32, info: ptr, count: ptr) -> bool32` | partial | 0 with ERROR_INVALID_PARAMETER for a null output, a nonzero reserved argument or a version other than 1, and ERROR_NOT_ENOUGH_MEMORY when the process array cannot be allocated |
+| `wtsapi32.dll!WTSEnumerateProcessesA` | `(server: handle, reserved: u32, version: u32, info: ptr, count: ptr) -> bool32` | partial | 0 with ERROR_INVALID_PARAMETER for a null output, a nonzero reserved argument or a version other than 1, and ERROR_NOT_ENOUGH_MEMORY when the process array cannot be allocated |
+| `wtsapi32.dll!WTSQuerySessionInformationW` | `(server: handle, session: u32, info_class: u32, buffer: ptr, bytes: ptr) -> bool32` | partial | 0 with ERROR_INVALID_PARAMETER for a null output, a session other than the console session or an information class outside the modelled set, and ERROR_NOT_ENOUGH_MEMORY when the answer cannot be allocated |
+| `wtsapi32.dll!WTSQuerySessionInformationA` | `(server: handle, session: u32, info_class: u32, buffer: ptr, bytes: ptr) -> bool32` | partial | 0 with ERROR_INVALID_PARAMETER for a null output, a session other than the console session or an information class outside the modelled set, and ERROR_NOT_ENOUGH_MEMORY when the answer cannot be allocated |
+| `wtsapi32.dll!WTSFreeMemory` | `(memory: ptr) -> void` | partial | no value; a block this module did not issue records ERROR_INVALID_PARAMETER, a null pointer is ignored |
+| `wtsapi32.dll!WTSRegisterSessionNotification` | `(window: handle, flags: u32) -> bool32` | partial | 0 with ERROR_INVALID_PARAMETER for a null window or a flags value above NOTIFY_FOR_ALL_SESSIONS, and ERROR_ACCESS_DENIED when the window is already registered |
+| `wtsapi32.dll!WTSUnRegisterSessionNotification` | `(window: handle) -> bool32` | partial | 0 with ERROR_INVALID_HANDLE for a window that is not registered |
+| `wtsapi32.dll!WTSGetActiveConsoleSessionId` | `() -> u32` | partial | never; the synthetic console session is numbered zero |
+| `wtsapi32.dll!WTSQueryUserToken` | `(session: u32, token: ptr) -> bool32` | partial | 0 with ERROR_INVALID_PARAMETER for a null output or a session other than the console session, and ERROR_PRIVILEGE_NOT_HELD because no user token exists |

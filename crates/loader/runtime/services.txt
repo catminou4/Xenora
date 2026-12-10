@@ -9820,3 +9820,1380 @@ service crypt32.dll CertFreeCertificateContext(cert_context: ptr) -> bool32
     ref wincrypt.h CertFreeCertificateContext
     test guest_crypt32::dbt_string_dpapi_memory_and_certstore_workflow
     test guest_crypt32::interpreter_string_dpapi_memory_and_certstore_workflow
+
+
+# The shell, internet and system DLL surfaces (#wininet, #urlmon, #comdlg32,
+# #powrprof, #netapi32, #userenv, #wtsapi32). Each entry was a direct
+# registration in its module before this catalog took it over; behaviour is
+# unchanged and the typed adapters read the same Win64 argument positions.
+service comdlg32.dll GetOpenFileNameW(record: ptr) -> bool32
+    handler get_open_file_name_w
+    status partial
+    fails 0 with FNERR_INVALIDFILENAME for a choice list that names no existing file, FNERR_BUFFERTOOSMALL when the buffer cannot hold the selection, or CDERR_STRUCTSIZE for a bad structure size; CommDlgExtendedError reports the detail
+    ref commdlg.h GetOpenFileNameW
+    test runtime_wininet_system::comdlg_open_multiselect_uses_the_synthetic_choice_list
+
+service comdlg32.dll GetOpenFileNameA(record: ptr) -> bool32
+    handler get_open_file_name_a
+    status partial
+    fails 0 with FNERR_INVALIDFILENAME for a choice list that names no existing file, FNERR_BUFFERTOOSMALL when the buffer cannot hold the selection, or CDERR_STRUCTSIZE for a bad structure size
+    ref commdlg.h GetOpenFileNameA
+    test runtime_wininet_system::comdlg_open_multiselect_uses_the_synthetic_choice_list
+
+service comdlg32.dll GetSaveFileNameW(record: ptr) -> bool32
+    handler get_save_file_name_w
+    status partial
+    fails 0 with FNERR_INVALIDFILENAME for a choice list that names no existing file, FNERR_BUFFERTOOSMALL when the buffer cannot hold the selection, or CDERR_STRUCTSIZE for a bad structure size
+    ref commdlg.h GetSaveFileNameW
+    test runtime_wininet_system::comdlg_save_title_and_choices
+
+service comdlg32.dll GetSaveFileNameA(record: ptr) -> bool32
+    handler get_save_file_name_a
+    status partial
+    fails 0 with FNERR_INVALIDFILENAME for a choice list that names no existing file, FNERR_BUFFERTOOSMALL when the buffer cannot hold the selection, or CDERR_STRUCTSIZE for a bad structure size
+    ref commdlg.h GetSaveFileNameA
+    test runtime_wininet_system::comdlg_save_title_and_choices
+
+service comdlg32.dll GetFileTitleW(path: ptr, output: ptr, capacity: u32) -> i32
+    handler get_file_title_w
+    status partial
+    fails the needed count when the buffer is null or too small; 0 on an empty title; stops the guest for a path it cannot read
+    ref commdlg.h GetFileTitleW
+    test runtime_wininet_system::comdlg_save_title_and_choices
+
+service comdlg32.dll GetFileTitleA(path: ptr, output: ptr, capacity: u32) -> i32
+    handler get_file_title_a
+    status partial
+    fails the needed count when the buffer is null or too small; 0 on an empty title; stops the guest for a path it cannot read
+    ref commdlg.h GetFileTitleA
+    test runtime_wininet_system::comdlg_save_title_and_choices
+
+service comdlg32.dll CommDlgExtendedError() -> u32
+    handler comm_dlg_extended_error
+    status partial
+    fails never; it answers 0 when the last dialog succeeded
+    ref commdlg.h CommDlgExtendedError
+    test runtime_wininet_system::comdlg_open_multiselect_uses_the_synthetic_choice_list
+
+service comdlg32.dll ChooseColorW(record: ptr) -> bool32
+    handler choose_color_w
+    status partial
+    fails 0 with CDERR_STRUCTSIZE for a bad structure size
+    ref commdlg.h ChooseColorW
+    test runtime_wininet_system::comdlg_save_title_and_choices
+
+service comdlg32.dll ChooseColorA(record: ptr) -> bool32
+    handler choose_color_a
+    status partial
+    fails 0 with CDERR_STRUCTSIZE for a bad structure size
+    ref commdlg.h ChooseColorA
+    test runtime_wininet_system::comdlg_save_title_and_choices
+
+service comdlg32.dll ChooseFontW(record: ptr) -> bool32
+    handler choose_font_w
+    status partial
+    fails 0 with CDERR_STRUCTSIZE for a bad structure size
+    ref commdlg.h ChooseFontW
+    test runtime_wininet_system::comdlg_save_title_and_choices
+
+service comdlg32.dll ChooseFontA(record: ptr) -> bool32
+    handler choose_font_a
+    status partial
+    fails 0 with CDERR_STRUCTSIZE for a bad structure size
+    ref commdlg.h ChooseFontA
+    test runtime_wininet_system::comdlg_save_title_and_choices
+
+service comdlg32.dll FindTextW(record: ptr) -> bool32
+    handler unsupported_dialog
+    status stub
+    fails 0 with CDERR_DIALOGFAILURE: no modal loop exists
+    ref commdlg.h FindTextW
+    test runtime_wininet_system::comdlg_unsupported_dialogs_fail
+
+service comdlg32.dll FindTextA(record: ptr) -> bool32
+    handler unsupported_dialog
+    status stub
+    fails 0 with CDERR_DIALOGFAILURE: no modal loop exists
+    ref commdlg.h FindTextA
+    test runtime_wininet_system::comdlg_unsupported_dialogs_fail
+
+service comdlg32.dll ReplaceTextW(record: ptr) -> bool32
+    handler unsupported_dialog
+    status stub
+    fails 0 with CDERR_DIALOGFAILURE: no modal loop exists
+    ref commdlg.h ReplaceTextW
+    test runtime_wininet_system::comdlg_unsupported_dialogs_fail
+
+service comdlg32.dll ReplaceTextA(record: ptr) -> bool32
+    handler unsupported_dialog
+    status stub
+    fails 0 with CDERR_DIALOGFAILURE: no modal loop exists
+    ref commdlg.h ReplaceTextA
+    test runtime_wininet_system::comdlg_unsupported_dialogs_fail
+
+service comdlg32.dll PrintDlgW(record: ptr) -> bool32
+    handler unsupported_dialog
+    status stub
+    fails 0 with CDERR_DIALOGFAILURE: no printer exists
+    ref commdlg.h PrintDlgW
+    test runtime_wininet_system::comdlg_unsupported_dialogs_fail
+
+service comdlg32.dll PrintDlgA(record: ptr) -> bool32
+    handler unsupported_dialog
+    status stub
+    fails 0 with CDERR_DIALOGFAILURE: no printer exists
+    ref commdlg.h PrintDlgA
+    test runtime_wininet_system::comdlg_unsupported_dialogs_fail
+
+service comdlg32.dll PrintDlgExW(record: ptr) -> u32
+    handler print_dlg_ex
+    status stub
+    fails E_NOTIMPL with CDERR_DIALOGFAILURE: no printer exists
+    ref commdlg.h PrintDlgExW
+    test runtime_wininet_system::comdlg_unsupported_dialogs_fail
+
+service comdlg32.dll PrintDlgExA(record: ptr) -> u32
+    handler print_dlg_ex
+    status stub
+    fails E_NOTIMPL with CDERR_DIALOGFAILURE: no printer exists
+    ref commdlg.h PrintDlgExA
+    test runtime_wininet_system::comdlg_unsupported_dialogs_fail
+
+service comdlg32.dll PageSetupDlgW(record: ptr) -> bool32
+    handler unsupported_dialog
+    status stub
+    fails 0 with CDERR_DIALOGFAILURE: no printer exists
+    ref commdlg.h PageSetupDlgW
+    test runtime_wininet_system::comdlg_unsupported_dialogs_fail
+
+service comdlg32.dll PageSetupDlgA(record: ptr) -> bool32
+    handler unsupported_dialog
+    status stub
+    fails 0 with CDERR_DIALOGFAILURE: no printer exists
+    ref commdlg.h PageSetupDlgA
+    test runtime_wininet_system::comdlg_unsupported_dialogs_fail
+
+service wininet.dll InternetOpenW(agent: ptr, access: u32, proxy: ptr, bypass: ptr, flags: u32) -> handle
+    handler internet_open_w
+    status partial
+    fails 0 with ERROR_INTERNET_OUT_OF_HANDLES
+    ref wininet.h InternetOpenW
+    test runtime_wininet_system::wininet_connect_and_open_request
+
+service wininet.dll InternetOpenA(agent: ptr, access: u32, proxy: ptr, bypass: ptr, flags: u32) -> handle
+    handler internet_open_a
+    status partial
+    fails 0 with ERROR_INTERNET_OUT_OF_HANDLES
+    ref wininet.h InternetOpenA
+    test runtime_wininet_system::wininet_connect_and_open_request
+
+service wininet.dll InternetConnectW(session: handle, server: ptr, port: u32, username: ptr, password: ptr, service: u32, flags: u32, context_value: u64) -> handle
+    handler internet_connect_w
+    status partial
+    fails 0 with ERROR_INVALID_HANDLE, ERROR_INTERNET_INVALID_URL, ERROR_INTERNET_NOT_SUPPORTED, ERROR_INTERNET_CANNOT_CONNECT or ERROR_INTERNET_OUT_OF_HANDLES
+    ref wininet.h InternetConnectW
+    test runtime_wininet_system::wininet_connect_and_open_request
+
+service wininet.dll InternetConnectA(session: handle, server: ptr, port: u32, username: ptr, password: ptr, service: u32, flags: u32, context_value: u64) -> handle
+    handler internet_connect_a
+    status partial
+    fails 0 with ERROR_INVALID_HANDLE, ERROR_INTERNET_INVALID_URL, ERROR_INTERNET_NOT_SUPPORTED, ERROR_INTERNET_CANNOT_CONNECT or ERROR_INTERNET_OUT_OF_HANDLES
+    ref wininet.h InternetConnectA
+    test runtime_wininet_system::wininet_connect_and_open_request
+
+service wininet.dll InternetCloseHandle(request: handle) -> bool32
+    handler internet_close_handle
+    status partial
+    fails 0 for a handle this session never issued
+    ref wininet.h InternetCloseHandle
+    test runtime_wininet_system::wininet_connect_and_open_request
+
+service wininet.dll InternetOpenUrlW(session: handle, url: ptr, headers: ptr, headers_length: u32, flags: u32, context_value: u64) -> handle
+    handler internet_open_url_w
+    status partial
+    fails 0 with ERROR_INVALID_HANDLE, ERROR_INTERNET_INVALID_URL, ERROR_INTERNET_INVALID_HEADER, ERROR_INTERNET_CANNOT_CONNECT, ERROR_INTERNET_TIMEOUT or ERROR_INTERNET_INVALID_SERVER_RESPONSE
+    ref wininet.h InternetOpenUrlW
+    test runtime_wininet_system::wininet_reads_chunked_loopback_response
+
+service wininet.dll InternetOpenUrlA(session: handle, url: ptr, headers: ptr, headers_length: u32, flags: u32, context_value: u64) -> handle
+    handler internet_open_url_a
+    status partial
+    fails 0 with ERROR_INVALID_HANDLE, ERROR_INTERNET_INVALID_URL, ERROR_INTERNET_INVALID_HEADER, ERROR_INTERNET_CANNOT_CONNECT, ERROR_INTERNET_TIMEOUT or ERROR_INTERNET_INVALID_SERVER_RESPONSE
+    ref wininet.h InternetOpenUrlA
+    test runtime_wininet_system::wininet_reads_chunked_loopback_response
+
+service wininet.dll HttpOpenRequestW(connect: handle, verb: ptr, object: ptr, version: ptr, referrer: ptr, accept_types: ptr, flags: u32, context_value: u64) -> handle
+    handler http_open_request_w
+    status partial
+    fails 0 with ERROR_INTERNET_INCORRECT_HANDLE_TYPE, ERROR_INTERNET_INCORRECT_HANDLE_STATE, ERROR_INTERNET_INVALID_URL or ERROR_INTERNET_OUT_OF_HANDLES
+    ref wininet.h HttpOpenRequestW
+    test runtime_wininet_system::wininet_connect_and_open_request
+
+service wininet.dll HttpOpenRequestA(connect: handle, verb: ptr, object: ptr, version: ptr, referrer: ptr, accept_types: ptr, flags: u32, context_value: u64) -> handle
+    handler http_open_request_a
+    status partial
+    fails 0 with ERROR_INTERNET_INCORRECT_HANDLE_TYPE, ERROR_INTERNET_INCORRECT_HANDLE_STATE, ERROR_INTERNET_INVALID_URL or ERROR_INTERNET_OUT_OF_HANDLES
+    ref wininet.h HttpOpenRequestA
+    test runtime_wininet_system::wininet_connect_and_open_request
+
+service wininet.dll HttpAddRequestHeadersW(request: handle, headers: ptr, length: u32, modifiers: u32) -> bool32
+    handler http_add_request_headers_w
+    status partial
+    fails 0 with ERROR_INVALID_HANDLE, ERROR_INTERNET_INCORRECT_HANDLE_TYPE or ERROR_INTERNET_INVALID_HEADER
+    ref wininet.h HttpAddRequestHeadersW
+    test runtime_wininet_system::guest_wininet_options_and_connection_state
+
+service wininet.dll HttpAddRequestHeadersA(request: handle, headers: ptr, length: u32, modifiers: u32) -> bool32
+    handler http_add_request_headers_a
+    status partial
+    fails 0 with ERROR_INVALID_HANDLE, ERROR_INTERNET_INCORRECT_HANDLE_TYPE or ERROR_INTERNET_INVALID_HEADER
+    ref wininet.h HttpAddRequestHeadersA
+    test runtime_wininet_system::guest_wininet_options_and_connection_state
+
+service wininet.dll HttpSendRequestW(request: handle, headers: ptr, headers_length: u32, optional: ptr, optional_length: u32) -> bool32
+    handler http_send_request_w
+    status partial
+    fails 0 with ERROR_INTERNET_INCORRECT_HANDLE_TYPE, ERROR_INTERNET_INVALID_HEADER, ERROR_INTERNET_INCORRECT_HANDLE_STATE or a documented transport error
+    ref wininet.h HttpSendRequestW
+    test runtime_wininet_system::guest_wininet_options_and_connection_state
+
+service wininet.dll HttpSendRequestA(request: handle, headers: ptr, headers_length: u32, optional: ptr, optional_length: u32) -> bool32
+    handler http_send_request_a
+    status partial
+    fails 0 with ERROR_INTERNET_INCORRECT_HANDLE_TYPE, ERROR_INTERNET_INVALID_HEADER, ERROR_INTERNET_INCORRECT_HANDLE_STATE or a documented transport error
+    ref wininet.h HttpSendRequestA
+    test runtime_wininet_system::guest_wininet_options_and_connection_state
+
+service wininet.dll HttpQueryInfoW(request: handle, info: u32, buffer: ptr, length: ptr, index: u32) -> bool32
+    handler http_query_info_w
+    status partial
+    fails 0 with ERROR_INVALID_HANDLE, ERROR_INTERNET_INCORRECT_HANDLE_TYPE, ERROR_INTERNET_INCORRECT_HANDLE_STATE, ERROR_INTERNET_INVALID_OPTION or ERROR_INSUFFICIENT_BUFFER
+    ref wininet.h HttpQueryInfoW
+    test runtime_wininet_system::wininet_reads_chunked_loopback_response
+
+service wininet.dll HttpQueryInfoA(request: handle, info: u32, buffer: ptr, length: ptr, index: u32) -> bool32
+    handler http_query_info_a
+    status partial
+    fails 0 with ERROR_INVALID_HANDLE, ERROR_INTERNET_INCORRECT_HANDLE_TYPE, ERROR_INTERNET_INCORRECT_HANDLE_STATE, ERROR_INTERNET_INVALID_OPTION or ERROR_INSUFFICIENT_BUFFER
+    ref wininet.h HttpQueryInfoA
+    test runtime_wininet_system::wininet_reads_chunked_loopback_response
+
+service wininet.dll InternetReadFile(file: handle, buffer: ptr, requested: u32, read: ptr) -> bool32
+    handler internet_read_file
+    status partial
+    fails 0 with ERROR_INVALID_HANDLE, ERROR_INTERNET_INCORRECT_HANDLE_TYPE, ERROR_INTERNET_INCORRECT_HANDLE_STATE or ERROR_INTERNET_INVALID_PARAMETER
+    ref wininet.h InternetReadFile
+    test runtime_wininet_system::wininet_reads_chunked_loopback_response
+
+service wininet.dll InternetQueryDataAvailable(file: handle, available: ptr, size: u32, reserved: u32) -> bool32
+    handler internet_query_data_available
+    status partial
+    fails 0 with ERROR_INVALID_HANDLE, ERROR_INTERNET_INCORRECT_HANDLE_TYPE, ERROR_INTERNET_INCORRECT_HANDLE_STATE or ERROR_INTERNET_INVALID_PARAMETER
+    ref wininet.h InternetQueryDataAvailable
+    test runtime_wininet_system::wininet_reads_chunked_loopback_response
+
+service wininet.dll InternetSetFilePointer(file: handle, distance: i32, method: u32, position: ptr, context_value: u32) -> u32
+    handler internet_set_file_pointer
+    status partial
+    fails 0xFFFFFFFF with ERROR_INVALID_HANDLE, ERROR_INTERNET_INCORRECT_HANDLE_STATE, ERROR_INTERNET_INVALID_PARAMETER or 87 for a position outside the body
+    ref wininet.h InternetSetFilePointer
+    test runtime_wininet_system::wininet_reads_chunked_loopback_response
+
+service wininet.dll InternetCrackUrlW(url: ptr, record: ptr, length: u32, flags: u32) -> bool32
+    handler internet_crack_url_w
+    status partial
+    fails 0 with ERROR_INTERNET_INVALID_URL or ERROR_INTERNET_INVALID_PARAMETER
+    ref wininet.h InternetCrackUrlW
+    test runtime_wininet_system::wininet_url_components_round_trip
+
+service wininet.dll InternetCrackUrlA(url: ptr, record: ptr, length: u32, flags: u32) -> bool32
+    handler internet_crack_url_a
+    status partial
+    fails 0 with ERROR_INTERNET_INVALID_URL or ERROR_INTERNET_INVALID_PARAMETER
+    ref wininet.h InternetCrackUrlA
+    test runtime_wininet_system::wininet_url_components_round_trip
+
+service wininet.dll InternetCreateUrlW(record: ptr, flags: u32, url: ptr, length: ptr) -> bool32
+    handler internet_create_url_w
+    status partial
+    fails 0 with ERROR_INTERNET_INVALID_PARAMETER, ERROR_INTERNET_INVALID_URL or ERROR_INSUFFICIENT_BUFFER
+    ref wininet.h InternetCreateUrlW
+    test runtime_wininet_system::wininet_canonicalizes_and_combines
+
+service wininet.dll InternetCreateUrlA(record: ptr, flags: u32, url: ptr, length: ptr) -> bool32
+    handler internet_create_url_a
+    status partial
+    fails 0 with ERROR_INTERNET_INVALID_PARAMETER, ERROR_INTERNET_INVALID_URL or ERROR_INSUFFICIENT_BUFFER
+    ref wininet.h InternetCreateUrlA
+    test runtime_wininet_system::wininet_canonicalizes_and_combines
+
+service wininet.dll InternetCanonicalizeUrlW(url: ptr, output: ptr, length: ptr, flags: u32) -> bool32
+    handler internet_canonicalize_url_w
+    status partial
+    fails 0 with ERROR_INTERNET_INVALID_URL or ERROR_INSUFFICIENT_BUFFER
+    ref wininet.h InternetCanonicalizeUrlW
+    test runtime_wininet_system::wininet_connect_and_open_request
+
+service wininet.dll InternetCanonicalizeUrlA(url: ptr, output: ptr, length: ptr, flags: u32) -> bool32
+    handler internet_canonicalize_url_a
+    status partial
+    fails 0 with ERROR_INTERNET_INVALID_URL or ERROR_INSUFFICIENT_BUFFER
+    ref wininet.h InternetCanonicalizeUrlA
+    test runtime_wininet_system::wininet_connect_and_open_request
+
+service wininet.dll InternetCombineUrlW(base: ptr, relative: ptr, output: ptr, length: ptr, flags: u32) -> bool32
+    handler internet_combine_url_w
+    status partial
+    fails 0 with ERROR_INTERNET_INVALID_URL or ERROR_INSUFFICIENT_BUFFER
+    ref wininet.h InternetCombineUrlW
+    test runtime_wininet_system::wininet_canonicalizes_and_combines
+
+service wininet.dll InternetCombineUrlA(base: ptr, relative: ptr, output: ptr, length: ptr, flags: u32) -> bool32
+    handler internet_combine_url_a
+    status partial
+    fails 0 with ERROR_INTERNET_INVALID_URL or ERROR_INSUFFICIENT_BUFFER
+    ref wininet.h InternetCombineUrlA
+    test runtime_wininet_system::wininet_canonicalizes_and_combines
+
+service wininet.dll InternetSetCookieW(url: ptr, name: ptr, data: ptr) -> bool32
+    handler internet_set_cookie_w
+    status partial
+    fails 0 with ERROR_INTERNET_INVALID_URL or ERROR_INTERNET_INVALID_PARAMETER
+    ref wininet.h InternetSetCookieW
+    test runtime_wininet_system::wininet_cookie_jar_round_trip
+
+service wininet.dll InternetSetCookieA(url: ptr, name: ptr, data: ptr) -> bool32
+    handler internet_set_cookie_a
+    status partial
+    fails 0 with ERROR_INTERNET_INVALID_URL or ERROR_INTERNET_INVALID_PARAMETER
+    ref wininet.h InternetSetCookieA
+    test runtime_wininet_system::wininet_cookie_jar_round_trip
+
+service wininet.dll InternetGetCookieW(url: ptr, name: ptr, data: ptr, size: ptr) -> bool32
+    handler internet_get_cookie_w
+    status partial
+    fails 0 with ERROR_INTERNET_INVALID_PARAMETER or ERROR_INSUFFICIENT_BUFFER
+    ref wininet.h InternetGetCookieW
+    test runtime_wininet_system::wininet_cookie_jar_round_trip
+
+service wininet.dll InternetGetCookieA(url: ptr, name: ptr, data: ptr, size: ptr) -> bool32
+    handler internet_get_cookie_a
+    status partial
+    fails 0 with ERROR_INTERNET_INVALID_PARAMETER or ERROR_INSUFFICIENT_BUFFER
+    ref wininet.h InternetGetCookieA
+    test runtime_wininet_system::wininet_cookie_jar_round_trip
+
+service wininet.dll InternetAttemptConnect(reserved: u32) -> bool32
+    handler internet_attempt_connect
+    status partial
+    fails never fails; answers 0 always, as the modeled success value
+    ref wininet.h InternetAttemptConnect
+    test runtime_wininet_system::guest_wininet_options_and_connection_state
+
+service wininet.dll InternetGetConnectedState(flags: ptr, reserved: u32) -> bool32
+    handler internet_get_connected_state
+    status partial
+    fails never fails; writes 0x42 only when the flags pointer is nonnull
+    ref wininet.h InternetGetConnectedState
+    test runtime_wininet_system::wininet_connect_and_open_request
+
+service wininet.dll InternetCheckConnectionW(url: ptr, flags: u32, reserved: u32) -> bool32
+    handler internet_check_connection_w
+    status partial
+    fails 0 with ERROR_INTERNET_INVALID_URL or ERROR_INTERNET_CANNOT_CONNECT
+    ref wininet.h InternetCheckConnectionW
+    test runtime_wininet_system::guest_wininet_options_and_connection_state
+
+service wininet.dll InternetCheckConnectionA(url: ptr, flags: u32, reserved: u32) -> bool32
+    handler internet_check_connection_a
+    status partial
+    fails 0 with ERROR_INTERNET_INVALID_URL or ERROR_INTERNET_CANNOT_CONNECT
+    ref wininet.h InternetCheckConnectionA
+    test runtime_wininet_system::guest_wininet_options_and_connection_state
+
+service wininet.dll InternetSetStatusCallbackA(session: handle, callback: ptr) -> ptr
+    handler internet_set_status_callback_a
+    status partial
+    fails 0 with ERROR_INTERNET_INVALID_STATUS_CALLBACK (12006): callbacks need the scheduler
+    ref wininet.h InternetSetStatusCallbackA
+    test runtime_wininet_system::guest_wininet_options_and_connection_state
+
+service wininet.dll InternetSetStatusCallbackW(session: handle, callback: ptr) -> ptr
+    handler internet_set_status_callback_w
+    status partial
+    fails 0 with ERROR_INTERNET_INVALID_STATUS_CALLBACK (12006): callbacks need the scheduler
+    ref wininet.h InternetSetStatusCallbackW
+    test runtime_wininet_system::guest_wininet_options_and_connection_state
+
+service wininet.dll InternetQueryOptionW(handle: handle, option: u32, buffer: ptr, length: ptr) -> bool32
+    handler internet_query_option_w
+    status partial
+    fails 0 with ERROR_INTERNET_INVALID_OPTION, ERROR_INTERNET_INVALID_PARAMETER, ERROR_INVALID_HANDLE or ERROR_INSUFFICIENT_BUFFER
+    ref wininet.h InternetQueryOptionW
+    test runtime_wininet_system::guest_wininet_options_and_connection_state
+
+service wininet.dll InternetQueryOptionA(handle: handle, option: u32, buffer: ptr, length: ptr) -> bool32
+    handler internet_query_option_a
+    status partial
+    fails 0 with ERROR_INTERNET_INVALID_OPTION, ERROR_INTERNET_INVALID_PARAMETER, ERROR_INVALID_HANDLE or ERROR_INSUFFICIENT_BUFFER
+    ref wininet.h InternetQueryOptionA
+    test runtime_wininet_system::guest_wininet_options_and_connection_state
+
+service wininet.dll InternetSetOptionW(handle: handle, option: u32, buffer: ptr, length: u32) -> bool32
+    handler internet_set_option_w
+    status partial
+    fails 0 with ERROR_INVALID_HANDLE or ERROR_INTERNET_INVALID_OPTION
+    ref wininet.h InternetSetOptionW
+    test runtime_wininet_system::guest_wininet_options_and_connection_state
+
+service wininet.dll InternetSetOptionA(handle: handle, option: u32, buffer: ptr, length: u32) -> bool32
+    handler internet_set_option_a
+    status partial
+    fails 0 with ERROR_INVALID_HANDLE or ERROR_INTERNET_INVALID_OPTION
+    ref wininet.h InternetSetOptionA
+    test runtime_wininet_system::guest_wininet_options_and_connection_state
+
+service wininet.dll HttpSendRequestExW(request: handle, buffers_in: ptr, buffers_out: ptr, flags: u32, context_value: u64) -> ptr
+    handler http_send_request_ex_w
+    status stub
+    fails 0 with ERROR_INTERNET_NOT_SUPPORTED
+    ref wininet.h HttpSendRequestExW
+    test runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported
+
+service wininet.dll HttpSendRequestExA(request: handle, buffers_in: ptr, buffers_out: ptr, flags: u32, context_value: u64) -> ptr
+    handler http_send_request_ex_a
+    status stub
+    fails 0 with ERROR_INTERNET_NOT_SUPPORTED
+    ref wininet.h HttpSendRequestExA
+    test runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported
+
+service wininet.dll HttpEndRequestW(request: handle, buffers_out: ptr, flags: u32, context_value: u64) -> ptr
+    handler http_end_request_w
+    status stub
+    fails 0 with ERROR_INTERNET_NOT_SUPPORTED
+    ref wininet.h HttpEndRequestW
+    test runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported
+
+service wininet.dll HttpEndRequestA(request: handle, buffers_out: ptr, flags: u32, context_value: u64) -> ptr
+    handler http_end_request_a
+    status stub
+    fails 0 with ERROR_INTERNET_NOT_SUPPORTED
+    ref wininet.h HttpEndRequestA
+    test runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported
+
+service wininet.dll InternetReadFileExA(file: handle, buffers_out: ptr, flags: u32, context_value: u64) -> ptr
+    handler internet_read_file_ex_a
+    status stub
+    fails 0 with ERROR_INTERNET_NOT_SUPPORTED
+    ref wininet.h InternetReadFileExA
+    test runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported
+
+service wininet.dll InternetReadFileExW(file: handle, buffers_out: ptr, flags: u32, context_value: u64) -> ptr
+    handler internet_read_file_ex_w
+    status stub
+    fails 0 with ERROR_INTERNET_NOT_SUPPORTED
+    ref wininet.h InternetReadFileExW
+    test runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported
+
+service wininet.dll InternetWriteFile(file: handle, buffer: ptr, to_write: u32, written: ptr) -> ptr
+    handler internet_write_file
+    status stub
+    fails 0 with ERROR_INTERNET_NOT_SUPPORTED
+    ref wininet.h InternetWriteFile
+    test runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported
+
+service wininet.dll InternetSetCookieExW(url: ptr, name: ptr, data: ptr, flags: u32, reserved: u64) -> ptr
+    handler internet_set_cookie_ex_w
+    status stub
+    fails 0 with ERROR_INTERNET_NOT_SUPPORTED
+    ref wininet.h InternetSetCookieExW
+    test runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported
+
+service wininet.dll InternetSetCookieExA(url: ptr, name: ptr, data: ptr, flags: u32, reserved: u64) -> ptr
+    handler internet_set_cookie_ex_a
+    status stub
+    fails 0 with ERROR_INTERNET_NOT_SUPPORTED
+    ref wininet.h InternetSetCookieExA
+    test runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported
+
+service wininet.dll InternetGetCookieExW(url: ptr, name: ptr, data: ptr, size: ptr, flags: u32, reserved: u64) -> ptr
+    handler internet_get_cookie_ex_w
+    status stub
+    fails 0 with ERROR_INTERNET_NOT_SUPPORTED
+    ref wininet.h InternetGetCookieExW
+    test runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported
+
+service wininet.dll InternetGetCookieExA(url: ptr, name: ptr, data: ptr, size: ptr, flags: u32, reserved: u64) -> ptr
+    handler internet_get_cookie_ex_a
+    status stub
+    fails 0 with ERROR_INTERNET_NOT_SUPPORTED
+    ref wininet.h InternetGetCookieExA
+    test runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported
+
+service wininet.dll CreateUrlCacheEntryW(url: ptr, expected_size: u32, extension: ptr, file_name: ptr, reserved: u32) -> ptr
+    handler create_url_cache_entry_w
+    status stub
+    fails 0 with ERROR_INTERNET_NOT_SUPPORTED
+    ref wininet.h CreateUrlCacheEntryW
+    test runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported
+
+service wininet.dll CreateUrlCacheEntryA(url: ptr, expected_size: u32, extension: ptr, file_name: ptr, reserved: u32) -> ptr
+    handler create_url_cache_entry_a
+    status stub
+    fails 0 with ERROR_INTERNET_NOT_SUPPORTED
+    ref wininet.h CreateUrlCacheEntryA
+    test runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported
+
+service wininet.dll CommitUrlCacheEntryW(url: ptr, local_file: ptr, expire: u64, modified: u64, kind: u32, header: ptr, header_chars: u32, extension: ptr, extension_chars: u32, context: ptr, context_chars: u32) -> ptr
+    handler commit_url_cache_entry_w
+    status stub
+    fails 0 with ERROR_INTERNET_NOT_SUPPORTED
+    ref wininet.h CommitUrlCacheEntryW
+    test runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported
+
+service wininet.dll CommitUrlCacheEntryA(url: ptr, local_file: ptr, expire: u64, modified: u64, kind: u32, header: ptr, header_chars: u32, extension: ptr, extension_chars: u32, context: ptr, context_chars: u32) -> ptr
+    handler commit_url_cache_entry_a
+    status stub
+    fails 0 with ERROR_INTERNET_NOT_SUPPORTED
+    ref wininet.h CommitUrlCacheEntryA
+    test runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported
+
+service wininet.dll RetrieveUrlCacheEntryFileW(url: ptr, info: ptr, size: ptr, reserved: u32) -> ptr
+    handler retrieve_url_cache_entry_file_w
+    status stub
+    fails 0 with ERROR_INTERNET_NOT_SUPPORTED
+    ref wininet.h RetrieveUrlCacheEntryFileW
+    test runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported
+
+service wininet.dll RetrieveUrlCacheEntryFileA(url: ptr, info: ptr, size: ptr, reserved: u32) -> ptr
+    handler retrieve_url_cache_entry_file_a
+    status stub
+    fails 0 with ERROR_INTERNET_NOT_SUPPORTED
+    ref wininet.h RetrieveUrlCacheEntryFileA
+    test runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported
+
+service wininet.dll UnlockUrlCacheEntryFileW(url: ptr, reserved: u32) -> ptr
+    handler unlock_url_cache_entry_file_w
+    status stub
+    fails 0 with ERROR_INTERNET_NOT_SUPPORTED
+    ref wininet.h UnlockUrlCacheEntryFileW
+    test runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported
+
+service wininet.dll UnlockUrlCacheEntryFileA(url: ptr, reserved: u32) -> ptr
+    handler unlock_url_cache_entry_file_a
+    status stub
+    fails 0 with ERROR_INTERNET_NOT_SUPPORTED
+    ref wininet.h UnlockUrlCacheEntryFileA
+    test runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported
+
+service wininet.dll FindFirstUrlCacheEntryW(pattern: ptr, info: ptr, size: ptr) -> ptr
+    handler find_first_url_cache_entry_w
+    status stub
+    fails 0 with ERROR_INTERNET_NOT_SUPPORTED
+    ref wininet.h FindFirstUrlCacheEntryW
+    test runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported
+
+service wininet.dll FindFirstUrlCacheEntryA(pattern: ptr, info: ptr, size: ptr) -> ptr
+    handler find_first_url_cache_entry_a
+    status stub
+    fails 0 with ERROR_INTERNET_NOT_SUPPORTED
+    ref wininet.h FindFirstUrlCacheEntryA
+    test runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported
+
+service wininet.dll FindNextUrlCacheEntryW(handle: handle, info: ptr, size: ptr) -> ptr
+    handler find_next_url_cache_entry_w
+    status stub
+    fails 0 with ERROR_INTERNET_NOT_SUPPORTED
+    ref wininet.h FindNextUrlCacheEntryW
+    test runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported
+
+service wininet.dll FindNextUrlCacheEntryA(handle: handle, info: ptr, size: ptr) -> ptr
+    handler find_next_url_cache_entry_a
+    status stub
+    fails 0 with ERROR_INTERNET_NOT_SUPPORTED
+    ref wininet.h FindNextUrlCacheEntryA
+    test runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported
+
+service wininet.dll FindCloseUrlCache(handle: handle) -> ptr
+    handler find_close_url_cache
+    status stub
+    fails 0 with ERROR_INTERNET_NOT_SUPPORTED
+    ref wininet.h FindCloseUrlCache
+    test runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported
+
+service wininet.dll DeleteUrlCacheEntryW(url: ptr) -> ptr
+    handler delete_url_cache_entry_w
+    status stub
+    fails 0 with ERROR_INTERNET_NOT_SUPPORTED
+    ref wininet.h DeleteUrlCacheEntryW
+    test runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported
+
+service wininet.dll DeleteUrlCacheEntryA(url: ptr) -> ptr
+    handler delete_url_cache_entry_a
+    status stub
+    fails 0 with ERROR_INTERNET_NOT_SUPPORTED
+    ref wininet.h DeleteUrlCacheEntryA
+    test runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported
+
+service wininet.dll GetUrlCacheEntryInfoW(url: ptr, info: ptr, size: ptr) -> ptr
+    handler get_url_cache_entry_info_w
+    status stub
+    fails 0 with ERROR_INTERNET_NOT_SUPPORTED
+    ref wininet.h GetUrlCacheEntryInfoW
+    test runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported
+
+service wininet.dll GetUrlCacheEntryInfoA(url: ptr, info: ptr, size: ptr) -> ptr
+    handler get_url_cache_entry_info_a
+    status stub
+    fails 0 with ERROR_INTERNET_NOT_SUPPORTED
+    ref wininet.h GetUrlCacheEntryInfoA
+    test runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported
+
+service wininet.dll FtpOpenFileW(connect: handle, file_name: ptr, access: u32, flags: u32, context_value: u64) -> ptr
+    handler ftp_open_file_w
+    status stub
+    fails 0 with ERROR_INTERNET_NOT_SUPPORTED
+    ref wininet.h FtpOpenFileW
+    test runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported
+
+service wininet.dll FtpOpenFileA(connect: handle, file_name: ptr, access: u32, flags: u32, context_value: u64) -> ptr
+    handler ftp_open_file_a
+    status stub
+    fails 0 with ERROR_INTERNET_NOT_SUPPORTED
+    ref wininet.h FtpOpenFileA
+    test runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported
+
+service wininet.dll FtpGetFileW(connect: handle, remote: ptr, new_file: ptr, fail_if_exists: u32, attributes: u32, flags: u32, context_value: u64) -> ptr
+    handler ftp_get_file_w
+    status stub
+    fails 0 with ERROR_INTERNET_NOT_SUPPORTED
+    ref wininet.h FtpGetFileW
+    test runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported
+
+service wininet.dll FtpGetFileA(connect: handle, remote: ptr, new_file: ptr, fail_if_exists: u32, attributes: u32, flags: u32, context_value: u64) -> ptr
+    handler ftp_get_file_a
+    status stub
+    fails 0 with ERROR_INTERNET_NOT_SUPPORTED
+    ref wininet.h FtpGetFileA
+    test runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported
+
+service wininet.dll FtpPutFileW(connect: handle, local: ptr, remote: ptr, flags: u32, context_value: u64) -> ptr
+    handler ftp_put_file_w
+    status stub
+    fails 0 with ERROR_INTERNET_NOT_SUPPORTED
+    ref wininet.h FtpPutFileW
+    test runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported
+
+service wininet.dll FtpPutFileA(connect: handle, local: ptr, remote: ptr, flags: u32, context_value: u64) -> ptr
+    handler ftp_put_file_a
+    status stub
+    fails 0 with ERROR_INTERNET_NOT_SUPPORTED
+    ref wininet.h FtpPutFileA
+    test runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported
+
+service wininet.dll FtpFindFirstFileW(connect: handle, search: ptr, find_data: ptr, flags: u32, context_value: u64) -> ptr
+    handler ftp_find_first_file_w
+    status stub
+    fails 0 with ERROR_INTERNET_NOT_SUPPORTED
+    ref wininet.h FtpFindFirstFileW
+    test runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported
+
+service wininet.dll FtpFindFirstFileA(connect: handle, search: ptr, find_data: ptr, flags: u32, context_value: u64) -> ptr
+    handler ftp_find_first_file_a
+    status stub
+    fails 0 with ERROR_INTERNET_NOT_SUPPORTED
+    ref wininet.h FtpFindFirstFileA
+    test runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported
+
+service wininet.dll InternetFindNextFileW(find: handle, find_data: ptr) -> ptr
+    handler internet_find_next_file_w
+    status stub
+    fails 0 with ERROR_INTERNET_NOT_SUPPORTED
+    ref wininet.h InternetFindNextFileW
+    test runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported
+
+service wininet.dll InternetFindNextFileA(find: handle, find_data: ptr) -> ptr
+    handler internet_find_next_file_a
+    status stub
+    fails 0 with ERROR_INTERNET_NOT_SUPPORTED
+    ref wininet.h InternetFindNextFileA
+    test runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported
+
+service wininet.dll FtpSetCurrentDirectoryW(connect: handle, directory: ptr) -> ptr
+    handler ftp_set_current_directory_w
+    status stub
+    fails 0 with ERROR_INTERNET_NOT_SUPPORTED
+    ref wininet.h FtpSetCurrentDirectoryW
+    test runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported
+
+service wininet.dll FtpSetCurrentDirectoryA(connect: handle, directory: ptr) -> ptr
+    handler ftp_set_current_directory_a
+    status stub
+    fails 0 with ERROR_INTERNET_NOT_SUPPORTED
+    ref wininet.h FtpSetCurrentDirectoryA
+    test runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported
+
+service wininet.dll FtpGetCurrentDirectoryW(connect: handle, directory: ptr, length: ptr) -> ptr
+    handler ftp_get_current_directory_w
+    status stub
+    fails 0 with ERROR_INTERNET_NOT_SUPPORTED
+    ref wininet.h FtpGetCurrentDirectoryW
+    test runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported
+
+service wininet.dll FtpGetCurrentDirectoryA(connect: handle, directory: ptr, length: ptr) -> ptr
+    handler ftp_get_current_directory_a
+    status stub
+    fails 0 with ERROR_INTERNET_NOT_SUPPORTED
+    ref wininet.h FtpGetCurrentDirectoryA
+    test runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported
+
+service wininet.dll FtpCreateDirectoryW(connect: handle, directory: ptr) -> ptr
+    handler ftp_create_directory_w
+    status stub
+    fails 0 with ERROR_INTERNET_NOT_SUPPORTED
+    ref wininet.h FtpCreateDirectoryW
+    test runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported
+
+service wininet.dll FtpCreateDirectoryA(connect: handle, directory: ptr) -> ptr
+    handler ftp_create_directory_a
+    status stub
+    fails 0 with ERROR_INTERNET_NOT_SUPPORTED
+    ref wininet.h FtpCreateDirectoryA
+    test runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported
+
+service wininet.dll FtpRemoveDirectoryW(connect: handle, directory: ptr) -> ptr
+    handler ftp_remove_directory_w
+    status stub
+    fails 0 with ERROR_INTERNET_NOT_SUPPORTED
+    ref wininet.h FtpRemoveDirectoryW
+    test runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported
+
+service wininet.dll FtpRemoveDirectoryA(connect: handle, directory: ptr) -> ptr
+    handler ftp_remove_directory_a
+    status stub
+    fails 0 with ERROR_INTERNET_NOT_SUPPORTED
+    ref wininet.h FtpRemoveDirectoryA
+    test runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported
+
+service wininet.dll FtpDeleteFileW(connect: handle, file_name: ptr) -> ptr
+    handler ftp_delete_file_w
+    status stub
+    fails 0 with ERROR_INTERNET_NOT_SUPPORTED
+    ref wininet.h FtpDeleteFileW
+    test runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported
+
+service wininet.dll FtpDeleteFileA(connect: handle, file_name: ptr) -> ptr
+    handler ftp_delete_file_a
+    status stub
+    fails 0 with ERROR_INTERNET_NOT_SUPPORTED
+    ref wininet.h FtpDeleteFileA
+    test runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported
+
+service wininet.dll FtpRenameFileW(connect: handle, existing: ptr, new_name: ptr) -> ptr
+    handler ftp_rename_file_w
+    status stub
+    fails 0 with ERROR_INTERNET_NOT_SUPPORTED
+    ref wininet.h FtpRenameFileW
+    test runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported
+
+service wininet.dll FtpRenameFileA(connect: handle, existing: ptr, new_name: ptr) -> ptr
+    handler ftp_rename_file_a
+    status stub
+    fails 0 with ERROR_INTERNET_NOT_SUPPORTED
+    ref wininet.h FtpRenameFileA
+    test runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported
+
+service wininet.dll FtpGetFileSize(file: handle, size_high: ptr) -> ptr
+    handler ftp_get_file_size
+    status stub
+    fails 0 with ERROR_INTERNET_NOT_SUPPORTED
+    ref wininet.h FtpGetFileSize
+    test runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported
+
+service wininet.dll FtpCommandW(connect: handle, expect_response: u32, flags: u32, command: ptr, context_value: u64, ftp_command: ptr) -> ptr
+    handler ftp_command_w
+    status stub
+    fails 0 with ERROR_INTERNET_NOT_SUPPORTED
+    ref wininet.h FtpCommandW
+    test runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported
+
+service wininet.dll FtpCommandA(connect: handle, expect_response: u32, flags: u32, command: ptr, context_value: u64, ftp_command: ptr) -> ptr
+    handler ftp_command_a
+    status stub
+    fails 0 with ERROR_INTERNET_NOT_SUPPORTED
+    ref wininet.h FtpCommandA
+    test runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported
+
+# urlmon.dll: URL parsing, MIME sniffing and downloads.
+# The catalog is the only registration source for this module.
+
+service urlmon.dll FindMimeFromData(bind_ctx: ptr, url: ptr, data: ptr, size: u32, proposed: ptr, flags: u32, mime_out: ptr, reserved: u32) -> u64
+    handler find_mime_from_data
+    status partial
+    fails E_POINTER for a null output, E_INVALIDARG for an oversized or unmapped buffer or a proposal the sniffer cannot read, E_OUTOFMEMORY when the CoTaskMem answer cannot be allocated
+    ref urlmon.h FindMimeFromData
+    test runtime_wininet_system::urlmon_mime_parse_and_file_download
+
+service urlmon.dll IsValidURL(bind_ctx: ptr, url: ptr, reserved: u32) -> u64
+    handler is_valid_url
+    status partial
+    fails never; a null or unreadable URL answers S_FALSE
+    ref urlmon.h IsValidURL
+    test runtime_wininet_system::urlmon_mime_parse_and_file_download
+
+service urlmon.dll ObtainUserAgentString(option: u32, user_agent: ptr, size: ptr) -> u64
+    handler obtain_user_agent_string
+    status partial
+    fails E_POINTER for a null buffer or count, and HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER) with the required count when the buffer is too small
+    ref urlmon.h ObtainUserAgentString
+    test runtime_wininet_system::guest_urlmon_combines_and_caches
+
+service urlmon.dll CoInternetParseUrl(url: ptr, action: u32, flags: u32, result: ptr, capacity: u32, length: ptr, reserved: u32) -> u64
+    handler co_internet_parse_url
+    status partial
+    fails S_FALSE for a null or short result buffer, E_INVALIDARG for an unknown parse action, and the URL error HRESULT for an unsupported scheme
+    ref urlmon.h CoInternetParseUrl
+    test runtime_wininet_system::urlmon_mime_parse_and_file_download
+
+service urlmon.dll CoInternetParseUrlA(url: ptr, action: u32, flags: u32, result: ptr, capacity: u32, length: ptr, reserved: u32) -> u64
+    handler co_internet_parse_url_a
+    status partial
+    fails S_FALSE for a null or short result buffer, E_INVALIDARG for an unknown parse action, and the URL error HRESULT for an unsupported scheme
+    ref urlmon.h CoInternetParseUrlA
+    test runtime_wininet_system::guest_urlmon_combines_and_caches
+
+service urlmon.dll CoInternetCombineUrl(base: ptr, relative: ptr, flags: u32, result: ptr, capacity: u32, length: ptr, reserved: u32) -> u64
+    handler co_internet_combine_url
+    status partial
+    fails S_FALSE for a null or short result buffer, E_INVALIDARG for a relative reference the parser cannot read, and INET_E_INVALID_URL for a base the parser rejects
+    ref urlmon.h CoInternetCombineUrl
+    test runtime_wininet_system::guest_urlmon_combines_and_caches
+
+service urlmon.dll CoInternetCompareUrl(first: ptr, second: ptr, flags: u32) -> u64
+    handler co_internet_compare_url
+    status partial
+    fails E_INVALIDARG for a URL the parser rejects; S_OK when the canonical forms match ignoring ASCII case, S_FALSE otherwise
+    ref urlmon.h CoInternetCompareUrl
+    test runtime_wininet_system::guest_urlmon_combines_and_caches
+
+service urlmon.dll URLDownloadToFileW(caller: ptr, url: ptr, file_name: ptr, reserved: u32, callback: ptr) -> u64
+    handler url_download_to_file_w
+    status partial
+    fails INET_E_RESOURCE_NOT_FOUND for a missing file URL, INET_E_DOWNLOAD_FAILURE for an unmodelled scheme or a rejected target, E_INVALIDARG for an empty target
+    note the bind status callback is never invoked
+    ref urlmon.h URLDownloadToFileW
+    test runtime_wininet_system::urlmon_mime_parse_and_file_download
+
+service urlmon.dll URLDownloadToFileA(caller: ptr, url: ptr, file_name: ptr, reserved: u32, callback: ptr) -> u64
+    handler url_download_to_file_a
+    status partial
+    fails INET_E_RESOURCE_NOT_FOUND for a missing file URL, INET_E_DOWNLOAD_FAILURE for an unmodelled scheme or a rejected target, E_INVALIDARG for an empty target
+    note the bind status callback is never invoked
+    ref urlmon.h URLDownloadToFileA
+    test runtime_wininet_system::guest_urlmon_combines_and_caches
+
+service urlmon.dll URLDownloadToCacheFileW(caller: ptr, url: ptr, file_name: ptr, capacity: u32, reserved: u32, callback: ptr) -> u64
+    handler url_download_to_cache_file_w
+    status partial
+    fails HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER) for a null or short name buffer, E_INVALIDARG for a URL the parser rejects, and the download error HRESULT
+    note the cache file is the downloaded source written through the drive; the bind status callback is never invoked
+    ref urlmon.h URLDownloadToCacheFileW
+    test runtime_wininet_system::guest_urlmon_combines_and_caches
+
+service urlmon.dll CreateURLMoniker(bind_ctx: ptr, url: ptr, moniker_out: ptr) -> u64
+    handler create_url_moniker
+    status stub
+    fails E_NOTIMPL always
+    ref urlmon.h CreateURLMoniker
+    test runtime_wininet_system::guest_urlmon_stubs_return_not_implemented
+
+service urlmon.dll CreateURLMonikerEx(bind_ctx: ptr, url: ptr, moniker_out: ptr, flags: u32) -> u64
+    handler create_url_moniker_ex
+    status stub
+    fails E_NOTIMPL always
+    ref urlmon.h CreateURLMonikerEx
+    test runtime_wininet_system::guest_urlmon_stubs_return_not_implemented
+
+service urlmon.dll URLOpenBlockingStreamA(caller: ptr, url: ptr, stream_out: ptr, reserved: u32, callback: ptr) -> u64
+    handler url_open_blocking_stream
+    status stub
+    fails E_NOTIMPL always
+    ref urlmon.h URLOpenBlockingStreamA
+    test runtime_wininet_system::guest_urlmon_stubs_return_not_implemented
+
+service urlmon.dll URLOpenBlockingStreamW(caller: ptr, url: ptr, stream_out: ptr, reserved: u32, callback: ptr) -> u64
+    handler url_open_blocking_stream
+    status stub
+    fails E_NOTIMPL always
+    ref urlmon.h URLOpenBlockingStreamW
+    test runtime_wininet_system::guest_urlmon_stubs_return_not_implemented
+
+service urlmon.dll URLOpenStreamA(caller: ptr, url: ptr, reserved: u32, callback: ptr) -> u64
+    handler url_open_stream
+    status stub
+    fails E_NOTIMPL always
+    ref urlmon.h URLOpenStreamA
+    test runtime_wininet_system::guest_urlmon_stubs_return_not_implemented
+
+service urlmon.dll URLOpenStreamW(caller: ptr, url: ptr, reserved: u32, callback: ptr) -> u64
+    handler url_open_stream
+    status stub
+    fails E_NOTIMPL always
+    ref urlmon.h URLOpenStreamW
+    test runtime_wininet_system::guest_urlmon_stubs_return_not_implemented
+
+service urlmon.dll URLOpenPullStreamA(caller: ptr, url: ptr, reserved: u32, callback: ptr) -> u64
+    handler url_open_pull_stream
+    status stub
+    fails E_NOTIMPL always
+    ref urlmon.h URLOpenPullStreamA
+    test runtime_wininet_system::guest_urlmon_stubs_return_not_implemented
+
+service urlmon.dll URLOpenPullStreamW(caller: ptr, url: ptr, reserved: u32, callback: ptr) -> u64
+    handler url_open_pull_stream
+    status stub
+    fails E_NOTIMPL always
+    ref urlmon.h URLOpenPullStreamW
+    test runtime_wininet_system::guest_urlmon_stubs_return_not_implemented
+
+service urlmon.dll RegisterBindStatusCallback(bind_ctx: ptr, callback: ptr, previous_out: ptr, reserved: u32) -> u64
+    handler register_bind_status_callback
+    status stub
+    fails E_NOTIMPL always
+    ref urlmon.h RegisterBindStatusCallback
+    test runtime_wininet_system::guest_urlmon_stubs_return_not_implemented
+
+service urlmon.dll RevokeBindStatusCallback(bind_ctx: ptr, callback: ptr) -> u64
+    handler revoke_bind_status_callback
+    status stub
+    fails E_NOTIMPL always
+    ref urlmon.h RevokeBindStatusCallback
+    test runtime_wininet_system::guest_urlmon_stubs_return_not_implemented
+
+service urlmon.dll CreateAsyncBindCtx(reserved: u32, callback: ptr, format_enum: ptr, bind_ctx_out: ptr) -> u64
+    handler create_async_bind_ctx
+    status stub
+    fails E_NOTIMPL always
+    ref urlmon.h CreateAsyncBindCtx
+    test runtime_wininet_system::guest_urlmon_stubs_return_not_implemented
+
+service urlmon.dll CoInternetCreateSecurityManager(provider: ptr, manager_out: ptr, reserved: u32) -> u64
+    handler co_internet_create_security_manager
+    status stub
+    fails E_NOTIMPL always
+    ref urlmon.h CoInternetCreateSecurityManager
+    test runtime_wininet_system::guest_urlmon_stubs_return_not_implemented
+
+service urlmon.dll CoInternetCreateZoneManager(provider: ptr, manager_out: ptr, reserved: u32) -> u64
+    handler co_internet_create_zone_manager
+    status stub
+    fails E_NOTIMPL always
+    ref urlmon.h CoInternetCreateZoneManager
+    test runtime_wininet_system::guest_urlmon_stubs_return_not_implemented
+
+service urlmon.dll CoInternetCombineIUri(base: ptr, relative: ptr, flags: u32, combined_out: ptr, reserved: u64) -> u64
+    handler co_internet_combine_iu_ri
+    status stub
+    fails E_NOTIMPL always
+    ref urlmon.h CoInternetCombineIUri
+    test runtime_wininet_system::guest_urlmon_stubs_return_not_implemented
+
+service urlmon.dll CoInternetIsFeatureEnabled(feature: u32, flags: u32) -> u64
+    handler co_internet_is_feature_enabled
+    status stub
+    fails E_NOTIMPL always
+    ref urlmon.h CoInternetIsFeatureEnabled
+    test runtime_wininet_system::guest_urlmon_stubs_return_not_implemented
+
+service urlmon.dll CoInternetSetFeatureEnabled(feature: u32, flags: u32, enable: bool32) -> u64
+    handler co_internet_set_feature_enabled
+    status stub
+    fails E_NOTIMPL always
+    ref urlmon.h CoInternetSetFeatureEnabled
+    test runtime_wininet_system::guest_urlmon_stubs_return_not_implemented
+
+service netapi32.dll NetApiBufferAllocate(bytes: u32, buffer: ptr) -> u32
+    handler net_api_buffer_allocate
+    status partial
+    fails ERROR_INVALID_PARAMETER for a zero size or a null output; ERROR_NOT_ENOUGH_MEMORY above 16 MiB or when the private heap refuses
+    ref lm.h NetApiBufferAllocate
+    test runtime_wininet_system::system_services_expose_deterministic_synthetic_facts
+
+service netapi32.dll NetApiBufferFree(buffer: ptr) -> u32
+    handler net_api_buffer_free
+    status partial
+    fails NERR_SUCCESS for a null buffer, exactly as documented; ERROR_INVALID_PARAMETER for a pointer this module never allocated
+    ref lm.h NetApiBufferFree
+    test runtime_wininet_system::system_services_expose_deterministic_synthetic_facts
+
+service netapi32.dll NetApiBufferReallocate(old_buffer: ptr, new_bytes: u32, new_buffer: ptr) -> u32
+    handler net_api_buffer_reallocate
+    status partial
+    fails ERROR_INVALID_PARAMETER for a zero size, a null output or a buffer this module never allocated; ERROR_NOT_ENOUGH_MEMORY above 16 MiB or when the private heap refuses
+    ref lm.h NetApiBufferReallocate
+    test runtime_wininet_system::guest_netapi_enumeration_and_shares
+
+service netapi32.dll NetApiBufferSize(buffer: ptr, bytes: ptr) -> u32
+    handler net_api_buffer_size
+    status partial
+    fails ERROR_INVALID_PARAMETER for a null output or a buffer this module never allocated
+    ref lm.h NetApiBufferSize
+    test runtime_wininet_system::guest_netapi_enumeration_and_shares
+
+service netapi32.dll NetWkstaGetInfo(server: ptr, level: u32, output: ptr) -> u32
+    handler net_wksta_get_info
+    status partial
+    fails ERROR_INVALID_PARAMETER for level zero; ERROR_INVALID_LEVEL for a level other than 100, 101 or 102; ERROR_NOT_ENOUGH_MEMORY when the heap refuses
+    ref lmwksta.h NetWkstaGetInfo
+    test runtime_wininet_system::guest_netapi_enumeration_and_shares
+
+service netapi32.dll NetServerGetInfo(server: ptr, level: u32, output: ptr) -> u32
+    handler net_server_get_info
+    status partial
+    fails ERROR_INVALID_PARAMETER for level zero; ERROR_INVALID_LEVEL for a level other than 100 or 101; ERROR_NOT_ENOUGH_MEMORY when the heap refuses
+    ref lmserver.h NetServerGetInfo
+    test runtime_wininet_system::guest_netapi_enumeration_and_shares
+
+service netapi32.dll NetUserGetInfo(server: ptr, user: ptr, level: u32, output: ptr) -> u32
+    handler net_user_get_info
+    status partial
+    fails NERR_USER_NOT_FOUND for a name other than the one synthetic local user, with the output cleared; ERROR_INVALID_PARAMETER for a null output or unreadable name; ERROR_INVALID_LEVEL outside 0, 1, 2, 10 and 20
+    ref lmaccess.h NetUserGetInfo
+    test runtime_wininet_system::guest_netapi_enumeration_and_shares
+
+service netapi32.dll NetUserEnum(server: ptr, level: u32, filter: u32, output: ptr, pref: u32, entries: ptr, total: ptr, resume: ptr) -> u32
+    handler net_user_enum
+    status partial
+    fails ERROR_INVALID_PARAMETER for a null output, entries or total pointer; ERROR_INVALID_LEVEL above 1; NERR_BUF_TOO_SMALL when the preferred size cannot hold the single record
+    ref lmaccess.h NetUserEnum
+    test runtime_wininet_system::guest_netapi_enumeration_and_shares
+
+service netapi32.dll NetLocalGroupEnum(server: ptr, level: u32, output: ptr, pref: u32, entries: ptr, total: ptr, resume: ptr) -> u32
+    handler net_local_group_enum
+    status partial
+    fails ERROR_INVALID_PARAMETER for a null output, entries or total pointer; ERROR_INVALID_LEVEL above 1; NERR_BUF_TOO_SMALL when the preferred size cannot hold the single record
+    ref lmalias.h NetLocalGroupEnum
+    test runtime_wininet_system::guest_netapi_enumeration_and_shares
+
+service netapi32.dll NetShareEnum(server: ptr, level: u32, output: ptr, pref: u32, entries: ptr, total: ptr, resume: ptr) -> u32
+    handler net_share_enum
+    status partial
+    fails ERROR_INVALID_PARAMETER for a null output, entries or total pointer
+    note the synthetic machine publishes no share, so the enumeration answers NERR_SUCCESS with a null list and zero counts
+    ref lmshare.h NetShareEnum
+    test runtime_wininet_system::guest_netapi_enumeration_and_shares
+
+service netapi32.dll NetGetJoinInformation(server: ptr, name_buffer: ptr, buffer_type: ptr) -> u32
+    handler net_get_join_information
+    status partial
+    fails ERROR_INVALID_PARAMETER for a null output or type pointer; ERROR_NOT_ENOUGH_MEMORY when the heap refuses
+    ref lmjoin.h NetGetJoinInformation
+    test runtime_wininet_system::guest_netapi_enumeration_and_shares
+
+service netapi32.dll NetStatisticsGet(server: ptr, service: ptr, level: u32, options: u32, output: ptr) -> u32
+    handler net_statistics_get
+    status partial
+    fails ERROR_INVALID_PARAMETER for a null server, a nonzero level, a null output or a service other than LanmanWorkstation; ERROR_NOT_ENOUGH_MEMORY when the heap refuses
+    ref lmstats.h NetStatisticsGet
+    test runtime_wininet_system::guest_netapi_enumeration_and_shares
+
+service netapi32.dll DsGetDcNameW(computer: ptr, domain: ptr, guid: ptr, site: ptr, flags: u32, output: ptr) -> u32
+    handler ds_get_dc_name_w
+    status partial
+    fails ERROR_INVALID_PARAMETER for a null output; ERROR_NO_SUCH_DOMAIN for WORKGROUP, with the output cleared; ERROR_NOT_ENOUGH_MEMORY when the heap refuses
+    ref dsgetdc.h DsGetDcNameW
+    test runtime_wininet_system::guest_netapi_enumeration_and_shares
+
+service netapi32.dll DsGetDcNameA(computer: ptr, domain: ptr, guid: ptr, site: ptr, flags: u32, output: ptr) -> u32
+    handler ds_get_dc_name_a
+    status partial
+    fails ERROR_INVALID_PARAMETER for a null output; ERROR_NO_SUCH_DOMAIN for WORKGROUP, with the output cleared; ERROR_NOT_ENOUGH_MEMORY when the heap refuses
+    ref dsgetdc.h DsGetDcNameA
+    test runtime_wininet_system::guest_netapi_enumeration_and_shares
+
+service powrprof.dll CallNtPowerInformation(information_level: u32, input: ptr, input_length: u32, output: ptr, output_length: u32) -> i32
+    handler call_nt_power_information
+    status partial
+    fails STATUS_INVALID_PARAMETER for a level outside the modelled five or a missing length, STATUS_BUFFER_TOO_SMALL for a too-small output, STATUS_ACCESS_VIOLATION when guest memory cannot be read or written; the answer is a synchronous NTSTATUS, never a last-error
+    ref powrprof.h CallNtPowerInformation
+    test runtime_wininet_system::system_services_expose_deterministic_synthetic_facts
+
+service powrprof.dll GetPwrCapabilities(capabilities: ptr) -> bool32
+    handler get_pwr_capabilities
+    status partial
+    fails 0 with ERROR_INVALID_PARAMETER for a null output; stops the guest on an unreadable SYNTHETIC structure
+    ref powrprof.h GetPwrCapabilities
+    test runtime_wininet_system::system_services_expose_deterministic_synthetic_facts
+
+service powrprof.dll GetActivePwrScheme(scheme: ptr) -> bool32
+    handler get_active_pwr_scheme
+    status partial
+    fails 0 with ERROR_INVALID_PARAMETER for a null output; stops the guest on an unreadable output
+    ref powrprof.h GetActivePwrScheme
+    test runtime_wininet_system::guest_powrprof_schemes_and_values
+
+service powrprof.dll SetActivePwrScheme(scheme: u32, global_policy: ptr, power_policy: ptr) -> u32
+    handler set_active_pwr_scheme
+    status partial
+    fails 0 with ERROR_INVALID_PARAMETER for a scheme identifier above 2; the two policy pointers are accepted but not modelled
+    ref powrprof.h SetActivePwrScheme
+    test runtime_wininet_system::guest_powrprof_schemes_and_values
+
+service powrprof.dll PowerGetActiveScheme(root_power_key: ptr, scheme_guid: ptr) -> u32
+    handler power_get_active_scheme
+    status partial
+    fails ERROR_INVALID_PARAMETER for a null output, ERROR_NOT_ENOUGH_MEMORY when the GUID cannot be allocated, a guest fault for an unreadable output pointer
+    ref powrprof.h PowerGetActiveScheme
+    test runtime_wininet_system::guest_powrprof_schemes_and_values
+
+service powrprof.dll PowerSetActiveScheme(root_power_key: ptr, scheme_guid: ptr) -> u32
+    handler power_set_active_scheme
+    status partial
+    fails ERROR_INVALID_PARAMETER for a null or unreadable GUID or a scheme identifier above 2
+    ref powrprof.h PowerSetActiveScheme
+    test runtime_wininet_system::guest_powrprof_schemes_and_values
+
+service powrprof.dll PowerReadACValueIndex(root_power_key: ptr, scheme_guid: ptr, subgroup_guid: ptr, power_setting_guid: ptr, value_index: ptr) -> u32
+    handler power_read_ac_value_index
+    status partial
+    fails ERROR_INVALID_PARAMETER for a user root key, a null or unreadable GUID, or a null output; stops the guest on an unreadable output pointer
+    ref powrprof.h PowerReadACValueIndex
+    test runtime_wininet_system::guest_powrprof_schemes_and_values
+
+service powrprof.dll PowerReadDCValueIndex(root_power_key: ptr, scheme_guid: ptr, subgroup_guid: ptr, power_setting_guid: ptr, value_index: ptr) -> u32
+    handler power_read_dc_value_index
+    status partial
+    fails ERROR_INVALID_PARAMETER for a user root key, a null or unreadable GUID, or a null output; stops the guest on an unreadable output pointer
+    ref powrprof.h PowerReadDCValueIndex
+    test runtime_wininet_system::guest_powrprof_schemes_and_values
+
+service powrprof.dll PowerWriteACValueIndex(root_power_key: ptr, scheme_guid: ptr, subgroup_guid: ptr, power_setting_guid: ptr, value_index: ptr) -> u32
+    handler power_write_ac_value_index
+    status partial
+    fails ERROR_INVALID_PARAMETER for a user root key or a null or unreadable GUID
+    ref powrprof.h PowerWriteACValueIndex
+    test runtime_wininet_system::guest_powrprof_schemes_and_values
+
+service powrprof.dll PowerWriteDCValueIndex(root_power_key: ptr, scheme_guid: ptr, subgroup_guid: ptr, power_setting_guid: ptr, value_index: ptr) -> u32
+    handler power_write_dc_value_index
+    status partial
+    fails ERROR_INVALID_PARAMETER for a user root key or a null or unreadable GUID
+    ref powrprof.h PowerWriteDCValueIndex
+    test runtime_wininet_system::guest_powrprof_schemes_and_values
+
+service powrprof.dll PowerRegisterSuspendResumeNotification(flags: u32, recipient: ptr, registration: ptr) -> u32
+    handler power_register_suspend_resume_notification
+    status partial
+    fails ERROR_INVALID_PARAMETER for a null recipient or output, an unknown flag value, ERROR_NOT_ENOUGH_MEMORY when the registration identifier overflows
+    ref powrprof.h PowerRegisterSuspendResumeNotification
+    test runtime_wininet_system::guest_powrprof_schemes_and_values
+
+service powrprof.dll PowerUnregisterSuspendResumeNotification(handle: handle) -> u32
+    handler power_unregister_suspend_resume_notification
+    status partial
+    fails ERROR_INVALID_PARAMETER for a registration the process never made
+    ref powrprof.h PowerUnregisterSuspendResumeNotification
+    test runtime_wininet_system::guest_powrprof_schemes_and_values
+
+service powrprof.dll IsPwrSuspendAllowed() -> bool32
+    handler is_pwr_suspend_allowed
+    status partial
+    fails never: the synthetic machine permits suspend
+    ref powrprof.h IsPwrSuspendAllowed
+    test runtime_wininet_system::system_services_expose_deterministic_synthetic_facts
+
+service powrprof.dll IsPwrHibernateAllowed() -> bool32
+    handler is_pwr_hibernate_allowed
+    status partial
+    fails never: the synthetic machine permits hibernate
+    ref powrprof.h IsPwrHibernateAllowed
+    test runtime_wininet_system::guest_powrprof_schemes_and_values
+
+service powrprof.dll IsPwrShutdownAllowed() -> bool32
+    handler is_pwr_shutdown_allowed
+    status partial
+    fails never: the synthetic machine permits shutdown
+    ref powrprof.h IsPwrShutdownAllowed
+    test runtime_wininet_system::guest_powrprof_schemes_and_values
+
+service userenv.dll GetUserProfileDirectoryW(token: handle, directory: ptr, size: ptr) -> bool32
+    handler get_user_profile_directory_w
+    status partial
+    fails 0 with ERROR_INVALID_HANDLE for a null token, ERROR_INVALID_PARAMETER for a null directory or null size, and ERROR_INSUFFICIENT_BUFFER when the buffer is too small, storing the required count
+    ref userenv.h GetUserProfileDirectoryW
+    test runtime_wininet_system::guest_userenv_profiles_and_environment
+
+service userenv.dll GetUserProfileDirectoryA(token: handle, directory: ptr, size: ptr) -> bool32
+    handler get_user_profile_directory_a
+    status partial
+    fails 0 with ERROR_INVALID_HANDLE for a null token, ERROR_INVALID_PARAMETER for a null directory or null size, and ERROR_INSUFFICIENT_BUFFER when the buffer is too small, storing the required count
+    ref userenv.h GetUserProfileDirectoryA
+    test runtime_wininet_system::guest_userenv_profiles_and_environment
+
+service userenv.dll GetAllUsersProfileDirectoryW(token: handle, directory: ptr, size: ptr) -> bool32
+    handler get_all_users_profile_directory_w
+    status partial
+    fails 0 with ERROR_INVALID_HANDLE for a null token, ERROR_INVALID_PARAMETER for a null directory or null size, and ERROR_INSUFFICIENT_BUFFER when the buffer is too small, storing the required count
+    ref userenv.h GetAllUsersProfileDirectoryW
+    test runtime_wininet_system::guest_userenv_profiles_and_environment
+
+service userenv.dll GetAllUsersProfileDirectoryA(token: handle, directory: ptr, size: ptr) -> bool32
+    handler get_all_users_profile_directory_a
+    status partial
+    fails 0 with ERROR_INVALID_HANDLE for a null token, ERROR_INVALID_PARAMETER for a null directory or null size, and ERROR_INSUFFICIENT_BUFFER when the buffer is too small, storing the required count
+    ref userenv.h GetAllUsersProfileDirectoryA
+    test runtime_wininet_system::guest_userenv_profiles_and_environment
+
+service userenv.dll GetDefaultUserProfileDirectoryW(token: handle, directory: ptr, size: ptr) -> bool32
+    handler get_default_user_profile_directory_w
+    status partial
+    fails 0 with ERROR_INVALID_HANDLE for a null token, ERROR_INVALID_PARAMETER for a null directory or null size, and ERROR_INSUFFICIENT_BUFFER when the buffer is too small, storing the required count
+    ref userenv.h GetDefaultUserProfileDirectoryW
+    test runtime_wininet_system::guest_userenv_profiles_and_environment
+
+service userenv.dll GetDefaultUserProfileDirectoryA(token: handle, directory: ptr, size: ptr) -> bool32
+    handler get_default_user_profile_directory_a
+    status partial
+    fails 0 with ERROR_INVALID_HANDLE for a null token, ERROR_INVALID_PARAMETER for a null directory or null size, and ERROR_INSUFFICIENT_BUFFER when the buffer is too small, storing the required count
+    ref userenv.h GetDefaultUserProfileDirectoryA
+    test runtime_wininet_system::guest_userenv_profiles_and_environment
+
+service userenv.dll GetProfilesDirectoryW(directory: ptr, size: ptr) -> bool32
+    handler get_profiles_directory_w
+    status partial
+    fails 0 with ERROR_INVALID_PARAMETER for a null directory or null size, and ERROR_INSUFFICIENT_BUFFER when the buffer is too small, storing the required count
+    ref userenv.h GetProfilesDirectoryW
+    test runtime_wininet_system::system_services_expose_deterministic_synthetic_facts
+
+service userenv.dll GetProfilesDirectoryA(directory: ptr, size: ptr) -> bool32
+    handler get_profiles_directory_a
+    status partial
+    fails 0 with ERROR_INVALID_PARAMETER for a null directory or null size, and ERROR_INSUFFICIENT_BUFFER when the buffer is too small, storing the required count
+    ref userenv.h GetProfilesDirectoryA
+    test runtime_wininet_system::guest_userenv_profiles_and_environment
+
+service userenv.dll CreateEnvironmentBlock(environment: ptr, token: handle, inherit: bool32) -> bool32
+    handler create_environment_block
+    status partial
+    fails 0 with ERROR_INVALID_PARAMETER for a null output pointer and ERROR_NOT_ENOUGH_MEMORY when the block cannot be allocated; the token and inherit arguments do not act
+    ref userenv.h CreateEnvironmentBlock
+    test runtime_wininet_system::system_services_expose_deterministic_synthetic_facts
+
+service userenv.dll DestroyEnvironmentBlock(block: ptr) -> bool32
+    handler destroy_environment_block
+    status partial
+    fails 0 with ERROR_INVALID_PARAMETER for a null or foreign block
+    ref userenv.h DestroyEnvironmentBlock
+    test runtime_wininet_system::system_services_expose_deterministic_synthetic_facts
+
+service userenv.dll ExpandEnvironmentStringsForUserW(token: handle, source: ptr, destination: ptr, size: u32) -> bool32
+    handler expand_environment_strings_for_user_w
+    status partial
+    fails 0 with ERROR_INVALID_PARAMETER for a null token or source, and ERROR_INSUFFICIENT_BUFFER when the destination is null or cannot hold the expansion
+    ref userenv.h ExpandEnvironmentStringsForUserW
+    test runtime_wininet_system::guest_userenv_profiles_and_environment
+
+service userenv.dll ExpandEnvironmentStringsForUserA(token: handle, source: ptr, destination: ptr, size: u32) -> bool32
+    handler expand_environment_strings_for_user_a
+    status partial
+    fails 0 with ERROR_INVALID_PARAMETER for a null token or source, and ERROR_INSUFFICIENT_BUFFER when the destination is null or cannot hold the expansion
+    ref userenv.h ExpandEnvironmentStringsForUserA
+    test runtime_wininet_system::guest_userenv_profiles_and_environment
+
+service userenv.dll GetProfileType(profile_type: ptr) -> bool32
+    handler get_profile_type
+    status partial
+    fails 0 with ERROR_INVALID_PARAMETER for a null output pointer
+    ref userenv.h GetProfileType
+    test runtime_wininet_system::guest_userenv_profiles_and_environment
+
+service userenv.dll LoadUserProfileW(token: handle, profile_info: ptr) -> bool32
+    handler load_user_profile_w
+    status partial
+    fails 0 with ERROR_INVALID_PARAMETER for a null token, a null record or one shorter than 56 bytes, and ERROR_NOT_ENOUGH_MEMORY when no profile handle is free
+    ref userenv.h LoadUserProfileW
+    test runtime_wininet_system::guest_userenv_profiles_and_environment
+
+service userenv.dll UnloadUserProfile(token: handle, profile: handle) -> bool32
+    handler unload_user_profile
+    status partial
+    fails 0 with ERROR_INVALID_PARAMETER for a null token or profile, and ERROR_INVALID_HANDLE for a profile this process did not load
+    ref userenv.h UnloadUserProfile
+    test runtime_wininet_system::guest_userenv_profiles_and_environment
+
+service wtsapi32.dll WTSEnumerateSessionsW(server: handle, reserved: u32, version: u32, sessions: ptr, count: ptr) -> bool32
+    handler wts_enumerate_sessions_w
+    status partial
+    fails 0 with ERROR_INVALID_PARAMETER for a null output, a nonzero reserved argument or a version other than 1, and ERROR_NOT_ENOUGH_MEMORY when the session array cannot be allocated
+    ref wtsapi32.h WTSEnumerateSessionsW
+    test runtime_wininet_system::system_services_expose_deterministic_synthetic_facts
+
+service wtsapi32.dll WTSEnumerateSessionsA(server: handle, reserved: u32, version: u32, sessions: ptr, count: ptr) -> bool32
+    handler wts_enumerate_sessions_a
+    status partial
+    fails 0 with ERROR_INVALID_PARAMETER for a null output, a nonzero reserved argument or a version other than 1, and ERROR_NOT_ENOUGH_MEMORY when the session array cannot be allocated
+    ref wtsapi32.h WTSEnumerateSessionsA
+    test runtime_wininet_system::guest_wtsapi_session_queries
+
+service wtsapi32.dll WTSEnumerateProcessesW(server: handle, reserved: u32, version: u32, info: ptr, count: ptr) -> bool32
+    handler wts_enumerate_processes_w
+    status partial
+    fails 0 with ERROR_INVALID_PARAMETER for a null output, a nonzero reserved argument or a version other than 1, and ERROR_NOT_ENOUGH_MEMORY when the process array cannot be allocated
+    ref wtsapi32.h WTSEnumerateProcessesW
+    test runtime_wininet_system::guest_wtsapi_session_queries
+
+service wtsapi32.dll WTSEnumerateProcessesA(server: handle, reserved: u32, version: u32, info: ptr, count: ptr) -> bool32
+    handler wts_enumerate_processes_a
+    status partial
+    fails 0 with ERROR_INVALID_PARAMETER for a null output, a nonzero reserved argument or a version other than 1, and ERROR_NOT_ENOUGH_MEMORY when the process array cannot be allocated
+    ref wtsapi32.h WTSEnumerateProcessesA
+    test runtime_wininet_system::guest_wtsapi_session_queries
+
+service wtsapi32.dll WTSQuerySessionInformationW(server: handle, session: u32, info_class: u32, buffer: ptr, bytes: ptr) -> bool32
+    handler wts_query_session_information_w
+    status partial
+    fails 0 with ERROR_INVALID_PARAMETER for a null output, a session other than the console session or an information class outside the modelled set, and ERROR_NOT_ENOUGH_MEMORY when the answer cannot be allocated
+    ref wtsapi32.h WTSQuerySessionInformationW
+    test runtime_wininet_system::guest_wtsapi_session_queries
+
+service wtsapi32.dll WTSQuerySessionInformationA(server: handle, session: u32, info_class: u32, buffer: ptr, bytes: ptr) -> bool32
+    handler wts_query_session_information_a
+    status partial
+    fails 0 with ERROR_INVALID_PARAMETER for a null output, a session other than the console session or an information class outside the modelled set, and ERROR_NOT_ENOUGH_MEMORY when the answer cannot be allocated
+    ref wtsapi32.h WTSQuerySessionInformationA
+    test runtime_wininet_system::guest_wtsapi_session_queries
+
+service wtsapi32.dll WTSFreeMemory(memory: ptr) -> void
+    handler wts_free_memory
+    status partial
+    fails no value; a block this module did not issue records ERROR_INVALID_PARAMETER, a null pointer is ignored
+    ref wtsapi32.h WTSFreeMemory
+    test runtime_wininet_system::system_services_expose_deterministic_synthetic_facts
+
+service wtsapi32.dll WTSRegisterSessionNotification(window: handle, flags: u32) -> bool32
+    handler wts_register_session_notification
+    status partial
+    fails 0 with ERROR_INVALID_PARAMETER for a null window or a flags value above NOTIFY_FOR_ALL_SESSIONS, and ERROR_ACCESS_DENIED when the window is already registered
+    ref wtsapi32.h WTSRegisterSessionNotification
+    test runtime_wininet_system::guest_wtsapi_session_queries
+
+service wtsapi32.dll WTSUnRegisterSessionNotification(window: handle) -> bool32
+    handler wts_un_register_session_notification
+    status partial
+    fails 0 with ERROR_INVALID_HANDLE for a window that is not registered
+    ref wtsapi32.h WTSUnRegisterSessionNotification
+    test runtime_wininet_system::guest_wtsapi_session_queries
+
+service wtsapi32.dll WTSGetActiveConsoleSessionId() -> u32
+    handler wts_get_active_console_session_id
+    status partial
+    fails never; the synthetic console session is numbered zero
+    ref wtsapi32.h WTSGetActiveConsoleSessionId
+    test runtime_wininet_system::system_services_expose_deterministic_synthetic_facts
+
+service wtsapi32.dll WTSQueryUserToken(session: u32, token: ptr) -> bool32
+    handler wts_query_user_token
+    status partial
+    fails 0 with ERROR_INVALID_PARAMETER for a null output or a session other than the console session, and ERROR_PRIVILEGE_NOT_HELD because no user token exists
+    ref wtsapi32.h WTSQueryUserToken
+    test runtime_wininet_system::guest_wtsapi_session_queries

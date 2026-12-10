@@ -8,7 +8,7 @@ use crate::runtime::{Call, Parameter, Return, ServiceContext, ServiceMetadata};
 use crate::services::{ServicesState, handlers};
 use std::sync::Arc;
 
-pub static SERVICES: [ServiceMetadata; 1186] = [
+pub static SERVICES: [ServiceMetadata; 1381] = [
     ServiceMetadata {
         library: "kernel32.dll",
         symbol: "SetProcessPriorityBoost",
@@ -13080,6 +13080,2155 @@ pub static SERVICES: [ServiceMetadata; 1186] = [
         reference: "wincrypt.h CertFreeCertificateContext",
         tests: &["guest_crypt32::dbt_string_dpapi_memory_and_certstore_workflow", "guest_crypt32::interpreter_string_dpapi_memory_and_certstore_workflow"],
     },
+    ServiceMetadata {
+        library: "comdlg32.dll",
+        symbol: "GetOpenFileNameW",
+        parameters: &[Parameter { name: "record", kind: "ptr" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with FNERR_INVALIDFILENAME for a choice list that names no existing file, FNERR_BUFFERTOOSMALL when the buffer cannot hold the selection, or CDERR_STRUCTSIZE for a bad structure size; CommDlgExtendedError reports the detail",
+        reference: "commdlg.h GetOpenFileNameW",
+        tests: &["runtime_wininet_system::comdlg_open_multiselect_uses_the_synthetic_choice_list"],
+    },
+    ServiceMetadata {
+        library: "comdlg32.dll",
+        symbol: "GetOpenFileNameA",
+        parameters: &[Parameter { name: "record", kind: "ptr" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with FNERR_INVALIDFILENAME for a choice list that names no existing file, FNERR_BUFFERTOOSMALL when the buffer cannot hold the selection, or CDERR_STRUCTSIZE for a bad structure size",
+        reference: "commdlg.h GetOpenFileNameA",
+        tests: &["runtime_wininet_system::comdlg_open_multiselect_uses_the_synthetic_choice_list"],
+    },
+    ServiceMetadata {
+        library: "comdlg32.dll",
+        symbol: "GetSaveFileNameW",
+        parameters: &[Parameter { name: "record", kind: "ptr" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with FNERR_INVALIDFILENAME for a choice list that names no existing file, FNERR_BUFFERTOOSMALL when the buffer cannot hold the selection, or CDERR_STRUCTSIZE for a bad structure size",
+        reference: "commdlg.h GetSaveFileNameW",
+        tests: &["runtime_wininet_system::comdlg_save_title_and_choices"],
+    },
+    ServiceMetadata {
+        library: "comdlg32.dll",
+        symbol: "GetSaveFileNameA",
+        parameters: &[Parameter { name: "record", kind: "ptr" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with FNERR_INVALIDFILENAME for a choice list that names no existing file, FNERR_BUFFERTOOSMALL when the buffer cannot hold the selection, or CDERR_STRUCTSIZE for a bad structure size",
+        reference: "commdlg.h GetSaveFileNameA",
+        tests: &["runtime_wininet_system::comdlg_save_title_and_choices"],
+    },
+    ServiceMetadata {
+        library: "comdlg32.dll",
+        symbol: "GetFileTitleW",
+        parameters: &[Parameter { name: "path", kind: "ptr" }, Parameter { name: "output", kind: "ptr" }, Parameter { name: "capacity", kind: "u32" }],
+        result: "i32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "the needed count when the buffer is null or too small; 0 on an empty title; stops the guest for a path it cannot read",
+        reference: "commdlg.h GetFileTitleW",
+        tests: &["runtime_wininet_system::comdlg_save_title_and_choices"],
+    },
+    ServiceMetadata {
+        library: "comdlg32.dll",
+        symbol: "GetFileTitleA",
+        parameters: &[Parameter { name: "path", kind: "ptr" }, Parameter { name: "output", kind: "ptr" }, Parameter { name: "capacity", kind: "u32" }],
+        result: "i32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "the needed count when the buffer is null or too small; 0 on an empty title; stops the guest for a path it cannot read",
+        reference: "commdlg.h GetFileTitleA",
+        tests: &["runtime_wininet_system::comdlg_save_title_and_choices"],
+    },
+    ServiceMetadata {
+        library: "comdlg32.dll",
+        symbol: "CommDlgExtendedError",
+        parameters: &[],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "never; it answers 0 when the last dialog succeeded",
+        reference: "commdlg.h CommDlgExtendedError",
+        tests: &["runtime_wininet_system::comdlg_open_multiselect_uses_the_synthetic_choice_list"],
+    },
+    ServiceMetadata {
+        library: "comdlg32.dll",
+        symbol: "ChooseColorW",
+        parameters: &[Parameter { name: "record", kind: "ptr" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with CDERR_STRUCTSIZE for a bad structure size",
+        reference: "commdlg.h ChooseColorW",
+        tests: &["runtime_wininet_system::comdlg_save_title_and_choices"],
+    },
+    ServiceMetadata {
+        library: "comdlg32.dll",
+        symbol: "ChooseColorA",
+        parameters: &[Parameter { name: "record", kind: "ptr" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with CDERR_STRUCTSIZE for a bad structure size",
+        reference: "commdlg.h ChooseColorA",
+        tests: &["runtime_wininet_system::comdlg_save_title_and_choices"],
+    },
+    ServiceMetadata {
+        library: "comdlg32.dll",
+        symbol: "ChooseFontW",
+        parameters: &[Parameter { name: "record", kind: "ptr" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with CDERR_STRUCTSIZE for a bad structure size",
+        reference: "commdlg.h ChooseFontW",
+        tests: &["runtime_wininet_system::comdlg_save_title_and_choices"],
+    },
+    ServiceMetadata {
+        library: "comdlg32.dll",
+        symbol: "ChooseFontA",
+        parameters: &[Parameter { name: "record", kind: "ptr" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with CDERR_STRUCTSIZE for a bad structure size",
+        reference: "commdlg.h ChooseFontA",
+        tests: &["runtime_wininet_system::comdlg_save_title_and_choices"],
+    },
+    ServiceMetadata {
+        library: "comdlg32.dll",
+        symbol: "FindTextW",
+        parameters: &[Parameter { name: "record", kind: "ptr" }],
+        result: "bool32",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "0 with CDERR_DIALOGFAILURE: no modal loop exists",
+        reference: "commdlg.h FindTextW",
+        tests: &["runtime_wininet_system::comdlg_unsupported_dialogs_fail"],
+    },
+    ServiceMetadata {
+        library: "comdlg32.dll",
+        symbol: "FindTextA",
+        parameters: &[Parameter { name: "record", kind: "ptr" }],
+        result: "bool32",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "0 with CDERR_DIALOGFAILURE: no modal loop exists",
+        reference: "commdlg.h FindTextA",
+        tests: &["runtime_wininet_system::comdlg_unsupported_dialogs_fail"],
+    },
+    ServiceMetadata {
+        library: "comdlg32.dll",
+        symbol: "ReplaceTextW",
+        parameters: &[Parameter { name: "record", kind: "ptr" }],
+        result: "bool32",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "0 with CDERR_DIALOGFAILURE: no modal loop exists",
+        reference: "commdlg.h ReplaceTextW",
+        tests: &["runtime_wininet_system::comdlg_unsupported_dialogs_fail"],
+    },
+    ServiceMetadata {
+        library: "comdlg32.dll",
+        symbol: "ReplaceTextA",
+        parameters: &[Parameter { name: "record", kind: "ptr" }],
+        result: "bool32",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "0 with CDERR_DIALOGFAILURE: no modal loop exists",
+        reference: "commdlg.h ReplaceTextA",
+        tests: &["runtime_wininet_system::comdlg_unsupported_dialogs_fail"],
+    },
+    ServiceMetadata {
+        library: "comdlg32.dll",
+        symbol: "PrintDlgW",
+        parameters: &[Parameter { name: "record", kind: "ptr" }],
+        result: "bool32",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "0 with CDERR_DIALOGFAILURE: no printer exists",
+        reference: "commdlg.h PrintDlgW",
+        tests: &["runtime_wininet_system::comdlg_unsupported_dialogs_fail"],
+    },
+    ServiceMetadata {
+        library: "comdlg32.dll",
+        symbol: "PrintDlgA",
+        parameters: &[Parameter { name: "record", kind: "ptr" }],
+        result: "bool32",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "0 with CDERR_DIALOGFAILURE: no printer exists",
+        reference: "commdlg.h PrintDlgA",
+        tests: &["runtime_wininet_system::comdlg_unsupported_dialogs_fail"],
+    },
+    ServiceMetadata {
+        library: "comdlg32.dll",
+        symbol: "PrintDlgExW",
+        parameters: &[Parameter { name: "record", kind: "ptr" }],
+        result: "u32",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "E_NOTIMPL with CDERR_DIALOGFAILURE: no printer exists",
+        reference: "commdlg.h PrintDlgExW",
+        tests: &["runtime_wininet_system::comdlg_unsupported_dialogs_fail"],
+    },
+    ServiceMetadata {
+        library: "comdlg32.dll",
+        symbol: "PrintDlgExA",
+        parameters: &[Parameter { name: "record", kind: "ptr" }],
+        result: "u32",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "E_NOTIMPL with CDERR_DIALOGFAILURE: no printer exists",
+        reference: "commdlg.h PrintDlgExA",
+        tests: &["runtime_wininet_system::comdlg_unsupported_dialogs_fail"],
+    },
+    ServiceMetadata {
+        library: "comdlg32.dll",
+        symbol: "PageSetupDlgW",
+        parameters: &[Parameter { name: "record", kind: "ptr" }],
+        result: "bool32",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "0 with CDERR_DIALOGFAILURE: no printer exists",
+        reference: "commdlg.h PageSetupDlgW",
+        tests: &["runtime_wininet_system::comdlg_unsupported_dialogs_fail"],
+    },
+    ServiceMetadata {
+        library: "comdlg32.dll",
+        symbol: "PageSetupDlgA",
+        parameters: &[Parameter { name: "record", kind: "ptr" }],
+        result: "bool32",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "0 with CDERR_DIALOGFAILURE: no printer exists",
+        reference: "commdlg.h PageSetupDlgA",
+        tests: &["runtime_wininet_system::comdlg_unsupported_dialogs_fail"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "InternetOpenW",
+        parameters: &[Parameter { name: "agent", kind: "ptr" }, Parameter { name: "access", kind: "u32" }, Parameter { name: "proxy", kind: "ptr" }, Parameter { name: "bypass", kind: "ptr" }, Parameter { name: "flags", kind: "u32" }],
+        result: "handle",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_OUT_OF_HANDLES",
+        reference: "wininet.h InternetOpenW",
+        tests: &["runtime_wininet_system::wininet_connect_and_open_request"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "InternetOpenA",
+        parameters: &[Parameter { name: "agent", kind: "ptr" }, Parameter { name: "access", kind: "u32" }, Parameter { name: "proxy", kind: "ptr" }, Parameter { name: "bypass", kind: "ptr" }, Parameter { name: "flags", kind: "u32" }],
+        result: "handle",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_OUT_OF_HANDLES",
+        reference: "wininet.h InternetOpenA",
+        tests: &["runtime_wininet_system::wininet_connect_and_open_request"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "InternetConnectW",
+        parameters: &[Parameter { name: "session", kind: "handle" }, Parameter { name: "server", kind: "ptr" }, Parameter { name: "port", kind: "u32" }, Parameter { name: "username", kind: "ptr" }, Parameter { name: "password", kind: "ptr" }, Parameter { name: "service", kind: "u32" }, Parameter { name: "flags", kind: "u32" }, Parameter { name: "context_value", kind: "u64" }],
+        result: "handle",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INVALID_HANDLE, ERROR_INTERNET_INVALID_URL, ERROR_INTERNET_NOT_SUPPORTED, ERROR_INTERNET_CANNOT_CONNECT or ERROR_INTERNET_OUT_OF_HANDLES",
+        reference: "wininet.h InternetConnectW",
+        tests: &["runtime_wininet_system::wininet_connect_and_open_request"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "InternetConnectA",
+        parameters: &[Parameter { name: "session", kind: "handle" }, Parameter { name: "server", kind: "ptr" }, Parameter { name: "port", kind: "u32" }, Parameter { name: "username", kind: "ptr" }, Parameter { name: "password", kind: "ptr" }, Parameter { name: "service", kind: "u32" }, Parameter { name: "flags", kind: "u32" }, Parameter { name: "context_value", kind: "u64" }],
+        result: "handle",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INVALID_HANDLE, ERROR_INTERNET_INVALID_URL, ERROR_INTERNET_NOT_SUPPORTED, ERROR_INTERNET_CANNOT_CONNECT or ERROR_INTERNET_OUT_OF_HANDLES",
+        reference: "wininet.h InternetConnectA",
+        tests: &["runtime_wininet_system::wininet_connect_and_open_request"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "InternetCloseHandle",
+        parameters: &[Parameter { name: "request", kind: "handle" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 for a handle this session never issued",
+        reference: "wininet.h InternetCloseHandle",
+        tests: &["runtime_wininet_system::wininet_connect_and_open_request"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "InternetOpenUrlW",
+        parameters: &[Parameter { name: "session", kind: "handle" }, Parameter { name: "url", kind: "ptr" }, Parameter { name: "headers", kind: "ptr" }, Parameter { name: "headers_length", kind: "u32" }, Parameter { name: "flags", kind: "u32" }, Parameter { name: "context_value", kind: "u64" }],
+        result: "handle",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INVALID_HANDLE, ERROR_INTERNET_INVALID_URL, ERROR_INTERNET_INVALID_HEADER, ERROR_INTERNET_CANNOT_CONNECT, ERROR_INTERNET_TIMEOUT or ERROR_INTERNET_INVALID_SERVER_RESPONSE",
+        reference: "wininet.h InternetOpenUrlW",
+        tests: &["runtime_wininet_system::wininet_reads_chunked_loopback_response"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "InternetOpenUrlA",
+        parameters: &[Parameter { name: "session", kind: "handle" }, Parameter { name: "url", kind: "ptr" }, Parameter { name: "headers", kind: "ptr" }, Parameter { name: "headers_length", kind: "u32" }, Parameter { name: "flags", kind: "u32" }, Parameter { name: "context_value", kind: "u64" }],
+        result: "handle",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INVALID_HANDLE, ERROR_INTERNET_INVALID_URL, ERROR_INTERNET_INVALID_HEADER, ERROR_INTERNET_CANNOT_CONNECT, ERROR_INTERNET_TIMEOUT or ERROR_INTERNET_INVALID_SERVER_RESPONSE",
+        reference: "wininet.h InternetOpenUrlA",
+        tests: &["runtime_wininet_system::wininet_reads_chunked_loopback_response"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "HttpOpenRequestW",
+        parameters: &[Parameter { name: "connect", kind: "handle" }, Parameter { name: "verb", kind: "ptr" }, Parameter { name: "object", kind: "ptr" }, Parameter { name: "version", kind: "ptr" }, Parameter { name: "referrer", kind: "ptr" }, Parameter { name: "accept_types", kind: "ptr" }, Parameter { name: "flags", kind: "u32" }, Parameter { name: "context_value", kind: "u64" }],
+        result: "handle",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_INCORRECT_HANDLE_TYPE, ERROR_INTERNET_INCORRECT_HANDLE_STATE, ERROR_INTERNET_INVALID_URL or ERROR_INTERNET_OUT_OF_HANDLES",
+        reference: "wininet.h HttpOpenRequestW",
+        tests: &["runtime_wininet_system::wininet_connect_and_open_request"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "HttpOpenRequestA",
+        parameters: &[Parameter { name: "connect", kind: "handle" }, Parameter { name: "verb", kind: "ptr" }, Parameter { name: "object", kind: "ptr" }, Parameter { name: "version", kind: "ptr" }, Parameter { name: "referrer", kind: "ptr" }, Parameter { name: "accept_types", kind: "ptr" }, Parameter { name: "flags", kind: "u32" }, Parameter { name: "context_value", kind: "u64" }],
+        result: "handle",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_INCORRECT_HANDLE_TYPE, ERROR_INTERNET_INCORRECT_HANDLE_STATE, ERROR_INTERNET_INVALID_URL or ERROR_INTERNET_OUT_OF_HANDLES",
+        reference: "wininet.h HttpOpenRequestA",
+        tests: &["runtime_wininet_system::wininet_connect_and_open_request"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "HttpAddRequestHeadersW",
+        parameters: &[Parameter { name: "request", kind: "handle" }, Parameter { name: "headers", kind: "ptr" }, Parameter { name: "length", kind: "u32" }, Parameter { name: "modifiers", kind: "u32" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INVALID_HANDLE, ERROR_INTERNET_INCORRECT_HANDLE_TYPE or ERROR_INTERNET_INVALID_HEADER",
+        reference: "wininet.h HttpAddRequestHeadersW",
+        tests: &["runtime_wininet_system::guest_wininet_options_and_connection_state"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "HttpAddRequestHeadersA",
+        parameters: &[Parameter { name: "request", kind: "handle" }, Parameter { name: "headers", kind: "ptr" }, Parameter { name: "length", kind: "u32" }, Parameter { name: "modifiers", kind: "u32" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INVALID_HANDLE, ERROR_INTERNET_INCORRECT_HANDLE_TYPE or ERROR_INTERNET_INVALID_HEADER",
+        reference: "wininet.h HttpAddRequestHeadersA",
+        tests: &["runtime_wininet_system::guest_wininet_options_and_connection_state"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "HttpSendRequestW",
+        parameters: &[Parameter { name: "request", kind: "handle" }, Parameter { name: "headers", kind: "ptr" }, Parameter { name: "headers_length", kind: "u32" }, Parameter { name: "optional", kind: "ptr" }, Parameter { name: "optional_length", kind: "u32" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_INCORRECT_HANDLE_TYPE, ERROR_INTERNET_INVALID_HEADER, ERROR_INTERNET_INCORRECT_HANDLE_STATE or a documented transport error",
+        reference: "wininet.h HttpSendRequestW",
+        tests: &["runtime_wininet_system::guest_wininet_options_and_connection_state"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "HttpSendRequestA",
+        parameters: &[Parameter { name: "request", kind: "handle" }, Parameter { name: "headers", kind: "ptr" }, Parameter { name: "headers_length", kind: "u32" }, Parameter { name: "optional", kind: "ptr" }, Parameter { name: "optional_length", kind: "u32" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_INCORRECT_HANDLE_TYPE, ERROR_INTERNET_INVALID_HEADER, ERROR_INTERNET_INCORRECT_HANDLE_STATE or a documented transport error",
+        reference: "wininet.h HttpSendRequestA",
+        tests: &["runtime_wininet_system::guest_wininet_options_and_connection_state"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "HttpQueryInfoW",
+        parameters: &[Parameter { name: "request", kind: "handle" }, Parameter { name: "info", kind: "u32" }, Parameter { name: "buffer", kind: "ptr" }, Parameter { name: "length", kind: "ptr" }, Parameter { name: "index", kind: "u32" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INVALID_HANDLE, ERROR_INTERNET_INCORRECT_HANDLE_TYPE, ERROR_INTERNET_INCORRECT_HANDLE_STATE, ERROR_INTERNET_INVALID_OPTION or ERROR_INSUFFICIENT_BUFFER",
+        reference: "wininet.h HttpQueryInfoW",
+        tests: &["runtime_wininet_system::wininet_reads_chunked_loopback_response"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "HttpQueryInfoA",
+        parameters: &[Parameter { name: "request", kind: "handle" }, Parameter { name: "info", kind: "u32" }, Parameter { name: "buffer", kind: "ptr" }, Parameter { name: "length", kind: "ptr" }, Parameter { name: "index", kind: "u32" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INVALID_HANDLE, ERROR_INTERNET_INCORRECT_HANDLE_TYPE, ERROR_INTERNET_INCORRECT_HANDLE_STATE, ERROR_INTERNET_INVALID_OPTION or ERROR_INSUFFICIENT_BUFFER",
+        reference: "wininet.h HttpQueryInfoA",
+        tests: &["runtime_wininet_system::wininet_reads_chunked_loopback_response"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "InternetReadFile",
+        parameters: &[Parameter { name: "file", kind: "handle" }, Parameter { name: "buffer", kind: "ptr" }, Parameter { name: "requested", kind: "u32" }, Parameter { name: "read", kind: "ptr" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INVALID_HANDLE, ERROR_INTERNET_INCORRECT_HANDLE_TYPE, ERROR_INTERNET_INCORRECT_HANDLE_STATE or ERROR_INTERNET_INVALID_PARAMETER",
+        reference: "wininet.h InternetReadFile",
+        tests: &["runtime_wininet_system::wininet_reads_chunked_loopback_response"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "InternetQueryDataAvailable",
+        parameters: &[Parameter { name: "file", kind: "handle" }, Parameter { name: "available", kind: "ptr" }, Parameter { name: "size", kind: "u32" }, Parameter { name: "reserved", kind: "u32" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INVALID_HANDLE, ERROR_INTERNET_INCORRECT_HANDLE_TYPE, ERROR_INTERNET_INCORRECT_HANDLE_STATE or ERROR_INTERNET_INVALID_PARAMETER",
+        reference: "wininet.h InternetQueryDataAvailable",
+        tests: &["runtime_wininet_system::wininet_reads_chunked_loopback_response"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "InternetSetFilePointer",
+        parameters: &[Parameter { name: "file", kind: "handle" }, Parameter { name: "distance", kind: "i32" }, Parameter { name: "method", kind: "u32" }, Parameter { name: "position", kind: "ptr" }, Parameter { name: "context_value", kind: "u32" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0xFFFFFFFF with ERROR_INVALID_HANDLE, ERROR_INTERNET_INCORRECT_HANDLE_STATE, ERROR_INTERNET_INVALID_PARAMETER or 87 for a position outside the body",
+        reference: "wininet.h InternetSetFilePointer",
+        tests: &["runtime_wininet_system::wininet_reads_chunked_loopback_response"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "InternetCrackUrlW",
+        parameters: &[Parameter { name: "url", kind: "ptr" }, Parameter { name: "record", kind: "ptr" }, Parameter { name: "length", kind: "u32" }, Parameter { name: "flags", kind: "u32" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_INVALID_URL or ERROR_INTERNET_INVALID_PARAMETER",
+        reference: "wininet.h InternetCrackUrlW",
+        tests: &["runtime_wininet_system::wininet_url_components_round_trip"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "InternetCrackUrlA",
+        parameters: &[Parameter { name: "url", kind: "ptr" }, Parameter { name: "record", kind: "ptr" }, Parameter { name: "length", kind: "u32" }, Parameter { name: "flags", kind: "u32" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_INVALID_URL or ERROR_INTERNET_INVALID_PARAMETER",
+        reference: "wininet.h InternetCrackUrlA",
+        tests: &["runtime_wininet_system::wininet_url_components_round_trip"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "InternetCreateUrlW",
+        parameters: &[Parameter { name: "record", kind: "ptr" }, Parameter { name: "flags", kind: "u32" }, Parameter { name: "url", kind: "ptr" }, Parameter { name: "length", kind: "ptr" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_INVALID_PARAMETER, ERROR_INTERNET_INVALID_URL or ERROR_INSUFFICIENT_BUFFER",
+        reference: "wininet.h InternetCreateUrlW",
+        tests: &["runtime_wininet_system::wininet_canonicalizes_and_combines"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "InternetCreateUrlA",
+        parameters: &[Parameter { name: "record", kind: "ptr" }, Parameter { name: "flags", kind: "u32" }, Parameter { name: "url", kind: "ptr" }, Parameter { name: "length", kind: "ptr" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_INVALID_PARAMETER, ERROR_INTERNET_INVALID_URL or ERROR_INSUFFICIENT_BUFFER",
+        reference: "wininet.h InternetCreateUrlA",
+        tests: &["runtime_wininet_system::wininet_canonicalizes_and_combines"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "InternetCanonicalizeUrlW",
+        parameters: &[Parameter { name: "url", kind: "ptr" }, Parameter { name: "output", kind: "ptr" }, Parameter { name: "length", kind: "ptr" }, Parameter { name: "flags", kind: "u32" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_INVALID_URL or ERROR_INSUFFICIENT_BUFFER",
+        reference: "wininet.h InternetCanonicalizeUrlW",
+        tests: &["runtime_wininet_system::wininet_connect_and_open_request"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "InternetCanonicalizeUrlA",
+        parameters: &[Parameter { name: "url", kind: "ptr" }, Parameter { name: "output", kind: "ptr" }, Parameter { name: "length", kind: "ptr" }, Parameter { name: "flags", kind: "u32" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_INVALID_URL or ERROR_INSUFFICIENT_BUFFER",
+        reference: "wininet.h InternetCanonicalizeUrlA",
+        tests: &["runtime_wininet_system::wininet_connect_and_open_request"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "InternetCombineUrlW",
+        parameters: &[Parameter { name: "base", kind: "ptr" }, Parameter { name: "relative", kind: "ptr" }, Parameter { name: "output", kind: "ptr" }, Parameter { name: "length", kind: "ptr" }, Parameter { name: "flags", kind: "u32" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_INVALID_URL or ERROR_INSUFFICIENT_BUFFER",
+        reference: "wininet.h InternetCombineUrlW",
+        tests: &["runtime_wininet_system::wininet_canonicalizes_and_combines"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "InternetCombineUrlA",
+        parameters: &[Parameter { name: "base", kind: "ptr" }, Parameter { name: "relative", kind: "ptr" }, Parameter { name: "output", kind: "ptr" }, Parameter { name: "length", kind: "ptr" }, Parameter { name: "flags", kind: "u32" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_INVALID_URL or ERROR_INSUFFICIENT_BUFFER",
+        reference: "wininet.h InternetCombineUrlA",
+        tests: &["runtime_wininet_system::wininet_canonicalizes_and_combines"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "InternetSetCookieW",
+        parameters: &[Parameter { name: "url", kind: "ptr" }, Parameter { name: "name", kind: "ptr" }, Parameter { name: "data", kind: "ptr" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_INVALID_URL or ERROR_INTERNET_INVALID_PARAMETER",
+        reference: "wininet.h InternetSetCookieW",
+        tests: &["runtime_wininet_system::wininet_cookie_jar_round_trip"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "InternetSetCookieA",
+        parameters: &[Parameter { name: "url", kind: "ptr" }, Parameter { name: "name", kind: "ptr" }, Parameter { name: "data", kind: "ptr" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_INVALID_URL or ERROR_INTERNET_INVALID_PARAMETER",
+        reference: "wininet.h InternetSetCookieA",
+        tests: &["runtime_wininet_system::wininet_cookie_jar_round_trip"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "InternetGetCookieW",
+        parameters: &[Parameter { name: "url", kind: "ptr" }, Parameter { name: "name", kind: "ptr" }, Parameter { name: "data", kind: "ptr" }, Parameter { name: "size", kind: "ptr" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_INVALID_PARAMETER or ERROR_INSUFFICIENT_BUFFER",
+        reference: "wininet.h InternetGetCookieW",
+        tests: &["runtime_wininet_system::wininet_cookie_jar_round_trip"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "InternetGetCookieA",
+        parameters: &[Parameter { name: "url", kind: "ptr" }, Parameter { name: "name", kind: "ptr" }, Parameter { name: "data", kind: "ptr" }, Parameter { name: "size", kind: "ptr" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_INVALID_PARAMETER or ERROR_INSUFFICIENT_BUFFER",
+        reference: "wininet.h InternetGetCookieA",
+        tests: &["runtime_wininet_system::wininet_cookie_jar_round_trip"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "InternetAttemptConnect",
+        parameters: &[Parameter { name: "reserved", kind: "u32" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "never fails; answers 0 always, as the modeled success value",
+        reference: "wininet.h InternetAttemptConnect",
+        tests: &["runtime_wininet_system::guest_wininet_options_and_connection_state"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "InternetGetConnectedState",
+        parameters: &[Parameter { name: "flags", kind: "ptr" }, Parameter { name: "reserved", kind: "u32" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "never fails; writes 0x42 only when the flags pointer is nonnull",
+        reference: "wininet.h InternetGetConnectedState",
+        tests: &["runtime_wininet_system::wininet_connect_and_open_request"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "InternetCheckConnectionW",
+        parameters: &[Parameter { name: "url", kind: "ptr" }, Parameter { name: "flags", kind: "u32" }, Parameter { name: "reserved", kind: "u32" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_INVALID_URL or ERROR_INTERNET_CANNOT_CONNECT",
+        reference: "wininet.h InternetCheckConnectionW",
+        tests: &["runtime_wininet_system::guest_wininet_options_and_connection_state"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "InternetCheckConnectionA",
+        parameters: &[Parameter { name: "url", kind: "ptr" }, Parameter { name: "flags", kind: "u32" }, Parameter { name: "reserved", kind: "u32" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_INVALID_URL or ERROR_INTERNET_CANNOT_CONNECT",
+        reference: "wininet.h InternetCheckConnectionA",
+        tests: &["runtime_wininet_system::guest_wininet_options_and_connection_state"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "InternetSetStatusCallbackA",
+        parameters: &[Parameter { name: "session", kind: "handle" }, Parameter { name: "callback", kind: "ptr" }],
+        result: "ptr",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_INVALID_STATUS_CALLBACK (12006): callbacks need the scheduler",
+        reference: "wininet.h InternetSetStatusCallbackA",
+        tests: &["runtime_wininet_system::guest_wininet_options_and_connection_state"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "InternetSetStatusCallbackW",
+        parameters: &[Parameter { name: "session", kind: "handle" }, Parameter { name: "callback", kind: "ptr" }],
+        result: "ptr",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_INVALID_STATUS_CALLBACK (12006): callbacks need the scheduler",
+        reference: "wininet.h InternetSetStatusCallbackW",
+        tests: &["runtime_wininet_system::guest_wininet_options_and_connection_state"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "InternetQueryOptionW",
+        parameters: &[Parameter { name: "handle", kind: "handle" }, Parameter { name: "option", kind: "u32" }, Parameter { name: "buffer", kind: "ptr" }, Parameter { name: "length", kind: "ptr" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_INVALID_OPTION, ERROR_INTERNET_INVALID_PARAMETER, ERROR_INVALID_HANDLE or ERROR_INSUFFICIENT_BUFFER",
+        reference: "wininet.h InternetQueryOptionW",
+        tests: &["runtime_wininet_system::guest_wininet_options_and_connection_state"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "InternetQueryOptionA",
+        parameters: &[Parameter { name: "handle", kind: "handle" }, Parameter { name: "option", kind: "u32" }, Parameter { name: "buffer", kind: "ptr" }, Parameter { name: "length", kind: "ptr" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_INVALID_OPTION, ERROR_INTERNET_INVALID_PARAMETER, ERROR_INVALID_HANDLE or ERROR_INSUFFICIENT_BUFFER",
+        reference: "wininet.h InternetQueryOptionA",
+        tests: &["runtime_wininet_system::guest_wininet_options_and_connection_state"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "InternetSetOptionW",
+        parameters: &[Parameter { name: "handle", kind: "handle" }, Parameter { name: "option", kind: "u32" }, Parameter { name: "buffer", kind: "ptr" }, Parameter { name: "length", kind: "u32" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INVALID_HANDLE or ERROR_INTERNET_INVALID_OPTION",
+        reference: "wininet.h InternetSetOptionW",
+        tests: &["runtime_wininet_system::guest_wininet_options_and_connection_state"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "InternetSetOptionA",
+        parameters: &[Parameter { name: "handle", kind: "handle" }, Parameter { name: "option", kind: "u32" }, Parameter { name: "buffer", kind: "ptr" }, Parameter { name: "length", kind: "u32" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INVALID_HANDLE or ERROR_INTERNET_INVALID_OPTION",
+        reference: "wininet.h InternetSetOptionA",
+        tests: &["runtime_wininet_system::guest_wininet_options_and_connection_state"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "HttpSendRequestExW",
+        parameters: &[Parameter { name: "request", kind: "handle" }, Parameter { name: "buffers_in", kind: "ptr" }, Parameter { name: "buffers_out", kind: "ptr" }, Parameter { name: "flags", kind: "u32" }, Parameter { name: "context_value", kind: "u64" }],
+        result: "ptr",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_NOT_SUPPORTED",
+        reference: "wininet.h HttpSendRequestExW",
+        tests: &["runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "HttpSendRequestExA",
+        parameters: &[Parameter { name: "request", kind: "handle" }, Parameter { name: "buffers_in", kind: "ptr" }, Parameter { name: "buffers_out", kind: "ptr" }, Parameter { name: "flags", kind: "u32" }, Parameter { name: "context_value", kind: "u64" }],
+        result: "ptr",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_NOT_SUPPORTED",
+        reference: "wininet.h HttpSendRequestExA",
+        tests: &["runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "HttpEndRequestW",
+        parameters: &[Parameter { name: "request", kind: "handle" }, Parameter { name: "buffers_out", kind: "ptr" }, Parameter { name: "flags", kind: "u32" }, Parameter { name: "context_value", kind: "u64" }],
+        result: "ptr",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_NOT_SUPPORTED",
+        reference: "wininet.h HttpEndRequestW",
+        tests: &["runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "HttpEndRequestA",
+        parameters: &[Parameter { name: "request", kind: "handle" }, Parameter { name: "buffers_out", kind: "ptr" }, Parameter { name: "flags", kind: "u32" }, Parameter { name: "context_value", kind: "u64" }],
+        result: "ptr",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_NOT_SUPPORTED",
+        reference: "wininet.h HttpEndRequestA",
+        tests: &["runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "InternetReadFileExA",
+        parameters: &[Parameter { name: "file", kind: "handle" }, Parameter { name: "buffers_out", kind: "ptr" }, Parameter { name: "flags", kind: "u32" }, Parameter { name: "context_value", kind: "u64" }],
+        result: "ptr",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_NOT_SUPPORTED",
+        reference: "wininet.h InternetReadFileExA",
+        tests: &["runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "InternetReadFileExW",
+        parameters: &[Parameter { name: "file", kind: "handle" }, Parameter { name: "buffers_out", kind: "ptr" }, Parameter { name: "flags", kind: "u32" }, Parameter { name: "context_value", kind: "u64" }],
+        result: "ptr",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_NOT_SUPPORTED",
+        reference: "wininet.h InternetReadFileExW",
+        tests: &["runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "InternetWriteFile",
+        parameters: &[Parameter { name: "file", kind: "handle" }, Parameter { name: "buffer", kind: "ptr" }, Parameter { name: "to_write", kind: "u32" }, Parameter { name: "written", kind: "ptr" }],
+        result: "ptr",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_NOT_SUPPORTED",
+        reference: "wininet.h InternetWriteFile",
+        tests: &["runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "InternetSetCookieExW",
+        parameters: &[Parameter { name: "url", kind: "ptr" }, Parameter { name: "name", kind: "ptr" }, Parameter { name: "data", kind: "ptr" }, Parameter { name: "flags", kind: "u32" }, Parameter { name: "reserved", kind: "u64" }],
+        result: "ptr",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_NOT_SUPPORTED",
+        reference: "wininet.h InternetSetCookieExW",
+        tests: &["runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "InternetSetCookieExA",
+        parameters: &[Parameter { name: "url", kind: "ptr" }, Parameter { name: "name", kind: "ptr" }, Parameter { name: "data", kind: "ptr" }, Parameter { name: "flags", kind: "u32" }, Parameter { name: "reserved", kind: "u64" }],
+        result: "ptr",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_NOT_SUPPORTED",
+        reference: "wininet.h InternetSetCookieExA",
+        tests: &["runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "InternetGetCookieExW",
+        parameters: &[Parameter { name: "url", kind: "ptr" }, Parameter { name: "name", kind: "ptr" }, Parameter { name: "data", kind: "ptr" }, Parameter { name: "size", kind: "ptr" }, Parameter { name: "flags", kind: "u32" }, Parameter { name: "reserved", kind: "u64" }],
+        result: "ptr",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_NOT_SUPPORTED",
+        reference: "wininet.h InternetGetCookieExW",
+        tests: &["runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "InternetGetCookieExA",
+        parameters: &[Parameter { name: "url", kind: "ptr" }, Parameter { name: "name", kind: "ptr" }, Parameter { name: "data", kind: "ptr" }, Parameter { name: "size", kind: "ptr" }, Parameter { name: "flags", kind: "u32" }, Parameter { name: "reserved", kind: "u64" }],
+        result: "ptr",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_NOT_SUPPORTED",
+        reference: "wininet.h InternetGetCookieExA",
+        tests: &["runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "CreateUrlCacheEntryW",
+        parameters: &[Parameter { name: "url", kind: "ptr" }, Parameter { name: "expected_size", kind: "u32" }, Parameter { name: "extension", kind: "ptr" }, Parameter { name: "file_name", kind: "ptr" }, Parameter { name: "reserved", kind: "u32" }],
+        result: "ptr",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_NOT_SUPPORTED",
+        reference: "wininet.h CreateUrlCacheEntryW",
+        tests: &["runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "CreateUrlCacheEntryA",
+        parameters: &[Parameter { name: "url", kind: "ptr" }, Parameter { name: "expected_size", kind: "u32" }, Parameter { name: "extension", kind: "ptr" }, Parameter { name: "file_name", kind: "ptr" }, Parameter { name: "reserved", kind: "u32" }],
+        result: "ptr",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_NOT_SUPPORTED",
+        reference: "wininet.h CreateUrlCacheEntryA",
+        tests: &["runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "CommitUrlCacheEntryW",
+        parameters: &[Parameter { name: "url", kind: "ptr" }, Parameter { name: "local_file", kind: "ptr" }, Parameter { name: "expire", kind: "u64" }, Parameter { name: "modified", kind: "u64" }, Parameter { name: "kind", kind: "u32" }, Parameter { name: "header", kind: "ptr" }, Parameter { name: "header_chars", kind: "u32" }, Parameter { name: "extension", kind: "ptr" }, Parameter { name: "extension_chars", kind: "u32" }, Parameter { name: "context", kind: "ptr" }, Parameter { name: "context_chars", kind: "u32" }],
+        result: "ptr",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_NOT_SUPPORTED",
+        reference: "wininet.h CommitUrlCacheEntryW",
+        tests: &["runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "CommitUrlCacheEntryA",
+        parameters: &[Parameter { name: "url", kind: "ptr" }, Parameter { name: "local_file", kind: "ptr" }, Parameter { name: "expire", kind: "u64" }, Parameter { name: "modified", kind: "u64" }, Parameter { name: "kind", kind: "u32" }, Parameter { name: "header", kind: "ptr" }, Parameter { name: "header_chars", kind: "u32" }, Parameter { name: "extension", kind: "ptr" }, Parameter { name: "extension_chars", kind: "u32" }, Parameter { name: "context", kind: "ptr" }, Parameter { name: "context_chars", kind: "u32" }],
+        result: "ptr",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_NOT_SUPPORTED",
+        reference: "wininet.h CommitUrlCacheEntryA",
+        tests: &["runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "RetrieveUrlCacheEntryFileW",
+        parameters: &[Parameter { name: "url", kind: "ptr" }, Parameter { name: "info", kind: "ptr" }, Parameter { name: "size", kind: "ptr" }, Parameter { name: "reserved", kind: "u32" }],
+        result: "ptr",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_NOT_SUPPORTED",
+        reference: "wininet.h RetrieveUrlCacheEntryFileW",
+        tests: &["runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "RetrieveUrlCacheEntryFileA",
+        parameters: &[Parameter { name: "url", kind: "ptr" }, Parameter { name: "info", kind: "ptr" }, Parameter { name: "size", kind: "ptr" }, Parameter { name: "reserved", kind: "u32" }],
+        result: "ptr",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_NOT_SUPPORTED",
+        reference: "wininet.h RetrieveUrlCacheEntryFileA",
+        tests: &["runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "UnlockUrlCacheEntryFileW",
+        parameters: &[Parameter { name: "url", kind: "ptr" }, Parameter { name: "reserved", kind: "u32" }],
+        result: "ptr",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_NOT_SUPPORTED",
+        reference: "wininet.h UnlockUrlCacheEntryFileW",
+        tests: &["runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "UnlockUrlCacheEntryFileA",
+        parameters: &[Parameter { name: "url", kind: "ptr" }, Parameter { name: "reserved", kind: "u32" }],
+        result: "ptr",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_NOT_SUPPORTED",
+        reference: "wininet.h UnlockUrlCacheEntryFileA",
+        tests: &["runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "FindFirstUrlCacheEntryW",
+        parameters: &[Parameter { name: "pattern", kind: "ptr" }, Parameter { name: "info", kind: "ptr" }, Parameter { name: "size", kind: "ptr" }],
+        result: "ptr",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_NOT_SUPPORTED",
+        reference: "wininet.h FindFirstUrlCacheEntryW",
+        tests: &["runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "FindFirstUrlCacheEntryA",
+        parameters: &[Parameter { name: "pattern", kind: "ptr" }, Parameter { name: "info", kind: "ptr" }, Parameter { name: "size", kind: "ptr" }],
+        result: "ptr",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_NOT_SUPPORTED",
+        reference: "wininet.h FindFirstUrlCacheEntryA",
+        tests: &["runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "FindNextUrlCacheEntryW",
+        parameters: &[Parameter { name: "handle", kind: "handle" }, Parameter { name: "info", kind: "ptr" }, Parameter { name: "size", kind: "ptr" }],
+        result: "ptr",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_NOT_SUPPORTED",
+        reference: "wininet.h FindNextUrlCacheEntryW",
+        tests: &["runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "FindNextUrlCacheEntryA",
+        parameters: &[Parameter { name: "handle", kind: "handle" }, Parameter { name: "info", kind: "ptr" }, Parameter { name: "size", kind: "ptr" }],
+        result: "ptr",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_NOT_SUPPORTED",
+        reference: "wininet.h FindNextUrlCacheEntryA",
+        tests: &["runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "FindCloseUrlCache",
+        parameters: &[Parameter { name: "handle", kind: "handle" }],
+        result: "ptr",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_NOT_SUPPORTED",
+        reference: "wininet.h FindCloseUrlCache",
+        tests: &["runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "DeleteUrlCacheEntryW",
+        parameters: &[Parameter { name: "url", kind: "ptr" }],
+        result: "ptr",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_NOT_SUPPORTED",
+        reference: "wininet.h DeleteUrlCacheEntryW",
+        tests: &["runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "DeleteUrlCacheEntryA",
+        parameters: &[Parameter { name: "url", kind: "ptr" }],
+        result: "ptr",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_NOT_SUPPORTED",
+        reference: "wininet.h DeleteUrlCacheEntryA",
+        tests: &["runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "GetUrlCacheEntryInfoW",
+        parameters: &[Parameter { name: "url", kind: "ptr" }, Parameter { name: "info", kind: "ptr" }, Parameter { name: "size", kind: "ptr" }],
+        result: "ptr",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_NOT_SUPPORTED",
+        reference: "wininet.h GetUrlCacheEntryInfoW",
+        tests: &["runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "GetUrlCacheEntryInfoA",
+        parameters: &[Parameter { name: "url", kind: "ptr" }, Parameter { name: "info", kind: "ptr" }, Parameter { name: "size", kind: "ptr" }],
+        result: "ptr",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_NOT_SUPPORTED",
+        reference: "wininet.h GetUrlCacheEntryInfoA",
+        tests: &["runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "FtpOpenFileW",
+        parameters: &[Parameter { name: "connect", kind: "handle" }, Parameter { name: "file_name", kind: "ptr" }, Parameter { name: "access", kind: "u32" }, Parameter { name: "flags", kind: "u32" }, Parameter { name: "context_value", kind: "u64" }],
+        result: "ptr",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_NOT_SUPPORTED",
+        reference: "wininet.h FtpOpenFileW",
+        tests: &["runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "FtpOpenFileA",
+        parameters: &[Parameter { name: "connect", kind: "handle" }, Parameter { name: "file_name", kind: "ptr" }, Parameter { name: "access", kind: "u32" }, Parameter { name: "flags", kind: "u32" }, Parameter { name: "context_value", kind: "u64" }],
+        result: "ptr",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_NOT_SUPPORTED",
+        reference: "wininet.h FtpOpenFileA",
+        tests: &["runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "FtpGetFileW",
+        parameters: &[Parameter { name: "connect", kind: "handle" }, Parameter { name: "remote", kind: "ptr" }, Parameter { name: "new_file", kind: "ptr" }, Parameter { name: "fail_if_exists", kind: "u32" }, Parameter { name: "attributes", kind: "u32" }, Parameter { name: "flags", kind: "u32" }, Parameter { name: "context_value", kind: "u64" }],
+        result: "ptr",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_NOT_SUPPORTED",
+        reference: "wininet.h FtpGetFileW",
+        tests: &["runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "FtpGetFileA",
+        parameters: &[Parameter { name: "connect", kind: "handle" }, Parameter { name: "remote", kind: "ptr" }, Parameter { name: "new_file", kind: "ptr" }, Parameter { name: "fail_if_exists", kind: "u32" }, Parameter { name: "attributes", kind: "u32" }, Parameter { name: "flags", kind: "u32" }, Parameter { name: "context_value", kind: "u64" }],
+        result: "ptr",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_NOT_SUPPORTED",
+        reference: "wininet.h FtpGetFileA",
+        tests: &["runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "FtpPutFileW",
+        parameters: &[Parameter { name: "connect", kind: "handle" }, Parameter { name: "local", kind: "ptr" }, Parameter { name: "remote", kind: "ptr" }, Parameter { name: "flags", kind: "u32" }, Parameter { name: "context_value", kind: "u64" }],
+        result: "ptr",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_NOT_SUPPORTED",
+        reference: "wininet.h FtpPutFileW",
+        tests: &["runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "FtpPutFileA",
+        parameters: &[Parameter { name: "connect", kind: "handle" }, Parameter { name: "local", kind: "ptr" }, Parameter { name: "remote", kind: "ptr" }, Parameter { name: "flags", kind: "u32" }, Parameter { name: "context_value", kind: "u64" }],
+        result: "ptr",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_NOT_SUPPORTED",
+        reference: "wininet.h FtpPutFileA",
+        tests: &["runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "FtpFindFirstFileW",
+        parameters: &[Parameter { name: "connect", kind: "handle" }, Parameter { name: "search", kind: "ptr" }, Parameter { name: "find_data", kind: "ptr" }, Parameter { name: "flags", kind: "u32" }, Parameter { name: "context_value", kind: "u64" }],
+        result: "ptr",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_NOT_SUPPORTED",
+        reference: "wininet.h FtpFindFirstFileW",
+        tests: &["runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "FtpFindFirstFileA",
+        parameters: &[Parameter { name: "connect", kind: "handle" }, Parameter { name: "search", kind: "ptr" }, Parameter { name: "find_data", kind: "ptr" }, Parameter { name: "flags", kind: "u32" }, Parameter { name: "context_value", kind: "u64" }],
+        result: "ptr",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_NOT_SUPPORTED",
+        reference: "wininet.h FtpFindFirstFileA",
+        tests: &["runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "InternetFindNextFileW",
+        parameters: &[Parameter { name: "find", kind: "handle" }, Parameter { name: "find_data", kind: "ptr" }],
+        result: "ptr",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_NOT_SUPPORTED",
+        reference: "wininet.h InternetFindNextFileW",
+        tests: &["runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "InternetFindNextFileA",
+        parameters: &[Parameter { name: "find", kind: "handle" }, Parameter { name: "find_data", kind: "ptr" }],
+        result: "ptr",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_NOT_SUPPORTED",
+        reference: "wininet.h InternetFindNextFileA",
+        tests: &["runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "FtpSetCurrentDirectoryW",
+        parameters: &[Parameter { name: "connect", kind: "handle" }, Parameter { name: "directory", kind: "ptr" }],
+        result: "ptr",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_NOT_SUPPORTED",
+        reference: "wininet.h FtpSetCurrentDirectoryW",
+        tests: &["runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "FtpSetCurrentDirectoryA",
+        parameters: &[Parameter { name: "connect", kind: "handle" }, Parameter { name: "directory", kind: "ptr" }],
+        result: "ptr",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_NOT_SUPPORTED",
+        reference: "wininet.h FtpSetCurrentDirectoryA",
+        tests: &["runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "FtpGetCurrentDirectoryW",
+        parameters: &[Parameter { name: "connect", kind: "handle" }, Parameter { name: "directory", kind: "ptr" }, Parameter { name: "length", kind: "ptr" }],
+        result: "ptr",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_NOT_SUPPORTED",
+        reference: "wininet.h FtpGetCurrentDirectoryW",
+        tests: &["runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "FtpGetCurrentDirectoryA",
+        parameters: &[Parameter { name: "connect", kind: "handle" }, Parameter { name: "directory", kind: "ptr" }, Parameter { name: "length", kind: "ptr" }],
+        result: "ptr",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_NOT_SUPPORTED",
+        reference: "wininet.h FtpGetCurrentDirectoryA",
+        tests: &["runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "FtpCreateDirectoryW",
+        parameters: &[Parameter { name: "connect", kind: "handle" }, Parameter { name: "directory", kind: "ptr" }],
+        result: "ptr",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_NOT_SUPPORTED",
+        reference: "wininet.h FtpCreateDirectoryW",
+        tests: &["runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "FtpCreateDirectoryA",
+        parameters: &[Parameter { name: "connect", kind: "handle" }, Parameter { name: "directory", kind: "ptr" }],
+        result: "ptr",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_NOT_SUPPORTED",
+        reference: "wininet.h FtpCreateDirectoryA",
+        tests: &["runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "FtpRemoveDirectoryW",
+        parameters: &[Parameter { name: "connect", kind: "handle" }, Parameter { name: "directory", kind: "ptr" }],
+        result: "ptr",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_NOT_SUPPORTED",
+        reference: "wininet.h FtpRemoveDirectoryW",
+        tests: &["runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "FtpRemoveDirectoryA",
+        parameters: &[Parameter { name: "connect", kind: "handle" }, Parameter { name: "directory", kind: "ptr" }],
+        result: "ptr",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_NOT_SUPPORTED",
+        reference: "wininet.h FtpRemoveDirectoryA",
+        tests: &["runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "FtpDeleteFileW",
+        parameters: &[Parameter { name: "connect", kind: "handle" }, Parameter { name: "file_name", kind: "ptr" }],
+        result: "ptr",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_NOT_SUPPORTED",
+        reference: "wininet.h FtpDeleteFileW",
+        tests: &["runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "FtpDeleteFileA",
+        parameters: &[Parameter { name: "connect", kind: "handle" }, Parameter { name: "file_name", kind: "ptr" }],
+        result: "ptr",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_NOT_SUPPORTED",
+        reference: "wininet.h FtpDeleteFileA",
+        tests: &["runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "FtpRenameFileW",
+        parameters: &[Parameter { name: "connect", kind: "handle" }, Parameter { name: "existing", kind: "ptr" }, Parameter { name: "new_name", kind: "ptr" }],
+        result: "ptr",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_NOT_SUPPORTED",
+        reference: "wininet.h FtpRenameFileW",
+        tests: &["runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "FtpRenameFileA",
+        parameters: &[Parameter { name: "connect", kind: "handle" }, Parameter { name: "existing", kind: "ptr" }, Parameter { name: "new_name", kind: "ptr" }],
+        result: "ptr",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_NOT_SUPPORTED",
+        reference: "wininet.h FtpRenameFileA",
+        tests: &["runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "FtpGetFileSize",
+        parameters: &[Parameter { name: "file", kind: "handle" }, Parameter { name: "size_high", kind: "ptr" }],
+        result: "ptr",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_NOT_SUPPORTED",
+        reference: "wininet.h FtpGetFileSize",
+        tests: &["runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "FtpCommandW",
+        parameters: &[Parameter { name: "connect", kind: "handle" }, Parameter { name: "expect_response", kind: "u32" }, Parameter { name: "flags", kind: "u32" }, Parameter { name: "command", kind: "ptr" }, Parameter { name: "context_value", kind: "u64" }, Parameter { name: "ftp_command", kind: "ptr" }],
+        result: "ptr",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_NOT_SUPPORTED",
+        reference: "wininet.h FtpCommandW",
+        tests: &["runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported"],
+    },
+    ServiceMetadata {
+        library: "wininet.dll",
+        symbol: "FtpCommandA",
+        parameters: &[Parameter { name: "connect", kind: "handle" }, Parameter { name: "expect_response", kind: "u32" }, Parameter { name: "flags", kind: "u32" }, Parameter { name: "command", kind: "ptr" }, Parameter { name: "context_value", kind: "u64" }, Parameter { name: "ftp_command", kind: "ptr" }],
+        result: "ptr",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "0 with ERROR_INTERNET_NOT_SUPPORTED",
+        reference: "wininet.h FtpCommandA",
+        tests: &["runtime_wininet_system::guest_wininet_stubs_fail_as_unsupported"],
+    },
+    ServiceMetadata {
+        library: "urlmon.dll",
+        symbol: "FindMimeFromData",
+        parameters: &[Parameter { name: "bind_ctx", kind: "ptr" }, Parameter { name: "url", kind: "ptr" }, Parameter { name: "data", kind: "ptr" }, Parameter { name: "size", kind: "u32" }, Parameter { name: "proposed", kind: "ptr" }, Parameter { name: "flags", kind: "u32" }, Parameter { name: "mime_out", kind: "ptr" }, Parameter { name: "reserved", kind: "u32" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "E_POINTER for a null output, E_INVALIDARG for an oversized or unmapped buffer or a proposal the sniffer cannot read, E_OUTOFMEMORY when the CoTaskMem answer cannot be allocated",
+        reference: "urlmon.h FindMimeFromData",
+        tests: &["runtime_wininet_system::urlmon_mime_parse_and_file_download"],
+    },
+    ServiceMetadata {
+        library: "urlmon.dll",
+        symbol: "IsValidURL",
+        parameters: &[Parameter { name: "bind_ctx", kind: "ptr" }, Parameter { name: "url", kind: "ptr" }, Parameter { name: "reserved", kind: "u32" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "never; a null or unreadable URL answers S_FALSE",
+        reference: "urlmon.h IsValidURL",
+        tests: &["runtime_wininet_system::urlmon_mime_parse_and_file_download"],
+    },
+    ServiceMetadata {
+        library: "urlmon.dll",
+        symbol: "ObtainUserAgentString",
+        parameters: &[Parameter { name: "option", kind: "u32" }, Parameter { name: "user_agent", kind: "ptr" }, Parameter { name: "size", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "E_POINTER for a null buffer or count, and HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER) with the required count when the buffer is too small",
+        reference: "urlmon.h ObtainUserAgentString",
+        tests: &["runtime_wininet_system::guest_urlmon_combines_and_caches"],
+    },
+    ServiceMetadata {
+        library: "urlmon.dll",
+        symbol: "CoInternetParseUrl",
+        parameters: &[Parameter { name: "url", kind: "ptr" }, Parameter { name: "action", kind: "u32" }, Parameter { name: "flags", kind: "u32" }, Parameter { name: "result", kind: "ptr" }, Parameter { name: "capacity", kind: "u32" }, Parameter { name: "length", kind: "ptr" }, Parameter { name: "reserved", kind: "u32" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "S_FALSE for a null or short result buffer, E_INVALIDARG for an unknown parse action, and the URL error HRESULT for an unsupported scheme",
+        reference: "urlmon.h CoInternetParseUrl",
+        tests: &["runtime_wininet_system::urlmon_mime_parse_and_file_download"],
+    },
+    ServiceMetadata {
+        library: "urlmon.dll",
+        symbol: "CoInternetParseUrlA",
+        parameters: &[Parameter { name: "url", kind: "ptr" }, Parameter { name: "action", kind: "u32" }, Parameter { name: "flags", kind: "u32" }, Parameter { name: "result", kind: "ptr" }, Parameter { name: "capacity", kind: "u32" }, Parameter { name: "length", kind: "ptr" }, Parameter { name: "reserved", kind: "u32" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "S_FALSE for a null or short result buffer, E_INVALIDARG for an unknown parse action, and the URL error HRESULT for an unsupported scheme",
+        reference: "urlmon.h CoInternetParseUrlA",
+        tests: &["runtime_wininet_system::guest_urlmon_combines_and_caches"],
+    },
+    ServiceMetadata {
+        library: "urlmon.dll",
+        symbol: "CoInternetCombineUrl",
+        parameters: &[Parameter { name: "base", kind: "ptr" }, Parameter { name: "relative", kind: "ptr" }, Parameter { name: "flags", kind: "u32" }, Parameter { name: "result", kind: "ptr" }, Parameter { name: "capacity", kind: "u32" }, Parameter { name: "length", kind: "ptr" }, Parameter { name: "reserved", kind: "u32" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "S_FALSE for a null or short result buffer, E_INVALIDARG for a relative reference the parser cannot read, and INET_E_INVALID_URL for a base the parser rejects",
+        reference: "urlmon.h CoInternetCombineUrl",
+        tests: &["runtime_wininet_system::guest_urlmon_combines_and_caches"],
+    },
+    ServiceMetadata {
+        library: "urlmon.dll",
+        symbol: "CoInternetCompareUrl",
+        parameters: &[Parameter { name: "first", kind: "ptr" }, Parameter { name: "second", kind: "ptr" }, Parameter { name: "flags", kind: "u32" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "E_INVALIDARG for a URL the parser rejects; S_OK when the canonical forms match ignoring ASCII case, S_FALSE otherwise",
+        reference: "urlmon.h CoInternetCompareUrl",
+        tests: &["runtime_wininet_system::guest_urlmon_combines_and_caches"],
+    },
+    ServiceMetadata {
+        library: "urlmon.dll",
+        symbol: "URLDownloadToFileW",
+        parameters: &[Parameter { name: "caller", kind: "ptr" }, Parameter { name: "url", kind: "ptr" }, Parameter { name: "file_name", kind: "ptr" }, Parameter { name: "reserved", kind: "u32" }, Parameter { name: "callback", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        // the bind status callback is never invoked
+        aliases: &[],
+        failure: "INET_E_RESOURCE_NOT_FOUND for a missing file URL, INET_E_DOWNLOAD_FAILURE for an unmodelled scheme or a rejected target, E_INVALIDARG for an empty target",
+        reference: "urlmon.h URLDownloadToFileW",
+        tests: &["runtime_wininet_system::urlmon_mime_parse_and_file_download"],
+    },
+    ServiceMetadata {
+        library: "urlmon.dll",
+        symbol: "URLDownloadToFileA",
+        parameters: &[Parameter { name: "caller", kind: "ptr" }, Parameter { name: "url", kind: "ptr" }, Parameter { name: "file_name", kind: "ptr" }, Parameter { name: "reserved", kind: "u32" }, Parameter { name: "callback", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        // the bind status callback is never invoked
+        aliases: &[],
+        failure: "INET_E_RESOURCE_NOT_FOUND for a missing file URL, INET_E_DOWNLOAD_FAILURE for an unmodelled scheme or a rejected target, E_INVALIDARG for an empty target",
+        reference: "urlmon.h URLDownloadToFileA",
+        tests: &["runtime_wininet_system::guest_urlmon_combines_and_caches"],
+    },
+    ServiceMetadata {
+        library: "urlmon.dll",
+        symbol: "URLDownloadToCacheFileW",
+        parameters: &[Parameter { name: "caller", kind: "ptr" }, Parameter { name: "url", kind: "ptr" }, Parameter { name: "file_name", kind: "ptr" }, Parameter { name: "capacity", kind: "u32" }, Parameter { name: "reserved", kind: "u32" }, Parameter { name: "callback", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        // the cache file is the downloaded source written through the drive; the bind status callback is never invoked
+        aliases: &[],
+        failure: "HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER) for a null or short name buffer, E_INVALIDARG for a URL the parser rejects, and the download error HRESULT",
+        reference: "urlmon.h URLDownloadToCacheFileW",
+        tests: &["runtime_wininet_system::guest_urlmon_combines_and_caches"],
+    },
+    ServiceMetadata {
+        library: "urlmon.dll",
+        symbol: "CreateURLMoniker",
+        parameters: &[Parameter { name: "bind_ctx", kind: "ptr" }, Parameter { name: "url", kind: "ptr" }, Parameter { name: "moniker_out", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "E_NOTIMPL always",
+        reference: "urlmon.h CreateURLMoniker",
+        tests: &["runtime_wininet_system::guest_urlmon_stubs_return_not_implemented"],
+    },
+    ServiceMetadata {
+        library: "urlmon.dll",
+        symbol: "CreateURLMonikerEx",
+        parameters: &[Parameter { name: "bind_ctx", kind: "ptr" }, Parameter { name: "url", kind: "ptr" }, Parameter { name: "moniker_out", kind: "ptr" }, Parameter { name: "flags", kind: "u32" }],
+        result: "u64",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "E_NOTIMPL always",
+        reference: "urlmon.h CreateURLMonikerEx",
+        tests: &["runtime_wininet_system::guest_urlmon_stubs_return_not_implemented"],
+    },
+    ServiceMetadata {
+        library: "urlmon.dll",
+        symbol: "URLOpenBlockingStreamA",
+        parameters: &[Parameter { name: "caller", kind: "ptr" }, Parameter { name: "url", kind: "ptr" }, Parameter { name: "stream_out", kind: "ptr" }, Parameter { name: "reserved", kind: "u32" }, Parameter { name: "callback", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "E_NOTIMPL always",
+        reference: "urlmon.h URLOpenBlockingStreamA",
+        tests: &["runtime_wininet_system::guest_urlmon_stubs_return_not_implemented"],
+    },
+    ServiceMetadata {
+        library: "urlmon.dll",
+        symbol: "URLOpenBlockingStreamW",
+        parameters: &[Parameter { name: "caller", kind: "ptr" }, Parameter { name: "url", kind: "ptr" }, Parameter { name: "stream_out", kind: "ptr" }, Parameter { name: "reserved", kind: "u32" }, Parameter { name: "callback", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "E_NOTIMPL always",
+        reference: "urlmon.h URLOpenBlockingStreamW",
+        tests: &["runtime_wininet_system::guest_urlmon_stubs_return_not_implemented"],
+    },
+    ServiceMetadata {
+        library: "urlmon.dll",
+        symbol: "URLOpenStreamA",
+        parameters: &[Parameter { name: "caller", kind: "ptr" }, Parameter { name: "url", kind: "ptr" }, Parameter { name: "reserved", kind: "u32" }, Parameter { name: "callback", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "E_NOTIMPL always",
+        reference: "urlmon.h URLOpenStreamA",
+        tests: &["runtime_wininet_system::guest_urlmon_stubs_return_not_implemented"],
+    },
+    ServiceMetadata {
+        library: "urlmon.dll",
+        symbol: "URLOpenStreamW",
+        parameters: &[Parameter { name: "caller", kind: "ptr" }, Parameter { name: "url", kind: "ptr" }, Parameter { name: "reserved", kind: "u32" }, Parameter { name: "callback", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "E_NOTIMPL always",
+        reference: "urlmon.h URLOpenStreamW",
+        tests: &["runtime_wininet_system::guest_urlmon_stubs_return_not_implemented"],
+    },
+    ServiceMetadata {
+        library: "urlmon.dll",
+        symbol: "URLOpenPullStreamA",
+        parameters: &[Parameter { name: "caller", kind: "ptr" }, Parameter { name: "url", kind: "ptr" }, Parameter { name: "reserved", kind: "u32" }, Parameter { name: "callback", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "E_NOTIMPL always",
+        reference: "urlmon.h URLOpenPullStreamA",
+        tests: &["runtime_wininet_system::guest_urlmon_stubs_return_not_implemented"],
+    },
+    ServiceMetadata {
+        library: "urlmon.dll",
+        symbol: "URLOpenPullStreamW",
+        parameters: &[Parameter { name: "caller", kind: "ptr" }, Parameter { name: "url", kind: "ptr" }, Parameter { name: "reserved", kind: "u32" }, Parameter { name: "callback", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "E_NOTIMPL always",
+        reference: "urlmon.h URLOpenPullStreamW",
+        tests: &["runtime_wininet_system::guest_urlmon_stubs_return_not_implemented"],
+    },
+    ServiceMetadata {
+        library: "urlmon.dll",
+        symbol: "RegisterBindStatusCallback",
+        parameters: &[Parameter { name: "bind_ctx", kind: "ptr" }, Parameter { name: "callback", kind: "ptr" }, Parameter { name: "previous_out", kind: "ptr" }, Parameter { name: "reserved", kind: "u32" }],
+        result: "u64",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "E_NOTIMPL always",
+        reference: "urlmon.h RegisterBindStatusCallback",
+        tests: &["runtime_wininet_system::guest_urlmon_stubs_return_not_implemented"],
+    },
+    ServiceMetadata {
+        library: "urlmon.dll",
+        symbol: "RevokeBindStatusCallback",
+        parameters: &[Parameter { name: "bind_ctx", kind: "ptr" }, Parameter { name: "callback", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "E_NOTIMPL always",
+        reference: "urlmon.h RevokeBindStatusCallback",
+        tests: &["runtime_wininet_system::guest_urlmon_stubs_return_not_implemented"],
+    },
+    ServiceMetadata {
+        library: "urlmon.dll",
+        symbol: "CreateAsyncBindCtx",
+        parameters: &[Parameter { name: "reserved", kind: "u32" }, Parameter { name: "callback", kind: "ptr" }, Parameter { name: "format_enum", kind: "ptr" }, Parameter { name: "bind_ctx_out", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "E_NOTIMPL always",
+        reference: "urlmon.h CreateAsyncBindCtx",
+        tests: &["runtime_wininet_system::guest_urlmon_stubs_return_not_implemented"],
+    },
+    ServiceMetadata {
+        library: "urlmon.dll",
+        symbol: "CoInternetCreateSecurityManager",
+        parameters: &[Parameter { name: "provider", kind: "ptr" }, Parameter { name: "manager_out", kind: "ptr" }, Parameter { name: "reserved", kind: "u32" }],
+        result: "u64",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "E_NOTIMPL always",
+        reference: "urlmon.h CoInternetCreateSecurityManager",
+        tests: &["runtime_wininet_system::guest_urlmon_stubs_return_not_implemented"],
+    },
+    ServiceMetadata {
+        library: "urlmon.dll",
+        symbol: "CoInternetCreateZoneManager",
+        parameters: &[Parameter { name: "provider", kind: "ptr" }, Parameter { name: "manager_out", kind: "ptr" }, Parameter { name: "reserved", kind: "u32" }],
+        result: "u64",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "E_NOTIMPL always",
+        reference: "urlmon.h CoInternetCreateZoneManager",
+        tests: &["runtime_wininet_system::guest_urlmon_stubs_return_not_implemented"],
+    },
+    ServiceMetadata {
+        library: "urlmon.dll",
+        symbol: "CoInternetCombineIUri",
+        parameters: &[Parameter { name: "base", kind: "ptr" }, Parameter { name: "relative", kind: "ptr" }, Parameter { name: "flags", kind: "u32" }, Parameter { name: "combined_out", kind: "ptr" }, Parameter { name: "reserved", kind: "u64" }],
+        result: "u64",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "E_NOTIMPL always",
+        reference: "urlmon.h CoInternetCombineIUri",
+        tests: &["runtime_wininet_system::guest_urlmon_stubs_return_not_implemented"],
+    },
+    ServiceMetadata {
+        library: "urlmon.dll",
+        symbol: "CoInternetIsFeatureEnabled",
+        parameters: &[Parameter { name: "feature", kind: "u32" }, Parameter { name: "flags", kind: "u32" }],
+        result: "u64",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "E_NOTIMPL always",
+        reference: "urlmon.h CoInternetIsFeatureEnabled",
+        tests: &["runtime_wininet_system::guest_urlmon_stubs_return_not_implemented"],
+    },
+    ServiceMetadata {
+        library: "urlmon.dll",
+        symbol: "CoInternetSetFeatureEnabled",
+        parameters: &[Parameter { name: "feature", kind: "u32" }, Parameter { name: "flags", kind: "u32" }, Parameter { name: "enable", kind: "bool32" }],
+        result: "u64",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "E_NOTIMPL always",
+        reference: "urlmon.h CoInternetSetFeatureEnabled",
+        tests: &["runtime_wininet_system::guest_urlmon_stubs_return_not_implemented"],
+    },
+    ServiceMetadata {
+        library: "netapi32.dll",
+        symbol: "NetApiBufferAllocate",
+        parameters: &[Parameter { name: "bytes", kind: "u32" }, Parameter { name: "buffer", kind: "ptr" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "ERROR_INVALID_PARAMETER for a zero size or a null output; ERROR_NOT_ENOUGH_MEMORY above 16 MiB or when the private heap refuses",
+        reference: "lm.h NetApiBufferAllocate",
+        tests: &["runtime_wininet_system::system_services_expose_deterministic_synthetic_facts"],
+    },
+    ServiceMetadata {
+        library: "netapi32.dll",
+        symbol: "NetApiBufferFree",
+        parameters: &[Parameter { name: "buffer", kind: "ptr" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "NERR_SUCCESS for a null buffer, exactly as documented; ERROR_INVALID_PARAMETER for a pointer this module never allocated",
+        reference: "lm.h NetApiBufferFree",
+        tests: &["runtime_wininet_system::system_services_expose_deterministic_synthetic_facts"],
+    },
+    ServiceMetadata {
+        library: "netapi32.dll",
+        symbol: "NetApiBufferReallocate",
+        parameters: &[Parameter { name: "old_buffer", kind: "ptr" }, Parameter { name: "new_bytes", kind: "u32" }, Parameter { name: "new_buffer", kind: "ptr" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "ERROR_INVALID_PARAMETER for a zero size, a null output or a buffer this module never allocated; ERROR_NOT_ENOUGH_MEMORY above 16 MiB or when the private heap refuses",
+        reference: "lm.h NetApiBufferReallocate",
+        tests: &["runtime_wininet_system::guest_netapi_enumeration_and_shares"],
+    },
+    ServiceMetadata {
+        library: "netapi32.dll",
+        symbol: "NetApiBufferSize",
+        parameters: &[Parameter { name: "buffer", kind: "ptr" }, Parameter { name: "bytes", kind: "ptr" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "ERROR_INVALID_PARAMETER for a null output or a buffer this module never allocated",
+        reference: "lm.h NetApiBufferSize",
+        tests: &["runtime_wininet_system::guest_netapi_enumeration_and_shares"],
+    },
+    ServiceMetadata {
+        library: "netapi32.dll",
+        symbol: "NetWkstaGetInfo",
+        parameters: &[Parameter { name: "server", kind: "ptr" }, Parameter { name: "level", kind: "u32" }, Parameter { name: "output", kind: "ptr" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "ERROR_INVALID_PARAMETER for level zero; ERROR_INVALID_LEVEL for a level other than 100, 101 or 102; ERROR_NOT_ENOUGH_MEMORY when the heap refuses",
+        reference: "lmwksta.h NetWkstaGetInfo",
+        tests: &["runtime_wininet_system::guest_netapi_enumeration_and_shares"],
+    },
+    ServiceMetadata {
+        library: "netapi32.dll",
+        symbol: "NetServerGetInfo",
+        parameters: &[Parameter { name: "server", kind: "ptr" }, Parameter { name: "level", kind: "u32" }, Parameter { name: "output", kind: "ptr" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "ERROR_INVALID_PARAMETER for level zero; ERROR_INVALID_LEVEL for a level other than 100 or 101; ERROR_NOT_ENOUGH_MEMORY when the heap refuses",
+        reference: "lmserver.h NetServerGetInfo",
+        tests: &["runtime_wininet_system::guest_netapi_enumeration_and_shares"],
+    },
+    ServiceMetadata {
+        library: "netapi32.dll",
+        symbol: "NetUserGetInfo",
+        parameters: &[Parameter { name: "server", kind: "ptr" }, Parameter { name: "user", kind: "ptr" }, Parameter { name: "level", kind: "u32" }, Parameter { name: "output", kind: "ptr" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "NERR_USER_NOT_FOUND for a name other than the one synthetic local user, with the output cleared; ERROR_INVALID_PARAMETER for a null output or unreadable name; ERROR_INVALID_LEVEL outside 0, 1, 2, 10 and 20",
+        reference: "lmaccess.h NetUserGetInfo",
+        tests: &["runtime_wininet_system::guest_netapi_enumeration_and_shares"],
+    },
+    ServiceMetadata {
+        library: "netapi32.dll",
+        symbol: "NetUserEnum",
+        parameters: &[Parameter { name: "server", kind: "ptr" }, Parameter { name: "level", kind: "u32" }, Parameter { name: "filter", kind: "u32" }, Parameter { name: "output", kind: "ptr" }, Parameter { name: "pref", kind: "u32" }, Parameter { name: "entries", kind: "ptr" }, Parameter { name: "total", kind: "ptr" }, Parameter { name: "resume", kind: "ptr" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "ERROR_INVALID_PARAMETER for a null output, entries or total pointer; ERROR_INVALID_LEVEL above 1; NERR_BUF_TOO_SMALL when the preferred size cannot hold the single record",
+        reference: "lmaccess.h NetUserEnum",
+        tests: &["runtime_wininet_system::guest_netapi_enumeration_and_shares"],
+    },
+    ServiceMetadata {
+        library: "netapi32.dll",
+        symbol: "NetLocalGroupEnum",
+        parameters: &[Parameter { name: "server", kind: "ptr" }, Parameter { name: "level", kind: "u32" }, Parameter { name: "output", kind: "ptr" }, Parameter { name: "pref", kind: "u32" }, Parameter { name: "entries", kind: "ptr" }, Parameter { name: "total", kind: "ptr" }, Parameter { name: "resume", kind: "ptr" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "ERROR_INVALID_PARAMETER for a null output, entries or total pointer; ERROR_INVALID_LEVEL above 1; NERR_BUF_TOO_SMALL when the preferred size cannot hold the single record",
+        reference: "lmalias.h NetLocalGroupEnum",
+        tests: &["runtime_wininet_system::guest_netapi_enumeration_and_shares"],
+    },
+    ServiceMetadata {
+        library: "netapi32.dll",
+        symbol: "NetShareEnum",
+        parameters: &[Parameter { name: "server", kind: "ptr" }, Parameter { name: "level", kind: "u32" }, Parameter { name: "output", kind: "ptr" }, Parameter { name: "pref", kind: "u32" }, Parameter { name: "entries", kind: "ptr" }, Parameter { name: "total", kind: "ptr" }, Parameter { name: "resume", kind: "ptr" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        // the synthetic machine publishes no share, so the enumeration answers NERR_SUCCESS with a null list and zero counts
+        aliases: &[],
+        failure: "ERROR_INVALID_PARAMETER for a null output, entries or total pointer",
+        reference: "lmshare.h NetShareEnum",
+        tests: &["runtime_wininet_system::guest_netapi_enumeration_and_shares"],
+    },
+    ServiceMetadata {
+        library: "netapi32.dll",
+        symbol: "NetGetJoinInformation",
+        parameters: &[Parameter { name: "server", kind: "ptr" }, Parameter { name: "name_buffer", kind: "ptr" }, Parameter { name: "buffer_type", kind: "ptr" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "ERROR_INVALID_PARAMETER for a null output or type pointer; ERROR_NOT_ENOUGH_MEMORY when the heap refuses",
+        reference: "lmjoin.h NetGetJoinInformation",
+        tests: &["runtime_wininet_system::guest_netapi_enumeration_and_shares"],
+    },
+    ServiceMetadata {
+        library: "netapi32.dll",
+        symbol: "NetStatisticsGet",
+        parameters: &[Parameter { name: "server", kind: "ptr" }, Parameter { name: "service", kind: "ptr" }, Parameter { name: "level", kind: "u32" }, Parameter { name: "options", kind: "u32" }, Parameter { name: "output", kind: "ptr" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "ERROR_INVALID_PARAMETER for a null server, a nonzero level, a null output or a service other than LanmanWorkstation; ERROR_NOT_ENOUGH_MEMORY when the heap refuses",
+        reference: "lmstats.h NetStatisticsGet",
+        tests: &["runtime_wininet_system::guest_netapi_enumeration_and_shares"],
+    },
+    ServiceMetadata {
+        library: "netapi32.dll",
+        symbol: "DsGetDcNameW",
+        parameters: &[Parameter { name: "computer", kind: "ptr" }, Parameter { name: "domain", kind: "ptr" }, Parameter { name: "guid", kind: "ptr" }, Parameter { name: "site", kind: "ptr" }, Parameter { name: "flags", kind: "u32" }, Parameter { name: "output", kind: "ptr" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "ERROR_INVALID_PARAMETER for a null output; ERROR_NO_SUCH_DOMAIN for WORKGROUP, with the output cleared; ERROR_NOT_ENOUGH_MEMORY when the heap refuses",
+        reference: "dsgetdc.h DsGetDcNameW",
+        tests: &["runtime_wininet_system::guest_netapi_enumeration_and_shares"],
+    },
+    ServiceMetadata {
+        library: "netapi32.dll",
+        symbol: "DsGetDcNameA",
+        parameters: &[Parameter { name: "computer", kind: "ptr" }, Parameter { name: "domain", kind: "ptr" }, Parameter { name: "guid", kind: "ptr" }, Parameter { name: "site", kind: "ptr" }, Parameter { name: "flags", kind: "u32" }, Parameter { name: "output", kind: "ptr" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "ERROR_INVALID_PARAMETER for a null output; ERROR_NO_SUCH_DOMAIN for WORKGROUP, with the output cleared; ERROR_NOT_ENOUGH_MEMORY when the heap refuses",
+        reference: "dsgetdc.h DsGetDcNameA",
+        tests: &["runtime_wininet_system::guest_netapi_enumeration_and_shares"],
+    },
+    ServiceMetadata {
+        library: "powrprof.dll",
+        symbol: "CallNtPowerInformation",
+        parameters: &[Parameter { name: "information_level", kind: "u32" }, Parameter { name: "input", kind: "ptr" }, Parameter { name: "input_length", kind: "u32" }, Parameter { name: "output", kind: "ptr" }, Parameter { name: "output_length", kind: "u32" }],
+        result: "i32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "STATUS_INVALID_PARAMETER for a level outside the modelled five or a missing length, STATUS_BUFFER_TOO_SMALL for a too-small output, STATUS_ACCESS_VIOLATION when guest memory cannot be read or written; the answer is a synchronous NTSTATUS, never a last-error",
+        reference: "powrprof.h CallNtPowerInformation",
+        tests: &["runtime_wininet_system::system_services_expose_deterministic_synthetic_facts"],
+    },
+    ServiceMetadata {
+        library: "powrprof.dll",
+        symbol: "GetPwrCapabilities",
+        parameters: &[Parameter { name: "capabilities", kind: "ptr" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INVALID_PARAMETER for a null output; stops the guest on an unreadable SYNTHETIC structure",
+        reference: "powrprof.h GetPwrCapabilities",
+        tests: &["runtime_wininet_system::system_services_expose_deterministic_synthetic_facts"],
+    },
+    ServiceMetadata {
+        library: "powrprof.dll",
+        symbol: "GetActivePwrScheme",
+        parameters: &[Parameter { name: "scheme", kind: "ptr" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INVALID_PARAMETER for a null output; stops the guest on an unreadable output",
+        reference: "powrprof.h GetActivePwrScheme",
+        tests: &["runtime_wininet_system::guest_powrprof_schemes_and_values"],
+    },
+    ServiceMetadata {
+        library: "powrprof.dll",
+        symbol: "SetActivePwrScheme",
+        parameters: &[Parameter { name: "scheme", kind: "u32" }, Parameter { name: "global_policy", kind: "ptr" }, Parameter { name: "power_policy", kind: "ptr" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INVALID_PARAMETER for a scheme identifier above 2; the two policy pointers are accepted but not modelled",
+        reference: "powrprof.h SetActivePwrScheme",
+        tests: &["runtime_wininet_system::guest_powrprof_schemes_and_values"],
+    },
+    ServiceMetadata {
+        library: "powrprof.dll",
+        symbol: "PowerGetActiveScheme",
+        parameters: &[Parameter { name: "root_power_key", kind: "ptr" }, Parameter { name: "scheme_guid", kind: "ptr" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "ERROR_INVALID_PARAMETER for a null output, ERROR_NOT_ENOUGH_MEMORY when the GUID cannot be allocated, a guest fault for an unreadable output pointer",
+        reference: "powrprof.h PowerGetActiveScheme",
+        tests: &["runtime_wininet_system::guest_powrprof_schemes_and_values"],
+    },
+    ServiceMetadata {
+        library: "powrprof.dll",
+        symbol: "PowerSetActiveScheme",
+        parameters: &[Parameter { name: "root_power_key", kind: "ptr" }, Parameter { name: "scheme_guid", kind: "ptr" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "ERROR_INVALID_PARAMETER for a null or unreadable GUID or a scheme identifier above 2",
+        reference: "powrprof.h PowerSetActiveScheme",
+        tests: &["runtime_wininet_system::guest_powrprof_schemes_and_values"],
+    },
+    ServiceMetadata {
+        library: "powrprof.dll",
+        symbol: "PowerReadACValueIndex",
+        parameters: &[Parameter { name: "root_power_key", kind: "ptr" }, Parameter { name: "scheme_guid", kind: "ptr" }, Parameter { name: "subgroup_guid", kind: "ptr" }, Parameter { name: "power_setting_guid", kind: "ptr" }, Parameter { name: "value_index", kind: "ptr" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "ERROR_INVALID_PARAMETER for a user root key, a null or unreadable GUID, or a null output; stops the guest on an unreadable output pointer",
+        reference: "powrprof.h PowerReadACValueIndex",
+        tests: &["runtime_wininet_system::guest_powrprof_schemes_and_values"],
+    },
+    ServiceMetadata {
+        library: "powrprof.dll",
+        symbol: "PowerReadDCValueIndex",
+        parameters: &[Parameter { name: "root_power_key", kind: "ptr" }, Parameter { name: "scheme_guid", kind: "ptr" }, Parameter { name: "subgroup_guid", kind: "ptr" }, Parameter { name: "power_setting_guid", kind: "ptr" }, Parameter { name: "value_index", kind: "ptr" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "ERROR_INVALID_PARAMETER for a user root key, a null or unreadable GUID, or a null output; stops the guest on an unreadable output pointer",
+        reference: "powrprof.h PowerReadDCValueIndex",
+        tests: &["runtime_wininet_system::guest_powrprof_schemes_and_values"],
+    },
+    ServiceMetadata {
+        library: "powrprof.dll",
+        symbol: "PowerWriteACValueIndex",
+        parameters: &[Parameter { name: "root_power_key", kind: "ptr" }, Parameter { name: "scheme_guid", kind: "ptr" }, Parameter { name: "subgroup_guid", kind: "ptr" }, Parameter { name: "power_setting_guid", kind: "ptr" }, Parameter { name: "value_index", kind: "ptr" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "ERROR_INVALID_PARAMETER for a user root key or a null or unreadable GUID",
+        reference: "powrprof.h PowerWriteACValueIndex",
+        tests: &["runtime_wininet_system::guest_powrprof_schemes_and_values"],
+    },
+    ServiceMetadata {
+        library: "powrprof.dll",
+        symbol: "PowerWriteDCValueIndex",
+        parameters: &[Parameter { name: "root_power_key", kind: "ptr" }, Parameter { name: "scheme_guid", kind: "ptr" }, Parameter { name: "subgroup_guid", kind: "ptr" }, Parameter { name: "power_setting_guid", kind: "ptr" }, Parameter { name: "value_index", kind: "ptr" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "ERROR_INVALID_PARAMETER for a user root key or a null or unreadable GUID",
+        reference: "powrprof.h PowerWriteDCValueIndex",
+        tests: &["runtime_wininet_system::guest_powrprof_schemes_and_values"],
+    },
+    ServiceMetadata {
+        library: "powrprof.dll",
+        symbol: "PowerRegisterSuspendResumeNotification",
+        parameters: &[Parameter { name: "flags", kind: "u32" }, Parameter { name: "recipient", kind: "ptr" }, Parameter { name: "registration", kind: "ptr" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "ERROR_INVALID_PARAMETER for a null recipient or output, an unknown flag value, ERROR_NOT_ENOUGH_MEMORY when the registration identifier overflows",
+        reference: "powrprof.h PowerRegisterSuspendResumeNotification",
+        tests: &["runtime_wininet_system::guest_powrprof_schemes_and_values"],
+    },
+    ServiceMetadata {
+        library: "powrprof.dll",
+        symbol: "PowerUnregisterSuspendResumeNotification",
+        parameters: &[Parameter { name: "handle", kind: "handle" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "ERROR_INVALID_PARAMETER for a registration the process never made",
+        reference: "powrprof.h PowerUnregisterSuspendResumeNotification",
+        tests: &["runtime_wininet_system::guest_powrprof_schemes_and_values"],
+    },
+    ServiceMetadata {
+        library: "powrprof.dll",
+        symbol: "IsPwrSuspendAllowed",
+        parameters: &[],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "never: the synthetic machine permits suspend",
+        reference: "powrprof.h IsPwrSuspendAllowed",
+        tests: &["runtime_wininet_system::system_services_expose_deterministic_synthetic_facts"],
+    },
+    ServiceMetadata {
+        library: "powrprof.dll",
+        symbol: "IsPwrHibernateAllowed",
+        parameters: &[],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "never: the synthetic machine permits hibernate",
+        reference: "powrprof.h IsPwrHibernateAllowed",
+        tests: &["runtime_wininet_system::guest_powrprof_schemes_and_values"],
+    },
+    ServiceMetadata {
+        library: "powrprof.dll",
+        symbol: "IsPwrShutdownAllowed",
+        parameters: &[],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "never: the synthetic machine permits shutdown",
+        reference: "powrprof.h IsPwrShutdownAllowed",
+        tests: &["runtime_wininet_system::guest_powrprof_schemes_and_values"],
+    },
+    ServiceMetadata {
+        library: "userenv.dll",
+        symbol: "GetUserProfileDirectoryW",
+        parameters: &[Parameter { name: "token", kind: "handle" }, Parameter { name: "directory", kind: "ptr" }, Parameter { name: "size", kind: "ptr" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INVALID_HANDLE for a null token, ERROR_INVALID_PARAMETER for a null directory or null size, and ERROR_INSUFFICIENT_BUFFER when the buffer is too small, storing the required count",
+        reference: "userenv.h GetUserProfileDirectoryW",
+        tests: &["runtime_wininet_system::guest_userenv_profiles_and_environment"],
+    },
+    ServiceMetadata {
+        library: "userenv.dll",
+        symbol: "GetUserProfileDirectoryA",
+        parameters: &[Parameter { name: "token", kind: "handle" }, Parameter { name: "directory", kind: "ptr" }, Parameter { name: "size", kind: "ptr" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INVALID_HANDLE for a null token, ERROR_INVALID_PARAMETER for a null directory or null size, and ERROR_INSUFFICIENT_BUFFER when the buffer is too small, storing the required count",
+        reference: "userenv.h GetUserProfileDirectoryA",
+        tests: &["runtime_wininet_system::guest_userenv_profiles_and_environment"],
+    },
+    ServiceMetadata {
+        library: "userenv.dll",
+        symbol: "GetAllUsersProfileDirectoryW",
+        parameters: &[Parameter { name: "token", kind: "handle" }, Parameter { name: "directory", kind: "ptr" }, Parameter { name: "size", kind: "ptr" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INVALID_HANDLE for a null token, ERROR_INVALID_PARAMETER for a null directory or null size, and ERROR_INSUFFICIENT_BUFFER when the buffer is too small, storing the required count",
+        reference: "userenv.h GetAllUsersProfileDirectoryW",
+        tests: &["runtime_wininet_system::guest_userenv_profiles_and_environment"],
+    },
+    ServiceMetadata {
+        library: "userenv.dll",
+        symbol: "GetAllUsersProfileDirectoryA",
+        parameters: &[Parameter { name: "token", kind: "handle" }, Parameter { name: "directory", kind: "ptr" }, Parameter { name: "size", kind: "ptr" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INVALID_HANDLE for a null token, ERROR_INVALID_PARAMETER for a null directory or null size, and ERROR_INSUFFICIENT_BUFFER when the buffer is too small, storing the required count",
+        reference: "userenv.h GetAllUsersProfileDirectoryA",
+        tests: &["runtime_wininet_system::guest_userenv_profiles_and_environment"],
+    },
+    ServiceMetadata {
+        library: "userenv.dll",
+        symbol: "GetDefaultUserProfileDirectoryW",
+        parameters: &[Parameter { name: "token", kind: "handle" }, Parameter { name: "directory", kind: "ptr" }, Parameter { name: "size", kind: "ptr" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INVALID_HANDLE for a null token, ERROR_INVALID_PARAMETER for a null directory or null size, and ERROR_INSUFFICIENT_BUFFER when the buffer is too small, storing the required count",
+        reference: "userenv.h GetDefaultUserProfileDirectoryW",
+        tests: &["runtime_wininet_system::guest_userenv_profiles_and_environment"],
+    },
+    ServiceMetadata {
+        library: "userenv.dll",
+        symbol: "GetDefaultUserProfileDirectoryA",
+        parameters: &[Parameter { name: "token", kind: "handle" }, Parameter { name: "directory", kind: "ptr" }, Parameter { name: "size", kind: "ptr" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INVALID_HANDLE for a null token, ERROR_INVALID_PARAMETER for a null directory or null size, and ERROR_INSUFFICIENT_BUFFER when the buffer is too small, storing the required count",
+        reference: "userenv.h GetDefaultUserProfileDirectoryA",
+        tests: &["runtime_wininet_system::guest_userenv_profiles_and_environment"],
+    },
+    ServiceMetadata {
+        library: "userenv.dll",
+        symbol: "GetProfilesDirectoryW",
+        parameters: &[Parameter { name: "directory", kind: "ptr" }, Parameter { name: "size", kind: "ptr" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INVALID_PARAMETER for a null directory or null size, and ERROR_INSUFFICIENT_BUFFER when the buffer is too small, storing the required count",
+        reference: "userenv.h GetProfilesDirectoryW",
+        tests: &["runtime_wininet_system::system_services_expose_deterministic_synthetic_facts"],
+    },
+    ServiceMetadata {
+        library: "userenv.dll",
+        symbol: "GetProfilesDirectoryA",
+        parameters: &[Parameter { name: "directory", kind: "ptr" }, Parameter { name: "size", kind: "ptr" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INVALID_PARAMETER for a null directory or null size, and ERROR_INSUFFICIENT_BUFFER when the buffer is too small, storing the required count",
+        reference: "userenv.h GetProfilesDirectoryA",
+        tests: &["runtime_wininet_system::guest_userenv_profiles_and_environment"],
+    },
+    ServiceMetadata {
+        library: "userenv.dll",
+        symbol: "CreateEnvironmentBlock",
+        parameters: &[Parameter { name: "environment", kind: "ptr" }, Parameter { name: "token", kind: "handle" }, Parameter { name: "inherit", kind: "bool32" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INVALID_PARAMETER for a null output pointer and ERROR_NOT_ENOUGH_MEMORY when the block cannot be allocated; the token and inherit arguments do not act",
+        reference: "userenv.h CreateEnvironmentBlock",
+        tests: &["runtime_wininet_system::system_services_expose_deterministic_synthetic_facts"],
+    },
+    ServiceMetadata {
+        library: "userenv.dll",
+        symbol: "DestroyEnvironmentBlock",
+        parameters: &[Parameter { name: "block", kind: "ptr" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INVALID_PARAMETER for a null or foreign block",
+        reference: "userenv.h DestroyEnvironmentBlock",
+        tests: &["runtime_wininet_system::system_services_expose_deterministic_synthetic_facts"],
+    },
+    ServiceMetadata {
+        library: "userenv.dll",
+        symbol: "ExpandEnvironmentStringsForUserW",
+        parameters: &[Parameter { name: "token", kind: "handle" }, Parameter { name: "source", kind: "ptr" }, Parameter { name: "destination", kind: "ptr" }, Parameter { name: "size", kind: "u32" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INVALID_PARAMETER for a null token or source, and ERROR_INSUFFICIENT_BUFFER when the destination is null or cannot hold the expansion",
+        reference: "userenv.h ExpandEnvironmentStringsForUserW",
+        tests: &["runtime_wininet_system::guest_userenv_profiles_and_environment"],
+    },
+    ServiceMetadata {
+        library: "userenv.dll",
+        symbol: "ExpandEnvironmentStringsForUserA",
+        parameters: &[Parameter { name: "token", kind: "handle" }, Parameter { name: "source", kind: "ptr" }, Parameter { name: "destination", kind: "ptr" }, Parameter { name: "size", kind: "u32" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INVALID_PARAMETER for a null token or source, and ERROR_INSUFFICIENT_BUFFER when the destination is null or cannot hold the expansion",
+        reference: "userenv.h ExpandEnvironmentStringsForUserA",
+        tests: &["runtime_wininet_system::guest_userenv_profiles_and_environment"],
+    },
+    ServiceMetadata {
+        library: "userenv.dll",
+        symbol: "GetProfileType",
+        parameters: &[Parameter { name: "profile_type", kind: "ptr" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INVALID_PARAMETER for a null output pointer",
+        reference: "userenv.h GetProfileType",
+        tests: &["runtime_wininet_system::guest_userenv_profiles_and_environment"],
+    },
+    ServiceMetadata {
+        library: "userenv.dll",
+        symbol: "LoadUserProfileW",
+        parameters: &[Parameter { name: "token", kind: "handle" }, Parameter { name: "profile_info", kind: "ptr" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INVALID_PARAMETER for a null token, a null record or one shorter than 56 bytes, and ERROR_NOT_ENOUGH_MEMORY when no profile handle is free",
+        reference: "userenv.h LoadUserProfileW",
+        tests: &["runtime_wininet_system::guest_userenv_profiles_and_environment"],
+    },
+    ServiceMetadata {
+        library: "userenv.dll",
+        symbol: "UnloadUserProfile",
+        parameters: &[Parameter { name: "token", kind: "handle" }, Parameter { name: "profile", kind: "handle" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INVALID_PARAMETER for a null token or profile, and ERROR_INVALID_HANDLE for a profile this process did not load",
+        reference: "userenv.h UnloadUserProfile",
+        tests: &["runtime_wininet_system::guest_userenv_profiles_and_environment"],
+    },
+    ServiceMetadata {
+        library: "wtsapi32.dll",
+        symbol: "WTSEnumerateSessionsW",
+        parameters: &[Parameter { name: "server", kind: "handle" }, Parameter { name: "reserved", kind: "u32" }, Parameter { name: "version", kind: "u32" }, Parameter { name: "sessions", kind: "ptr" }, Parameter { name: "count", kind: "ptr" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INVALID_PARAMETER for a null output, a nonzero reserved argument or a version other than 1, and ERROR_NOT_ENOUGH_MEMORY when the session array cannot be allocated",
+        reference: "wtsapi32.h WTSEnumerateSessionsW",
+        tests: &["runtime_wininet_system::system_services_expose_deterministic_synthetic_facts"],
+    },
+    ServiceMetadata {
+        library: "wtsapi32.dll",
+        symbol: "WTSEnumerateSessionsA",
+        parameters: &[Parameter { name: "server", kind: "handle" }, Parameter { name: "reserved", kind: "u32" }, Parameter { name: "version", kind: "u32" }, Parameter { name: "sessions", kind: "ptr" }, Parameter { name: "count", kind: "ptr" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INVALID_PARAMETER for a null output, a nonzero reserved argument or a version other than 1, and ERROR_NOT_ENOUGH_MEMORY when the session array cannot be allocated",
+        reference: "wtsapi32.h WTSEnumerateSessionsA",
+        tests: &["runtime_wininet_system::guest_wtsapi_session_queries"],
+    },
+    ServiceMetadata {
+        library: "wtsapi32.dll",
+        symbol: "WTSEnumerateProcessesW",
+        parameters: &[Parameter { name: "server", kind: "handle" }, Parameter { name: "reserved", kind: "u32" }, Parameter { name: "version", kind: "u32" }, Parameter { name: "info", kind: "ptr" }, Parameter { name: "count", kind: "ptr" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INVALID_PARAMETER for a null output, a nonzero reserved argument or a version other than 1, and ERROR_NOT_ENOUGH_MEMORY when the process array cannot be allocated",
+        reference: "wtsapi32.h WTSEnumerateProcessesW",
+        tests: &["runtime_wininet_system::guest_wtsapi_session_queries"],
+    },
+    ServiceMetadata {
+        library: "wtsapi32.dll",
+        symbol: "WTSEnumerateProcessesA",
+        parameters: &[Parameter { name: "server", kind: "handle" }, Parameter { name: "reserved", kind: "u32" }, Parameter { name: "version", kind: "u32" }, Parameter { name: "info", kind: "ptr" }, Parameter { name: "count", kind: "ptr" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INVALID_PARAMETER for a null output, a nonzero reserved argument or a version other than 1, and ERROR_NOT_ENOUGH_MEMORY when the process array cannot be allocated",
+        reference: "wtsapi32.h WTSEnumerateProcessesA",
+        tests: &["runtime_wininet_system::guest_wtsapi_session_queries"],
+    },
+    ServiceMetadata {
+        library: "wtsapi32.dll",
+        symbol: "WTSQuerySessionInformationW",
+        parameters: &[Parameter { name: "server", kind: "handle" }, Parameter { name: "session", kind: "u32" }, Parameter { name: "info_class", kind: "u32" }, Parameter { name: "buffer", kind: "ptr" }, Parameter { name: "bytes", kind: "ptr" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INVALID_PARAMETER for a null output, a session other than the console session or an information class outside the modelled set, and ERROR_NOT_ENOUGH_MEMORY when the answer cannot be allocated",
+        reference: "wtsapi32.h WTSQuerySessionInformationW",
+        tests: &["runtime_wininet_system::guest_wtsapi_session_queries"],
+    },
+    ServiceMetadata {
+        library: "wtsapi32.dll",
+        symbol: "WTSQuerySessionInformationA",
+        parameters: &[Parameter { name: "server", kind: "handle" }, Parameter { name: "session", kind: "u32" }, Parameter { name: "info_class", kind: "u32" }, Parameter { name: "buffer", kind: "ptr" }, Parameter { name: "bytes", kind: "ptr" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INVALID_PARAMETER for a null output, a session other than the console session or an information class outside the modelled set, and ERROR_NOT_ENOUGH_MEMORY when the answer cannot be allocated",
+        reference: "wtsapi32.h WTSQuerySessionInformationA",
+        tests: &["runtime_wininet_system::guest_wtsapi_session_queries"],
+    },
+    ServiceMetadata {
+        library: "wtsapi32.dll",
+        symbol: "WTSFreeMemory",
+        parameters: &[Parameter { name: "memory", kind: "ptr" }],
+        result: "void",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "no value; a block this module did not issue records ERROR_INVALID_PARAMETER, a null pointer is ignored",
+        reference: "wtsapi32.h WTSFreeMemory",
+        tests: &["runtime_wininet_system::system_services_expose_deterministic_synthetic_facts"],
+    },
+    ServiceMetadata {
+        library: "wtsapi32.dll",
+        symbol: "WTSRegisterSessionNotification",
+        parameters: &[Parameter { name: "window", kind: "handle" }, Parameter { name: "flags", kind: "u32" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INVALID_PARAMETER for a null window or a flags value above NOTIFY_FOR_ALL_SESSIONS, and ERROR_ACCESS_DENIED when the window is already registered",
+        reference: "wtsapi32.h WTSRegisterSessionNotification",
+        tests: &["runtime_wininet_system::guest_wtsapi_session_queries"],
+    },
+    ServiceMetadata {
+        library: "wtsapi32.dll",
+        symbol: "WTSUnRegisterSessionNotification",
+        parameters: &[Parameter { name: "window", kind: "handle" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INVALID_HANDLE for a window that is not registered",
+        reference: "wtsapi32.h WTSUnRegisterSessionNotification",
+        tests: &["runtime_wininet_system::guest_wtsapi_session_queries"],
+    },
+    ServiceMetadata {
+        library: "wtsapi32.dll",
+        symbol: "WTSGetActiveConsoleSessionId",
+        parameters: &[],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "never; the synthetic console session is numbered zero",
+        reference: "wtsapi32.h WTSGetActiveConsoleSessionId",
+        tests: &["runtime_wininet_system::system_services_expose_deterministic_synthetic_facts"],
+    },
+    ServiceMetadata {
+        library: "wtsapi32.dll",
+        symbol: "WTSQueryUserToken",
+        parameters: &[Parameter { name: "session", kind: "u32" }, Parameter { name: "token", kind: "ptr" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 with ERROR_INVALID_PARAMETER for a null output or a session other than the console session, and ERROR_PRIVILEGE_NOT_HELD because no user token exists",
+        reference: "wtsapi32.h WTSQueryUserToken",
+        tests: &["runtime_wininet_system::guest_wtsapi_session_queries"],
+    },
 ];
 
 /// Register every generated service and its API-set aliases.
@@ -23894,6 +26043,2061 @@ pub fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
         let a0 = call.u64(0)?;
         let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
         let result: bool = handlers::cert_free_certificate_context(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("comdlg32.dll", "GetOpenFileNameW", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::get_open_file_name_w(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("comdlg32.dll", "GetOpenFileNameA", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::get_open_file_name_a(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("comdlg32.dll", "GetSaveFileNameW", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::get_save_file_name_w(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("comdlg32.dll", "GetSaveFileNameA", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::get_save_file_name_a(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("comdlg32.dll", "GetFileTitleW", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: i32 = handlers::get_file_title_w(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("comdlg32.dll", "GetFileTitleA", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: i32 = handlers::get_file_title_a(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("comdlg32.dll", "CommDlgExtendedError", ServiceStatus::Partial, move |args, cpu, memory| {
+        let _ = args;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::comm_dlg_extended_error(&mut context)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("comdlg32.dll", "ChooseColorW", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::choose_color_w(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("comdlg32.dll", "ChooseColorA", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::choose_color_a(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("comdlg32.dll", "ChooseFontW", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::choose_font_w(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("comdlg32.dll", "ChooseFontA", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::choose_font_a(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("comdlg32.dll", "FindTextW", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::unsupported_dialog(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("comdlg32.dll", "FindTextA", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::unsupported_dialog(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("comdlg32.dll", "ReplaceTextW", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::unsupported_dialog(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("comdlg32.dll", "ReplaceTextA", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::unsupported_dialog(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("comdlg32.dll", "PrintDlgW", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::unsupported_dialog(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("comdlg32.dll", "PrintDlgA", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::unsupported_dialog(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("comdlg32.dll", "PrintDlgExW", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::print_dlg_ex(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("comdlg32.dll", "PrintDlgExA", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::print_dlg_ex(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("comdlg32.dll", "PageSetupDlgW", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::unsupported_dialog(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("comdlg32.dll", "PageSetupDlgA", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::unsupported_dialog(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "InternetOpenW", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u32(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let a4 = call.u32(4)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::internet_open_w(&mut context, a0, a1, a2, a3, a4)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "InternetOpenA", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u32(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let a4 = call.u32(4)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::internet_open_a(&mut context, a0, a1, a2, a3, a4)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "InternetConnectW", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let a3 = call.u64(3)?;
+        let a4 = call.u64(4)?;
+        let a5 = call.u32(5)?;
+        let a6 = call.u32(6)?;
+        let a7 = call.u64(7)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::internet_connect_w(&mut context, a0, a1, a2, a3, a4, a5, a6, a7)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "InternetConnectA", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let a3 = call.u64(3)?;
+        let a4 = call.u64(4)?;
+        let a5 = call.u32(5)?;
+        let a6 = call.u32(6)?;
+        let a7 = call.u64(7)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::internet_connect_a(&mut context, a0, a1, a2, a3, a4, a5, a6, a7)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "InternetCloseHandle", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::internet_close_handle(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "InternetOpenUrlW", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u32(3)?;
+        let a4 = call.u32(4)?;
+        let a5 = call.u64(5)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::internet_open_url_w(&mut context, a0, a1, a2, a3, a4, a5)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "InternetOpenUrlA", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u32(3)?;
+        let a4 = call.u32(4)?;
+        let a5 = call.u64(5)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::internet_open_url_a(&mut context, a0, a1, a2, a3, a4, a5)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "HttpOpenRequestW", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let a4 = call.u64(4)?;
+        let a5 = call.u64(5)?;
+        let a6 = call.u32(6)?;
+        let a7 = call.u64(7)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::http_open_request_w(&mut context, a0, a1, a2, a3, a4, a5, a6, a7)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "HttpOpenRequestA", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let a4 = call.u64(4)?;
+        let a5 = call.u64(5)?;
+        let a6 = call.u32(6)?;
+        let a7 = call.u64(7)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::http_open_request_a(&mut context, a0, a1, a2, a3, a4, a5, a6, a7)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "HttpAddRequestHeadersW", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let a3 = call.u32(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::http_add_request_headers_w(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "HttpAddRequestHeadersA", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let a3 = call.u32(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::http_add_request_headers_a(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "HttpSendRequestW", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let a3 = call.u64(3)?;
+        let a4 = call.u32(4)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::http_send_request_w(&mut context, a0, a1, a2, a3, a4)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "HttpSendRequestA", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let a3 = call.u64(3)?;
+        let a4 = call.u32(4)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::http_send_request_a(&mut context, a0, a1, a2, a3, a4)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "HttpQueryInfoW", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u32(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let a4 = call.u32(4)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::http_query_info_w(&mut context, a0, a1, a2, a3, a4)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "HttpQueryInfoA", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u32(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let a4 = call.u32(4)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::http_query_info_a(&mut context, a0, a1, a2, a3, a4)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "InternetReadFile", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let a3 = call.u64(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::internet_read_file(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "InternetQueryDataAvailable", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let a3 = call.u32(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::internet_query_data_available(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "InternetSetFilePointer", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.i32(1)?;
+        let a2 = call.u32(2)?;
+        let a3 = call.u64(3)?;
+        let a4 = call.u32(4)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::internet_set_file_pointer(&mut context, a0, a1, a2, a3, a4)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "InternetCrackUrlW", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let a3 = call.u32(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::internet_crack_url_w(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "InternetCrackUrlA", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let a3 = call.u32(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::internet_crack_url_a(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "InternetCreateUrlW", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u32(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::internet_create_url_w(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "InternetCreateUrlA", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u32(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::internet_create_url_a(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "InternetCanonicalizeUrlW", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u32(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::internet_canonicalize_url_w(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "InternetCanonicalizeUrlA", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u32(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::internet_canonicalize_url_a(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "InternetCombineUrlW", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let a4 = call.u32(4)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::internet_combine_url_w(&mut context, a0, a1, a2, a3, a4)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "InternetCombineUrlA", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let a4 = call.u32(4)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::internet_combine_url_a(&mut context, a0, a1, a2, a3, a4)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "InternetSetCookieW", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::internet_set_cookie_w(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "InternetSetCookieA", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::internet_set_cookie_a(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "InternetGetCookieW", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::internet_get_cookie_w(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "InternetGetCookieA", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::internet_get_cookie_a(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "InternetAttemptConnect", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u32(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::internet_attempt_connect(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "InternetGetConnectedState", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u32(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::internet_get_connected_state(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "InternetCheckConnectionW", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u32(1)?;
+        let a2 = call.u32(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::internet_check_connection_w(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "InternetCheckConnectionA", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u32(1)?;
+        let a2 = call.u32(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::internet_check_connection_a(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "InternetSetStatusCallbackA", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::internet_set_status_callback_a(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "InternetSetStatusCallbackW", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::internet_set_status_callback_w(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "InternetQueryOptionW", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u32(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::internet_query_option_w(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "InternetQueryOptionA", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u32(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::internet_query_option_a(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "InternetSetOptionW", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u32(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u32(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::internet_set_option_w(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "InternetSetOptionA", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u32(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u32(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::internet_set_option_a(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "HttpSendRequestExW", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u32(3)?;
+        let a4 = call.u64(4)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::http_send_request_ex_w(&mut context, a0, a1, a2, a3, a4)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "HttpSendRequestExA", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u32(3)?;
+        let a4 = call.u64(4)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::http_send_request_ex_a(&mut context, a0, a1, a2, a3, a4)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "HttpEndRequestW", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let a3 = call.u64(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::http_end_request_w(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "HttpEndRequestA", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let a3 = call.u64(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::http_end_request_a(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "InternetReadFileExA", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let a3 = call.u64(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::internet_read_file_ex_a(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "InternetReadFileExW", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let a3 = call.u64(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::internet_read_file_ex_w(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "InternetWriteFile", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let a3 = call.u64(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::internet_write_file(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "InternetSetCookieExW", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u32(3)?;
+        let a4 = call.u64(4)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::internet_set_cookie_ex_w(&mut context, a0, a1, a2, a3, a4)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "InternetSetCookieExA", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u32(3)?;
+        let a4 = call.u64(4)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::internet_set_cookie_ex_a(&mut context, a0, a1, a2, a3, a4)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "InternetGetCookieExW", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let a4 = call.u32(4)?;
+        let a5 = call.u64(5)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::internet_get_cookie_ex_w(&mut context, a0, a1, a2, a3, a4, a5)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "InternetGetCookieExA", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let a4 = call.u32(4)?;
+        let a5 = call.u64(5)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::internet_get_cookie_ex_a(&mut context, a0, a1, a2, a3, a4, a5)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "CreateUrlCacheEntryW", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u32(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let a4 = call.u32(4)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::create_url_cache_entry_w(&mut context, a0, a1, a2, a3, a4)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "CreateUrlCacheEntryA", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u32(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let a4 = call.u32(4)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::create_url_cache_entry_a(&mut context, a0, a1, a2, a3, a4)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "CommitUrlCacheEntryW", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let a4 = call.u32(4)?;
+        let a5 = call.u64(5)?;
+        let a6 = call.u32(6)?;
+        let a7 = call.u64(7)?;
+        let a8 = call.u32(8)?;
+        let a9 = call.u64(9)?;
+        let a10 = call.u32(10)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::commit_url_cache_entry_w(&mut context, a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "CommitUrlCacheEntryA", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let a4 = call.u32(4)?;
+        let a5 = call.u64(5)?;
+        let a6 = call.u32(6)?;
+        let a7 = call.u64(7)?;
+        let a8 = call.u32(8)?;
+        let a9 = call.u64(9)?;
+        let a10 = call.u32(10)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::commit_url_cache_entry_a(&mut context, a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "RetrieveUrlCacheEntryFileW", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u32(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::retrieve_url_cache_entry_file_w(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "RetrieveUrlCacheEntryFileA", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u32(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::retrieve_url_cache_entry_file_a(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "UnlockUrlCacheEntryFileW", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u32(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::unlock_url_cache_entry_file_w(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "UnlockUrlCacheEntryFileA", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u32(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::unlock_url_cache_entry_file_a(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "FindFirstUrlCacheEntryW", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::find_first_url_cache_entry_w(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "FindFirstUrlCacheEntryA", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::find_first_url_cache_entry_a(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "FindNextUrlCacheEntryW", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::find_next_url_cache_entry_w(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "FindNextUrlCacheEntryA", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::find_next_url_cache_entry_a(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "FindCloseUrlCache", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::find_close_url_cache(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "DeleteUrlCacheEntryW", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::delete_url_cache_entry_w(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "DeleteUrlCacheEntryA", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::delete_url_cache_entry_a(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "GetUrlCacheEntryInfoW", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::get_url_cache_entry_info_w(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "GetUrlCacheEntryInfoA", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::get_url_cache_entry_info_a(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "FtpOpenFileW", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let a3 = call.u32(3)?;
+        let a4 = call.u64(4)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::ftp_open_file_w(&mut context, a0, a1, a2, a3, a4)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "FtpOpenFileA", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let a3 = call.u32(3)?;
+        let a4 = call.u64(4)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::ftp_open_file_a(&mut context, a0, a1, a2, a3, a4)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "FtpGetFileW", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u32(3)?;
+        let a4 = call.u32(4)?;
+        let a5 = call.u32(5)?;
+        let a6 = call.u64(6)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::ftp_get_file_w(&mut context, a0, a1, a2, a3, a4, a5, a6)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "FtpGetFileA", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u32(3)?;
+        let a4 = call.u32(4)?;
+        let a5 = call.u32(5)?;
+        let a6 = call.u64(6)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::ftp_get_file_a(&mut context, a0, a1, a2, a3, a4, a5, a6)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "FtpPutFileW", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u32(3)?;
+        let a4 = call.u64(4)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::ftp_put_file_w(&mut context, a0, a1, a2, a3, a4)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "FtpPutFileA", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u32(3)?;
+        let a4 = call.u64(4)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::ftp_put_file_a(&mut context, a0, a1, a2, a3, a4)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "FtpFindFirstFileW", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u32(3)?;
+        let a4 = call.u64(4)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::ftp_find_first_file_w(&mut context, a0, a1, a2, a3, a4)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "FtpFindFirstFileA", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u32(3)?;
+        let a4 = call.u64(4)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::ftp_find_first_file_a(&mut context, a0, a1, a2, a3, a4)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "InternetFindNextFileW", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::internet_find_next_file_w(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "InternetFindNextFileA", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::internet_find_next_file_a(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "FtpSetCurrentDirectoryW", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::ftp_set_current_directory_w(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "FtpSetCurrentDirectoryA", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::ftp_set_current_directory_a(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "FtpGetCurrentDirectoryW", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::ftp_get_current_directory_w(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "FtpGetCurrentDirectoryA", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::ftp_get_current_directory_a(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "FtpCreateDirectoryW", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::ftp_create_directory_w(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "FtpCreateDirectoryA", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::ftp_create_directory_a(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "FtpRemoveDirectoryW", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::ftp_remove_directory_w(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "FtpRemoveDirectoryA", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::ftp_remove_directory_a(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "FtpDeleteFileW", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::ftp_delete_file_w(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "FtpDeleteFileA", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::ftp_delete_file_a(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "FtpRenameFileW", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::ftp_rename_file_w(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "FtpRenameFileA", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::ftp_rename_file_a(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "FtpGetFileSize", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::ftp_get_file_size(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "FtpCommandW", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u32(1)?;
+        let a2 = call.u32(2)?;
+        let a3 = call.u64(3)?;
+        let a4 = call.u64(4)?;
+        let a5 = call.u64(5)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::ftp_command_w(&mut context, a0, a1, a2, a3, a4, a5)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wininet.dll", "FtpCommandA", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u32(1)?;
+        let a2 = call.u32(2)?;
+        let a3 = call.u64(3)?;
+        let a4 = call.u64(4)?;
+        let a5 = call.u64(5)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::ftp_command_a(&mut context, a0, a1, a2, a3, a4, a5)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("urlmon.dll", "FindMimeFromData", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u32(3)?;
+        let a4 = call.u64(4)?;
+        let a5 = call.u32(5)?;
+        let a6 = call.u64(6)?;
+        let a7 = call.u32(7)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::find_mime_from_data(&mut context, a0, a1, a2, a3, a4, a5, a6, a7)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("urlmon.dll", "IsValidURL", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::is_valid_url(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("urlmon.dll", "ObtainUserAgentString", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u32(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::obtain_user_agent_string(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("urlmon.dll", "CoInternetParseUrl", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u32(1)?;
+        let a2 = call.u32(2)?;
+        let a3 = call.u64(3)?;
+        let a4 = call.u32(4)?;
+        let a5 = call.u64(5)?;
+        let a6 = call.u32(6)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::co_internet_parse_url(&mut context, a0, a1, a2, a3, a4, a5, a6)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("urlmon.dll", "CoInternetParseUrlA", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u32(1)?;
+        let a2 = call.u32(2)?;
+        let a3 = call.u64(3)?;
+        let a4 = call.u32(4)?;
+        let a5 = call.u64(5)?;
+        let a6 = call.u32(6)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::co_internet_parse_url_a(&mut context, a0, a1, a2, a3, a4, a5, a6)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("urlmon.dll", "CoInternetCombineUrl", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let a3 = call.u64(3)?;
+        let a4 = call.u32(4)?;
+        let a5 = call.u64(5)?;
+        let a6 = call.u32(6)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::co_internet_combine_url(&mut context, a0, a1, a2, a3, a4, a5, a6)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("urlmon.dll", "CoInternetCompareUrl", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::co_internet_compare_url(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("urlmon.dll", "URLDownloadToFileW", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u32(3)?;
+        let a4 = call.u64(4)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::url_download_to_file_w(&mut context, a0, a1, a2, a3, a4)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("urlmon.dll", "URLDownloadToFileA", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u32(3)?;
+        let a4 = call.u64(4)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::url_download_to_file_a(&mut context, a0, a1, a2, a3, a4)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("urlmon.dll", "URLDownloadToCacheFileW", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u32(3)?;
+        let a4 = call.u32(4)?;
+        let a5 = call.u64(5)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::url_download_to_cache_file_w(&mut context, a0, a1, a2, a3, a4, a5)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("urlmon.dll", "CreateURLMoniker", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::create_url_moniker(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("urlmon.dll", "CreateURLMonikerEx", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u32(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::create_url_moniker_ex(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("urlmon.dll", "URLOpenBlockingStreamA", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u32(3)?;
+        let a4 = call.u64(4)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::url_open_blocking_stream(&mut context, a0, a1, a2, a3, a4)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("urlmon.dll", "URLOpenBlockingStreamW", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u32(3)?;
+        let a4 = call.u64(4)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::url_open_blocking_stream(&mut context, a0, a1, a2, a3, a4)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("urlmon.dll", "URLOpenStreamA", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let a3 = call.u64(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::url_open_stream(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("urlmon.dll", "URLOpenStreamW", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let a3 = call.u64(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::url_open_stream(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("urlmon.dll", "URLOpenPullStreamA", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let a3 = call.u64(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::url_open_pull_stream(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("urlmon.dll", "URLOpenPullStreamW", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let a3 = call.u64(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::url_open_pull_stream(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("urlmon.dll", "RegisterBindStatusCallback", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u32(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::register_bind_status_callback(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("urlmon.dll", "RevokeBindStatusCallback", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::revoke_bind_status_callback(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("urlmon.dll", "CreateAsyncBindCtx", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u32(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::create_async_bind_ctx(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("urlmon.dll", "CoInternetCreateSecurityManager", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::co_internet_create_security_manager(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("urlmon.dll", "CoInternetCreateZoneManager", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::co_internet_create_zone_manager(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("urlmon.dll", "CoInternetCombineIUri", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let a3 = call.u64(3)?;
+        let a4 = call.u64(4)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::co_internet_combine_iu_ri(&mut context, a0, a1, a2, a3, a4)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("urlmon.dll", "CoInternetIsFeatureEnabled", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u32(0)?;
+        let a1 = call.u32(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::co_internet_is_feature_enabled(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("urlmon.dll", "CoInternetSetFeatureEnabled", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u32(0)?;
+        let a1 = call.u32(1)?;
+        let a2 = call.bool32(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::co_internet_set_feature_enabled(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("netapi32.dll", "NetApiBufferAllocate", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u32(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::net_api_buffer_allocate(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("netapi32.dll", "NetApiBufferFree", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::net_api_buffer_free(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("netapi32.dll", "NetApiBufferReallocate", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u32(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::net_api_buffer_reallocate(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("netapi32.dll", "NetApiBufferSize", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::net_api_buffer_size(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("netapi32.dll", "NetWkstaGetInfo", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u32(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::net_wksta_get_info(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("netapi32.dll", "NetServerGetInfo", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u32(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::net_server_get_info(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("netapi32.dll", "NetUserGetInfo", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let a3 = call.u64(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::net_user_get_info(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("netapi32.dll", "NetUserEnum", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u32(1)?;
+        let a2 = call.u32(2)?;
+        let a3 = call.u64(3)?;
+        let a4 = call.u32(4)?;
+        let a5 = call.u64(5)?;
+        let a6 = call.u64(6)?;
+        let a7 = call.u64(7)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::net_user_enum(&mut context, a0, a1, a2, a3, a4, a5, a6, a7)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("netapi32.dll", "NetLocalGroupEnum", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u32(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u32(3)?;
+        let a4 = call.u64(4)?;
+        let a5 = call.u64(5)?;
+        let a6 = call.u64(6)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::net_local_group_enum(&mut context, a0, a1, a2, a3, a4, a5, a6)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("netapi32.dll", "NetShareEnum", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u32(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u32(3)?;
+        let a4 = call.u64(4)?;
+        let a5 = call.u64(5)?;
+        let a6 = call.u64(6)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::net_share_enum(&mut context, a0, a1, a2, a3, a4, a5, a6)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("netapi32.dll", "NetGetJoinInformation", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::net_get_join_information(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("netapi32.dll", "NetStatisticsGet", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let a3 = call.u32(3)?;
+        let a4 = call.u64(4)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::net_statistics_get(&mut context, a0, a1, a2, a3, a4)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("netapi32.dll", "DsGetDcNameW", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let a4 = call.u32(4)?;
+        let a5 = call.u64(5)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::ds_get_dc_name_w(&mut context, a0, a1, a2, a3, a4, a5)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("netapi32.dll", "DsGetDcNameA", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let a4 = call.u32(4)?;
+        let a5 = call.u64(5)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::ds_get_dc_name_a(&mut context, a0, a1, a2, a3, a4, a5)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("powrprof.dll", "CallNtPowerInformation", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u32(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let a3 = call.u64(3)?;
+        let a4 = call.u32(4)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: i32 = handlers::call_nt_power_information(&mut context, a0, a1, a2, a3, a4)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("powrprof.dll", "GetPwrCapabilities", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::get_pwr_capabilities(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("powrprof.dll", "GetActivePwrScheme", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::get_active_pwr_scheme(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("powrprof.dll", "SetActivePwrScheme", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u32(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::set_active_pwr_scheme(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("powrprof.dll", "PowerGetActiveScheme", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::power_get_active_scheme(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("powrprof.dll", "PowerSetActiveScheme", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::power_set_active_scheme(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("powrprof.dll", "PowerReadACValueIndex", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let a4 = call.u64(4)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::power_read_ac_value_index(&mut context, a0, a1, a2, a3, a4)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("powrprof.dll", "PowerReadDCValueIndex", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let a4 = call.u64(4)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::power_read_dc_value_index(&mut context, a0, a1, a2, a3, a4)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("powrprof.dll", "PowerWriteACValueIndex", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let a4 = call.u64(4)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::power_write_ac_value_index(&mut context, a0, a1, a2, a3, a4)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("powrprof.dll", "PowerWriteDCValueIndex", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let a4 = call.u64(4)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::power_write_dc_value_index(&mut context, a0, a1, a2, a3, a4)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("powrprof.dll", "PowerRegisterSuspendResumeNotification", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u32(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::power_register_suspend_resume_notification(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("powrprof.dll", "PowerUnregisterSuspendResumeNotification", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::power_unregister_suspend_resume_notification(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("powrprof.dll", "IsPwrSuspendAllowed", ServiceStatus::Partial, move |args, cpu, memory| {
+        let _ = args;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::is_pwr_suspend_allowed(&mut context)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("powrprof.dll", "IsPwrHibernateAllowed", ServiceStatus::Partial, move |args, cpu, memory| {
+        let _ = args;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::is_pwr_hibernate_allowed(&mut context)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("powrprof.dll", "IsPwrShutdownAllowed", ServiceStatus::Partial, move |args, cpu, memory| {
+        let _ = args;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::is_pwr_shutdown_allowed(&mut context)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("userenv.dll", "GetUserProfileDirectoryW", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::get_user_profile_directory_w(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("userenv.dll", "GetUserProfileDirectoryA", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::get_user_profile_directory_a(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("userenv.dll", "GetAllUsersProfileDirectoryW", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::get_all_users_profile_directory_w(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("userenv.dll", "GetAllUsersProfileDirectoryA", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::get_all_users_profile_directory_a(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("userenv.dll", "GetDefaultUserProfileDirectoryW", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::get_default_user_profile_directory_w(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("userenv.dll", "GetDefaultUserProfileDirectoryA", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::get_default_user_profile_directory_a(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("userenv.dll", "GetProfilesDirectoryW", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::get_profiles_directory_w(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("userenv.dll", "GetProfilesDirectoryA", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::get_profiles_directory_a(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("userenv.dll", "CreateEnvironmentBlock", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.bool32(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::create_environment_block(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("userenv.dll", "DestroyEnvironmentBlock", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::destroy_environment_block(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("userenv.dll", "ExpandEnvironmentStringsForUserW", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u32(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::expand_environment_strings_for_user_w(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("userenv.dll", "ExpandEnvironmentStringsForUserA", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u32(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::expand_environment_strings_for_user_a(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("userenv.dll", "GetProfileType", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::get_profile_type(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("userenv.dll", "LoadUserProfileW", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::load_user_profile_w(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("userenv.dll", "UnloadUserProfile", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::unload_user_profile(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wtsapi32.dll", "WTSEnumerateSessionsW", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u32(1)?;
+        let a2 = call.u32(2)?;
+        let a3 = call.u64(3)?;
+        let a4 = call.u64(4)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::wts_enumerate_sessions_w(&mut context, a0, a1, a2, a3, a4)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wtsapi32.dll", "WTSEnumerateSessionsA", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u32(1)?;
+        let a2 = call.u32(2)?;
+        let a3 = call.u64(3)?;
+        let a4 = call.u64(4)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::wts_enumerate_sessions_a(&mut context, a0, a1, a2, a3, a4)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wtsapi32.dll", "WTSEnumerateProcessesW", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u32(1)?;
+        let a2 = call.u32(2)?;
+        let a3 = call.u64(3)?;
+        let a4 = call.u64(4)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::wts_enumerate_processes_w(&mut context, a0, a1, a2, a3, a4)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wtsapi32.dll", "WTSEnumerateProcessesA", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u32(1)?;
+        let a2 = call.u32(2)?;
+        let a3 = call.u64(3)?;
+        let a4 = call.u64(4)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::wts_enumerate_processes_a(&mut context, a0, a1, a2, a3, a4)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wtsapi32.dll", "WTSQuerySessionInformationW", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u32(1)?;
+        let a2 = call.u32(2)?;
+        let a3 = call.u64(3)?;
+        let a4 = call.u64(4)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::wts_query_session_information_w(&mut context, a0, a1, a2, a3, a4)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wtsapi32.dll", "WTSQuerySessionInformationA", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u32(1)?;
+        let a2 = call.u32(2)?;
+        let a3 = call.u64(3)?;
+        let a4 = call.u64(4)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::wts_query_session_information_a(&mut context, a0, a1, a2, a3, a4)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wtsapi32.dll", "WTSFreeMemory", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let () = handlers::wts_free_memory(&mut context, a0)?;
+        Ok(0)
+    });
+    let s = state.clone();
+    registry.register_with_status("wtsapi32.dll", "WTSRegisterSessionNotification", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u32(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::wts_register_session_notification(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wtsapi32.dll", "WTSUnRegisterSessionNotification", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::wts_un_register_session_notification(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wtsapi32.dll", "WTSGetActiveConsoleSessionId", ServiceStatus::Partial, move |args, cpu, memory| {
+        let _ = args;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::wts_get_active_console_session_id(&mut context)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("wtsapi32.dll", "WTSQueryUserToken", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u32(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::wts_query_user_token(&mut context, a0, a1)?;
         Ok(result.place(cpu))
     });
     for service in &SERVICES {

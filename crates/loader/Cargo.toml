@@ -23,6 +23,7 @@ xenora-frame = { path = "../frame" }
 xenora-xaudio2 = { path = "../xaudio2" }
 xenora-gameinput = { path = "../gameinput" }
 xenora-import-gen = { path = "../import-gen" }
+xenora-win-inet-shell = { path = "../win-inet-shell" }
 xenora-audio = { path = "../audio" }
 xenora-package-vfs = { path = "../package-vfs" }
 xenora-profile = { path = "../profile" }

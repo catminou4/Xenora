@@ -14197,6 +14197,216 @@
       "data_import": false,
       "family": "other",
       "kind": "name",
+      "library": "comdlg32.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "ChooseColorA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "comdlg32.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "ChooseColorW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "comdlg32.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "ChooseFontA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "comdlg32.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "ChooseFontW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "comdlg32.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "CommDlgExtendedError"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "comdlg32.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "FindTextA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "comdlg32.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "FindTextW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "comdlg32.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "GetFileTitleA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "comdlg32.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "GetFileTitleW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "comdlg32.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "GetOpenFileNameA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "comdlg32.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "GetOpenFileNameW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "comdlg32.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "GetSaveFileNameA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "comdlg32.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "GetSaveFileNameW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "comdlg32.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "PageSetupDlgA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "comdlg32.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "PageSetupDlgW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "comdlg32.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "PrintDlgA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "comdlg32.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "PrintDlgExA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "comdlg32.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "PrintDlgExW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "comdlg32.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "PrintDlgW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "comdlg32.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "ReplaceTextA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "comdlg32.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "ReplaceTextW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
       "library": "crypt32.dll",
       "source": "typed",
       "status": "partial",
@@ -23467,6 +23677,146 @@
       "data_import": false,
       "family": "other",
       "kind": "name",
+      "library": "netapi32.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "DsGetDcNameA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "netapi32.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "DsGetDcNameW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "netapi32.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "NetApiBufferAllocate"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "netapi32.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "NetApiBufferFree"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "netapi32.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "NetApiBufferReallocate"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "netapi32.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "NetApiBufferSize"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "netapi32.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "NetGetJoinInformation"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "netapi32.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "NetLocalGroupEnum"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "netapi32.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "NetServerGetInfo"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "netapi32.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "NetShareEnum"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "netapi32.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "NetStatisticsGet"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "netapi32.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "NetUserEnum"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "netapi32.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "NetUserGetInfo"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "netapi32.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "NetWkstaGetInfo"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
       "library": "ntdll.dll",
       "source": "typed",
       "status": "implemented",
@@ -23862,6 +24212,156 @@
       "status": "partial",
       "status_explicit": true,
       "symbol": "VariantTimeToSystemTime"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "powrprof.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "CallNtPowerInformation"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "powrprof.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "GetActivePwrScheme"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "powrprof.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "GetPwrCapabilities"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "powrprof.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "IsPwrHibernateAllowed"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "powrprof.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "IsPwrShutdownAllowed"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "powrprof.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "IsPwrSuspendAllowed"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "powrprof.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "PowerGetActiveScheme"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "powrprof.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "PowerReadACValueIndex"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "powrprof.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "PowerReadDCValueIndex"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "powrprof.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "PowerRegisterSuspendResumeNotification"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "powrprof.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "PowerSetActiveScheme"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "powrprof.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "PowerUnregisterSuspendResumeNotification"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "powrprof.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "PowerWriteACValueIndex"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "powrprof.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "PowerWriteDCValueIndex"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "powrprof.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "SetActivePwrScheme"
     },
     {
       "data_import": false,
@@ -27477,6 +27977,266 @@
       "data_import": false,
       "family": "other",
       "kind": "name",
+      "library": "urlmon.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "CoInternetCombineIUri"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "urlmon.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "CoInternetCombineUrl"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "urlmon.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "CoInternetCompareUrl"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "urlmon.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "CoInternetCreateSecurityManager"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "urlmon.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "CoInternetCreateZoneManager"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "urlmon.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "CoInternetIsFeatureEnabled"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "urlmon.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "CoInternetParseUrl"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "urlmon.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "CoInternetParseUrlA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "urlmon.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "CoInternetSetFeatureEnabled"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "urlmon.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "CreateAsyncBindCtx"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "urlmon.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "CreateURLMoniker"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "urlmon.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "CreateURLMonikerEx"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "urlmon.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "FindMimeFromData"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "urlmon.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "IsValidURL"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "urlmon.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "ObtainUserAgentString"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "urlmon.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "RegisterBindStatusCallback"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "urlmon.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "RevokeBindStatusCallback"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "urlmon.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "URLDownloadToCacheFileW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "urlmon.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "URLDownloadToFileA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "urlmon.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "URLDownloadToFileW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "urlmon.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "URLOpenBlockingStreamA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "urlmon.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "URLOpenBlockingStreamW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "urlmon.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "URLOpenPullStreamA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "urlmon.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "URLOpenPullStreamW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "urlmon.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "URLOpenStreamA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "urlmon.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "URLOpenStreamW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
       "library": "user32.dll",
       "source": "manual",
       "status": "partial",
@@ -27957,6 +28717,156 @@
       "data_import": false,
       "family": "other",
       "kind": "name",
+      "library": "userenv.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "CreateEnvironmentBlock"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "userenv.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "DestroyEnvironmentBlock"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "userenv.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "ExpandEnvironmentStringsForUserA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "userenv.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "ExpandEnvironmentStringsForUserW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "userenv.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "GetAllUsersProfileDirectoryA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "userenv.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "GetAllUsersProfileDirectoryW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "userenv.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "GetDefaultUserProfileDirectoryA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "userenv.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "GetDefaultUserProfileDirectoryW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "userenv.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "GetProfileType"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "userenv.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "GetProfilesDirectoryA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "userenv.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "GetProfilesDirectoryW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "userenv.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "GetUserProfileDirectoryA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "userenv.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "GetUserProfileDirectoryW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "userenv.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "LoadUserProfileW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "userenv.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "UnloadUserProfile"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
       "library": "vcruntime140.dll",
       "source": "manual",
       "status": "partial",
@@ -28382,6 +29292,936 @@
       "status": "partial",
       "status_explicit": true,
       "symbol": "WinHttpWriteData"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "CommitUrlCacheEntryA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "CommitUrlCacheEntryW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "CreateUrlCacheEntryA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "CreateUrlCacheEntryW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "DeleteUrlCacheEntryA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "DeleteUrlCacheEntryW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "FindCloseUrlCache"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "FindFirstUrlCacheEntryA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "FindFirstUrlCacheEntryW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "FindNextUrlCacheEntryA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "FindNextUrlCacheEntryW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "FtpCommandA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "FtpCommandW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "FtpCreateDirectoryA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "FtpCreateDirectoryW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "FtpDeleteFileA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "FtpDeleteFileW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "FtpFindFirstFileA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "FtpFindFirstFileW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "FtpGetCurrentDirectoryA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "FtpGetCurrentDirectoryW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "FtpGetFileA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "FtpGetFileSize"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "FtpGetFileW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "FtpOpenFileA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "FtpOpenFileW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "FtpPutFileA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "FtpPutFileW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "FtpRemoveDirectoryA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "FtpRemoveDirectoryW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "FtpRenameFileA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "FtpRenameFileW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "FtpSetCurrentDirectoryA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "FtpSetCurrentDirectoryW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "GetUrlCacheEntryInfoA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "GetUrlCacheEntryInfoW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "HttpAddRequestHeadersA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "HttpAddRequestHeadersW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "HttpEndRequestA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "HttpEndRequestW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "HttpOpenRequestA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "HttpOpenRequestW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "HttpQueryInfoA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "HttpQueryInfoW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "HttpSendRequestA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "HttpSendRequestExA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "HttpSendRequestExW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "HttpSendRequestW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "InternetAttemptConnect"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "InternetCanonicalizeUrlA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "InternetCanonicalizeUrlW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "InternetCheckConnectionA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "InternetCheckConnectionW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "InternetCloseHandle"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "InternetCombineUrlA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "InternetCombineUrlW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "InternetConnectA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "InternetConnectW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "InternetCrackUrlA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "InternetCrackUrlW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "InternetCreateUrlA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "InternetCreateUrlW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "InternetFindNextFileA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "InternetFindNextFileW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "InternetGetConnectedState"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "InternetGetCookieA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "InternetGetCookieExA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "InternetGetCookieExW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "InternetGetCookieW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "InternetOpenA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "InternetOpenUrlA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "InternetOpenUrlW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "InternetOpenW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "InternetQueryDataAvailable"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "InternetQueryOptionA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "InternetQueryOptionW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "InternetReadFile"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "InternetReadFileExA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "InternetReadFileExW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "InternetSetCookieA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "InternetSetCookieExA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "InternetSetCookieExW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "InternetSetCookieW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "InternetSetFilePointer"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "InternetSetOptionA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "InternetSetOptionW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "InternetSetStatusCallbackA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "InternetSetStatusCallbackW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "InternetWriteFile"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "RetrieveUrlCacheEntryFileA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "RetrieveUrlCacheEntryFileW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "UnlockUrlCacheEntryFileA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wininet.dll",
+      "source": "typed",
+      "status": "stub",
+      "status_explicit": true,
+      "symbol": "UnlockUrlCacheEntryFileW"
     },
     {
       "data_import": false,
@@ -29102,6 +30942,116 @@
       "status": "partial",
       "status_explicit": true,
       "symbol": "socket"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wtsapi32.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "WTSEnumerateProcessesA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wtsapi32.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "WTSEnumerateProcessesW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wtsapi32.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "WTSEnumerateSessionsA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wtsapi32.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "WTSEnumerateSessionsW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wtsapi32.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "WTSFreeMemory"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wtsapi32.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "WTSGetActiveConsoleSessionId"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wtsapi32.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "WTSQuerySessionInformationA"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wtsapi32.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "WTSQuerySessionInformationW"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wtsapi32.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "WTSQueryUserToken"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wtsapi32.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "WTSRegisterSessionNotification"
+    },
+    {
+      "data_import": false,
+      "family": "other",
+      "kind": "name",
+      "library": "wtsapi32.dll",
+      "source": "typed",
+      "status": "partial",
+      "status_explicit": true,
+      "symbol": "WTSUnRegisterSessionNotification"
     },
     {
       "data_import": false,
@@ -36977,19 +38927,19 @@
   "summary": {
     "aliases": 1242,
     "api_set_aliases": 1017,
-    "canonical_services": 2436,
+    "canonical_services": 2631,
     "data_import_services": 24,
     "duplicate_registrations": 0,
     "implemented": 461,
     "implicit_status_services": 19,
-    "libraries": 74,
+    "libraries": 81,
     "manual_services": 1250,
     "ordinal_aliases": 36,
-    "partial": 1895,
+    "partial": 2011,
     "structural_consistency_findings": 6,
-    "stub": 80,
-    "typed_registry_entries": 1186,
-    "typed_services": 1186,
+    "stub": 159,
+    "typed_registry_entries": 1381,
+    "typed_services": 1381,
     "wanted_imports": null,
     "wanted_missing": null
   },
