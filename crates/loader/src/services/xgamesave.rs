@@ -30,12 +30,14 @@ const E_GS_BLOB_NOT_FOUND: u64 = 0x8083_0008;
 const E_GS_HANDLE_EXPIRED: u64 = 0x8083_000D;
 const FIRST_SAVE_HANDLE: u64 = 0x4753_5600_0000_0001;
 static TEMP_ROOT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+const ASYNC_BLOCK_SIZE: usize = 56;
+const ASYNC_CALLBACK_OFFSET: u64 = 16;
 const PAGE_READWRITE: u32 = 0x04;
 const MAX_NAMES: usize = 1024;
 const MAX_NAME_BYTES: usize = 256;
 
 pub(crate) struct XGameSaves {
-    pub(crate) root: PathBuf,
+    pub(crate) root: Option<PathBuf>,
     next_handle: u64,
     providers: BTreeMap<u64, SaveProvider>,
     containers: BTreeMap<u64, SaveContainer>,
@@ -56,11 +58,17 @@ enum AsyncValue {
 impl Default for XGameSaves {
     fn default() -> Self {
         Self {
-            root: std::env::temp_dir().join(format!(
-                "xenora-xgamesave-{}-{}",
-                std::process::id(),
-                TEMP_ROOT_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-            )),
+            root: match std::env::var_os("XENORA_SAVE_ROOT") {
+                Some(path) => {
+                    let path = PathBuf::from(path);
+                    path.is_absolute().then_some(path)
+                }
+                None => Some(std::env::temp_dir().join(format!(
+                    "xenora-xgamesave-{}-{}",
+                    std::process::id(),
+                    TEMP_ROOT_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+                ))),
+            },
             next_handle: FIRST_SAVE_HANDLE,
             providers: BTreeMap::new(),
             containers: BTreeMap::new(),
@@ -231,8 +239,11 @@ fn open_provider(
         return Ok(Err(E_INVALIDARG));
     };
     let mut saves = state.xgamesaves.lock().expect("XGameSave state");
+    let Some(root) = &saves.root else {
+        return Ok(Err(E_INVALIDARG));
+    };
     let provider =
-        match SaveProvider::open_session(&saves.root, &session, xenora_save::DEFAULT_QUOTA_BYTES) {
+        match SaveProvider::open_session(root, &session, xenora_save::DEFAULT_QUOTA_BYTES) {
             Ok(provider) => provider,
             Err(error) => return Ok(Err(save_error(error))),
         };
@@ -242,6 +253,37 @@ fn open_provider(
     };
     saves.providers.insert(handle, provider);
     Ok(Ok(handle))
+}
+
+fn preflight_async_block(
+    state: &ServicesState,
+    memory: &GuestMemory,
+    block: u64,
+) -> Result<u64, ExitReason> {
+    if block == 0 {
+        return Ok(E_INVALIDARG);
+    }
+    memory
+        .check_write(block, ASYNC_BLOCK_SIZE)
+        .map_err(ExitReason::MemoryFault)?;
+    let queue = memory.read_u64(block).map_err(ExitReason::MemoryFault)?;
+    if queue != 0
+        && !state
+            .gdk_queues
+            .lock()
+            .expect("GDK queue handle table")
+            .contains(queue)
+    {
+        return Ok(E_INVALIDARG);
+    }
+    // The full-block check above also rules out address overflow here.
+    let callback = memory
+        .read_u64(block + ASYNC_CALLBACK_OFFSET)
+        .map_err(ExitReason::MemoryFault)?;
+    if callback != 0 && memory.fetch_instruction_byte(callback).is_err() {
+        return Ok(E_INVALIDARG);
+    }
+    Ok(0)
 }
 
 fn complete_with_value(
@@ -627,6 +669,10 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &std::sync::Arc<Ser
         ServiceStatus::Partial,
         move |args, _cpu, memory| {
             let block = args.r9;
+            let admission = preflight_async_block(&init_async, memory, block)?;
+            if admission != 0 {
+                return Ok(admission);
+            }
             let (result, value) = match open_provider(&init_async, memory, args.rcx, args.rdx)? {
                 Ok(handle) => (0, AsyncValue::Provider(handle)),
                 Err(error) => (error, AsyncValue::Status(error)),
@@ -749,6 +795,10 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &std::sync::Arc<Ser
         ServiceStatus::Partial,
         move |args, _cpu, memory| {
             let block = args.r8;
+            let admission = preflight_async_block(&delete_async, memory, block)?;
+            if admission != 0 {
+                return Ok(admission);
+            }
             let result = match cstring(memory, args.rdx, MAX_NAME_BYTES + 1) {
                 Ok(name) => {
                     let saves = delete_async.xgamesaves.lock().expect("XGameSave state");
@@ -973,6 +1023,10 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &std::sync::Arc<Ser
         "XGameSaveSubmitUpdateAsync",
         ServiceStatus::Partial,
         move |args, _cpu, memory| {
+            let admission = preflight_async_block(&submit_async, memory, args.rdx)?;
+            if admission != 0 {
+                return Ok(admission);
+            }
             let update = submit_async
                 .xgamesaves
                 .lock()

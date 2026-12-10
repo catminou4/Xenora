@@ -1013,7 +1013,7 @@ impl ServicesState {
         if saves.has_open_objects() {
             return false;
         }
-        saves.root = root.into();
+        saves.root = Some(root.into());
         true
     }
 
