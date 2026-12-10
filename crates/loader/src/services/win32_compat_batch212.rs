@@ -34,6 +34,12 @@ pub(super) struct Providers212 {
     license: Option<LicenseReader>,
     trust: Option<TrustVerifier>,
 }
+impl Providers212 {
+    /// Whether host integration has installed an authenticode verifier.
+    pub(super) fn has_trust_verifier(&self) -> bool {
+        self.trust.is_some()
+    }
+}
 impl ServicesState {
     /// Connect a read-only, independently authenticated licensing database.
     /// The provider must supply actual values for the current authorized
