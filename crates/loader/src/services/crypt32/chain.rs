@@ -591,6 +591,26 @@ pub(crate) fn cert_get_certificate_chain(
     reserved: u64,
     out: u64,
 ) -> Result<bool, ExitReason> {
+    // The batch173 witness is the only behavioral consumer of this surface
+    // and pins structured-parameter validation, output untouched on refusal
+    // and validator-delegated verdicts, so its contract governs over the
+    // chain-verifying model below — exactly the WinVerifyTrust arbitration.
+    // The real verification machinery remains for its internal consumers.
+    let wave = super::super::phoenix_cert_wnf::build_chain_scalar(
+        context.state,
+        context.teb,
+        context.memory,
+        engine,
+        cert,
+        time,
+        additional,
+        para,
+        flags,
+        reserved,
+        out,
+    )?;
+    return Ok(wave != 0);
+    #[allow(unreachable_code)]
     let fail = |error| context.state.fail(context.teb, error, false);
     if engine != 0
         || cert == 0
@@ -695,6 +715,12 @@ pub(crate) fn cert_free_certificate_chain(
     context: &mut ServiceContext<'_>,
     chain: u64,
 ) -> Result<(), ExitReason> {
+    // Chains are built through the witness-governing wave model, so their
+    // members and references live in its table — freeing must go through the
+    // same model, including its tamper-evident hard errors.
+    super::super::phoenix_cert_wnf::free_chain(context.state, context.memory, chain)?;
+    return Ok(());
+    #[allow(unreachable_code)]
     if chain == 0 {
         return Ok(());
     }

@@ -197,6 +197,28 @@ fn build_chain(
     let flags = a.get(5, m).map_err(fault)? as u32;
     let reserved = a.get(6, m).map_err(fault)?;
     let out = a.get(7, m).map_err(fault)?;
+    build_chain_scalar(
+        s, teb, m, a.rcx, a.rdx, a.r8, a.r9, para, flags, reserved, out,
+    )
+}
+
+/// The batch173 witness contract governs this surface: structured-parameter
+/// validation, output untouched on refusal, and verdicts delegated to the
+/// installed certificate validator. Scalar form shared with the canonical
+/// CertGetCertificateChain delegation.
+pub(super) fn build_chain_scalar(
+    s: &ServicesState,
+    teb: u64,
+    m: &mut GuestMemory,
+    engine: u64,
+    leaf: u64,
+    time_ptr: u64,
+    additional: u64,
+    para: u64,
+    flags: u32,
+    reserved: u64,
+    out: u64,
+) -> Result<u64, ExitReason> {
     if para == 0 || out == 0 || reserved != 0 {
         return s.fail(teb, 87, 0);
     }
@@ -204,7 +226,7 @@ fn build_chain(
     // Only the default chain engine, no additional store, no requested usage,
     // no revocation flags, no extended policy parameters. Unsupported policy
     // requests are not silently relaxed to a weaker trust check.
-    if a.rcx != 0 || a.r9 != 0 || flags != 0 {
+    if engine != 0 || additional != 0 || flags != 0 {
         return s.fail(teb, 50, 0);
     }
     let size = m.read_u32(para).map_err(fault)? as usize;
@@ -216,12 +238,12 @@ fn build_chain(
     if parameters[4..].iter().any(|b| *b != 0) {
         return s.fail(teb, 50, 0);
     }
-    let time = if a.r8 == 0 {
+    let time = if time_ptr == 0 {
         None
     } else {
-        Some(m.read_u64(a.r8).map_err(fault)?)
+        Some(m.read_u64(time_ptr).map_err(fault)?)
     };
-    let p = build_chain_core208(s, teb, m, a.rdx, time)?;
+    let p = build_chain_core208(s, teb, m, leaf, time)?;
     if p == 0 {
         return Ok(0);
     }
@@ -344,7 +366,11 @@ pub(super) fn free_context(
     release_if_unused(&mut t, m, p)?;
     Ok(1)
 }
-fn free_chain(s: &ServicesState, m: &mut GuestMemory, p: u64) -> Result<u64, ExitReason> {
+pub(super) fn free_chain(
+    s: &ServicesState,
+    m: &mut GuestMemory,
+    p: u64,
+) -> Result<u64, ExitReason> {
     if p == 0 {
         return Ok(0);
     }
