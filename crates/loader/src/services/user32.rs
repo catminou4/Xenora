@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 
 mod geometry;
 pub(crate) mod paint;
+mod phoenix_hooks;
 mod properties;
 mod timers;
 mod windows;
@@ -562,6 +563,10 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
     windows::register(registry, state, &windows, &messages);
     properties::register(registry, state, &windows);
     geometry::register(registry, state, &windows, &messages);
+    // WH_GETMESSAGE hook lifecycle (install/remove/chain tables). The pump
+    // does not dispatch through them yet: wiring `phoenix_hooks::begin` into
+    // the posted-message retrieval in register_message_queues is pending.
+    let _hooks = phoenix_hooks::register(registry, state);
 
     // Ordinary messages do not produce characters. The headless model has
     // no keyboard layout with which to translate virtual-key messages.

@@ -909,6 +909,28 @@ pub(super) fn register(
         },
     );
 
+    // The single-process synthetic desktop holds its own foreground right
+    // unconditionally, so granting it to the calling process is a no-op
+    // success. The all-processes broadcast (ASFW_ANY) and foreign process
+    // identifiers are outside the modeled surface.
+    let st = Arc::clone(state);
+    registry.register_with_status(
+        MODULE,
+        "AllowSetForegroundWindow",
+        ServiceStatus::Partial,
+        move |args, cpu, _| {
+            if args.rcx as u32 == st.process_id {
+                return Ok(1);
+            }
+            let error = if args.rcx as u32 == u32::MAX {
+                super::super::ERROR_ACCESS_DENIED
+            } else {
+                ERROR_INVALID_PARAMETER
+            };
+            st.fail(cpu.gs_base, error, 0)
+        },
+    );
+
     let query = desktop.clone();
     let st = Arc::clone(state);
     registry.register_with_status(
