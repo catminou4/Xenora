@@ -249,69 +249,130 @@ fn validate_retrieval(
     Ok(id)
 }
 
+/// Shared PeekMessage retrieval. The hookless path is an immediate return;
+/// when the retrieving thread owns live WH_GETMESSAGE hooks the written
+/// message is dispatched through the chain, which may rewrite it in place,
+/// and the task answers 1 when the chain completes. The output write and the
+/// PM_REMOVE consumption finish before dispatch, so the hook observes the
+/// retrieval exactly as the caller's buffer presents it.
+fn peek_message_impl(
+    state: &Arc<ServicesState>,
+    windows: &Arc<Mutex<windows::WindowState>>,
+    messages: &Arc<Mutex<MessageState>>,
+    hooks: &phoenix_hooks::Shared,
+    args: &crate::imports::Win64Args,
+    teb: u64,
+    memory: &mut crate::memory::GuestMemory,
+) -> Result<crate::imports::CallbackStart, ExitReason> {
+    let flags = args.get(4, memory).map_err(ExitReason::MemoryFault)? as u32;
+    if flags & !(PM_REMOVE | PM_NOYIELD | PM_QUEUE_CATEGORIES) != 0 {
+        return state
+            .fail(teb, ERROR_INVALID_PARAMETER, 0)
+            .map(crate::imports::CallbackStart::Return);
+    }
+    let id = match validate_retrieval(
+        state,
+        windows,
+        teb,
+        (args.rdx, args.r8 as u32, args.r9 as u32),
+        0,
+        None,
+    ) {
+        Ok(id) => id,
+        Err(result) => return result.map(crate::imports::CallbackStart::Return),
+    };
+
+    let output = args.rcx;
+    {
+        let mut windows = windows.lock().expect("guest windows");
+        let mut messages = messages.lock().expect("guest message queues");
+        prune_message_queues(state, &mut messages);
+        // The synthetic queue contains posts, quit flags and timers.
+        // An empty peek still establishes the queue for a later
+        // PostThreadMessage call, even when its category selection
+        // excludes posted messages.
+        messages.queues.entry(id).or_default();
+        let categories = flags >> 16;
+        let Some(found) = find_message(
+            state,
+            &windows,
+            &mut messages,
+            id,
+            (args.rdx, args.r8 as u32, args.r9 as u32),
+            categories,
+        ) else {
+            return Ok(crate::imports::CallbackStart::Return(0));
+        };
+        let record = found_message(&messages, id, &found, state);
+        if output == 0
+            || !memory.can_write(output, MSG_SIZE)
+            || memory.write_bytes(output, &record.encode()).is_err()
+        {
+            return state
+                .fail(teb, ERROR_NOACCESS, 0)
+                .map(crate::imports::CallbackStart::Return);
+        }
+        if flags & PM_REMOVE != 0 {
+            consume_found(&mut windows, &mut messages, id, &found);
+        }
+    }
+
+    if hooks.lock().expect("guest hooks").has_hooks(id) {
+        return phoenix_hooks::begin(hooks, teb, id, u64::from(flags & PM_REMOVE), output);
+    }
+    Ok(crate::imports::CallbackStart::Return(1))
+}
+
 fn register_message_queues(
     registry: &mut ImportRegistry,
     state: &Arc<ServicesState>,
     windows: &Arc<Mutex<windows::WindowState>>,
     messages: &Arc<Mutex<MessageState>>,
+    hooks: &phoenix_hooks::Shared,
 ) {
     for symbol in ["PeekMessageA", "PeekMessageW"] {
-        let windows = Arc::clone(windows);
-        let messages = Arc::clone(messages);
-        let state = Arc::clone(state);
-        registry.register_with_status(
+        let task_windows = Arc::clone(windows);
+        let task_messages = Arc::clone(messages);
+        let task_state = Arc::clone(state);
+        let hook_state = Arc::clone(hooks);
+        let direct_hooks = Arc::clone(hooks);
+        let direct_state = Arc::clone(state);
+        let direct_windows = Arc::clone(windows);
+        let direct_messages = Arc::clone(messages);
+        registry.register_callback_task_with_handler(
             MODULE,
             symbol,
             ServiceStatus::Partial,
             move |args, cpu, memory| {
-                let teb = cpu.gs_base;
-                let flags = args.get(4, memory).map_err(ExitReason::MemoryFault)? as u32;
-                if flags & !(PM_REMOVE | PM_NOYIELD | PM_QUEUE_CATEGORIES) != 0 {
-                    return state.fail(teb, ERROR_INVALID_PARAMETER, 0);
+                // Host invocations have no guest callback dispatcher. The
+                // hookless retrieval contract is intact; a retrieval that
+                // would dispatch through WH_GETMESSAGE hooks is an ABI
+                // violation in this context, exactly like detach callbacks.
+                match peek_message_impl(
+                    &direct_state,
+                    &direct_windows,
+                    &direct_messages,
+                    &direct_hooks,
+                    args,
+                    cpu.gs_base,
+                    memory,
+                )? {
+                    crate::imports::CallbackStart::Return(value) => Ok(value),
+                    crate::imports::CallbackStart::Call { .. } => {
+                        Err(ExitReason::ServiceAbiViolation)
+                    }
                 }
-                let id = match validate_retrieval(
-                    &state,
-                    &windows,
+            },
+            move |args, teb, memory, _| {
+                peek_message_impl(
+                    &task_state,
+                    &task_windows,
+                    &task_messages,
+                    &hook_state,
+                    args,
                     teb,
-                    (args.rdx, args.r8 as u32, args.r9 as u32),
-                    0,
-                    None,
-                ) {
-                    Ok(id) => id,
-                    Err(result) => return result,
-                };
-
-                let mut windows = windows.lock().expect("guest windows");
-                let mut messages = messages.lock().expect("guest message queues");
-                prune_message_queues(&state, &mut messages);
-                // The synthetic queue contains posts, quit flags and timers.
-                // An empty peek still establishes the queue for a later
-                // PostThreadMessage call, even when its category selection
-                // excludes posted messages.
-                messages.queues.entry(id).or_default();
-                let categories = flags >> 16;
-                let Some(found) = find_message(
-                    &state,
-                    &windows,
-                    &mut messages,
-                    id,
-                    (args.rdx, args.r8 as u32, args.r9 as u32),
-                    categories,
-                ) else {
-                    return Ok(0);
-                };
-                let output = args.rcx;
-                let record = found_message(&messages, id, &found, &state);
-                if output == 0
-                    || !memory.can_write(output, MSG_SIZE)
-                    || memory.write_bytes(output, &record.encode()).is_err()
-                {
-                    return state.fail(teb, ERROR_NOACCESS, 0);
-                }
-                if flags & PM_REMOVE != 0 {
-                    consume_found(&mut windows, &mut messages, id, &found);
-                }
-                Ok(1)
+                    memory,
+                )
             },
         );
     }
@@ -559,14 +620,13 @@ pub(super) fn dxgi_primary_monitor() -> u64 {
 pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
     let windows = Arc::clone(&state.user32_windows);
     let messages = Arc::clone(&state.user32_messages);
-    register_message_queues(registry, state, &windows, &messages);
+    // WH_GETMESSAGE hook lifecycle (install/remove/chain tables) plus the
+    // retrieval dispatch: PeekMessage rewrites go through the hook chain.
+    let hooks = phoenix_hooks::register(registry, state);
+    register_message_queues(registry, state, &windows, &messages, &hooks);
     windows::register(registry, state, &windows, &messages);
     properties::register(registry, state, &windows);
     geometry::register(registry, state, &windows, &messages);
-    // WH_GETMESSAGE hook lifecycle (install/remove/chain tables). The pump
-    // does not dispatch through them yet: wiring `phoenix_hooks::begin` into
-    // the posted-message retrieval in register_message_queues is pending.
-    let _hooks = phoenix_hooks::register(registry, state);
 
     // Ordinary messages do not produce characters. The headless model has
     // no keyboard layout with which to translate virtual-key messages.
