@@ -1116,6 +1116,10 @@ impl ServicesState {
 
     pub fn new(clock: Arc<dyn Clock>) -> Self {
         let objects_clock = Arc::clone(&clock);
+        // DXGI swapchain creation sizes itself from the client extent of the
+        // window the guest actually created through user32. Both fields must
+        // therefore be one shared table, not two parallel instances.
+        let shared_windows: Arc<Mutex<user32::WindowState>> = Arc::default();
         Self {
             clock_origin: clock.performance_count(),
             clock,
@@ -1211,7 +1215,7 @@ impl ServicesState {
             dwrite: Mutex::default(),
             dxgi: Mutex::default(),
             wic: Mutex::default(),
-            user32_windows: Arc::default(),
+            user32_windows: Arc::clone(&shared_windows),
             user32_messages: Arc::default(),
             phoenix_wnf: Mutex::default(),
             phoenix_providers: Mutex::default(),
@@ -1262,7 +1266,7 @@ impl ServicesState {
             winsock_changed: Condvar::new(),
             threadpool: Mutex::default(),
             next_alloc_addr: AtomicU64::new(0x0000_0002_0000_0000), // 8GB guest heap
-            windows: Arc::default(),
+            windows: shared_windows,
             graphics: Arc::new(Mutex::new(crate::graphics::GraphicsContext::new())),
             wasapi: Mutex::default(),
             xaudio2: Mutex::default(),
