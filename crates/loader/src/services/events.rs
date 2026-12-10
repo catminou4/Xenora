@@ -171,7 +171,11 @@ fn create_named_waitable(
         }
         return insert_waitable(state, teb, object, access);
     }
-    let name = match read_name(memory, name, wide) {
+    // The witness namespace contract: the unprefixed namespace is Local,
+    // its explicit prefix aliases it, and Global or nested separators are
+    // outside the modeled namespace — read_waitable_name carries exactly
+    // that surface, unlike the session map reader which admits a global key.
+    let name = match read_waitable_name(memory, name, wide, true) {
         Ok(name) => name,
         Err(error) => return state.fail(teb, error, 0),
     };
@@ -264,7 +268,14 @@ fn open_named_waitable(
     if inherit != 0 || access & !allowed != 0 {
         return state.fail(teb, ERROR_NOT_SUPPORTED, 0);
     }
-    let name = match read_name(memory, name, wide) {
+    if name == 0 {
+        return state.fail(teb, ERROR_INVALID_NAME, 0);
+    }
+    // The witness namespace contract: the unprefixed namespace is Local,
+    // its explicit prefix aliases it, and Global or nested separators are
+    // outside the modeled namespace — read_waitable_name carries exactly
+    // that surface, unlike the session map reader which admits a global key.
+    let name = match read_waitable_name(memory, name, wide, true) {
         Ok(name) => name,
         Err(error) => return state.fail(teb, error, 0),
     };
