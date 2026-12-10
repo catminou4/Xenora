@@ -3042,20 +3042,48 @@ mod tests {
             rsp: 0,
         };
         let valid = [0u32, 1, 4, 3, 0, 1, 1, 0, 0, 0, 0, 0, 1.0f32.to_bits()];
-        for (field, value) in [
-            (0, 0x15),
+        // Translated mip sampling (#2914) made every non-comparison point or
+        // linear `D3D12_FILTER` (the bits of 0x15), a LOD bias in
+        // [-16, 15.99] and an ordered nonzero MinLOD legal descriptors. The
+        // authored legacy draw refuses such a sampler when it executes; see
+        // `tests/graphics_textures.rs`. Filter values:
+        // https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ne-d3d12-d3d12_filter
+        let accepted = [0x01, 0x04, 0x05, 0x10, 0x11, 0x14, 0x15]
+            .map(|filter| (0, filter, ok()))
+            .into_iter()
+            .chain(
+                [
+                    (4, 1.0f32.to_bits()),
+                    (4, (-16.0f32).to_bits()),
+                    (4, 15.99f32.to_bits()),
+                    (11, 1.0f32.to_bits()),
+                ]
+                .map(|(field, value)| (field, value, ok())),
+            );
+        let refused = [
+            (0, 0x02),  // no D3D12_FILTER uses this bit
+            (0, 0x55),  // ANISOTROPIC
+            (0, 0x95),  // COMPARISON_MIN_MAG_MIP_LINEAR
+            (0, 0x115), // MINIMUM_MIN_MAG_MIP_LINEAR
+            (0, 0x195), // MAXIMUM_MIN_MAG_MIP_LINEAR
             (1, 0),
             (2, 6),
             (3, 2),
-            (4, 1.0f32.to_bits()),
+            (4, 16.0f32.to_bits()),
+            (4, (-16.5f32).to_bits()),
+            (4, f32::NAN.to_bits()),
             (5, 2),
             (6, 2),
             (7, 0.5f32.to_bits()),
-            (11, 1.0f32.to_bits()),
+            (11, 2.0f32.to_bits()), // above MaxLOD
+            (11, (-1.0f32).to_bits()),
+            (11, f32::NAN.to_bits()),
             (12, f32::NAN.to_bits()),
             (12, f32::INFINITY.to_bits()),
             (12, (-1.0f32).to_bits()),
-        ] {
+        ]
+        .map(|(field, value)| (field, value, invalid_arg()));
+        for (field, value, expected) in accepted.chain(refused) {
             let mut words = valid;
             words[field] = value;
             memory
@@ -3069,8 +3097,8 @@ mod tests {
                 .unwrap();
             assert_eq!(
                 xenora_create_sampler_from_desc(&state, &args, &mut memory).unwrap(),
-                invalid_arg(),
-                "field {field}"
+                expected,
+                "field {field} value {value:#x}"
             );
         }
         memory

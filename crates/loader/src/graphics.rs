@@ -605,10 +605,12 @@ impl SamplerDesc {
     }
 
     fn validate(&self) -> Result<(), GraphicsError> {
-        if self.filter != D3D12_FILTER_MIN_MAG_MIP_POINT {
-            return Err(GraphicsError::Unsupported(
-                "sampler filter other than point",
-            ));
+        // Standard (non-comparison) D3D12 min/mag/mip point/linear bits.
+        // Wider filtering and LOD state is legal descriptor content because
+        // translated draws implement it; the authored point-sampling paths
+        // refuse it at draw time instead — see `validate_legacy`.
+        if self.filter & !0x15 != 0 {
+            return Err(GraphicsError::Unsupported("sampler filter"));
         }
         let axes = [self.address_u, self.address_v, self.address_w];
         if axes.iter().any(|&mode| {
@@ -634,12 +636,28 @@ impl SamplerDesc {
                 "sampler border colour other than transparent black, opaque black or opaque white",
             ));
         }
-        if self.mip_lod_bias != 0.0
-            || self.min_lod != 0.0
+        if !(-16.0..=15.99).contains(&self.mip_lod_bias)
+            || !self.min_lod.is_finite()
+            || self.min_lod < 0.0
             || self.max_lod.is_nan()
-            || self.max_lod < 0.0
+            || self.max_lod < self.min_lod
         {
             return Err(GraphicsError::Unsupported("sampler LOD bias or range"));
+        }
+        Ok(())
+    }
+
+    /// Legacy authored triangle sampling implements one selected level with
+    /// nearest filtering. Advanced sampler state belongs to translated draws.
+    fn validate_legacy(&self) -> Result<(), GraphicsError> {
+        self.validate()?;
+        if self.filter != D3D12_FILTER_MIN_MAG_MIP_POINT
+            || self.mip_lod_bias != 0.0
+            || self.min_lod != 0.0
+        {
+            return Err(GraphicsError::Unsupported(
+                "advanced sampler on legacy draw",
+            ));
         }
         Ok(())
     }
@@ -7009,15 +7027,26 @@ impl GraphicsContext {
         if mip_levels == 0 || mip_levels > MAX_TEXTURE_MIP_LEVELS.min(full_chain) {
             return Err(GraphicsError::Unsupported("mip levels"));
         }
-        if format == TextureFormat::Bc1Unorm
-            && (0..mip_levels).any(|level| {
+        if format == TextureFormat::Bc1Unorm {
+            // The base extent must be block-aligned. Inside the chain, a
+            // level below the block size occupies one rounded block — but
+            // only a chain running to the full 1x1 tail has well-defined
+            // rounded tail blocks under tight packing, so a partial chain
+            // must end on exact block boundaries.
+            if !width.is_multiple_of(4) || !height.is_multiple_of(4) {
+                return Err(GraphicsError::Unsupported(
+                    "BC1 size not a multiple of four",
+                ));
+            }
+            let all_aligned = (0..mip_levels).all(|level| {
                 let (width, height) = TextureFormat::level_extent(width, height, level);
-                !width.is_multiple_of(4) || !height.is_multiple_of(4)
-            })
-        {
-            return Err(GraphicsError::Unsupported(
-                "BC1 size not a multiple of four",
-            ));
+                width.is_multiple_of(4) && height.is_multiple_of(4)
+            });
+            if !all_aligned && mip_levels != full_chain {
+                return Err(GraphicsError::Unsupported(
+                    "BC1 size not a multiple of four",
+                ));
+            }
         }
         let handle = self.allocate_handle();
         self.resources.insert(
@@ -12687,12 +12716,19 @@ impl GraphicsContext {
                 }),
                 sampler: Some(sampler),
             })
-        } else if let Some(renderer) = renderer {
-            renderer(&draw)
-        } else if backend_id == GraphicsBackendId::MetalNative {
-            return Err(GraphicsError::NativeMetalRequired);
         } else {
-            Self::execute_software_reference_textured_draw(&draw)
+            // Translated draws implement filtering and the LOD range, but
+            // every authored path — the software reference, a test renderer
+            // or the native Metal backend — point-samples one level, so an
+            // advanced sampler is refused rather than silently ignored.
+            sampler.validate_legacy()?;
+            if let Some(renderer) = renderer {
+                renderer(&draw)
+            } else if backend_id == GraphicsBackendId::MetalNative {
+                return Err(GraphicsError::NativeMetalRequired);
+            } else {
+                Self::execute_software_reference_textured_draw(&draw)
+            }
         }?;
         Ok((pixels, coverage))
     }
@@ -12787,7 +12823,7 @@ impl GraphicsContext {
     pub fn execute_software_reference_textured_draw(
         draw: &TexturedDraw<'_>,
     ) -> Result<Vec<u8>, GraphicsError> {
-        draw.sampler.validate()?;
+        draw.sampler.validate_legacy()?;
         if draw.positions.iter().any(|position| position[3] != 1.0) {
             return Err(GraphicsError::Unsupported(
                 "software textured draw with w other than 1",
