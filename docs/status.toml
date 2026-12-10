@@ -7145,8 +7145,21 @@ claims = ["CLAIM-GUEST-CABINET-COMPRESS"]
 architecture = "arm64 macOS, original PE32+ x86-64 guest"
 semantics = "cabinet.dll Compression API buffer/raw services and bounded FDI extraction over the synthetic VFS"
 metal_mapping = "not applicable"
-limitations = "CPU-only synthetic witness. LZMS is licensed vendored pure Rust rather than clean-room MS-XCA work because public MS-XCA does not specify it. FDICopy does not invoke arbitrary guest callbacks. Compression ratio, Windows/Xbox comparison, games and independent acceptance are not claimed."
+limitations = "CPU-only synthetic witness. LZMS is licensed vendored pure Rust rather than clean-room MS-XCA work because public MS-XCA does not specify it. The Compression API MSZIP compressor writes stored blocks. This row covers the Compression API and the null-routine FDI reader; FDI and FCI with real guest callbacks are the guest-cabinet-fci-fdi row. Compression ratio, Windows/Xbox comparison, games and independent acceptance are not claimed."
 test = "cargo test --locked -p xenora-loader --test guest_cabinet_compress"
+
+[[feature]]
+id = "guest-cabinet-fci-fdi"
+implementation = "implemented"
+correctness = "local-dbt-and-interpreter-witness-passed"
+hardware_verification = "not-applicable"
+hardware_target = "not-applicable"
+claims = ["CLAIM-GUEST-CABINET-FCI-FDI", "CLAIM-COMPRESS-ENCODERS-ORACLE"]
+architecture = "arm64 macOS, original PE32+ x86-64 guest"
+semantics = "cabinet.dll FCI (create, add file, flush folder, flush cabinet, destroy) and FDI (create, is cabinet, copy, destroy) driven through guest-supplied allocator, file-I/O, notification, temporary-file, status and placement callbacks, with uncompressed and MSZIP writing and uncompressed, MSZIP and LZX reading"
+metal_mapping = "not applicable"
+limitations = "CPU-only synthetic witness on one machine. The fci.h and fdi.h layouts are the author's reading of the public headers and were not compiled against the Windows SDK. Single-cabinet sets only (a CCAB cabinet number above 1 is refused), no reserve bytes, no Quantum or LZX writing, no encrypted cabinets, FCI refuses a cabinet larger than CCAB.cb instead of splitting it. Windows call ordering and the Windows header cabinet number are unknown. No Windows or Xbox comparison, game execution or independent acceptance is claimed."
+test = "cargo test --locked -p xenora-compress; cargo test --locked -p xenora-loader --test guest_cabinet_fci_fdi --test guest_cabinet_compress"
 
 [[feature]]
 id = "guest-hid-setupapi-dinput8"

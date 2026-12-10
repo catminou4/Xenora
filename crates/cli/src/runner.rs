@@ -63,7 +63,7 @@ const DEADLINE_GRACE: Duration = Duration::from_secs(2);
 /// the guest.
 const DEADLINE_CODE: u8 = 124;
 const FAILURE_CODE: u8 = 125;
-const USAGE: &str = "usage: xenora run --pe <executable> --experimental [--package <module>]... [--module <name>=<path>]... [--system-fixture <name>=<path>]... [--runtime-image <name>=<path>]... [--env <name>=<value>]... [--package-mount <dir> [--overlay-dir <dir>]] [--trace] [--startup-report] [--max-steps <n>] [--parallel-workers <1..=64>] [--wall-seconds <1..=3600>] [--sha256 <64 hex digits>] [--max-executable-bytes <n>] [--max-mapped-image-bytes <n>] [--graphics-backend <reference|metal>] [--save-root <directory>] [--export-guest-file <guest-path> <host-path>] [-- <program argument>...]
+const USAGE: &str = "usage: xenora run --pe <executable> --experimental [--package <module>]... [--module <name>=<path>]... [--system-fixture <name>=<path>]... [--runtime-image <name>=<path>]... [--env <name>=<value>]... [--package-mount <dir> [--overlay-dir <dir>]] [--trace] [--startup-report] [--max-steps <n>] [--parallel-workers <1..=64>] [--wall-seconds <1..=3600>] [--sha256 <64 hex digits>] [--max-executable-bytes <n>] [--max-mapped-image-bytes <n>] [--graphics-backend <reference|metal>] [--save-root <directory>] [--jit-cache <directory>] [--export-guest-file <guest-path> <host-path>] [-- <program argument>...]
        --package names another explicit image to load beside the entry executable; it may be repeated and is never searched for on the host
        --module admits a bounded logical name for a regular-file image held in the closed-world provisioned store; it is not loaded until a later runtime-load step
        --system-fixture admits an independently authored snapshot in the synthetic system location
@@ -141,6 +141,8 @@ struct Options {
     export: Option<GuestExport>,
     graphics_backend: Option<graphics::Backend>,
     save_root: Option<PathBuf>,
+    /// Directory of the bounded on-disk DBT translation cache, when enabled.
+    jit_cache: Option<PathBuf>,
     hud: bool,
     /// If given, the file runs only when its SHA-256 is this.
     digest: Option<[u8; 32]>,
@@ -185,6 +187,7 @@ impl Options {
         let mut export = None;
         let mut graphics_backend = None;
         let mut save_root = None;
+        let mut jit_cache = None;
         let mut wall_seconds = None;
         let mut executable_budget = None;
         let mut mapped_image_budget = None;
@@ -276,6 +279,13 @@ impl Options {
                     }
                     save_root = Some(PathBuf::from(root));
                 }
+                Some("--jit-cache") if jit_cache.is_none() => {
+                    let dir = args.next().ok_or("missing --jit-cache directory")?;
+                    if dir.is_empty() {
+                        return Err("--jit-cache needs a nonempty directory".into());
+                    }
+                    jit_cache = Some(PathBuf::from(dir));
+                }
                 Some("--guest-file-export-worker") if export.is_none() => {
                     export = Some(GuestExport::Worker {
                         guest_path: export_guest_path(args.next())?,
@@ -362,6 +372,7 @@ impl Options {
             export,
             graphics_backend,
             save_root,
+            jit_cache,
             hud,
             digest,
             arguments,
@@ -1012,6 +1023,7 @@ fn run_program(
                 DEFAULT_QUANTUM,
                 parallel_workers,
                 options.mapped_image_budget,
+                options.jit_cache.as_deref(),
                 |event| {
                     entered |= matches!(event, StartupEvent::Entering { .. });
                     reporter.observed(&event);
@@ -1033,6 +1045,7 @@ fn run_program(
                 steps,
                 DEFAULT_QUANTUM,
                 options.mapped_image_budget,
+                options.jit_cache.as_deref(),
                 |event| {
                     entered |= matches!(event, StartupEvent::Entering { .. });
                     reporter.observed(&event);
@@ -1082,6 +1095,7 @@ fn run_program(
                 steps,
                 package_scheduler,
                 workers,
+                options.jit_cache.as_deref(),
                 |event| match event {
                     xenora_loader::package::PackageEntryEvent::Entering { .. } => {
                         entered = true;
@@ -1099,6 +1113,7 @@ fn run_program(
                 imports,
                 steps,
                 package_scheduler,
+                options.jit_cache.as_deref(),
                 |event| match event {
                     xenora_loader::package::PackageEntryEvent::Entering { .. } => {
                         entered = true;

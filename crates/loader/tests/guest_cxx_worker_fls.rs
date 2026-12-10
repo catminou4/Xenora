@@ -77,6 +77,7 @@ fn workers_destroy_cpp_records_through_fls_callbacks_in_two_dlls() {
             imports,
             2_000_000,
             Some((Arc::clone(&state), 64)),
+            None,
             |event| events.push(event),
         );
         if image_count == 2 {

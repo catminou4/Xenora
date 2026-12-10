@@ -100,6 +100,7 @@ fn check_unresolved_destructor(directory: &Path) {
         registry,
         1_000_000,
         None,
+        None,
         |event| panic!("unresolved destructor reached an entry event: {event:?}"),
     ) {
         Err(PackageStartupError::UnresolvedImports(diagnostics)) => diagnostics,

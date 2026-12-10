@@ -131,6 +131,7 @@ pub fn run_synthetic_startup_with_observer(
         imports,
         entry_budget,
         crate::pe::DEFAULT_MAPPED_IMAGE_BUDGET,
+        None,
         observe,
         #[cfg(test)]
         |_| {},
@@ -165,6 +166,7 @@ pub fn run_synthetic_startup_scheduled(
         entry_budget,
         quantum,
         crate::pe::DEFAULT_MAPPED_IMAGE_BUDGET,
+        None,
         observe,
     )
 }
@@ -179,6 +181,7 @@ pub fn run_synthetic_startup_scheduled_with_budget(
     entry_budget: usize,
     quantum: usize,
     mapped_image_budget: u64,
+    jit_cache: Option<&std::path::Path>,
     observe: impl FnMut(StartupEvent),
 ) -> Result<StartupResult, Box<dyn std::error::Error>> {
     run_startup_with(
@@ -187,6 +190,7 @@ pub fn run_synthetic_startup_scheduled_with_budget(
         imports,
         entry_budget,
         mapped_image_budget,
+        jit_cache,
         observe,
         #[cfg(test)]
         |_| {},
@@ -232,6 +236,7 @@ pub fn run_synthetic_startup_interpreted_scheduled(
         imports,
         entry_budget,
         crate::pe::DEFAULT_MAPPED_IMAGE_BUDGET,
+        None,
         observe,
         #[cfg(test)]
         |_| {},
@@ -283,6 +288,7 @@ pub fn run_synthetic_startup_scheduled_parallel(
         quantum,
         worker_count,
         crate::pe::DEFAULT_MAPPED_IMAGE_BUDGET,
+        None,
         observe,
     )
 }
@@ -298,6 +304,7 @@ pub fn run_synthetic_startup_scheduled_parallel_with_budget(
     quantum: usize,
     worker_count: usize,
     mapped_image_budget: u64,
+    jit_cache: Option<&std::path::Path>,
     observe: impl FnMut(StartupEvent),
 ) -> Result<StartupResult, Box<dyn std::error::Error>> {
     run_startup_with(
@@ -306,6 +313,7 @@ pub fn run_synthetic_startup_scheduled_parallel_with_budget(
         imports,
         entry_budget,
         mapped_image_budget,
+        jit_cache,
         observe,
         #[cfg(test)]
         |_| {},
@@ -357,13 +365,14 @@ enum StartupStage {
 }
 
 /// The shared startup, with the entry point left to the caller to run.
-#[cfg_attr(test, allow(clippy::too_many_arguments))]
+#[allow(clippy::too_many_arguments)]
 fn run_startup_with(
     bytes: &[u8],
     layout: StartupLayout,
     mut imports: ImportRegistry,
     entry_budget: usize,
     mapped_image_budget: u64,
+    jit_cache: Option<&std::path::Path>,
     mut observe: impl FnMut(StartupEvent),
     #[cfg(test)] mut stage_finished: impl FnMut(StartupStage),
     run_entry: impl FnOnce(
@@ -509,6 +518,9 @@ fn run_startup_with(
 
     let mut engine = DbtEngine::new_hosted()?;
     engine.set_import_registry(imports);
+    if let Some(dir) = jit_cache {
+        engine.attach_jit_cache_dir(dir, bytes)?;
+    }
 
     #[cfg(test)]
     stage_finished(StartupStage::SetupExecution);
@@ -835,6 +847,7 @@ mod tests {
                     imports,
                     1_000,
                     crate::pe::DEFAULT_MAPPED_IMAGE_BUDGET,
+                    None,
                     |_| {},
                     |stage| {
                         let now = Instant::now();

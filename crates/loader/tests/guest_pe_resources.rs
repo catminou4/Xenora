@@ -77,11 +77,12 @@ impl Guest {
     }
 
     fn new_with_exe(exe: &[u8]) -> Self {
-        let runtime = Arc::new(ResourceRuntime::new());
         let state = Arc::new(ServicesState::new(Arc::new(MockClock::new(0))));
         let mut registry = ImportRegistry::new();
         register_standard_services(&mut registry, Arc::clone(&state));
-        runtime.register(&mut registry, &state);
+        let runtime = state
+            .resource_runtime()
+            .expect("the standard registry serves resources");
 
         let mut store = ProvisionedModuleStore::new();
         store.insert("resources.exe", exe, &registry).unwrap();
@@ -800,11 +801,12 @@ fn run_compiled_resource_package(
     use xenora_loader::module_layout::{ModuleImageDescriptor, ModuleLayoutPlan};
     use xenora_loader::{PackageStartupLayout, ParsedPe, run_package_startup};
 
-    let runtime = Arc::new(ResourceRuntime::new());
     let state = Arc::new(ServicesState::new(Arc::new(MockClock::new(0))));
     let mut registry = ImportRegistry::new();
     register_standard_services(&mut registry, Arc::clone(&state));
-    runtime.register(&mut registry, &state);
+    let runtime = state
+        .resource_runtime()
+        .expect("the standard registry serves resources");
     let package = [
         PackageModule {
             file_name: "resource-api.exe",

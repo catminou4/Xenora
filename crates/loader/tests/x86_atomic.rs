@@ -96,6 +96,32 @@ fn low(bits: u32) -> u64 {
     u64::MAX >> (64 - bits)
 }
 
+/// Forms this campaign lowers with ARM64 LSE on Apple Silicon. The predicate
+/// is deliberately written from the opcode bytes, not from `is_native`, so it
+/// remains an independent performance-route oracle. Other lockable forms stay
+/// on the shared semantics.
+fn lse_lowered(code: &[u8]) -> bool {
+    let code: Vec<u8> = code
+        .iter()
+        .copied()
+        .filter(|byte| !matches!(byte, 0xF0 | 0x66 | 0x48 | 0x65))
+        .collect();
+    match code.as_slice() {
+        [0x0F, 0xC0 | 0xC1 | 0xB0 | 0xB1, ..] => true,
+        [0x86 | 0x87, ..] => true,
+        [0xFE | 0xFF, modrm, ..] => matches!((modrm >> 3) & 7, 0 | 1),
+        [0xF6 | 0xF7, modrm, ..] => (modrm >> 3) & 7 == 2,
+        [
+            0x00 | 0x01 | 0x08 | 0x09 | 0x10 | 0x11 | 0x18 | 0x19 | 0x20 | 0x21 | 0x28 | 0x29
+            | 0x30 | 0x31,
+            ..,
+        ] => true,
+        [0x80 | 0x81 | 0x83, modrm, ..] => matches!((modrm >> 3) & 7, 0..=6),
+        [0x0F, 0xBA, modrm, _, ..] => matches!((modrm >> 3) & 7, 5..=7),
+        _ => false,
+    }
+}
+
 #[test]
 fn lock_is_accepted_only_on_lockable_forms_with_a_memory_destination() {
     let accepted: &[&[u8]] = &[
@@ -118,7 +144,8 @@ fn lock_is_accepted_only_on_lockable_forms_with_a_memory_destination() {
             code.get((at - ENTRY) as usize).copied().ok_or(())
         })
         .unwrap();
-        assert!(insn.lock && !is_native(&insn), "{code:02X?}");
+        assert!(insn.lock, "{code:02X?}");
+        assert_eq!(is_native(&insn), lse_lowered(code), "{code:02X?}");
         assert_eq!(usize::from(insn.len), code.len(), "{code:02X?}");
 
         // The accumulator matches the operand, so each exchange stores RCX.
@@ -507,7 +534,8 @@ fn every_locked_form_gives_the_documented_result_at_every_width() {
                     code.get((byte - ENTRY) as usize).copied().ok_or(())
                 })
                 .unwrap();
-                assert!(insn.lock && !is_native(&insn), "{code:02X?}");
+                assert!(insn.lock, "{code:02X?}");
+                assert_eq!(is_native(&insn), lse_lowered(code), "{code:02X?}");
                 for run in both(&cpu, &memory, 1) {
                     let what = format!("{code:02X?} at {at:#x} on the {}", run.name);
                     assert_eq!(run.exit, ExitReason::StepLimitExceeded, "{what}");
@@ -537,7 +565,9 @@ fn every_locked_form_gives_the_documented_result_at_every_width() {
                         }
                     }
                     if run.name == "DBT" {
-                        assert_eq!(run.helpers, 1, "{what}");
+                        let bytes = u64::from(bits / 8);
+                        let fast = lse_lowered(code) && at % bytes == 0;
+                        assert_eq!(run.helpers, usize::from(!fast), "{what}");
                     }
                 }
             }
@@ -569,6 +599,47 @@ fn locked_arithmetic_spans_two_regions() {
     }
 }
 
+/// Deterministic differential coverage of the LSE/native and conservative
+/// fallback routes. The fixed tables above carry the independently documented
+/// expectations; this campaign uses the interpreter as the semantic oracle and
+/// compares every architectural state word plus the two data pages.
+#[test]
+fn locked_forms_random_differential_matches_the_interpreter() {
+    let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut random = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    for round in 0..10_000u64 {
+        let bits = [8, 16, 32, 64][(random() % 4) as usize];
+        let forms = locked_forms(bits);
+        let form = &forms[(random() % forms.len() as u64) as usize];
+        let bytes = u64::from(bits / 8);
+        // Three quarters are naturally aligned dense-memory fast paths; the
+        // rest exercise the runtime fallback without crossing out of the map.
+        let offset = if round % 4 == 0 {
+            0x81 + (random() % 0x700)
+        } else {
+            0x80 + (random() % 0x700) / bytes * bytes
+        };
+        let at = DATA + offset;
+        let mut cpu = CpuState::new(ENTRY, 0);
+        cpu.gpr[RCX] = random();
+        cpu.gpr[RSI] = at;
+        let mut flag = |bit: u64| random() & bit != 0;
+        cpu.flags = flags(flag(1), flag(2), flag(4), flag(8), flag(16), flag(32));
+        let mut memory = image(&form.code);
+        memory.write_u64(at, random()).unwrap();
+        let [interpreter, dbt] = both(&cpu, &memory, 1);
+        let what = format!("round {round}: {:02X?}", form.code);
+        assert_eq!(dbt.exit, interpreter.exit, "{what}");
+        assert_eq!(dbt.cpu, interpreter.cpu, "{what}");
+        assert_eq!(data(&dbt.memory), data(&interpreter.memory), "{what}");
+    }
+}
+
 #[test]
 fn compare_and_swap_loop_retries_then_fetch_and_add_follows() {
     // retry: lea rcx, [rax + 1]
@@ -597,9 +668,10 @@ fn compare_and_swap_loop_retries_then_fetch_and_add_follows() {
         assert_eq!(run.cpu.gpr[RDX], 42, "{}", run.name);
         assert_eq!(run.memory.read_u64(COUNTER).unwrap(), 47, "{}", run.name);
         assert_eq!(run.cpu.rip, ENTRY + code.len() as u64, "{}", run.name);
-        // Two exchanges and one addition, none lowered to ARM64 yet.
+        // Two exchanges and one addition stay on the LSE fast path in this
+        // aligned dense-memory scenario.
         if run.name == "DBT" {
-            assert_eq!(run.helpers, 3);
+            assert_eq!(run.helpers, 0);
         }
     }
 }

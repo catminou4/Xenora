@@ -7,12 +7,12 @@
 //! routines are refused because Xenora does not call guest memory allocators
 //! re-entrantly from these synchronous services.
 //!
-//! The FDI surface is deliberately bounded. `FDIIsCabinet` accepts a synthetic
-//! kernel file handle (the only meaningful opaque `hf` Xenora can inspect), and
+//! The functions here that start with `fdi_` are the older, bounded FDI reader
+//! of the synthetic drive. `FDICreate` with all seven file routines null
+//! selects it: `FDIIsCabinet` then accepts a synthetic kernel file handle, and
 //! `FDICopy` reads a cabinet stored in the synthetic VFS and extracts its files
-//! into the cabinet directory. Guest notify callbacks are not yet invoked; the
-//! service is therefore registered as partial rather than a complete FDI
-//! implementation.
+//! next to it without calling the notify routine. An FDI context created with
+//! real guest routines is served by `cabinet_guest.rs`, which also holds FCI.
 
 use crate::cpu::ExitReason;
 use crate::memory::{GuestMemory, MemoryError};
@@ -57,6 +57,8 @@ pub(crate) struct CabinetState {
     next: u64,
     codecs: BTreeMap<u64, CodecHandle>,
     fdi: BTreeMap<u64, bool>,
+    /// FDI and FCI contexts whose callers supplied real guest routines.
+    pub(super) guest: super::cabinet_guest::GuestCabinets,
 }
 
 type Outcome<T> = Result<T, ExitReason>;
@@ -486,7 +488,7 @@ fn normalize_vfs_path(text: &str) -> Option<String> {
     }
 }
 
-fn read_vfs_file(state: &ServicesState, path: &str) -> Option<Vec<u8>> {
+pub(super) fn read_vfs_file(state: &ServicesState, path: &str) -> Option<Vec<u8>> {
     let key = normalize_vfs_path(path)?;
     state
         .objects
@@ -546,9 +548,9 @@ pub(crate) fn fdi_is_cabinet(
         return Ok(false);
     };
     // FDICABINETINFO: LONG cbCabinet; USHORT cFolders; USHORT cFiles;
-    // USHORT setID; USHORT iCabinet; BOOL fReserve. The x64 public structure
-    // is padded to 16 bytes.
-    let mut record = [0u8; 16];
+    // USHORT setID; USHORT iCabinet; BOOL fReserve; BOOL hasprev; BOOL
+    // hasnext. The reader refuses chained cabinets, so both flags are clear.
+    let mut record = [0u8; 24];
     record[0..4].copy_from_slice(&cabinet.cabinet_size.to_le_bytes());
     record[4..6].copy_from_slice(&cabinet.folder_count.to_le_bytes());
     record[6..8].copy_from_slice(&cabinet.file_count.to_le_bytes());

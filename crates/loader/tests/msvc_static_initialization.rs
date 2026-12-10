@@ -54,6 +54,7 @@ fn start(
         registry,
         5_000_000,
         Some((Arc::clone(&state), quantum)),
+        None,
         |event| entry_events.push(event),
     );
     (result, state, entry_events)

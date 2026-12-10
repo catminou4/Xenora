@@ -64,6 +64,16 @@ impl FseTable {
                 position = (position + step) & mask;
             }
         }
+        // The walk visits every cell that is not a "less than 1" cell exactly
+        // once. After the last allocation the position steps on past any such
+        // cells (RFC 8878 section 4.1.1: they are skipped) and must be back at
+        // the start; stopping on a skipped cell is not a defect.
+        for _ in 0..size {
+            if !low_prob[position] {
+                break;
+            }
+            position = (position + step) & mask;
+        }
         if position != 0 {
             return Err(ZstdError::Corrupt);
         }
@@ -107,6 +117,19 @@ impl FseTable {
             }
         }
         Ok(Self { accuracy, cells })
+    }
+
+    /// Table accuracy log: the table has `1 << accuracy` states.
+    pub(crate) fn accuracy(&self) -> u32 {
+        self.accuracy
+    }
+
+    /// Decoding cell for `state` as `(symbol, bits, baseline)`. The encoder
+    /// derives its transitions from the same unique table the decoder uses.
+    pub(crate) fn cell(&self, state: usize) -> Option<(u8, u8, u16)> {
+        self.cells
+            .get(state)
+            .map(|cell| (cell.symbol, cell.bits, cell.baseline))
     }
 
     pub(crate) fn initial(&self, bits: &mut BackwardBits<'_>) -> Result<usize> {
@@ -245,6 +268,28 @@ mod tests {
             FseTable::build(&[31, 2], 5),
             Err(ZstdError::Corrupt)
         ));
+    }
+
+    #[test]
+    fn many_less_than_one_cells_are_not_mistaken_for_an_incomplete_walk() {
+        // Twenty-three "less than 1" cells and nine single-cell symbols fill a
+        // 32-cell table. The final allocation lands on a position whose
+        // successor is one of the reserved cells; the table is still complete.
+        const COUNTS: [i16; 51] = [
+            -1, 0, 0, 0, -1, -1, -1, -1, 1, 0, -1, 0, 1, -1, 0, -1, 1, -1, 0, -1, 1, -1, -1, -1,
+            -1, -1, 0, 0, 0, 0, 1, 0, -1, 0, 0, -1, 0, 0, 0, -1, -1, 1, -1, -1, -1, 1, 1, 0, 1, 0,
+            -1,
+        ];
+        let table = FseTable::build(&COUNTS, 5).unwrap();
+        // Every cell must decode a present symbol.
+        for state in 0..32 {
+            let (symbol, _, _) = table.cell(state).unwrap();
+            assert_ne!(COUNTS[usize::from(symbol)], 0, "state {state}");
+        }
+        // A table whose counts do not fill it is still rejected.
+        let mut short = COUNTS;
+        short[8] = 0;
+        assert!(FseTable::build(&short, 5).is_err());
     }
 
     #[test]

@@ -12,8 +12,9 @@
 
 use std::collections::BTreeMap;
 use xenora_loader::cpu::{CpuState, ExecutionResult, ExitReason, Interpreter, RFlags};
-use xenora_loader::dbt::DbtEngine;
-use xenora_loader::memory::{GuestMemory, MemoryPermissions};
+use xenora_loader::dbt::{DbtEngine, is_native};
+use xenora_loader::memory::{GuestMemory, MemoryError, MemoryPermissions};
+use xenora_loader::x86_decode::decode;
 
 const ENTRY: u64 = 0x1000;
 const DATA: u64 = 0x2000;
@@ -312,4 +313,154 @@ fn gathers_match_the_independent_reference() {
         }
     }
     assert!(checked > 500, "{checked}");
+}
+
+/// Masked gather lanes make no access even when their index would leave the
+/// mapped region. When a later enabled lane faults, the lanes completed before
+/// it must match the interpreter exactly: data written, mask lane consumed and
+/// the faulting lane still masked. The comparison uses the complete CPU state
+/// rather than re-deriving the restart rules a second time.
+#[test]
+fn masked_gather_lanes_suppress_faults_and_partial_state_is_exact() {
+    let fixture = fixture();
+    let mut checked = 0;
+    for (text, code) in fixture.iter().filter(|(text, _)| text.contains("gather")) {
+        let form = parse(text);
+        if form.mask == form.dest || form.mask == form.indices || form.dest == form.indices {
+            continue;
+        }
+        let (data, index) = widths(form.name);
+        let length_bits = if form.wide_indices { 256 } else { 128 };
+        let lanes = if matches!(form.name, "vpgatherdd" | "vgatherdps") {
+            length_bits / 32
+        } else if matches!(
+            form.name,
+            "vpgatherqq" | "vgatherqpd" | "vpgatherqd" | "vgatherqps"
+        ) {
+            length_bits / 64
+        } else {
+            let l = code[2] & 4 != 0;
+            if l { 4 } else { 2 }
+        };
+        assert!(lanes >= 2, "{text}");
+        let base = if form.base { DATA + CENTER } else { 0 };
+        let good = (DATA + CENTER).cast_signed();
+        let bad = (DATA + 0x1000).cast_signed();
+        let lane_address =
+            |raw: i64| (base.cast_signed() + raw * form.scale.cast_signed() + form.disp) as u64;
+        let good_index = (good - base.cast_signed() - form.disp) / form.scale.cast_signed();
+        let bad_index = (bad - base.cast_signed() - form.disp) / form.scale.cast_signed();
+        assert_eq!(lane_address(good_index), DATA + CENTER, "{text}");
+        assert_eq!(lane_address(bad_index), DATA + 0x1000, "{text}");
+
+        for second_enabled in [false, true] {
+            let mut states = Vec::new();
+            for native in [false, true] {
+                let mut memory = GuestMemory::new();
+                memory
+                    .map_region_with_data(ENTRY, code.len(), MemoryPermissions::READ_EXECUTE, code)
+                    .unwrap();
+                memory
+                    .map_region(DATA, 0x1000, MemoryPermissions::READ_WRITE)
+                    .unwrap();
+                let mut pattern = [0u8; 0x1000];
+                for (offset, byte) in pattern.iter_mut().enumerate() {
+                    *byte = (offset as u8).wrapping_mul(37).wrapping_add(11);
+                }
+                memory.write_bytes(DATA, &pattern).unwrap();
+                let mut cpu = CpuState::new(ENTRY, 0);
+                cpu.gpr[6] = DATA + CENTER;
+                cpu.flags = RFlags::default();
+                let mut index_bytes = [0; 32];
+                let mut mask_bytes = [0; 32];
+                let mut dest_bytes = [0; 32];
+                for lane_index in 0..lanes {
+                    put(
+                        &mut index_bytes,
+                        index,
+                        lane_index,
+                        if lane_index == 0 {
+                            good_index
+                        } else {
+                            bad_index
+                        } as u64,
+                    );
+                    put(
+                        &mut dest_bytes,
+                        data,
+                        lane_index,
+                        0x5150 + lane_index as u64,
+                    );
+                }
+                put(&mut mask_bytes, data, 0, 1 << (8 * data - 1));
+                if second_enabled {
+                    put(&mut mask_bytes, data, 1, 1 << (8 * data - 1));
+                }
+                let place = |cpu: &mut CpuState, register: usize, bytes: &[u8; 32]| {
+                    cpu.xmm[register] = u128::from_le_bytes(bytes[..16].try_into().unwrap());
+                    cpu.ymm_high[register] = u128::from_le_bytes(bytes[16..].try_into().unwrap());
+                };
+                place(&mut cpu, form.indices, &index_bytes);
+                place(&mut cpu, form.mask, &mask_bytes);
+                place(&mut cpu, form.dest, &dest_bytes);
+                let result = if native {
+                    let insn = decode(ENTRY, |at| {
+                        code.get((at - ENTRY) as usize).copied().ok_or(())
+                    })
+                    .unwrap();
+                    assert!(is_native(&insn), "{text}");
+                    let mut dbt = DbtEngine::new(64 * 1024).unwrap();
+                    let result = dbt.run(&mut cpu.clone(), &mut memory, 1);
+                    assert_eq!(dbt.metrics.interpreter_fallbacks, 0, "{text}");
+                    result
+                } else {
+                    run(false, &cpu, &mut memory)
+                };
+                states.push((result.exit_reason, result.final_state));
+            }
+            assert_eq!(states[1], states[0], "{text} second={second_enabled}");
+            if second_enabled {
+                assert_eq!(
+                    states[1].0,
+                    ExitReason::MemoryFault(MemoryError::UnmappedAddress(DATA + 0x1000)),
+                    "{text}"
+                );
+            } else {
+                assert_eq!(states[1].0, ExitReason::StepLimitExceeded, "{text}");
+            }
+            checked += 1;
+        }
+    }
+    assert!(checked > 50, "{checked}");
+}
+
+/// Degenerate gathers whose destination, mask or index registers alias stay
+/// on the shared semantics. That is deliberate: their partial write ordering
+/// is exact there, and the DBT must not pretend they use the independent lane
+/// fast path.
+#[test]
+fn aliased_gather_registers_use_shared_semantics() {
+    let fixture = fixture();
+    let text = "vpgatherdd xmm3, dword ptr [rsi + xmm9*4], xmm3";
+    let code = &fixture[text];
+    let mut memory = GuestMemory::new();
+    memory
+        .map_region_with_data(ENTRY, code.len(), MemoryPermissions::READ_EXECUTE, code)
+        .unwrap();
+    memory
+        .map_region(DATA, 0x1000, MemoryPermissions::READ_WRITE)
+        .unwrap();
+    let mut cpu = CpuState::new(ENTRY, 0);
+    cpu.gpr[6] = DATA + CENTER;
+    cpu.xmm[3] = u128::MAX;
+    cpu.xmm[9] = 0;
+    let insn = decode(ENTRY, |at| {
+        code.get((at - ENTRY) as usize).copied().ok_or(())
+    })
+    .unwrap();
+    assert!(!is_native(&insn));
+    let mut dbt = DbtEngine::new(64 * 1024).unwrap();
+    let result = dbt.run(&mut cpu.clone(), &mut memory, 1);
+    assert_eq!(dbt.metrics.interpreter_fallbacks, 1);
+    assert_eq!(result.exit_reason, ExitReason::StepLimitExceeded);
 }

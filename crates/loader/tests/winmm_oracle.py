@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Independent expectations for the winmm tests.
+
+Nothing here calls the Rust code. The wave images are built from the public
+RIFF and WAVEFORMATEX layout, the µ-law samples from the ITU-T G.711 expansion,
+the device output from the documented decode rule (a signed 16-bit sample
+divided by 32768, an unsigned 8-bit sample offset by 128 and divided by 128,
+and a mono frame copied to both stereo channels), the MIDI note state from the
+status-byte rules of the MIDI 1.0 wire format, and the sequencer length from the
+tempo map of a Standard MIDI File 1.0.
+
+Run with --check to compare the committed vector file with a fresh run.
+"""
+
+from __future__ import annotations
+
+import argparse
+import pathlib
+import struct
+import sys
+
+VECTORS = pathlib.Path(__file__).with_name("vectors") / "winmm.txt"
+RATE = 48_000
+
+
+def mulaw_decode(code: int) -> int:
+    """ITU-T G.711 µ-law expansion."""
+    value = (~code) & 0xFF
+    sign = value & 0x80
+    exponent = (value >> 4) & 0x07
+    mantissa = value & 0x0F
+    sample = ((mantissa << 3) + 0x84) << exponent
+    sample -= 0x84
+    return -sample if sign else sample
+
+
+def f32_bits(value: float) -> int:
+    return struct.unpack("<I", struct.pack("<f", value))[0]
+
+
+def chunk(identifier: bytes, payload: bytes) -> bytes:
+    data = identifier + struct.pack("<I", len(payload)) + payload
+    if len(payload) & 1:
+        data += b"\x00"
+    return data
+
+
+def wave(fmt: bytes, data: bytes) -> bytes:
+    body = b"WAVE" + chunk(b"fmt ", fmt) + chunk(b"data", data)
+    return b"RIFF" + struct.pack("<I", len(body)) + body
+
+
+def pcm16_stereo() -> tuple[bytes, list[int]]:
+    frames = 64
+    samples: list[int] = []
+    for index in range(frames):
+        left = (index * 512) - 16384
+        right = 12000 - (index * 256)
+        samples.extend([left, right])
+    data = b"".join(struct.pack("<h", value) for value in samples)
+    fmt = struct.pack("<HHIIHH", 1, 2, RATE, RATE * 4, 4, 16)
+    output = [f32_bits(value / 32768.0) for value in samples]
+    return wave(fmt, data), output
+
+
+def u8_mono() -> tuple[bytes, list[int]]:
+    frames = 64
+    samples = [(index * 4) & 0xFF for index in range(frames)]
+    data = bytes(samples)
+    fmt = struct.pack("<HHIIHH", 1, 1, RATE, RATE, 1, 8)
+    output: list[int] = []
+    for value in samples:
+        level = f32_bits((value - 128) / 128.0)
+        output.extend([level, level])
+    return wave(fmt, data), output
+
+
+def mulaw_mono() -> tuple[bytes, list[int]]:
+    codes = [0xFF, 0x7F, 0x00, 0x80, 0x55, 0xAA, 0xFE, 0x01]
+    samples = [mulaw_decode(code) for code in codes]
+    data = bytes(codes)
+    fmt = struct.pack("<HHIIHHH", 7, 1, RATE, RATE, 1, 8, 0)
+    output: list[int] = []
+    for value in samples:
+        level = f32_bits(value / 32768.0)
+        output.extend([level, level])
+    return wave(fmt, data), output
+
+
+def standard_midi_file() -> tuple[bytes, int]:
+    """One track, 480 ticks per quarter, 500000 µs per quarter, four quarters."""
+    header = b"MThd" + struct.pack(">IHHH", 6, 0, 1, 480)
+    events = b""
+    events += b"\x00\xff\x51\x03" + (500_000).to_bytes(3, "big")
+    events += b"\x00\x90\x3c\x40"
+    events += b"\x8f\x00\x80\x3c\x40"  # 1920 ticks later, note off
+    events += b"\x00\xff\x2f\x00"
+    track = b"MTrk" + struct.pack(">I", len(events)) + events
+    # Four quarter notes at 500000 µs each.
+    return header + track, 2_000
+
+
+def midi_messages() -> list[tuple[int, list[tuple[int, int]]]]:
+    """Messages and the notes held after each one.
+
+    A short message packs the status byte in the low-order byte, then the first
+    data byte, then the second data byte, as `midiOutShortMsg` documents.
+    """
+    events = [
+        (0x90, 0x3C, 0x40),  # note on, channel 0, key 60
+        (0x90, 0x3C, 0x00),  # note on with zero velocity releases key 60
+        (0x91, 0x40, 0x7F),  # note on, channel 1, key 64
+        (0xB0, 0x7B, 0x00),  # controller 123 releases every note of channel 0
+        (0xC0, 0x05, 0x00),  # program change, no note change
+        (0xE0, 0x00, 0x40),  # pitch bend, no note change
+        (0xF8, 0x00, 0x00),  # real-time clock, no note change
+    ]
+    messages = [status | (first << 8) | (second << 16) for status, first, second in events]
+    held: list[tuple[int, int]] = []
+    output = []
+    for message, (status, first, second) in zip(messages, events):
+        channel = status & 0x0F
+        kind = status & 0xF0
+        if kind == 0x90 and second != 0:
+            if (channel, first) not in held:
+                held.append((channel, first))
+        elif kind == 0x80 or (kind == 0x90 and second == 0):
+            held = [note for note in held if note != (channel, first)]
+        elif kind == 0xB0 and first in (120, 123):
+            held = [note for note in held if note[0] != channel]
+        held.sort()
+        output.append((message, list(held)))
+    return output
+
+
+def build() -> str:
+    lines = [
+        "# Generated by winmm_oracle.py from the public RIFF, G.711, MIDI 1.0",
+        "# and Standard MIDI File 1.0 rules. Do not edit.",
+    ]
+    for name, (image, output) in [
+        ("pcm16", pcm16_stereo()),
+        ("u8", u8_mono()),
+        ("mulaw", mulaw_mono()),
+    ]:
+        lines.append(f"wav {name} {image.hex()}")
+        levels = " ".join(f"{bits:08x}" for bits in output)
+        lines.append(f"out {name} {levels}")
+    smf, length = standard_midi_file()
+    lines.append(f"smf {smf.hex()}")
+    lines.append(f"smf-length {length}")
+    for message, held in midi_messages():
+        notes = " ".join(f"{channel}:{key:02x}" for channel, key in held)
+        lines.append(f"midi {message:08x} {notes}".rstrip())
+    return "\n".join(lines) + "\n"
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", action="store_true")
+    arguments = parser.parse_args()
+    generated = build()
+    if arguments.check:
+        current = VECTORS.read_text() if VECTORS.exists() else ""
+        if current != generated:
+            print(f"{VECTORS} differs from a fresh run", file=sys.stderr)
+            return 1
+        print(f"{VECTORS} is current")
+        return 0
+    VECTORS.parent.mkdir(parents=True, exist_ok=True)
+    VECTORS.write_text(generated)
+    print(f"wrote {VECTORS}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

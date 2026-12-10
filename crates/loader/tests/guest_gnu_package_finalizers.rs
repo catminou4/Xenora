@@ -77,6 +77,7 @@ fn compiled_gnu_package_finalizes_each_static_once_in_order() {
                 registry,
                 20_000_000,
                 None,
+                None,
                 |event| events.push(event),
             );
 

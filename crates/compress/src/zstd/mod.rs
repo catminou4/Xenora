@@ -6,6 +6,7 @@
 //! length, table and backward bitstream is validated before use.
 
 mod bits;
+pub mod encode;
 mod fse;
 mod huffman;
 mod sequences;
@@ -764,7 +765,13 @@ fn decode_frame(
     let block_max = header.window_size.clamp(1, MAX_BLOCK_SIZE);
     let mut tables = dictionary.tables.clone();
     loop {
-        let raw_header = u32le(input, at)? & 0x00ff_ffff;
+        // The block header is three bytes. Reading four would reject a frame
+        // that ends with an empty last block and no checksum, which is how
+        // libzstd encodes empty input without a content checksum.
+        let header_bytes = input.get(at..at + 3).ok_or(ZstdError::Truncated)?;
+        let raw_header = u32::from(header_bytes[0])
+            | u32::from(header_bytes[1]) << 8
+            | u32::from(header_bytes[2]) << 16;
         at += 3;
         let last = raw_header & 1 != 0;
         let block_type = (raw_header >> 1) & 3;
@@ -884,6 +891,24 @@ mod tests {
     fn frame_header(fcs: usize) -> Vec<u8> {
         assert!(fcs < 256);
         vec![0x28, 0xb5, 0x2f, 0xfd, 0x20, fcs as u8]
+    }
+
+    #[test]
+    fn frame_ending_at_an_empty_last_block_header() {
+        // `zstd -c --no-check` of an empty file: single segment, content size
+        // 0, no checksum, and a last raw block of size 0 that is the final
+        // three bytes of the input.
+        let frame = [0x28, 0xb5, 0x2f, 0xfd, 0x20, 0x00, 0x01, 0x00, 0x00];
+        assert_eq!(decode_bounded(&frame, 0).unwrap(), b"");
+        assert_eq!(decode_bounded(&frame, 16).unwrap(), b"");
+        // One byte short is still truncated.
+        assert_eq!(decode_bounded(&frame[..8], 16), Err(ZstdError::Truncated));
+        // The same frame followed by a second frame.
+        let mut two = frame.to_vec();
+        two.extend_from_slice(&frame_header(3));
+        two.extend_from_slice(&[25, 0, 0]);
+        two.extend_from_slice(b"abc");
+        assert_eq!(decode_bounded(&two, 16).unwrap(), b"abc");
     }
 
     #[test]

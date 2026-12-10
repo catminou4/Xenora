@@ -97,6 +97,7 @@ fn codecvt_data_cells_have_the_same_identity_in_each_package_image() {
             registry,
             200_000,
             None,
+            None,
             |event| entry_events.push(event),
         );
 

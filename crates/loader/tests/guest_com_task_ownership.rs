@@ -87,6 +87,7 @@ fn com_task_memory_remains_owned_across_modules_and_aliases() {
                 imports,
                 1_000_000,
                 None,
+                None,
                 |event| entry_events.push(event),
             );
 

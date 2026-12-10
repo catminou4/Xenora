@@ -9,6 +9,7 @@
 //! - Virtual memory: `VirtualAlloc`, `VirtualFree`, `VirtualProtect`, `VirtualQuery`
 //! - Xbox physical memory: `XMemAlloc`, `XMemFree`
 
+mod acm;
 mod advapi;
 mod apu_memory;
 mod audio_hal_fixture;
@@ -18,6 +19,7 @@ mod bink_playback_fixture;
 mod bink_workers;
 mod bvh_fixture_bridge;
 mod cabinet;
+mod cabinet_guest;
 mod chad_dsp;
 mod codepages;
 mod com;
@@ -863,7 +865,11 @@ pub struct ServicesState {
     shares_object_table: bool,
     crt_startup: Mutex<crt_startup::CrtStartup>,
     winhttp: Mutex<winhttp::WinHttpHandles>,
-    winmm: Mutex<winmm::WinmmState>,
+    winmm: Mutex<winmm::Winmm>,
+    /// The admitted guest images' resource runtime, when the standard
+    /// registry serves `FindResource`-style lookups. `PlaySound` reads a
+    /// `WAVE` resource through it.
+    resources: Mutex<Option<Arc<crate::pe::resources::guest::ResourceRuntime>>>,
     dsound: Mutex<dsound::DirectSound>,
     legacy_audio: Mutex<legacy_audio::LegacyAudio>,
     xinput: Mutex<xinput::Slots>,
@@ -943,6 +949,13 @@ impl ServicesState {
             .lock()
             .expect("guest object state")
             .install_drive_file(path, bytes);
+    }
+
+    /// Read the bytes of a synthetic drive file after a run, for witnesses
+    /// whose guest saves an output that the harness then checks with code the
+    /// guest did not use. Returns `None` for a path the guest never wrote.
+    pub fn read_drive_file(&self, path: &str) -> Option<Vec<u8>> {
+        cabinet::read_vfs_file(self, path)
     }
 
     /// Select the host root below which local XGameSave providers persist.
@@ -1172,6 +1185,7 @@ impl ServicesState {
             crt_startup: Mutex::default(),
             winhttp: Mutex::default(),
             winmm: Mutex::default(),
+            resources: Mutex::default(),
             dsound: Mutex::default(),
             legacy_audio: Mutex::default(),
             xinput: Mutex::default(),
@@ -1933,6 +1947,76 @@ fn cell_memory(result: Result<u64, ExitReason>) -> Result<u64, MemoryError> {
 
 /// Register the services generated from `runtime/services.txt` and the
 /// hand-written fixture services.
+impl ServicesState {
+    /// Attach the resource runtime that resolves a guest image's resources.
+    /// `ResourceRuntime::register` calls this once per process registry.
+    pub fn attach_resources(&self, runtime: Arc<crate::pe::resources::guest::ResourceRuntime>) {
+        *self.resources.lock().expect("resource runtime") = Some(runtime);
+    }
+
+    /// The attached resource runtime, when this process serves resources.
+    pub fn resource_runtime(&self) -> Option<Arc<crate::pe::resources::guest::ResourceRuntime>> {
+        self.resources.lock().expect("resource runtime").clone()
+    }
+
+    /// Read the bytes of a `WAVE` resource of an admitted image. `sound` is
+    /// the integer identifier the call passes, or the address of its name in
+    /// the encoding the caller selected.
+    pub fn wave_resource(
+        &self,
+        module: u64,
+        sound: u64,
+        wide: bool,
+        memory: &GuestMemory,
+    ) -> Option<Vec<u8>> {
+        use crate::pe::resources::ResourceIdentifier;
+        let name = if sound <= u64::from(u16::MAX) {
+            ResourceIdentifier::Id(sound as u32)
+        } else {
+            let text = if wide {
+                winmm::read_wide(memory, sound, 1024)
+            } else {
+                winmm::read_ascii(memory, sound, 1024)
+            }
+            .ok()?;
+            ResourceIdentifier::Name(text.encode_utf16().collect())
+        };
+        self.resource_runtime()?.wave_bytes(module, &name).ok()
+    }
+
+    /// Take at most `frames` stereo frames of the sound `PlaySound` and MCI
+    /// rendered. The frames are interleaved 48 kHz stereo.
+    pub fn drain_winmm_pcm(&self, frames: usize) -> Vec<f32> {
+        self.winmm().drain(frames)
+    }
+
+    /// The MIDI notes a guest started and has not released, as (channel, key).
+    pub fn winmm_midi_notes(&self) -> Vec<(u8, u8)> {
+        self.winmm()
+            .active_notes()
+            .into_iter()
+            .map(|note| (note.channel, note.key))
+            .collect()
+    }
+
+    /// The mixer gain the `winmm` device applies, as (left, right, muted).
+    pub fn winmm_volume(&self) -> (u16, u16, bool) {
+        let device = self.winmm();
+        (device.left, device.right, device.mute)
+    }
+
+    /// Put a file on the synthetic drive, as a host that supplies a sound
+    /// does before the guest plays it. The name follows the drive rules: a
+    /// bare name, or a `C:\` path.
+    pub fn seed_guest_file(&self, path: &str, bytes: &[u8]) -> bool {
+        let Some(key) = ObjectState::drive_path(path.as_bytes()) else {
+            return false;
+        };
+        let mut objects = self.objects.lock().expect("guest object state");
+        objects.drive_create(&key) && objects.drive_write(&key, 0, bytes) == Some(true)
+    }
+}
+
 pub fn register_standard_services(registry: &mut ImportRegistry, state: Arc<ServicesState>) {
     registry.process_state = Some(Arc::clone(&state));
     // Model the default terminate/abort path only, never return to the caller.
@@ -1952,6 +2036,10 @@ pub fn register_standard_services(registry: &mut ImportRegistry, state: Arc<Serv
     msvc_exception_data::register(registry);
     msvc_rtti::register(registry);
     crate::runtime_table::register(registry, &state);
+    // Resource lookups belong to the standard process: `PlaySound` reads a
+    // `WAVE` resource through the same runtime that serves `FindResource`.
+    let resources = Arc::new(crate::pe::resources::guest::ResourceRuntime::new());
+    resources.register(registry, &state);
     xuser::register(registry, &state);
     xgamesave::register(registry, &state);
     com_ext::register_object_methods(registry, &state);
@@ -2542,6 +2630,845 @@ pub fn register_standard_services(registry: &mut ImportRegistry, state: Arc<Serv
 /// Implementations behind the generated adapters. A failure the guest can
 /// observe sets its last error; `Err` stops the guest.
 pub(crate) mod handlers {
+    /// acmGetVersion answers the packed version of the manager.
+    pub fn acm_get_version(_context: &mut ServiceContext<'_>) -> Outcome<u64> {
+        Ok(super::acm::acm_get_version())
+    }
+
+    /// acmMetrics answers the documented metrics of the one built-in driver.
+    pub fn acm_metrics(
+        context: &mut ServiceContext<'_>,
+        _handle: u64,
+        metric: u64,
+        output: u64,
+    ) -> Outcome<u64> {
+        let teb = context.teb;
+        super::acm::acm_metrics_typed(context.state, context.memory, teb, metric, output)
+    }
+
+    /// acmDriverOpen opens the built-in driver.
+    pub fn acm_driver_open(
+        context: &mut ServiceContext<'_>,
+        handle_out: u64,
+        driver: u64,
+        flags: u64,
+    ) -> Outcome<u64> {
+        let teb = context.teb;
+        super::acm::acm_driver_open_typed(
+            context.state,
+            context.memory,
+            teb,
+            handle_out,
+            driver,
+            flags,
+        )
+    }
+
+    /// acmDriverClose closes a driver handle.
+    pub fn acm_driver_close(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        flags: u64,
+    ) -> Outcome<u64> {
+        let teb = context.teb;
+        super::acm::acm_driver_close_typed(context.state, teb, handle, flags)
+    }
+
+    /// acmFormatSuggest proposes a destination format.
+    pub fn acm_format_suggest(
+        context: &mut ServiceContext<'_>,
+        source: u64,
+        dest: u64,
+        dest_size: u64,
+        flags: u64,
+    ) -> Outcome<u64> {
+        let teb = context.teb;
+        super::acm::acm_format_suggest_typed(
+            context.state,
+            context.memory,
+            teb,
+            source,
+            dest,
+            dest_size,
+            flags,
+        )
+    }
+
+    /// acmStreamOpen opens a conversion stream.
+    #[allow(clippy::too_many_arguments)]
+    pub fn acm_stream_open(
+        context: &mut ServiceContext<'_>,
+        handle_out: u64,
+        source: u64,
+        dest: u64,
+        filter: u64,
+        callback: u64,
+        instance: u64,
+        flags: u64,
+    ) -> Outcome<u64> {
+        let teb = context.teb;
+        super::acm::acm_stream_open_typed(
+            context.state,
+            context.memory,
+            teb,
+            handle_out,
+            source,
+            dest,
+            filter,
+            callback,
+            instance,
+            flags,
+        )
+    }
+
+    /// acmStreamClose releases a conversion stream.
+    pub fn acm_stream_close(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        flags: u64,
+    ) -> Outcome<u64> {
+        let teb = context.teb;
+        super::acm::acm_stream_close_typed(context.state, context.memory, teb, handle, flags)
+    }
+
+    /// acmStreamSize answers the destination size of a source size.
+    pub fn acm_stream_size(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        source_bytes: u64,
+        size_out: u64,
+        flags: u64,
+    ) -> Outcome<u64> {
+        let teb = context.teb;
+        super::acm::acm_stream_size_typed(
+            context.state,
+            context.memory,
+            teb,
+            handle,
+            source_bytes,
+            size_out,
+            flags,
+        )
+    }
+
+    /// acmStreamMessage refuses driver messages.
+    pub fn acm_stream_message(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        message: u64,
+        param1: u64,
+        param2: u64,
+    ) -> Outcome<u64> {
+        let teb = context.teb;
+        super::acm::acm_stream_message_typed(context.state, teb, handle, message, param1, param2)
+    }
+
+    /// acmStreamPrepareHeader validates a stream header.
+    pub fn acm_stream_prepare_header(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        header: u64,
+        size: u64,
+        flags: u64,
+    ) -> Outcome<u64> {
+        let teb = context.teb;
+        super::acm::acm_stream_prepare_typed(
+            context.state,
+            context.memory,
+            teb,
+            handle,
+            header,
+            size,
+            flags,
+        )
+    }
+
+    /// acmStreamUnprepareHeader clears the prepared flag.
+    pub fn acm_stream_unprepare_header(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        header: u64,
+        size: u64,
+        flags: u64,
+    ) -> Outcome<u64> {
+        let teb = context.teb;
+        super::acm::acm_stream_unprepare_typed(
+            context.state,
+            context.memory,
+            teb,
+            handle,
+            header,
+            size,
+            flags,
+        )
+    }
+
+    /// acmStreamConvert converts the prepared source bytes.
+    pub fn acm_stream_convert(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        header: u64,
+        flags: u64,
+    ) -> Outcome<u64> {
+        let teb = context.teb;
+        super::acm::acm_stream_convert_typed(
+            context.state,
+            context.memory,
+            teb,
+            handle,
+            header,
+            flags,
+        )
+    }
+
+    /// acmDriverEnum needs a guest callback, which this service does not run.
+    pub fn acm_driver_enum(
+        context: &mut ServiceContext<'_>,
+        callback: u64,
+        instance: u64,
+        flags: u64,
+    ) -> Outcome<u64> {
+        let _ = (instance, flags);
+        let teb = context.teb;
+        super::acm::acm_not_supported_typed(context.state, teb, callback)
+    }
+
+    /// acmDriverDetails needs a driver table this service does not have.
+    pub fn acm_driver_details(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        details: u64,
+        flags: u64,
+    ) -> Outcome<u64> {
+        let _ = flags;
+        if details == 0 {
+            let teb = context.teb;
+            return super::acm::acm_not_supported_typed(context.state, teb, 0);
+        }
+        super::acm::acm_not_supported_typed(context.state, context.teb, handle)
+    }
+
+    /// acmDriverAdd cannot install a driver.
+    pub fn acm_driver_add(
+        context: &mut ServiceContext<'_>,
+        handle_out: u64,
+        instance: u64,
+        name: u64,
+        flags: u64,
+    ) -> Outcome<u64> {
+        let _ = (instance, name, flags);
+        super::acm::acm_not_supported_typed(context.state, context.teb, handle_out)
+    }
+
+    /// acmDriverRemove cannot remove a driver.
+    pub fn acm_driver_remove(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        flags: u64,
+    ) -> Outcome<u64> {
+        let _ = flags;
+        super::acm::acm_not_supported_typed(context.state, context.teb, handle)
+    }
+
+    /// acmDriverPriority cannot change a driver priority.
+    pub fn acm_driver_priority(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        priority: u64,
+        flags: u64,
+    ) -> Outcome<u64> {
+        let _ = (priority, flags);
+        super::acm::acm_not_supported_typed(context.state, context.teb, handle)
+    }
+
+    /// acmFormatEnum needs a guest callback, which this service does not run.
+    pub fn acm_format_enum(
+        context: &mut ServiceContext<'_>,
+        details: u64,
+        callback: u64,
+        instance: u64,
+        flags: u64,
+    ) -> Outcome<u64> {
+        let _ = (details, instance, flags);
+        super::acm::acm_not_supported_typed(context.state, context.teb, callback)
+    }
+
+    /// acmFormatDetails has no format table to describe.
+    pub fn acm_format_details(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        details: u64,
+        flags: u64,
+    ) -> Outcome<u64> {
+        let _ = (details, flags);
+        super::acm::acm_not_supported_typed(context.state, context.teb, handle)
+    }
+
+    /// acmFormatTagEnum needs a guest callback, which this service does not run.
+    pub fn acm_format_tag_enum(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        details: u64,
+        callback: u64,
+        instance: u64,
+        flags: u64,
+    ) -> Outcome<u64> {
+        let _ = (handle, details, instance, flags);
+        super::acm::acm_not_supported_typed(context.state, context.teb, callback)
+    }
+
+    /// acmFilterEnum needs a guest callback, which this service does not run.
+    pub fn acm_filter_enum(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        details: u64,
+        callback: u64,
+        instance: u64,
+        flags: u64,
+    ) -> Outcome<u64> {
+        let _ = (handle, details, instance, flags);
+        super::acm::acm_not_supported_typed(context.state, context.teb, callback)
+    }
+
+    /// acmFilterDetails has no filter table to describe.
+    pub fn acm_filter_details(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        details: u64,
+        flags: u64,
+    ) -> Outcome<u64> {
+        let _ = (details, flags);
+        super::acm::acm_not_supported_typed(context.state, context.teb, handle)
+    }
+
+    /// midiOutGetNumDevs reports the one port.
+    pub fn midi_out_get_num_devs(_context: &mut ServiceContext<'_>) -> Outcome<u32> {
+        Ok(super::winmm::midi::midi_out_get_num_devs())
+    }
+
+    /// midiOutGetDevCapsW describes the port.
+    pub fn midi_out_get_dev_caps_w(
+        context: &mut ServiceContext<'_>,
+        device: u64,
+        caps: u64,
+        size: u32,
+    ) -> Outcome<u32> {
+        Ok(super::winmm::midi::midi_out_get_dev_caps(
+            context.memory,
+            device,
+            caps,
+            size,
+            true,
+        ))
+    }
+
+    /// midiOutGetDevCapsA describes the port with a narrow name.
+    pub fn midi_out_get_dev_caps_a(
+        context: &mut ServiceContext<'_>,
+        device: u64,
+        caps: u64,
+        size: u32,
+    ) -> Outcome<u32> {
+        Ok(super::winmm::midi::midi_out_get_dev_caps(
+            context.memory,
+            device,
+            caps,
+            size,
+            false,
+        ))
+    }
+
+    /// midiOutOpen opens a stream on the port.
+    pub fn midi_out_open(
+        context: &mut ServiceContext<'_>,
+        handle_out: u64,
+        device: u64,
+        callback: u64,
+        flags: u32,
+    ) -> Outcome<u32> {
+        let mut winmm = context.state.winmm();
+        Ok(super::winmm::midi::midi_out_open(
+            &mut winmm,
+            context.memory,
+            handle_out,
+            device,
+            callback,
+            flags,
+        ))
+    }
+
+    /// midiOutClose releases a stream.
+    pub fn midi_out_close(context: &mut ServiceContext<'_>, handle: u64) -> Outcome<u32> {
+        let mut winmm = context.state.winmm();
+        Ok(super::winmm::midi::midi_out_close(&mut winmm, handle))
+    }
+
+    /// midiOutShortMsg sends one short message.
+    pub fn midi_out_short_msg(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        message: u32,
+    ) -> Outcome<u32> {
+        let mut winmm = context.state.winmm();
+        Ok(super::winmm::midi::midi_out_short_msg(
+            &mut winmm, handle, message,
+        ))
+    }
+
+    /// midiOutLongMsg sends one system-exclusive message.
+    pub fn midi_out_long_msg(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        header: u64,
+        size: u32,
+    ) -> Outcome<u32> {
+        let mut winmm = context.state.winmm();
+        Ok(super::winmm::midi::midi_out_long_msg(
+            &mut winmm,
+            context.memory,
+            handle,
+            header,
+            size,
+        ))
+    }
+
+    /// midiOutPrepareHeader prepares a header.
+    pub fn midi_out_prepare_header(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        header: u64,
+        size: u32,
+    ) -> Outcome<u32> {
+        let mut winmm = context.state.winmm();
+        Ok(super::winmm::midi::midi_out_prepare_header(
+            &mut winmm,
+            context.memory,
+            handle,
+            header,
+            size,
+        ))
+    }
+
+    /// midiOutUnprepareHeader releases a prepared header.
+    pub fn midi_out_unprepare_header(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        header: u64,
+        size: u32,
+    ) -> Outcome<u32> {
+        let mut winmm = context.state.winmm();
+        Ok(super::winmm::midi::midi_out_unprepare_header(
+            &mut winmm,
+            context.memory,
+            handle,
+            header,
+            size,
+        ))
+    }
+
+    /// midiOutReset releases every note of the stream.
+    pub fn midi_out_reset(context: &mut ServiceContext<'_>, handle: u64) -> Outcome<u32> {
+        let mut winmm = context.state.winmm();
+        Ok(super::winmm::midi::midi_out_reset(&mut winmm, handle))
+    }
+
+    /// midiOutGetVolume answers the stream volume.
+    pub fn midi_out_get_volume(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        output: u64,
+    ) -> Outcome<u32> {
+        let mut winmm = context.state.winmm();
+        Ok(super::winmm::midi::midi_out_get_volume(
+            &mut winmm,
+            context.memory,
+            handle,
+            output,
+        ))
+    }
+
+    /// midiOutSetVolume sets the stream volume.
+    pub fn midi_out_set_volume(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        volume: u32,
+    ) -> Outcome<u32> {
+        let mut winmm = context.state.winmm();
+        Ok(super::winmm::midi::midi_out_set_volume(
+            &mut winmm, handle, volume,
+        ))
+    }
+
+    /// midiOutGetID answers the device identifier of a stream.
+    pub fn midi_out_get_id(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        output: u64,
+    ) -> Outcome<u32> {
+        let mut winmm = context.state.winmm();
+        Ok(super::winmm::midi::midi_out_get_id(
+            &mut winmm,
+            context.memory,
+            handle,
+            output,
+        ))
+    }
+
+    /// mixerGetNumDevs reports the one mixer.
+    pub fn mixer_get_num_devs(_context: &mut ServiceContext<'_>) -> Outcome<u32> {
+        Ok(super::winmm::mixer::mixer_get_num_devs())
+    }
+
+    /// mixerOpen opens the mixer.
+    pub fn mixer_open(
+        context: &mut ServiceContext<'_>,
+        handle_out: u64,
+        device: u64,
+        callback: u64,
+        flags: u32,
+    ) -> Outcome<u32> {
+        let mut winmm = context.state.winmm();
+        Ok(super::winmm::mixer::mixer_open(
+            &mut winmm,
+            context.memory,
+            handle_out,
+            device,
+            callback,
+            flags,
+        ))
+    }
+
+    /// mixerClose releases the mixer.
+    pub fn mixer_close(context: &mut ServiceContext<'_>, handle: u64) -> Outcome<u32> {
+        let mut winmm = context.state.winmm();
+        Ok(super::winmm::mixer::mixer_close(&mut winmm, handle))
+    }
+
+    /// mixerGetDevCapsW describes the mixer.
+    pub fn mixer_get_dev_caps_w(
+        context: &mut ServiceContext<'_>,
+        device: u64,
+        caps: u64,
+        size: u32,
+    ) -> Outcome<u32> {
+        let winmm = context.state.winmm();
+        Ok(super::winmm::mixer::mixer_get_dev_caps(
+            &winmm,
+            context.memory,
+            device,
+            caps,
+            size,
+            true,
+        ))
+    }
+
+    /// mixerGetDevCapsA describes the mixer with a narrow name.
+    pub fn mixer_get_dev_caps_a(
+        context: &mut ServiceContext<'_>,
+        device: u64,
+        caps: u64,
+        size: u32,
+    ) -> Outcome<u32> {
+        let winmm = context.state.winmm();
+        Ok(super::winmm::mixer::mixer_get_dev_caps(
+            &winmm,
+            context.memory,
+            device,
+            caps,
+            size,
+            false,
+        ))
+    }
+
+    /// mixerGetLineInfoW describes a line.
+    pub fn mixer_get_line_info_w(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        line: u64,
+        flags: u32,
+    ) -> Outcome<u32> {
+        let mut winmm = context.state.winmm();
+        Ok(super::winmm::mixer::mixer_get_line_info(
+            &mut winmm,
+            context.memory,
+            handle,
+            line,
+            flags,
+            true,
+        ))
+    }
+
+    /// mixerGetLineInfoA describes a line with narrow names.
+    pub fn mixer_get_line_info_a(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        line: u64,
+        flags: u32,
+    ) -> Outcome<u32> {
+        let mut winmm = context.state.winmm();
+        Ok(super::winmm::mixer::mixer_get_line_info(
+            &mut winmm,
+            context.memory,
+            handle,
+            line,
+            flags,
+            false,
+        ))
+    }
+
+    /// mixerGetLineControlsW lists the controls of a line.
+    pub fn mixer_get_line_controls_w(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        controls: u64,
+        flags: u32,
+    ) -> Outcome<u32> {
+        let mut winmm = context.state.winmm();
+        Ok(super::winmm::mixer::mixer_get_line_controls(
+            &mut winmm,
+            context.memory,
+            handle,
+            controls,
+            flags,
+            true,
+        ))
+    }
+
+    /// mixerGetLineControlsA lists the controls with narrow names.
+    pub fn mixer_get_line_controls_a(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        controls: u64,
+        flags: u32,
+    ) -> Outcome<u32> {
+        let mut winmm = context.state.winmm();
+        Ok(super::winmm::mixer::mixer_get_line_controls(
+            &mut winmm,
+            context.memory,
+            handle,
+            controls,
+            flags,
+            false,
+        ))
+    }
+
+    /// mixerGetControlDetailsW reads a control value.
+    pub fn mixer_get_control_details_w(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        details: u64,
+        flags: u32,
+    ) -> Outcome<u32> {
+        let mut winmm = context.state.winmm();
+        Ok(super::winmm::mixer::mixer_get_control_details(
+            &mut winmm,
+            context.memory,
+            handle,
+            details,
+            flags,
+        ))
+    }
+
+    /// mixerGetControlDetailsA reads a control value.
+    pub fn mixer_get_control_details_a(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        details: u64,
+        flags: u32,
+    ) -> Outcome<u32> {
+        let mut winmm = context.state.winmm();
+        Ok(super::winmm::mixer::mixer_get_control_details(
+            &mut winmm,
+            context.memory,
+            handle,
+            details,
+            flags,
+        ))
+    }
+
+    /// mixerSetControlDetails writes a control value.
+    pub fn mixer_set_control_details(
+        context: &mut ServiceContext<'_>,
+        handle: u64,
+        details: u64,
+        flags: u32,
+    ) -> Outcome<u32> {
+        let mut winmm = context.state.winmm();
+        Ok(super::winmm::mixer::mixer_set_control_details(
+            &mut winmm,
+            context.memory,
+            handle,
+            details,
+            flags,
+        ))
+    }
+
+    /// mciSendStringW runs one command string.
+    pub fn mci_send_string_w(
+        context: &mut ServiceContext<'_>,
+        command: u64,
+        buffer: u64,
+        length: u32,
+        _callback: u64,
+    ) -> Outcome<u32> {
+        let mut winmm = context.state.winmm();
+        Ok(super::winmm::mci::mci_send_string(
+            &mut winmm,
+            context.state,
+            context.memory,
+            command,
+            buffer,
+            length,
+            true,
+        ))
+    }
+
+    /// mciSendStringA runs one narrow command string.
+    pub fn mci_send_string_a(
+        context: &mut ServiceContext<'_>,
+        command: u64,
+        buffer: u64,
+        length: u32,
+        _callback: u64,
+    ) -> Outcome<u32> {
+        let mut winmm = context.state.winmm();
+        Ok(super::winmm::mci::mci_send_string(
+            &mut winmm,
+            context.state,
+            context.memory,
+            command,
+            buffer,
+            length,
+            false,
+        ))
+    }
+
+    /// mciGetErrorStringW describes an MCI error.
+    pub fn mci_get_error_string_w(
+        context: &mut ServiceContext<'_>,
+        error: u32,
+        buffer: u64,
+        length: u32,
+    ) -> Outcome<bool> {
+        Ok(super::winmm::mci::mci_get_error_string(
+            context.memory,
+            error,
+            buffer,
+            length,
+            true,
+        ))
+    }
+
+    /// mciGetErrorStringA describes an MCI error with a narrow string.
+    pub fn mci_get_error_string_a(
+        context: &mut ServiceContext<'_>,
+        error: u32,
+        buffer: u64,
+        length: u32,
+    ) -> Outcome<bool> {
+        Ok(super::winmm::mci::mci_get_error_string(
+            context.memory,
+            error,
+            buffer,
+            length,
+            false,
+        ))
+    }
+
+    /// mciGetDeviceIDW answers the identifier of an open alias.
+    pub fn mci_get_device_id_w(context: &mut ServiceContext<'_>, name: u64) -> Outcome<u32> {
+        let winmm = context.state.winmm();
+        Ok(super::winmm::mci::mci_get_device_id(
+            &winmm,
+            context.memory,
+            name,
+            true,
+        ))
+    }
+
+    /// mciGetDeviceIDA answers the identifier of an open alias.
+    pub fn mci_get_device_id_a(context: &mut ServiceContext<'_>, name: u64) -> Outcome<u32> {
+        let winmm = context.state.winmm();
+        Ok(super::winmm::mci::mci_get_device_id(
+            &winmm,
+            context.memory,
+            name,
+            false,
+        ))
+    }
+
+    /// PlaySoundW plays a file or an image.
+    pub fn play_sound_w(
+        context: &mut ServiceContext<'_>,
+        sound: u64,
+        module: u64,
+        flags: u32,
+    ) -> Outcome<bool> {
+        let mut winmm = context.state.winmm();
+        Ok(super::winmm::playsound::play_sound(
+            &mut winmm,
+            context.state,
+            context.memory,
+            sound,
+            module,
+            flags,
+            true,
+        ))
+    }
+
+    /// PlaySoundA plays a narrow name or an image.
+    pub fn play_sound_a(
+        context: &mut ServiceContext<'_>,
+        sound: u64,
+        module: u64,
+        flags: u32,
+    ) -> Outcome<bool> {
+        let mut winmm = context.state.winmm();
+        Ok(super::winmm::playsound::play_sound(
+            &mut winmm,
+            context.state,
+            context.memory,
+            sound,
+            module,
+            flags,
+            false,
+        ))
+    }
+
+    /// sndPlaySoundW plays a file or an image, asynchronous by default.
+    pub fn snd_play_sound_w(
+        context: &mut ServiceContext<'_>,
+        sound: u64,
+        flags: u32,
+    ) -> Outcome<bool> {
+        let mut winmm = context.state.winmm();
+        Ok(super::winmm::playsound::snd_play_sound(
+            &mut winmm,
+            context.state,
+            context.memory,
+            sound,
+            flags,
+            true,
+        ))
+    }
+
+    /// sndPlaySoundA plays a narrow name or an image.
+    pub fn snd_play_sound_a(
+        context: &mut ServiceContext<'_>,
+        sound: u64,
+        flags: u32,
+    ) -> Outcome<bool> {
+        let mut winmm = context.state.winmm();
+        Ok(super::winmm::playsound::snd_play_sound(
+            &mut winmm,
+            context.state,
+            context.memory,
+            sound,
+            flags,
+            false,
+        ))
+    }
+
     pub(crate) use super::advapi::asymmetric::{
         bcrypt_derive_key, bcrypt_destroy_secret, bcrypt_export_key, bcrypt_finalize_key_pair,
         bcrypt_generate_key_pair, bcrypt_import_key_pair, bcrypt_secret_agreement,
@@ -2562,9 +3489,12 @@ pub(crate) mod handlers {
     };
     pub(crate) use super::cabinet::{
         close_compressor, close_decompressor, compress, create_compressor, create_decompressor,
-        decompress, fdi_copy, fdi_create, fdi_destroy, fdi_is_cabinet,
-        query_compressor_information, query_decompressor_information, reset_compressor,
+        decompress, query_compressor_information, query_decompressor_information, reset_compressor,
         reset_decompressor, set_compressor_information, set_decompressor_information,
+    };
+    pub(crate) use super::cabinet_guest::{
+        fci_add_file, fci_create, fci_destroy, fci_flush_cabinet, fci_flush_folder, fdi_copy,
+        fdi_create, fdi_destroy, fdi_is_cabinet,
     };
     pub(crate) use super::crypt32::{
         cert_free_certificate_chain, cert_get_certificate_chain, cert_get_name_string_a,
@@ -2661,9 +3591,9 @@ pub(crate) mod handlers {
     };
 
     pub(crate) use super::winmm::{
-        aux_get_num_devs, joy_get_pos_ex, midi_in_get_num_devs, midi_out_get_num_devs,
-        time_begin_period, time_end_period, time_get_dev_caps, time_get_system_time, time_get_time,
-        time_kill_event, time_set_event, wave_in_get_num_devs, wave_out_get_num_devs,
+        aux_get_num_devs, joy_get_pos_ex, midi_in_get_num_devs, time_begin_period, time_end_period,
+        time_get_dev_caps, time_get_system_time, time_get_time, time_kill_event, time_set_event,
+        wave_in_get_num_devs, wave_out_get_num_devs,
     };
 
     pub(crate) use super::modules::{

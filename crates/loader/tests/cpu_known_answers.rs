@@ -56,6 +56,7 @@ use xenora_loader::cpu::{CpuState, ExitReason, Interpreter, Mxcsr, RFlags, X87St
 use xenora_loader::dbt::{DbtEngine, is_guarded_native, is_native};
 use xenora_loader::memory::{GuestMemory, MemoryError, MemoryPermissions};
 use xenora_loader::x86_decode::{Insn, RmOperand, Segment, decode};
+use xenora_loader::x86_table::Op;
 
 const CODE: u64 = 0x40_0000;
 const DATA: u64 = 0x50_0000;
@@ -3943,6 +3944,48 @@ fn unsupported_forms_are_refused_without_changing_state() {
     }
 }
 
+/// Whether a guarded native instruction takes its shared-semantics branch for
+/// this input. LSE atomics do so when the runtime resolver cannot use one
+/// naturally aligned dense target; the fixture's data region is dense, so the
+/// independent predictor only needs the architectural effective alignment.
+fn guarded_native_uses_helper(insn: &Insn, cpu: &CpuState, memory: &GuestMemory) -> bool {
+    let atomic = matches!(insn.rm, Some(RmOperand::Mem(_)))
+        && (insn.lock || insn.op == Op::Xchg)
+        && matches!(
+            insn.op,
+            Op::Add
+                | Op::Or
+                | Op::And
+                | Op::Xor
+                | Op::Xadd
+                | Op::Xchg
+                | Op::Cmpxchg
+                | Op::Bts
+                | Op::Btr
+                | Op::Btc
+        );
+    if atomic {
+        let RmOperand::Mem(mem) = insn.rm.unwrap() else {
+            unreachable!()
+        };
+        let base = mem.base.map_or(0, |reg| cpu.gpr[usize::from(reg)]);
+        let index = mem
+            .index
+            .map_or(0, |(reg, scale)| cpu.gpr[usize::from(reg)] << scale);
+        let mut address = base.wrapping_add(index).wrapping_add_signed(mem.disp);
+        if mem.addr32 {
+            address = u64::from(address as u32);
+        }
+        address = address.wrapping_add(match mem.segment {
+            Some(Segment::Fs) => cpu.fs_base,
+            Some(Segment::Gs) => cpu.gs_base,
+            None => 0,
+        });
+        return address % u64::from(insn.size) != 0;
+    }
+    guarded_fp_uses_helper(insn, cpu, memory)
+}
+
 // The native domain is specified in terms of IEEE bit classes and exception
 // masks, rather than the ARM64 emitter's instruction sequence. The existing
 // independently derived `float` oracle computes the newly raised exceptions.
@@ -4099,7 +4142,7 @@ fn dbt_route_of_every_case_is_recorded() {
                 for insn in &decoded {
                     assert_eq!(state.rip, insn.rip, "{}", case.name);
                     if is_guarded_native(insn)
-                        && guarded_fp_uses_helper(insn, &state, &reference_memory)
+                        && guarded_native_uses_helper(insn, &state, &reference_memory)
                     {
                         wanted += 1;
                     }

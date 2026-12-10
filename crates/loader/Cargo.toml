@@ -30,6 +30,7 @@ xenora-gameinput = { path = "../gameinput" }
 xenora-hid = { path = "../hid" }
 xenora-import-gen = { path = "../import-gen" }
 xenora-audio = { path = "../audio" }
+xenora-audio-codecs = { path = "../audio-codecs" }
 xenora-dsound = { path = "../dsound" }
 xenora-package-vfs = { path = "../package-vfs" }
 xenora-profile = { path = "../profile" }
