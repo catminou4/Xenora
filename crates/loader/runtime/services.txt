@@ -6611,14 +6611,14 @@ service kernel32.dll WaitForSingleObjectEx(handle: u64, timeout: u32, alertable:
     handler wait_for_single_object_ex
     status partial
     alias api-ms-win-core-synch-l1-1-0.dll
-    fails WAIT_FAILED with ERROR_NOT_SUPPORTED for a nonzero alertable, which the cooperative surface does not carry
+    fails WAIT_FAILED for a handle the object table does not carry
     ref synchronization.h WaitForSingleObjectEx
     test runtime_threads::a_blocked_thread_resumes_when_it_is_signaled
 
 service kernel32.dll SignalObjectAndWait(signal: u64, wait: u64, timeout: u32, alertable: u32) -> u32
     handler signal_and_wait
     status partial
-    fails WAIT_FAILED with ERROR_NOT_SUPPORTED for a nonzero alertable, and WAIT_FAILED for a handle the object table does not carry
+    fails WAIT_FAILED for a handle the object table does not carry
     ref synchronization.h SignalObjectAndWait
     test runtime_signal_wait::a_zero_timeout_still_signals_the_first_object
 
@@ -6636,7 +6636,7 @@ service kernel32.dll WaitForMultipleObjectsEx(count: u32, address: ptr, all: u32
     status partial
     alias api-ms-win-core-synch-l1-1-0.dll
     alias api-ms-win-core-synch-l1-2-1.dll
-    fails WAIT_FAILED with ERROR_NOT_SUPPORTED for a nonzero alertable, and WAIT_FAILED with ERROR_INVALID_PARAMETER for a count outside 1 through 64 or a null array
+    fails WAIT_FAILED with ERROR_INVALID_PARAMETER for a count outside 1 through 64 or a null array
     ref synchronization.h WaitForMultipleObjectsEx
     test runtime_x15::test_guest_waits_for_multiple_events_through_iat
 

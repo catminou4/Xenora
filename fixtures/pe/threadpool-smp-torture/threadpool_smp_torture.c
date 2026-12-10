@@ -24,6 +24,8 @@ IMPORT void WaitForThreadpoolTimerCallbacks(void *, u32);
 IMPORT void CloseThreadpoolTimer(void *);
 IMPORT void *CreateThread(void *, u64, u32 (*)(void *), void *, u32, u32 *);
 IMPORT u32 ResumeThread(void *);
+IMPORT void *CreateEventA(void *, u32, u32, const char *);
+IMPORT u32 SetEvent(void *);
 IMPORT u32 WaitForSingleObject(void *, u32);
 IMPORT u32 GetExitCodeThread(void *, u32 *);
 IMPORT u32 CloseHandle(void *);
@@ -43,6 +45,9 @@ static volatile u32 timer_seen[LANES];
 static volatile u32 work_cpu[LANES];
 static volatile u32 timer_cpu[LANES];
 static volatile u32 callback_error[LANES];
+static volatile void *idle_event;
+static volatile u32 idle_timer_seen;
+static volatile u32 idle_callback_bad;
 
 static void fail(u32 status) {
     ExitProcess(status);
@@ -70,6 +75,15 @@ static void timer_callback(void *instance, void *context, void *timer) {
     }
     timer_cpu[lane] = GetCurrentProcessorNumber();
     timer_seen[lane]++;
+}
+
+static void idle_timer_callback(void *instance, void *context, void *timer) {
+    if (instance == 0 || timer == 0 || context != (void *)idle_event) {
+        idle_callback_bad = 1;
+        return;
+    }
+    idle_timer_seen++;
+    SetEvent(context);
 }
 
 static u32 lane_worker(void *opaque) {
@@ -142,5 +156,30 @@ void entry(void) {
         CloseThreadpoolWork(lanes[lane].work);
         CloseThreadpoolTimer(lanes[lane].timer);
     }
+
+    /* A timer must be able to mature while every existing guest wait is
+       untimed. The callback wakes this otherwise unrelated infinite event
+       wait at the next service retry; without the scheduler's internal
+       timer deadline, parallel dispatch would incorrectly look quiescent. */
+    idle_event = CreateEventA(0, 0, 0, 0);
+    if (idle_event == 0) {
+        fail(80);
+    }
+    void *idle_timer = CreateThreadpoolTimer(idle_timer_callback, (void *)idle_event, 0);
+    if (idle_timer == 0) {
+        fail(81);
+    }
+    put_relative_ms(&due, 1);
+    if (SetThreadpoolTimerEx(idle_timer, &due, 0, 0) != 0) {
+        fail(82);
+    }
+    if (WaitForSingleObject((void *)idle_event, INFINITE) != WAIT_OBJECT_0) {
+        fail(83);
+    }
+    if (idle_timer_seen != 1 || idle_callback_bad != 0) {
+        fail(84);
+    }
+    CloseHandle((void *)idle_event);
+    CloseThreadpoolTimer(idle_timer);
     ExitProcess(0);
 }

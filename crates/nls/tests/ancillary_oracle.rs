@@ -3,6 +3,14 @@
 //! Independent Python codec and host IANA zoneinfo comparisons, limited to
 //! the explicitly supported civic rules and years. No Windows table oracle.
 use std::process::Command;
+
+fn oracle_python() -> Command {
+    let versioned = Command::new("python3.12")
+        .arg("--version")
+        .output()
+        .is_ok_and(|output| output.status.success());
+    Command::new(if versioned { "python3.12" } else { "python3" })
+}
 use xenora_nls::{idna, timezone};
 
 fn decode_hex(s: &str) -> String {
@@ -23,7 +31,7 @@ fn fields(s: &str) -> timezone::SystemTime {
 
 #[test]
 fn python_punycode_and_iana_timezone_oracle() {
-    let output = Command::new("python3")
+    let output = oracle_python()
         .args([
             concat!(env!("CARGO_MANIFEST_DIR"), "/tests/nls_oracle.py"),
             "--ancillary",

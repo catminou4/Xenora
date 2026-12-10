@@ -80,6 +80,9 @@ pub(crate) const FAST_TLB_INDEX_MASK: u64 = 1023;
 pub(crate) const FAST_TLB_WRITE_BASE: u64 = 1024;
 const FAST_TLB_WORDS: usize = 2048 * 2;
 const FAST_TLB_INVALID_TAG: u64 = u64::MAX;
+// Guest user pages are far below bit 63, so the high bit can mark a fill in
+// progress without colliding with a valid page number.
+const FAST_TLB_PENDING_BIT: u64 = 1 << 63;
 
 pub(crate) struct FastTlb(Box<[u64]>);
 
@@ -123,17 +126,34 @@ impl FastTlb {
         }
     }
 
-    /// Install or replace the entry for one guest page. Delta is written
-    /// before the tag with release ordering so a reader that observes the
-    /// tag can rely on the delta being visible; readers additionally
-    /// revalidate the tag after loading the delta.
+    /// Install the entry for one guest page if the slot is empty. Valid
+    /// entries are immutable until a structural clear: replacing one in a
+    /// concurrent data-path fill could interleave another fill's tag and
+    /// delta, and a tag match must never pair with another page's backing.
+    /// Installation therefore claims the empty slot with a pending tag in
+    /// one compare-exchange, publishes the delta, then releases the valid
+    /// tag. A colliding fill simply misses; correctness matters more than
+    /// replacement policy in this bounded direct-mapped cache.
     pub(crate) fn fill(&mut self, index: u64, page: u64, delta: u64) {
+        debug_assert_eq!(page & FAST_TLB_PENDING_BIT, 0);
         let slot = (index as usize) * 2;
         let tag =
             unsafe { &*std::ptr::from_ref(&self.0[slot]).cast::<std::sync::atomic::AtomicU64>() };
         let value = unsafe {
             &*std::ptr::from_ref(&self.0[slot + 1]).cast::<std::sync::atomic::AtomicU64>()
         };
+        let pending = FAST_TLB_PENDING_BIT | page;
+        if tag
+            .compare_exchange(
+                FAST_TLB_INVALID_TAG,
+                pending,
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Relaxed,
+            )
+            .is_err()
+        {
+            return;
+        }
         value.store(delta, std::sync::atomic::Ordering::Relaxed);
         tag.store(page, std::sync::atomic::Ordering::Release);
     }
@@ -1506,6 +1526,15 @@ impl GuestMemory {
         if !self.private_heaps.remove(&heap) {
             return false;
         }
+        // Removing allocations invalidates every inline fast-memory entry
+        // that still points at their backing storage.
+        if self
+            .regions
+            .iter()
+            .any(|region| region.allocation == AllocationKind::Heap(heap))
+        {
+            self.fast_tlb.clear();
+        }
         self.regions
             .retain(|region| region.allocation != AllocationKind::Heap(heap));
         self.heap_exact_bytes.retain(|&(owner, _), _| owner != heap);
@@ -1719,10 +1748,17 @@ impl GuestMemory {
         if commit < previous {
             data.shrink_to_fit();
         }
+        // A same-base growth or shrink can still move the host backing when
+        // the dense vector reallocates. Inline fast-memory entries therefore
+        // describe the old allocation shape even though the guest base did
+        // not change; resizing is a structural mutation for the table either
+        // way. The surrounding service dispatch holds the quiescent structural
+        // boundary in shared-memory execution, so clearing here is ordered
+        // before any later translated access.
+        self.fast_tlb.clear();
         if destination != base {
             region.base = destination;
             self.regions.sort_by_key(|region| region.base);
-            self.fast_tlb.clear();
         }
         self.heap_exact_bytes.remove(&(heap, base));
         self.heap_exact_bytes.insert((heap, destination), size);
@@ -2011,8 +2047,14 @@ impl GuestMemory {
             // base, is the ownership key. Other allocation kinds cannot be
             // split by the supported protection surface, and heap allocations
             // may share a base while empty, so they keep exact-base removal.
-            self.regions.retain(|region| {
+            let removes_region = self
+                .regions
+                .iter()
+                .any(|region| region.allocation == allocation && region.allocation_base == base);
+            if removes_region {
                 self.fast_tlb.clear();
+            }
+            self.regions.retain(|region| {
                 !(region.allocation == allocation && region.allocation_base == base)
             });
             let removed = self.regions.len() != before;
@@ -2032,6 +2074,11 @@ impl GuestMemory {
         else {
             return false;
         };
+        // The removed backing may be reallocated by the host allocator after
+        // this service returns. Inline entries must never survive across the
+        // structural removal, even when the guest base was heap memory rather
+        // than a virtual allocation.
+        self.fast_tlb.clear();
         let removed = self.regions.remove(index).allocation;
         if let AllocationKind::Heap(heap) = removed
             // Empty markers may share a base with another live allocation.
@@ -2333,13 +2380,14 @@ impl GuestMemory {
     /// Resolve one whole guest page to contiguous, stable host backing for
     /// the inline fast-memory table. Returns the delta `host - guest` for
     /// the page base when every byte of the page lies inside one dense
-    /// region, or inside one aligned page of a page-backed committed region,
-    /// with the required permission. Writes additionally require the region
-    /// to be non-executable so self-modifying code keeps flowing through the
-    /// mutation-epoch bump of the checked path. Anything else - unmapped
-    /// bytes, guard pages, partial coverage, region crossings, misaligned
-    /// page-backed spans, shared mapped views - returns `None`, which keeps
-    /// the access on the checked helpers.
+    /// region with the required permission. Writes additionally require the
+    /// region to be non-executable so self-modifying code keeps flowing
+    /// through the mutation-epoch bump of the checked path. Demand-backed
+    /// Wave49 pages are deliberately excluded: ordinary zeroing writes may
+    /// reclaim their boxes outside a structural boundary, so their host
+    /// addresses are not stable table entries. Unmapped bytes, guard pages,
+    /// partial coverage, region crossings and shared mapped views also
+    /// return `None`, which keeps the access on the checked helpers.
     pub(crate) fn fastmem_page_delta(&self, address: u64, write: bool) -> Option<u64> {
         const PAGE: u64 = 4096;
         let page_base = address & !(PAGE - 1);
@@ -2362,16 +2410,7 @@ impl GuestMemory {
         }
         let host = match &region.data {
             RegionData::Dense(bytes) => unsafe { bytes.as_ptr().add(*offset) },
-            RegionData::Wave49 { pages, .. } => {
-                // One guest page is contiguous in this backing only when the
-                // region itself is page aligned and the span is exactly one
-                // backing page.
-                if !region.base.is_multiple_of(PAGE) || offset % (PAGE as usize) != 0 {
-                    return None;
-                }
-                let page = pages.get(&(offset / PAGE as usize))?;
-                page.as_ptr().cast::<u8>()
-            }
+            RegionData::Wave49 { .. } => return None,
             RegionData::MappedView { .. } => return None,
         };
         Some((host as u64).wrapping_sub(page_base))
@@ -3577,6 +3616,83 @@ mod tests {
             Ok(moved)
         );
         assert_eq!(memory.heap_allocation_size(PROCESS_HEAP, moved), Some(1));
+    }
+
+    #[test]
+    fn in_place_heap_resize_invalidates_fastmem_entries() {
+        let mut memory = GuestMemory::new();
+        let base = memory.map_heap_allocation(PROCESS_HEAP, 8).unwrap();
+        memory.write_u8(base, 0x5a).unwrap();
+        memory.fastmem_fill(base, false);
+        memory.fastmem_fill(base, true);
+        let page = base >> 12;
+        let read_index = ((page & FAST_TLB_INDEX_MASK) * 2) as usize;
+        let write_index = (((page & FAST_TLB_INDEX_MASK) + FAST_TLB_WRITE_BASE) * 2) as usize;
+        assert_eq!(memory.fast_tlb.0[read_index], page);
+        assert_eq!(memory.fast_tlb.0[write_index], page);
+
+        let resized = memory
+            .resize_heap_allocation(PROCESS_HEAP, base, 8192, true)
+            .unwrap();
+        assert_eq!(resized, base);
+        assert_eq!(memory.read_u8(base), Ok(0x5a));
+        assert_eq!(memory.fast_tlb.0[read_index], FAST_TLB_INVALID_TAG);
+        assert_eq!(memory.fast_tlb.0[write_index], FAST_TLB_INVALID_TAG);
+    }
+
+    #[test]
+    fn heap_release_and_heap_destroy_invalidate_fastmem_entries() {
+        let mut memory = GuestMemory::new();
+        let base = memory.map_heap_allocation(PROCESS_HEAP, 8).unwrap();
+        memory.fastmem_fill(base, false);
+        let page = base >> 12;
+        let read_index = ((page & FAST_TLB_INDEX_MASK) * 2) as usize;
+        assert_eq!(memory.fast_tlb.0[read_index], page);
+        assert!(memory.release_heap_allocation(PROCESS_HEAP, base));
+        assert_eq!(memory.fast_tlb.0[read_index], FAST_TLB_INVALID_TAG);
+
+        let private = memory.create_private_heap(0).unwrap();
+        let base = memory.map_heap_allocation(private, 8).unwrap();
+        memory.fastmem_fill(base, false);
+        let page = base >> 12;
+        let read_index = ((page & FAST_TLB_INDEX_MASK) * 2) as usize;
+        assert_eq!(memory.fast_tlb.0[read_index], page);
+        assert!(memory.destroy_private_heap(private));
+        assert_eq!(memory.fast_tlb.0[read_index], FAST_TLB_INVALID_TAG);
+    }
+
+    #[test]
+    fn colliding_fastmem_pages_do_not_replace_a_valid_entry() {
+        let mut memory = GuestMemory::new();
+        let first = memory.map_heap_allocation(PROCESS_HEAP, 8).unwrap();
+        let second = first + (FAST_TLB_INDEX_MASK + 1) * 4096;
+        memory
+            .map_region(second, 4096, MemoryPermissions::READ_WRITE)
+            .unwrap();
+        memory.fastmem_fill(first, false);
+        memory.fastmem_fill(second, false);
+        let first_page = first >> 12;
+        let index = ((first_page & FAST_TLB_INDEX_MASK) * 2) as usize;
+        assert_eq!(
+            first_page & FAST_TLB_INDEX_MASK,
+            (second >> 12) & FAST_TLB_INDEX_MASK
+        );
+        assert_eq!(memory.fast_tlb.0[index], first_page);
+    }
+
+    #[test]
+    fn wave49_pages_do_not_enter_fastmem() {
+        let mut memory = GuestMemory::new();
+        memory.wave48_configure_gpu_va(4).unwrap();
+        let base = memory.wave49_commit_gpu_va(ALLOCATION_GRANULARITY).unwrap();
+        memory.write_u8(base, 1).unwrap();
+        memory.fastmem_fill(base, false);
+        memory.fastmem_fill(base, true);
+        let page = base >> 12;
+        let read_index = ((page & FAST_TLB_INDEX_MASK) * 2) as usize;
+        let write_index = (((page & FAST_TLB_INDEX_MASK) + FAST_TLB_WRITE_BASE) * 2) as usize;
+        assert_eq!(memory.fast_tlb.0[read_index], FAST_TLB_INVALID_TAG);
+        assert_eq!(memory.fast_tlb.0[write_index], FAST_TLB_INVALID_TAG);
     }
 
     #[test]

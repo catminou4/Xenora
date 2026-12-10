@@ -242,6 +242,9 @@ struct ParallelShared {
     main: Mutex<CpuState>,
     /// Guest thread currently running a module thread-notification chain, or 0.
     notifying_thread: AtomicU32,
+    /// Threadpool timer deadline whose maturity already received its one
+    /// conservative waiter retry in this parallel run.
+    threadpool_retried: AtomicU64,
 }
 
 impl ParallelShared {
@@ -395,6 +398,7 @@ impl Scheduler {
             outcome: Mutex::new(None),
             main: Mutex::new(main.clone()),
             notifying_thread: AtomicU32::new(0),
+            threadpool_retried: AtomicU64::new(u64::MAX),
         });
 
         std::thread::scope(|scope| {
@@ -477,11 +481,97 @@ impl Scheduler {
         }
     }
 
-    /// Keep deterministic injected clocks moving in parallel mode. The guest
-    /// clock is deliberately host-time based in this nondeterministic mode:
-    /// one worker wins each advancement and all workers observe the same
-    /// monotonic count, rather than jumping directly to a deadline while a
-    /// signal retry is still pending.
+    /// Audio pump deadlines that can create guest work without an existing
+    /// runnable thread. Admission must stay open for those internally timed
+    /// workers even when every current lease is blocked.
+    fn parallel_audio_guest_deadline(&self) -> Option<u64> {
+        self.state
+            .audio_deadline()
+            .into_iter()
+            .chain(self.state.legacy_audio_deadline())
+            .min()
+    }
+
+    /// Earliest cooperative threadpool deadline, provided at least one
+    /// unsuspended guest thread can reach the callback injection boundary.
+    /// Suspended-only remnants cannot execute timers and must not mask a
+    /// genuine deadlock.
+    fn parallel_threadpool_guest_deadline(&self) -> Option<u64> {
+        let has_unsuspended = {
+            let table = self.state.threads.lock().expect("guest thread table");
+            table.threads.values().any(|thread| thread.suspend == 0)
+        };
+        if !has_unsuspended {
+            return None;
+        }
+        self.state
+            .threadpool()
+            .lock()
+            .expect("threadpool state")
+            .next_deadline()
+    }
+
+    /// Internal guest-clock deadline that can make progress without an
+    /// external service signal: audio workers and cooperative threadpool
+    /// callbacks. Such a deadline is a timed retry source just like the
+    /// deadline of the wait itself.
+    fn parallel_internal_guest_deadline(&self) -> Option<u64> {
+        self.parallel_audio_guest_deadline()
+            .into_iter()
+            .chain(self.parallel_threadpool_guest_deadline())
+            .min()
+    }
+
+    fn parallel_guest_deadline_as_host(&self, deadline: u64) -> Instant {
+        let now = self.state.clock.performance_count();
+        let remaining = deadline.saturating_sub(now);
+        Instant::now() + Duration::from_nanos(remaining.saturating_mul(100))
+    }
+
+    /// Mark the current threadpool deadline as having had its one conservative
+    /// waiter retry. Later blocked threads still inherit that same deadline on
+    /// their dispatch lease, so repeating the wake in every worker loop is not
+    /// needed and only starves the workers that can consume the callback.
+    fn parallel_mark_threadpool_retry(&self, shared: &ParallelShared, deadline: u64) -> bool {
+        let mut observed = shared.threadpool_retried.load(Ordering::Acquire);
+        loop {
+            if observed == deadline {
+                return false;
+            }
+            match shared.threadpool_retried.compare_exchange_weak(
+                observed,
+                deadline,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return true,
+                Err(actual) => observed = actual,
+            }
+        }
+    }
+
+    fn parallel_threadpool_host_deadline(&self, shared: &ParallelShared) -> Option<Instant> {
+        let deadline = self.parallel_threadpool_guest_deadline()?;
+        if self.state.clock.performance_count() >= deadline
+            && shared.threadpool_retried.load(Ordering::Acquire) == deadline
+        {
+            return None;
+        }
+        Some(self.parallel_guest_deadline_as_host(deadline))
+    }
+
+    fn parallel_audio_host_deadline(&self) -> Option<Instant> {
+        self.parallel_audio_guest_deadline()
+            .map(|deadline| self.parallel_guest_deadline_as_host(deadline))
+    }
+
+    fn parallel_internal_host_deadline(&self, shared: &ParallelShared) -> Option<Instant> {
+        self.parallel_audio_host_deadline()
+            .into_iter()
+            .chain(self.parallel_threadpool_host_deadline(shared))
+            .min()
+    }
+
     /// Seal admission when only untimed externally wakeable work remains. The
     /// dispatch primitive still owns the resulting deadlock observation.
     /// Reactive rather than polled: the idle transition can only happen when
@@ -489,7 +579,9 @@ impl Scheduler {
     /// this tick before parking, waking every parked claimer through the
     /// sealing notification.
     fn parallel_idle_tick(&self, shared: &ParallelShared) {
-        if shared.dispatch.idle().unwrap_or(false) {
+        if shared.dispatch.idle().unwrap_or(false)
+            && self.parallel_internal_guest_deadline().is_none()
+        {
             let _ = shared.dispatch.seal_if_idle();
         }
     }
@@ -500,14 +592,15 @@ impl Scheduler {
     /// worker iteration admits it to dispatch.
     fn parallel_audio_tick(&self, shared: &ParallelShared) {
         let due = self
-            .state
-            .audio_deadline()
+            .parallel_audio_guest_deadline()
             .is_some_and(|deadline| self.state.clock.performance_count() >= deadline);
         if !due {
             return;
         }
         let fault = with_parallel_memory(shared.memory, |memory| {
-            self.state.schedule_audio_pump(memory)
+            self.state
+                .schedule_audio_pump(memory)
+                .and_then(|()| self.state.schedule_legacy_audio(memory))
         })
         .err();
         if let Some(reason) = fault {
@@ -520,15 +613,11 @@ impl Scheduler {
         }
     }
 
-    /// Host instant of the next audio quantum, so a parked worker wakes in
-    /// time to pump even when no guest thread is runnable.
-    fn parallel_audio_host_deadline(&self) -> Option<Instant> {
-        let deadline = self.state.audio_deadline()?;
-        let now = self.state.clock.performance_count();
-        let remaining = deadline.saturating_sub(now);
-        Some(Instant::now() + Duration::from_nanos(remaining.saturating_mul(100)))
-    }
-
+    /// Keep deterministic injected clocks moving in parallel mode. The guest
+    /// clock is deliberately host-time based in this nondeterministic mode:
+    /// one worker wins each advancement and all workers observe the same
+    /// monotonic count, rather than jumping directly to a deadline while a
+    /// signal retry is still pending.
     fn parallel_clock_tick(&self, shared: &ParallelShared) {
         let elapsed =
             u64::try_from(shared.clock_started.elapsed().as_nanos() / 100).unwrap_or(u64::MAX);
@@ -570,6 +659,36 @@ impl Scheduler {
             .into_iter()
             .collect();
         for id in self.state.parallel_progress_waiters() {
+            if let Some(Some((affinity, ideal))) = placements.get(&id) {
+                let _ = shared.dispatch.synchronize(id, 0, *affinity, *ideal);
+            }
+            let _ = shared.dispatch.wake(id);
+        }
+    }
+
+    /// Retry unsuspended waiters when an internal timer source matures. Their
+    /// service predicates need not be ready: reaching the retry boundary is
+    /// what lets a cooperative threadpool callback inject before the wait is
+    /// attempted again.
+    fn parallel_retry_waiters(&self, shared: &ParallelShared) {
+        let worker_mask = shared.dispatch.affinity_mask();
+        let placements: std::collections::BTreeMap<_, _> = self
+            .state
+            .parallel_all_placements(worker_mask)
+            .into_iter()
+            .collect();
+        let waiters = {
+            let table = self.state.threads.lock().expect("guest thread table");
+            table
+                .threads
+                .iter()
+                .filter(|(_, thread)| {
+                    thread.suspend == 0 && matches!(thread.run, RunState::Blocked(_))
+                })
+                .map(|(&id, _)| id)
+                .collect::<Vec<_>>()
+        };
+        for id in waiters {
             if let Some(Some((affinity, ideal))) = placements.get(&id) {
                 let _ = shared.dispatch.synchronize(id, 0, *affinity, *ideal);
             }
@@ -628,6 +747,13 @@ impl Scheduler {
             }
             self.parallel_clock_tick(&shared);
             self.parallel_audio_tick(&shared);
+            let threadpool_deadline = self.parallel_threadpool_guest_deadline();
+            if let Some(deadline) = threadpool_deadline
+                && self.state.clock.performance_count() >= deadline
+                && self.parallel_mark_threadpool_retry(&shared, deadline)
+            {
+                self.parallel_retry_waiters(&shared);
+            }
             self.parallel_mirror_threads(&shared);
             self.parallel_idle_tick(&shared);
             // Park reactively: every event that can produce work — submit,
@@ -638,8 +764,8 @@ impl Scheduler {
             // audio quantum due sooner tightens it so the pump keeps time
             // even with every guest thread parked.
             let mut deadline = Instant::now() + Duration::from_secs(3600);
-            if let Some(audio) = self.parallel_audio_host_deadline() {
-                deadline = deadline.min(audio);
+            if let Some(internal) = self.parallel_internal_host_deadline(&shared) {
+                deadline = deadline.min(internal);
             }
             let claim = shared.dispatch.claim(worker, deadline);
             let lease = match claim {
@@ -730,18 +856,19 @@ impl Scheduler {
                     let _ = lease.complete();
                 }
                 Stop::Blocked => {
-                    let deadline = {
+                    let wait_deadline = {
                         let mut table = self.state.threads.lock().expect("guest thread table");
                         let sequence = table.ticket();
                         if let Some(thread) = table.threads.get_mut(&id) {
                             thread.run = RunState::Blocked(sequence);
                         }
-                        table.deadline_of(id).map(|deadline| {
-                            let now = self.state.clock.performance_count();
-                            let remaining = deadline.saturating_sub(now);
-                            Instant::now() + Duration::from_nanos(remaining.saturating_mul(100))
-                        })
+                        table.deadline_of(id)
                     };
+                    let deadline = wait_deadline
+                        .into_iter()
+                        .chain(self.parallel_threadpool_guest_deadline())
+                        .min()
+                        .map(|deadline| self.parallel_guest_deadline_as_host(deadline));
                     let _ = lease.block(deadline);
                 }
                 Stop::Notification | Stop::Preempted { .. } => {

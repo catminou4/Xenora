@@ -18,7 +18,6 @@ const WAIT_TIMEOUT: u64 = 258;
 const WAIT_FAILED: u64 = u32::MAX as u64;
 const ERROR_ACCESS_DENIED: u64 = 5;
 const ERROR_INVALID_HANDLE: u64 = 6;
-const ERROR_NOT_SUPPORTED: u64 = 50;
 const ERROR_NOT_OWNER: u64 = 288;
 const ERROR_TOO_MANY_POSTS: u64 = 298;
 const SYNCHRONIZE: u64 = 0x0010_0000;
@@ -130,7 +129,7 @@ fn signaling_an_owned_mutex_releases_one_recursion_level() {
 }
 
 #[test]
-fn invalid_handles_access_and_alertable_waits_leave_objects_unchanged() {
+fn invalid_handles_and_access_leave_objects_unchanged() {
     let mut guest = Guest::new(IMPORTS, &[]);
     let signal = event(&mut guest, false);
     let wait = event(&mut guest, true);
@@ -145,13 +144,24 @@ fn invalid_handles_access_and_alertable_waits_leave_objects_unchanged() {
             [signal, wait_without_synchronize, 0, 0],
             ERROR_ACCESS_DENIED,
         ),
-        ([signal, wait, 0, 1], ERROR_NOT_SUPPORTED),
     ] {
         assert_failure(&mut guest, args, error);
         assert_eq!(poll(&mut guest, signal), WAIT_TIMEOUT);
     }
     assert_eq!(poll(&mut guest, wait), WAIT_OBJECT_0);
     assert_eq!(poll(&mut guest, wait), WAIT_TIMEOUT);
+
+    // An alertable call without a queued APC keeps the ordinary signal/wait
+    // contract: the signal happens exactly once and the already-signaled wait
+    // object is consumed.
+    let alertable_wait = event(&mut guest, true);
+    assert_eq!(
+        guest.call(SIGNAL_WAIT, &[signal, alertable_wait, 0, 1]),
+        WAIT_OBJECT_0
+    );
+    assert_eq!(poll(&mut guest, signal), WAIT_OBJECT_0);
+    assert_eq!(poll(&mut guest, signal), WAIT_TIMEOUT);
+    assert_eq!(poll(&mut guest, alertable_wait), WAIT_TIMEOUT);
 }
 
 #[test]

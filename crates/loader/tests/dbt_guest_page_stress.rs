@@ -98,11 +98,13 @@ fn stress_mapping_boundary<const MAPPING_BYTES: usize>() {
         };
         engine.set_block_linking(linking);
         run_program(&mut engine, &mut memory, 0x1000);
-        // CALL, MOV/RET, store/counter/JNZ and HLT each form one full block.
-        assert_eq!(engine.metrics.blocks_compiled, 4);
+        // CALL, MOV, RET, store/counter/JNZ and HLT each form one block:
+        // the writable MOV and RET cannot share a block under the deliberate
+        // intra-block self-modifying-code truncation rule.
+        assert_eq!(engine.metrics.blocks_compiled, 5);
         assert_eq!(engine.metrics.blocks_invalidated, 0);
         if native {
-            assert_eq!(engine.native_branch_publications(), 3);
+            assert_eq!(engine.native_branch_publications(), 4);
         } else {
             assert_eq!(engine.native_branch_publications(), 0);
         }
@@ -122,8 +124,8 @@ fn stress_mapping_boundary<const MAPPING_BYTES: usize>() {
                 .unwrap();
             run_program(&mut engine, &mut memory, middle);
 
-            // Only B intersects page two. The three main-loop blocks on
-            // page one remain reusable, even with page-based invalidation.
+            // Only the MOV immediate's bytes change. The RET and the three
+            // main-loop blocks remain reusable through source revalidation.
             assert_eq!(engine.metrics.blocks_compiled - compiled, 1);
             assert_eq!(engine.metrics.blocks_invalidated - invalidated, 1);
             assert_eq!(engine.link_metrics.targets_retired - retired, 1);
@@ -134,9 +136,9 @@ fn stress_mapping_boundary<const MAPPING_BYTES: usize>() {
                 assert_eq!(engine.link_metrics.links_followed, followed);
             }
             if native {
-                // The already published CALL site must reach the replacement
-                // translation of B after the old target has been retired.
-                assert_eq!(engine.native_branch_publications() - published, 1);
+                // The replacement MOV translation republishes both the inbound
+                // CALL edge and its fallthrough edge to the still-valid RET.
+                assert_eq!(engine.native_branch_publications() - published, 2);
             } else {
                 assert_eq!(engine.native_branch_publications(), 0);
             }

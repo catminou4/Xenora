@@ -807,10 +807,10 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 | `msvcp140.dll!?_C_str@?$_Yarn@G@std@@QEBAPEBGXZ` | `(object: ptr) -> u64` | partial | with the fault behavior unmapped object storage answers |
 | `msvcp140.dll!?_Tidy@?$_Yarn@G@std@@AEAAXXZ` | `(object: ptr) -> u64` | partial | with never of its own: releasing the owned copy always succeeds for valid storage |
 | `kernel32.dll!WaitForSingleObject` | `(handle: u64, timeout: u32) -> u32` | partial | WAIT_FAILED for a handle the object table does not carry, exactly as the wait machinery validates it |
-| `kernel32.dll!WaitForSingleObjectEx` | `(handle: u64, timeout: u32, alertable: u32) -> u32` | partial | WAIT_FAILED with ERROR_NOT_SUPPORTED for a nonzero alertable, which the cooperative surface does not carry |
-| `kernel32.dll!SignalObjectAndWait` | `(signal: u64, wait: u64, timeout: u32, alertable: u32) -> u32` | partial | WAIT_FAILED with ERROR_NOT_SUPPORTED for a nonzero alertable, and WAIT_FAILED for a handle the object table does not carry |
+| `kernel32.dll!WaitForSingleObjectEx` | `(handle: u64, timeout: u32, alertable: u32) -> u32` | partial | WAIT_FAILED for a handle the object table does not carry |
+| `kernel32.dll!SignalObjectAndWait` | `(signal: u64, wait: u64, timeout: u32, alertable: u32) -> u32` | partial | WAIT_FAILED for a handle the object table does not carry |
 | `kernel32.dll!WaitForMultipleObjects` | `(count: u32, address: ptr, all: u32, timeout: u32) -> u32` | partial | WAIT_FAILED with ERROR_INVALID_PARAMETER for a count outside 1 through 64 or a null array, and WAIT_FAILED for a handle the object table does not carry |
-| `kernel32.dll!WaitForMultipleObjectsEx` | `(count: u32, address: ptr, all: u32, timeout: u32, alertable: u32) -> u32` | partial | WAIT_FAILED with ERROR_NOT_SUPPORTED for a nonzero alertable, and WAIT_FAILED with ERROR_INVALID_PARAMETER for a count outside 1 through 64 or a null array |
+| `kernel32.dll!WaitForMultipleObjectsEx` | `(count: u32, address: ptr, all: u32, timeout: u32, alertable: u32) -> u32` | partial | WAIT_FAILED with ERROR_INVALID_PARAMETER for a count outside 1 through 64 or a null array |
 | `kernel32.dll!InitializeCriticalSection` | `(section: ptr) -> void` | partial | never for a fresh cell; reinitializing live state is the documented unsupported case |
 | `kernel32.dll!InitializeCriticalSectionAndSpinCount` | `(section: ptr, spin: u32) -> u32` | partial | 0 with ERROR_NOT_ENOUGH_MEMORY when the initialization cannot complete |
 | `kernel32.dll!InitializeCriticalSectionEx` | `(section: ptr, spin: u32, flags: u32) -> u32` | partial | 0 with ERROR_INVALID_PARAMETER for unknown flags, and 0 with ERROR_NOT_ENOUGH_MEMORY when the initialization cannot complete |

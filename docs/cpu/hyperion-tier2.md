@@ -35,8 +35,10 @@ experimental engine beside the interpreter, which is the semantic reference.
   probe a per-address-space direct-mapped translation
   table (1,024 read and 1,024 write entries) before the checked memory
   helpers. An entry exists only when the whole guest page lies inside one
-  dense or page-backed allocation with the access's permission, so a hit
-  cannot fault, cross a region boundary or skip permissions. Write entries
+  dense allocation with the access's permission, so a hit cannot fault, cross
+  a region boundary or skip permissions. Demand-backed Wave49 pages are
+  deliberately excluded because ordinary zeroing writes can reclaim their
+  host boxes outside a structural mutation boundary. Write entries
   exclude executable regions, so self-modifying code keeps flowing through the
   mutation-epoch invalidation of the checked path. Cross-block
   self-modification re-verifies a translation's source bytes at every
@@ -47,12 +49,16 @@ experimental engine beside the interpreter, which is the semantic reference.
   mutated source instead of executing stale translations. The rule is
   target-side, so every writing form is covered without classifying
   instructions, and read-execute code — every ordinary program image — is
-  unaffected because writes to it fault rather than mutate. Publication is
-  delta-then-tag with release ordering and readers validate the tag twice
-  around a dependency-ordered delta load; structural mutations clear the table
-  under the existing quiescent structural boundary, and the parallel
-  announcement protocol is re-entrant so backing storage cannot be freed while
-  inline accesses are in flight. Hits additionally require the natural
+  unaffected because writes to it fault rather than mutate. A fill claims an
+  empty slot with a pending-tag compare-exchange, publishes the delta and then
+  releases the valid tag; valid entries are immutable until a structural clear
+  rather than being replaced in the data path, because concurrent replacement
+  could pair one page's tag with another page's backing. Colliding fills miss
+  conservatively. Structural mutations — including same-base heap backing
+  resizes and heap/thread backing release — clear the table under the existing
+  quiescent structural boundary, and the parallel announcement protocol is
+  re-entrant so backing storage cannot be freed while inline accesses are in
+  flight. Hits additionally require the natural
   alignment the host load-acquire/store-release pieces need — scalars to
   their width, vector accesses to their 8-byte pieces — because x86 imposes
   no alignment requirement but a cache-line-crossing misaligned piece faults
@@ -159,8 +165,8 @@ substantially across sessions on this host independent of the fix.
   links, no embedded host pointers). Real programs' memory-heavy blocks are
   mostly outside that set today; widening coverage requires a relocation or
   indirection design and is future work.
-- Inline fast memory covers scalar widths up to eight bytes plus full-width
-  128/256-bit vector loads and stores, which move data in 64-bit
+- Inline fast memory covers dense-backed scalar widths up to eight bytes plus
+  full-width 128/256-bit vector loads and stores, which move data in 64-bit
   acquire/release halves. Narrower vector-memory operands of scalar width
   (broadcast, insert and extract lane forms) share the probed scalar helpers
   and therefore hit inline as well; the per-lane masked/gather accesses keep

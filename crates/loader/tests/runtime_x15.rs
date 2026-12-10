@@ -2124,18 +2124,13 @@ fn test_guest_waits_for_multiple_events_through_iat() {
     assert_eq!(call("GetLastError", &[]), 6);
     assert_eq!(wait([second, first], false, None), 1);
     assert_eq!(call("SetEvent", &[first]), 1);
-    assert_eq!(
-        wait([first, second], false, Some(true)),
-        u64::from(u32::MAX)
-    );
-    assert_eq!(call("GetLastError", &[]), 50);
+    assert_eq!(wait([first, second], false, Some(true)), 0);
+    assert_eq!(call("SetEvent", &[first]), 1);
     assert_eq!(wait([first, second], false, Some(false)), 0);
 
     assert_eq!(call("SetEvent", &[second]), 1);
-    assert_eq!(
-        call("WaitForSingleObjectEx", &[second, 0, 1]),
-        u64::from(u32::MAX)
-    );
+    assert_eq!(call("WaitForSingleObjectEx", &[second, 0, 1]), 0);
+    assert_eq!(call("SetEvent", &[second]), 1);
     assert_eq!(call("WaitForSingleObjectEx", &[second, 0, 0]), 0);
     let semaphore = call("CreateSemaphoreW", &[0, 1, 2, 0]);
     assert_ne!(semaphore, 0);

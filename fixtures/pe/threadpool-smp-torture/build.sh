@@ -44,6 +44,8 @@ EXPORTS
     CloseThreadpoolTimer
     CreateThread
     ResumeThread
+    CreateEventA
+    SetEvent
     WaitForSingleObject
     GetExitCodeThread
     CloseHandle

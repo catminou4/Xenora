@@ -35,8 +35,8 @@ Critical sections, SRW locks, condition variables and one-time initialization bl
 `SignalObjectAndWait` signals an event or releases one count on a semaphore
 or mutex before beginning one supported wait. Both handles are checked before
 the signal. Resuming a blocked wait does not signal again. The threaded
-session guest uses this for its per-frame worker handoff. Alertable calls fail
-with `ERROR_NOT_SUPPORTED`.
+session guest uses this for its per-frame worker handoff. Alertable calls use
+the same wait after the signal and can be interrupted by a queued user APC.
 
 A worker thread that returns from its start routine or calls `ExitThread` under the scheduler runs fiber-local storage (FLS) callbacks before its object is signaled and before its TEB and stack are reclaimed. Each callback runs on the exiting thread and receives the slot's non-null value. Xenora takes one snapshot of the thread's callback and value pairs in slot order. Changes made from a callback do not change that snapshot or trigger another cleanup pass. A callback that calls `ExitThread` ends the worker immediately with the requested code. `TerminateThread` and scheduler teardown discard the remaining FLS state and cancel any cleanup already in progress.
 

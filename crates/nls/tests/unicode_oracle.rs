@@ -2,6 +2,14 @@
 use std::cmp::Ordering;
 use std::io::{BufReader, Read};
 use std::process::{Command, Stdio};
+
+fn oracle_python() -> Command {
+    let versioned = Command::new("python3.12")
+        .arg("--version")
+        .output()
+        .is_ok_and(|output| output.status.success());
+    Command::new(if versioned { "python3.12" } else { "python3" })
+}
 use xenora_nls::{
     NlsError, classification, collation as c,
     normalization::{Form, decode_utf16, normalize},
@@ -22,7 +30,7 @@ fn sized_string(reader: &mut impl Read) -> String {
 
 #[test]
 fn python_unicode_oracle() {
-    let mut python = Command::new("python3")
+    let mut python = oracle_python()
         .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/nls_oracle.py"))
         .stdout(Stdio::piped())
         .spawn()
