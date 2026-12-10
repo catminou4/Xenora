@@ -10,7 +10,7 @@ use xenora_decoder::{
 
 use super::{
     Architecture, Binary, CompileError, CompiledShader, GraphicsTextureKind, Value, VectorBinary,
-    VectorLowering, VectorTernary, VectorUnary, decode_fixture, ternary_expression,
+    VectorLowering, VectorUnary, decode_fixture, ternary_expression,
     unary_expression, vector_expression,
 };
 

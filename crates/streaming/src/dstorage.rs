@@ -32,7 +32,7 @@ use std::{fmt, io};
 
 use crate::asset_file::{AssetFile, AssetReadError, MAX_ASSET_READ_BYTES};
 use crate::decode;
-use crate::gdeflate::{GDeflateError, MAX_GDEFLATE_OUTPUT_BYTES, decode_gdeflate};
+use crate::gdeflate::MAX_GDEFLATE_OUTPUT_BYTES;
 use crate::lz4frame::{Lz4FrameError, MAX_LZ4_FRAME_OUTPUT_BYTES, decode_lz4_frame};
 use crate::queue::Priority;
 use crate::signal::{EventMode, StreamEvent, StreamFence, WaitError};

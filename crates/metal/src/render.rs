@@ -12,7 +12,7 @@ use objc2_metal::{
     MTLBlendFactor, MTLBlendOperation, MTLBlitCommandEncoder, MTLBlitOption, MTLBuffer,
     MTLClearColor, MTLColorWriteMask, MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue,
     MTLCompareFunction, MTLComputeCommandEncoder, MTLCullMode, MTLDataType,
-    MTLDepthStencilDescriptor, MTLDepthStencilState, MTLDevice, MTLFunction, MTLGPUFamily,
+    MTLDepthStencilDescriptor, MTLDepthStencilState, MTLDevice, MTLGPUFamily,
     MTLIndexType, MTLLoadAction, MTLOrigin, MTLPipelineOption, MTLPixelFormat, MTLPrimitiveType,
     MTLRegion, MTLRenderCommandEncoder, MTLRenderPassDescriptor, MTLRenderPipelineDescriptor,
     MTLRenderPipelineState, MTLResidencySet, MTLResource, MTLResourceOptions, MTLSamplerState,

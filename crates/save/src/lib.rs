@@ -961,7 +961,6 @@ impl SaveProvider {
         if !valid_session_name(session) {
             return Err(SaveError::InvalidSessionName);
         }
-        let sessions = root.as_ref().join(SESSIONS_DIRECTORY);
         Self::open(Self::session_path(root.as_ref(), session)?, quota_bytes)
     }
 
@@ -1433,7 +1432,6 @@ impl SaveUpdate {
         self.container.check_active()?;
         let provider = &self.container.provider;
         let _guard = provider.commit_guard()?;
-        let existing = load_snapshot(&provider.root, &self.container.name)?;
         let name = &self.container.name;
         let existing = load_snapshot(&provider.root, name)?;
         let has_existing = existing.is_some();
