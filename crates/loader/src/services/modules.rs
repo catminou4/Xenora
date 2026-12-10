@@ -2363,42 +2363,6 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
         registry.set_status(KERNEL32, symbol, ServiceStatus::Partial);
     }
 
-    let mut built_in = Modules::default();
-    // Preserve the startup UCRT binding.
-    let references = built_in.references.get_mut().expect("module references");
-    references.counts.insert(UCRT_HANDLE, 1);
-    for (module, handle) in [
-        (KERNEL32, MODULE_BASE),
-        (UCRT, UCRT_HANDLE),
-        (NTDLL, NTDLL_HANDLE),
-    ] {
-        built_in.names.insert(module.to_owned(), handle);
-        built_in.exports.insert(
-            handle,
-            registry
-                .canonical_exports(module)
-                .map(|(key, index)| (key.clone(), index))
-                .collect(),
-        );
-        for (alias, _, canonical) in registry.iter_aliases() {
-            if canonical == module {
-                built_in.names.insert(alias.to_owned(), handle);
-            }
-        }
-    }
-    // A module of its own, not another name for kernel32.
-    built_in
-        .names
-        .insert(KERNELBASE.to_owned(), KERNELBASE_HANDLE);
-    built_in.exports.insert(
-        KERNELBASE_HANDLE,
-        registry
-            .aliased_exports(KERNELBASE)
-            .map(|(key, index)| (key.clone(), index))
-            .collect(),
-    );
-    built_in.runtime_keys = Some(crate::module_runtime::RuntimeServiceKeys::capture(registry));
-    assert!(modules.inner.set(built_in).is_ok());
 }
 
 #[cfg(test)]
@@ -3743,7 +3707,11 @@ pub(super) fn finalize_catalog214(registry: &ImportRegistry) {
     // Preserve the startup UCRT binding.
     let references = built_in.references.get_mut().expect("module references");
     references.counts.insert(UCRT_HANDLE, 1);
-    for (module, handle) in [(KERNEL32, MODULE_BASE), (UCRT, UCRT_HANDLE)] {
+    for (module, handle) in [
+        (KERNEL32, MODULE_BASE),
+        (UCRT, UCRT_HANDLE),
+        (NTDLL, NTDLL_HANDLE),
+    ] {
         built_in.names.insert(module.to_owned(), handle);
         built_in.exports.insert(
             handle,
@@ -3807,6 +3775,9 @@ pub(super) fn finalize_catalog214(registry: &ImportRegistry) {
     assert!(modules.inner.set(built_in).is_ok());
 }
 
-const PHOENIX_SHELL32_HANDLE: u64 = MODULE_BASE + 0x30000;
+// Shell32 must not collide with the first-class ntdll built-in handle
+// (MODULE_BASE + 0x30000); the merge unioned both lineages into one
+// handle namespace.
+const PHOENIX_SHELL32_HANDLE: u64 = MODULE_BASE + 0x50000;
 
 const SYNTHETIC_GDK_HANDLE: u64 = MODULE_BASE + 0x40000;
