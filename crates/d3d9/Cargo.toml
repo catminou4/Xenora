@@ -1,0 +1,10 @@
+[package]
+name = "xenora-d3d9"
+description = "Bounded Direct3D 9 shader and graphics reference"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true

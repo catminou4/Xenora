@@ -39,6 +39,7 @@ static const char other_case[] = "xenoraSemaphore1347";
 static const u16 unicode_w[] = L"XenoraSema\u00e9";
 static const char unicode_a[] = "XenoraSema\xc3\xa9";
 static const u16 scoped_name[] = L"Global\\XenoraSemaphore1347";
+static const u16 local_name[] = L"Local\\XenoraSemaphore1347";
 
 void entry(void) {
     CHECK(!OpenSemaphoreW(SYNCHRONIZE, 0, name_w));
@@ -63,9 +64,19 @@ void entry(void) {
     CHECK(!OpenSemaphoreW(SYNCHRONIZE, 1, name_w));
     CHECK(GetLastError() == ERROR_NOT_SUPPORTED);
     CHECK(!OpenSemaphoreW(SYNCHRONIZE, 0, scoped_name));
-    CHECK(GetLastError() == ERROR_NOT_SUPPORTED);
-    CHECK(!CreateSemaphoreW(0, 0, 1, scoped_name));
-    CHECK(GetLastError() == ERROR_NOT_SUPPORTED);
+    CHECK(GetLastError() == ERROR_FILE_NOT_FOUND);
+    handle global = CreateSemaphoreW(0, 0, 1, scoped_name);
+    CHECK(global && GetLastError() == 0);
+    handle global_wait = OpenSemaphoreW(SYNCHRONIZE, 0, scoped_name);
+    CHECK(global_wait);
+    CHECK(WaitForSingleObject(global_wait, 0) == WAIT_TIMEOUT);
+    CHECK(ReleaseSemaphore(global, 1, 0));
+    CHECK(WaitForSingleObject(global_wait, 0) == WAIT_OBJECT_0);
+    CHECK(CloseHandle(global_wait));
+    CHECK(CloseHandle(global));
+    handle local = OpenSemaphoreW(SYNCHRONIZE, 0, local_name);
+    CHECK(local);
+    CHECK(CloseHandle(local));
 
     handle open_modify = OpenSemaphoreA(MODIFY_STATE, 0, name_a);
     CHECK(open_modify);

@@ -1,0 +1,14 @@
+[package]
+name = "xenora-imaging"
+description = "Bounded image decoding and bitmap transformations for synthetic guest imaging"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+xenora-streaming = { path = "../streaming" }
+xenora-texture = { path = "../texture" }

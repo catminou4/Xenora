@@ -350,10 +350,6 @@ impl HotBlockProfiler {
 /// The verification epoch of a retired link target. Live epochs start at 1.
 const RETIRED_EPOCH: u64 = 0;
 
-/// The epoch a chain takes once no further link may be followed. No target
-/// is ever verified in it.
-const STOPPED_EPOCH: u64 = u64::MAX;
-
 /// Where a link enters a translated full block. Read by the exit stubs of the
 /// blocks linked to it.
 #[repr(C)]
@@ -523,46 +519,9 @@ impl Drop for LinkArena {
 }
 
 /// Pages are 4 KiB, the smallest x86-64 page; a store can only write
-/// translated bytes on a page that holds some.
-const CODE_PAGE_SHIFT: u32 = 12;
-
 /// The guest pages that hold bytes of cached translations, as sorted,
 /// disjoint and non-adjacent half-open runs of page numbers.
 #[derive(Default)]
-struct CodePages {
-    runs: Vec<(u64, u64)>,
-}
-
-impl CodePages {
-    /// Record the pages of `len` translated bytes from `start`. A range that
-    /// would pass the end of the address space is clamped to its last page.
-    fn insert(&mut self, start: u64, len: u64) {
-        let Some(last_byte) = len.checked_sub(1) else {
-            return;
-        };
-        let first = start >> CODE_PAGE_SHIFT;
-        let end = (start.saturating_add(last_byte) >> CODE_PAGE_SHIFT) + 1;
-        // Runs that overlap or touch [first, end) merge into one.
-        let from = self.runs.partition_point(|&(_, run_end)| run_end < first);
-        let to = from + self.runs[from..].partition_point(|&(run_start, _)| run_start <= end);
-        let merged = self.runs[from..to]
-            .iter()
-            .fold((first, end), |(low, high), &(run_start, run_end)| {
-                (low.min(run_start), high.max(run_end))
-            });
-        self.runs.splice(from..to, [merged]);
-    }
-
-    /// Whether a store of `size` bytes at `address` touches any of `runs`.
-    fn touches(runs: &[(u64, u64)], address: u64, size: u64) -> bool {
-        let first = address >> CODE_PAGE_SHIFT;
-        let last = address.saturating_add(size.saturating_sub(1)) >> CODE_PAGE_SHIFT;
-        let index = runs.partition_point(|&(_, run_end)| run_end <= first);
-        runs.get(index)
-            .is_some_and(|&(run_start, _)| run_start <= last)
-    }
-}
-
 /// A translated block and the guest bytes it was translated from.
 ///
 /// A cached block is only valid while those bytes are still executable at the
@@ -614,6 +573,45 @@ impl CachedBlock {
             matches!(memory.fetch_instruction_byte(address), Ok(current) if current == byte)
         })
     }
+
+    /// Validation entry point aware of the shared-memory mode. In parallel
+    /// mode the comparison runs under the stripe read locks covering the
+    /// block's source span, so it is atomic with respect to participating
+    /// writers; in cooperative mode no locking is needed. Spans wider than
+    /// the guard capacity are validated in ascending chunks, matching the
+    /// element-wise ordering contract documented on the page-lock table.
+    fn is_current_shared(&self, memory: &GuestMemory, shared: bool) -> bool {
+        if !shared {
+            return self.is_current(memory);
+        }
+        let table = &crate::parallel::page_locks::PARALLEL_PAGE_LOCKS;
+        let len = self.source.len();
+        if len == 0 {
+            return true;
+        }
+        // The compile probe holds the structure read side (every stripe) and
+        // validation itself locks the block span: either way the backing of
+        // the validated pages is stable while bytes are compared.
+        if !crate::parallel::page_locks::PageLockTable::span_exceeds_chunk(self.start, len) {
+            let _guard = table.read_span(self.start, len);
+            return self.is_current(memory);
+        }
+        let mut valid = true;
+        let mut offset = 0usize;
+        while offset < len && valid {
+            let chunk = (len - offset).min(4096 * crate::parallel::page_locks::MAX_STRIPES);
+            let _guard = table.read_span(self.start + offset as u64, chunk);
+            valid = self.source[offset..offset + chunk]
+                .iter()
+                .enumerate()
+                .all(|(index, &byte)| {
+                    let address = self.start.wrapping_add((offset + index) as u64);
+                    matches!(memory.fetch_instruction_byte(address), Ok(current) if current == byte)
+                });
+            offset += chunk;
+        }
+        valid
+    }
 }
 
 /// Checked access to the one guest address space. In parallel mode a mutex
@@ -631,11 +629,30 @@ impl MemoryAccess {
     /// prevents overlapping live references through the parallel memory lock.
     unsafe fn with<R>(&mut self, operation: impl FnOnce(&mut GuestMemory) -> R) -> R {
         if self.shared {
-            let _guard = crate::parallel::shared_memory::PARALLEL_MEMORY_LOCK
-                .lock()
-                .expect("parallel guest memory lock");
-            // SAFETY: the lock above is the agreed exclusion boundary for the
-            // shared address space, and the guard lives until the operation ends.
+            // Compilation probes and validation reads take only the structure
+            // read side: backing liveness is guaranteed, and any torn code
+            // observation is caught by the stripe-locked validation before a
+            // block executes, so execution correctness never depends on the
+            // probe having been atomic.
+            let _guard = crate::parallel::page_locks::PARALLEL_PAGE_LOCKS.structure_read();
+            // SAFETY: the structure read side excludes structural mutation for
+            // the operation's duration, keeping backing storage alive.
+            unsafe { operation(&mut *self.pointer) }
+        } else {
+            // SAFETY: cooperative execution owns the only mutable reference.
+            unsafe { operation(&mut *self.pointer) }
+        }
+    }
+
+    /// Service and fault dispatch may read, write or restructure anywhere in
+    /// the guest address space, so in parallel mode they hold the structural
+    /// write side for their whole duration. Runtime services remain
+    /// serialized internally by their existing state locks.
+    unsafe fn with_structural<R>(&mut self, operation: impl FnOnce(&mut GuestMemory) -> R) -> R {
+        if self.shared {
+            let _guard = crate::parallel::page_locks::PARALLEL_PAGE_LOCKS.structural();
+            // SAFETY: the structural write side excludes every data access in
+            // the shared address space for the operation's duration.
             unsafe { operation(&mut *self.pointer) }
         } else {
             // SAFETY: cooperative execution owns the only mutable reference.
@@ -706,16 +723,13 @@ pub struct DbtEngine {
     /// Decoded instructions that emitted helper calls point into.
     decoded_blocks: Vec<Box<[Insn]>>,
     links: LinkArena,
-    /// Current verification epoch; see the type documentation.
-    epoch: u64,
-    /// Guest addresses that every cached block was translated from lie in
-    /// `code_start..code_end`. Empty while nothing is cached.
-    code_start: u64,
-    code_end: u64,
-    /// The guest pages those bytes lie in. The hull above can span unrelated
-    /// data, such as a stack mapped between two code regions; a store ends a
-    /// chain only when it is inside the hull and touches one of these pages.
-    code_pages: CodePages,
+    /// Last mutation-epoch value observed at block selection, for the
+    /// invalidation-pressure metric. Zero until the first selection.
+    epoch_sample: u64,
+    /// Set when host-visible dispatch state changes between runs — a service
+    /// registration or an import-registry attach/detach — requiring one
+    /// mutation-epoch bump so no stale link can bypass the new dispatch.
+    config_dirty: bool,
     /// Caller's direct-linking preference. Optional hot-block profiling
     /// overrides it temporarily so every block reaches the dispatcher.
     linking: bool,
@@ -756,10 +770,8 @@ impl DbtEngine {
             fault_guard_scratch: Vec::new(),
             decoded_blocks: Vec::new(),
             links: LinkArena::default(),
-            epoch: RETIRED_EPOCH,
-            code_start: u64::MAX,
-            code_end: 0,
-            code_pages: CodePages::default(),
+            epoch_sample: 0,
+            config_dirty: false,
             linking: true,
             native_branch_publication: false,
             dynamic_link_prediction: false,
@@ -803,12 +815,13 @@ impl DbtEngine {
     pub(crate) fn new_parallel_worker(&self) -> Result<Self, JitError> {
         let mut engine = Self::new(self.jit.capacity())?;
         engine.recycle_jit_on_exhaustion = self.recycle_jit_on_exhaustion;
-        // Native direct links and indirect-target predictions bypass the
-        // dispatcher inside one native invocation. In parallel mode a second
-        // worker can retire the guest source concurrently, so every block
-        // boundary must return to the dispatcher for a checked-memory source
-        // validation. This is the conservative cross-worker SMC boundary.
-        engine.linking = false;
+        // Direct links are verified against the address space's shared
+        // mutation epoch at every transfer, so a cross-worker store to
+        // executable memory or a structure mutation invalidates the chain
+        // within one transfer. The indirect-target prediction paths stay
+        // disabled: their extra speculation surface is unmeasured in parallel
+        // mode, and plain linking already removes the dispatcher boundary.
+        engine.linking = true;
         engine.native_branch_publication = false;
         engine.dynamic_link_prediction = false;
         engine.return_stack_prediction = false;
@@ -835,16 +848,12 @@ impl DbtEngine {
     /// code and every host pointer embedded in it become unreachable together.
     fn recycle_jit(&mut self) {
         let used = self.jit.used();
-        self.advance_epoch();
         self.block_cache.clear();
         self.limited_block_cache.clear();
         self.assembler.clear();
         self.fault_guard_scratch.clear();
         self.links = LinkArena::default();
         self.decoded_blocks.clear();
-        self.code_pages = CodePages::default();
-        self.code_start = u64::MAX;
-        self.code_end = 0;
         self.jit.clear();
         self.jit_recycles = self.jit_recycles.saturating_add(1);
         if std::env::var_os("XENORA_JIT_TRACE").is_some() {
@@ -1061,17 +1070,10 @@ impl DbtEngine {
         }
     }
 
-    /// Make every link target unverified until the dispatcher selects and
-    /// checks it again.
-    fn advance_epoch(&mut self) {
-        // A u64 does not wrap back to RETIRED_EPOCH within any real run.
-        self.epoch += 1;
-        self.link_metrics.epochs += 1;
-    }
-
     /// Attach an import registry for automatic IAT trampoline dispatch.
     pub fn set_import_registry(&mut self, registry: crate::imports::ImportRegistry) {
         self.import_registry = Some(Arc::new(registry));
+        self.config_dirty = true;
     }
 
     /// Detach the import registry so a fresh engine can continue process
@@ -1091,6 +1093,7 @@ impl DbtEngine {
         F: Fn(&mut CpuState, &mut GuestMemory) -> Result<(), ExitReason> + Send + Sync + 'static,
     {
         self.services.insert(address, Box::new(handler));
+        self.config_dirty = true;
     }
 
     /// Execute guest code starting at CPU RIP until HLT, budget exhaustion, or fault.
@@ -1226,9 +1229,31 @@ impl DbtEngine {
             pointer: memory,
             shared: shared_memory,
         };
-        // The host may have changed guest memory since the last run, or
-        // passed another address space.
-        self.advance_epoch();
+        // Chain guards read the live epoch value of this address space; the
+        // word lives as long as the address space, which outlives the call.
+        let epoch_ptr: *const u64 = unsafe {
+            // SAFETY: momentary field read; memory outlives this invocation.
+            (&*memory).mutation_epoch.epoch_word()
+        };
+        // Invalidate every stamp when the caller may have changed either the
+        // memory object or the dispatch configuration since the last run.
+        // Stamp values are only comparable within one address space's epoch
+        // timeline, and host-side registrations must intercept even a validly
+        // stamped target. Parallel slices of one shared address space skip
+        // this: the memory identity is fixed for the whole run and every
+        // mutation self-reports through the epoch.
+        if !shared_memory || self.config_dirty {
+            unsafe {
+                // SAFETY: as above.
+                (&*memory).mutation_epoch.bump();
+            }
+            self.config_dirty = false;
+        }
+        // Epoch values are only comparable within one address space, so the
+        // invalidation-pressure sample restarts at every invocation: it
+        // measures mutations observed during this run, never cross-memory
+        // noise.
+        self.epoch_sample = 0;
         // The slot a block's exit stub could not follow, for the block the
         // dispatcher selects next.
         let mut missed_slot: *mut LinkSlot = std::ptr::null_mut();
@@ -1242,15 +1267,15 @@ impl DbtEngine {
             {
                 self.metrics.service_calls += 1;
                 // SAFETY: memory_access carries this execute call's memory contract.
-                let dispatched =
-                    unsafe { memory_access.with(|memory| registry.dispatch(cpu.rip, cpu, memory)) };
+                let dispatched = unsafe {
+                    memory_access.with_structural(|memory| registry.dispatch(cpu.rip, cpu, memory))
+                };
                 // A service may change guest memory, its mappings and the
                 // trampolines themselves.
                 return_stack.depth = 0;
                 if self.rip_hash_prediction {
                     hash_targets.fill(0);
                 }
-                self.advance_epoch();
                 missed_slot = std::ptr::null_mut();
                 if let Err(reason) = dispatched {
                     return ExecutionResult {
@@ -1267,12 +1292,12 @@ impl DbtEngine {
             if let Some(service) = self.services.get(&cpu.rip) {
                 self.metrics.service_calls += 1;
                 // SAFETY: memory_access carries this execute call's memory contract.
-                let served = unsafe { memory_access.with(|memory| service(cpu, memory)) };
+                let served =
+                    unsafe { memory_access.with_structural(|memory| service(cpu, memory)) };
                 return_stack.depth = 0;
                 if self.rip_hash_prediction {
                     hash_targets.fill(0);
                 }
-                self.advance_epoch();
                 missed_slot = std::ptr::null_mut();
                 if let Err(reason) = served {
                     return ExecutionResult {
@@ -1293,9 +1318,11 @@ impl DbtEngine {
             };
             let mut attempted_limit = block_limit;
             // SAFETY: memory_access carries this execute call's memory contract.
+            let shared = memory_access.shared;
             let mut block = unsafe {
-                memory_access
-                    .with(|memory| self.get_or_compile_block(cpu.rip, memory, attempted_limit))
+                memory_access.with(|memory| {
+                    self.get_or_compile_block(cpu.rip, memory, attempted_limit, shared)
+                })
             };
             // A decode failure can belong to a later instruction in the block.
             // Execute the current instruction alone so earlier effects retire
@@ -1311,8 +1338,9 @@ impl DbtEngine {
                 attempted_limit = 1;
                 // SAFETY: memory_access carries this execute call's memory contract.
                 block = unsafe {
-                    memory_access
-                        .with(|memory| self.get_or_compile_block(cpu.rip, memory, attempted_limit))
+                    memory_access.with(|memory| {
+                        self.get_or_compile_block(cpu.rip, memory, attempted_limit, shared)
+                    })
                 };
             }
             if self.recycle_jit_on_exhaustion
@@ -1327,8 +1355,9 @@ impl DbtEngine {
                 self.recycle_jit();
                 // SAFETY: memory_access carries this execute call's memory contract.
                 block = unsafe {
-                    memory_access
-                        .with(|memory| self.get_or_compile_block(cpu.rip, memory, attempted_limit))
+                    memory_access.with(|memory| {
+                        self.get_or_compile_block(cpu.rip, memory, attempted_limit, shared)
+                    })
                 };
             }
 
@@ -1353,7 +1382,6 @@ impl DbtEngine {
                     if self.rip_hash_prediction {
                         hash_targets.fill(0);
                     }
-                    self.advance_epoch();
                     missed_slot = std::ptr::null_mut();
                     let exit = match dispatched {
                         Ok(()) => {
@@ -1409,14 +1437,11 @@ impl DbtEngine {
                 memory_ptr: memory,
                 memory_shared: u64::from(shared_memory),
                 faulted: 0,
-                epoch: self.epoch,
+                epoch: 1,
+                epoch_ptr,
                 headroom,
                 links_followed: 0,
                 missed_slot: 0,
-                code_start: self.code_start,
-                code_end: self.code_end,
-                code_pages: self.code_pages.runs.as_ptr(),
-                code_page_runs: self.code_pages.runs.len(),
                 exit_reason: None,
                 helper_instructions: 0,
                 guest_memory_calls: 0,
@@ -1455,14 +1480,14 @@ impl DbtEngine {
                     selected.native_bytes,
                 );
             }
-            if ctx.epoch != self.epoch || ctx.exit_reason.is_some() {
-                // Guest code may have changed, or a fault dispatch may write
-                // guest memory next.
+            if ctx.epoch == 0 || ctx.exit_reason.is_some() {
+                // An exit or fault stopped the chain; fault dispatch may
+                // write guest memory next, and the prediction state belongs
+                // to the interrupted flow.
                 return_stack.depth = 0;
                 if self.rip_hash_prediction {
                     hash_targets.fill(0);
                 }
-                self.advance_epoch();
             }
 
             if let Some(exit) = ctx.exit_reason {
@@ -1476,8 +1501,9 @@ impl DbtEngine {
                 }
                 // SAFETY: memory_access carries this execute call's memory contract.
                 let dispatched_fault = unsafe {
-                    memory_access
-                        .with(|memory| crate::exceptions::dispatch_fault(exit, false, cpu, memory))
+                    memory_access.with_structural(|memory| {
+                        crate::exceptions::dispatch_fault(exit, false, cpu, memory)
+                    })
                 };
                 let exit = match dispatched_fault {
                     Ok(()) => continue,
@@ -1548,12 +1574,13 @@ impl DbtEngine {
         rip: u64,
         memory: &GuestMemory,
         block_limit: usize,
+        shared: bool,
     ) -> Result<SelectedBlock, ExitReason> {
         if !self.profiling {
-            return self.select_block(rip, memory, block_limit);
+            return self.select_block(rip, memory, block_limit, shared);
         }
         let started = Instant::now();
-        let result = self.select_block(rip, memory, block_limit);
+        let result = self.select_block(rip, memory, block_limit, shared);
         self.profile.block_selection_ns += started.elapsed().as_nanos();
         result
     }
@@ -1563,18 +1590,37 @@ impl DbtEngine {
         rip: u64,
         memory: &GuestMemory,
         block_limit: usize,
+        shared: bool,
     ) -> Result<SelectedBlock, ExitReason> {
         let key = (rip, block_limit);
+        // Observed-mutation sampling: the epoch metric counts how often
+        // selection finds the address space newer than the last observation.
+        // Selection already pays for the validation reads, so one extra load
+        // here keeps the metric effectively free.
+        let live_epoch = memory.mutation_epoch.load();
+        if self.epoch_sample != 0 && self.epoch_sample != live_epoch {
+            self.link_metrics.epochs += 1;
+        }
+        self.epoch_sample = live_epoch;
         if block_limit == MAX_BLOCK_INSTRUCTIONS {
             if let Some(cached) = self.block_cache.get(&rip) {
-                if cached.is_current(memory) {
+                let epoch_before = live_epoch;
+                if cached.is_current_shared(memory, shared) {
                     self.metrics.cache_hits += 1;
                     self.link_metrics.bytes_verified += cached.source.len();
                     self.profile.verified_cache_bytes += cached.source.len() as u64;
                     if !cached.links.is_null() {
-                        // SAFETY: owned by `self.links`; no translated code
-                        // runs while the dispatcher selects a block.
-                        unsafe { (*cached.links).target.verified_epoch = self.epoch };
+                        // The stamp is chain-usable only if no mutation in any
+                        // worker overlapped the validation window; otherwise
+                        // the older stamp stays and the link is retried next
+                        // selection. Stamps never move backwards, so a stale
+                        // value can never verify against the live epoch.
+                        let epoch_after = memory.mutation_epoch.load();
+                        if epoch_before == epoch_after {
+                            // SAFETY: owned by `self.links`; no translated code
+                            // runs while the dispatcher selects a block.
+                            unsafe { (*cached.links).target.verified_epoch = epoch_after };
+                        }
                     }
                     return Ok(SelectedBlock {
                         code: cached.code,
@@ -1597,7 +1643,19 @@ impl DbtEngine {
                 self.metrics.blocks_invalidated += 1;
             }
             self.metrics.cache_misses += 1;
+            let epoch_before = memory.mutation_epoch.load();
             let compiled = self.compile_block(rip, memory, block_limit)?;
+            if !compiled.links.is_null() {
+                // Same validation window as the cache-hit path: compilation
+                // read the source bytes, and the stamp is chain-usable only
+                // when no mutation overlapped those reads.
+                let epoch_after = memory.mutation_epoch.load();
+                if epoch_before == epoch_after {
+                    // SAFETY: owned by `self.links`; the emitted code is not
+                    // running while the dispatcher holds it.
+                    unsafe { (*compiled.links).target.verified_epoch = epoch_after };
+                }
+            }
             let selected = SelectedBlock {
                 code: compiled.code,
                 links: compiled.links,
@@ -1611,7 +1669,7 @@ impl DbtEngine {
 
         // Keep budget-limited blocks separate so they cannot shorten a later run.
         if let Some(cached) = self.limited_block_cache.get(&key) {
-            if cached.is_current(memory) {
+            if cached.is_current_shared(memory, shared) {
                 self.metrics.cache_hits += 1;
                 self.link_metrics.bytes_verified += cached.source.len();
                 self.profile.verified_cache_bytes += cached.source.len() as u64;
@@ -1686,11 +1744,6 @@ impl DbtEngine {
                         .map_err(|_| ExitReason::JitCacheExhausted)?;
                     self.metrics.native_bytes_emitted += native_bytes;
                     self.profile.verified_cache_bytes += source.len() as u64;
-                    self.code_start = self.code_start.min(start_rip);
-                    self.code_end = self
-                        .code_end
-                        .max(start_rip.wrapping_add(source.len() as u64));
-                    self.code_pages.insert(start_rip, source.len() as u64);
                     return Ok(CachedBlock {
                         code: emitted,
                         start: start_rip,
@@ -1821,15 +1874,10 @@ impl DbtEngine {
         self.profile.translations += 1;
         self.profile.translated_guest_instructions += insns.len() as u64;
         self.decoded_blocks.push(insns);
-        // Stores into these bytes must end a chain from now on.
-        self.code_start = self.code_start.min(start_rip);
-        self.code_end = self.code_end.max(rip);
-        self.code_pages.insert(start_rip, source.len() as u64);
         if !links.is_null() {
             // SAFETY: owned by `self.links`; the emitted code is not running.
             unsafe {
                 (*links).target.body = emitted as u64 + body as u64 * 4;
-                (*links).target.verified_epoch = self.epoch;
             }
         }
 
@@ -2302,12 +2350,19 @@ fn emit_link_exit(
     asm.ldr_uoff_64(X12, X11, SLOT_TARGET_OFFSET);
     let no_target = asm.current_offset();
     asm.cbz_64(X12, 0);
-    // A stopped chain has STOPPED_EPOCH, in which no target is verified.
+    // A target is verified only while the address space's mutation epoch is
+    // still the value its source bytes were validated in: a store to
+    // executable memory or a structure mutation in any worker moves it. The
+    // chain-live flag is zero once an exit or fault is recorded.
     asm.ldr_uoff_64(X13, X12, TARGET_EPOCH_OFFSET);
-    asm.ldr_uoff_64(X14, X20, BLOCK_CTX_EPOCH_OFFSET);
+    asm.ldr_uoff_64(X14, X20, BLOCK_CTX_EPOCH_PTR_OFFSET);
+    asm.ldr_uoff_64(X14, X14, 0);
     asm.cmp_reg_64(X13, X14);
     let unverified = asm.current_offset();
     asm.b_cond(Condition::Ne, 0);
+    asm.ldr_uoff_64(X14, X20, BLOCK_CTX_EPOCH_OFFSET);
+    let stopped = asm.current_offset();
+    asm.cbz_64(X14, 0);
     asm.ldr_uoff_64(X13, X12, TARGET_START_OFFSET);
     asm.cmp_reg_64(X13, X9);
     let elsewhere = asm.current_offset();
@@ -2388,6 +2443,7 @@ fn emit_link_exit(
     }
     let exit = asm.current_offset();
     asm.patch_cbz_64(no_target, X12, miss as i32 - no_target as i32);
+    asm.patch_cbz_64(stopped, X14, miss as i32 - stopped as i32);
     for branch in [unverified, elsewhere] {
         asm.patch_b_cond(branch, Condition::Ne, miss as i32 - branch as i32);
     }
@@ -2441,10 +2497,14 @@ fn emit_rip_hash_probe(asm: &mut Arm64Assembler, len: u64, follow: usize) {
     let absent = asm.current_offset();
     asm.cbz_64(X12, 0);
     asm.ldr_uoff_64(X13, X12, TARGET_EPOCH_OFFSET);
-    asm.ldr_uoff_64(X14, X20, BLOCK_CTX_EPOCH_OFFSET);
+    asm.ldr_uoff_64(X14, X20, BLOCK_CTX_EPOCH_PTR_OFFSET);
+    asm.ldr_uoff_64(X14, X14, 0);
     asm.cmp_reg_64(X13, X14);
     let stale = asm.current_offset();
     asm.b_cond(Condition::Ne, 0);
+    asm.ldr_uoff_64(X14, X20, BLOCK_CTX_EPOCH_OFFSET);
+    let stopped = asm.current_offset();
+    asm.cbz_64(X14, 0);
     asm.ldr_uoff_64(X13, X12, TARGET_START_OFFSET);
     asm.cmp_reg_64(X13, X9);
     let collision = asm.current_offset();
@@ -2456,6 +2516,7 @@ fn emit_rip_hash_probe(asm: &mut Arm64Assembler, len: u64, follow: usize) {
     asm.b(follow as i32 - asm.current_offset() as i32);
     let exit = asm.current_offset();
     asm.patch_cbz_64(absent, X12, exit as i32 - absent as i32);
+    asm.patch_cbz_64(stopped, X14, exit as i32 - stopped as i32);
     for branch in [stale, collision] {
         asm.patch_b_cond(branch, Condition::Ne, exit as i32 - branch as i32);
     }
@@ -5391,11 +5452,14 @@ struct BlockContext {
     /// Whether guest-memory helpers must serialize through the parallel
     /// address-space lock. Kept as a word for the C layout.
     memory_shared: u64,
-    /// The engine's verification epoch for this call, or [`STOPPED_EPOCH`]
-    /// once no further link may be followed: an exit or fault is recorded, a
-    /// store may have written translated guest code, or the shared semantics
-    /// ran. The dispatcher then advances the engine's epoch.
+    /// Chain-live flag: nonzero while links may be followed, 0 once an exit
+    /// or fault is recorded. Staleness of the link targets themselves is
+    /// verified against the shared mutation epoch through `epoch_ptr`.
     epoch: u64,
+    /// Address of the address space's shared mutation epoch word. Every
+    /// chain guard loads the live value through it, so a mutation in any
+    /// worker invalidates the chain within one link transfer.
+    epoch_ptr: *const u64,
     /// Instructions the running block and the blocks after it may still use
     /// beyond what the dispatcher needs left to select a full block. Following
     /// a link charges the length of the block it leaves. 0 while linking is
@@ -5404,13 +5468,6 @@ struct BlockContext {
     links_followed: u64,
     /// The [`LinkSlot`] the last exit stub could not follow, or 0.
     missed_slot: u64,
-    /// See [`DbtEngine::code_start`].
-    code_start: u64,
-    code_end: u64,
-    /// The runs of [`DbtEngine::code_pages`], unchanged while native code
-    /// runs.
-    code_pages: *const (u64, u64),
-    code_page_runs: usize,
     exit_reason: Option<ExitReason>,
     /// Instructions executed through [`execute_helper`].
     helper_instructions: u64,
@@ -5447,6 +5504,7 @@ const _: () = assert!(BLOCK_CTX_VECTOR_SCRATCH_OFFSET.is_multiple_of(16));
 const BLOCK_CTX_FAULTED_OFFSET: u32 = 8;
 const _: () = assert!(std::mem::offset_of!(BlockContext, faulted) == 8);
 const BLOCK_CTX_EPOCH_OFFSET: u32 = std::mem::offset_of!(BlockContext, epoch) as u32;
+const BLOCK_CTX_EPOCH_PTR_OFFSET: u32 = std::mem::offset_of!(BlockContext, epoch_ptr) as u32;
 const BLOCK_CTX_HEADROOM_OFFSET: u32 = std::mem::offset_of!(BlockContext, headroom) as u32;
 const BLOCK_CTX_LINKS_FOLLOWED_OFFSET: u32 =
     std::mem::offset_of!(BlockContext, links_followed) as u32;
@@ -5460,36 +5518,47 @@ fn check_guest_address(ctx: *mut BlockContext, address: u64, size: u8) -> bool {
     false
 }
 
-/// End the chain before a guest store that may write bytes some cached block
-/// was translated from. The test is conservative: it also covers data that
-/// shares a page with translated code inside the hull of all cached blocks.
-fn note_store(ctx: *mut BlockContext, address: u64, size: u64) {
-    unsafe {
-        if address < (*ctx).code_end
-            && address.saturating_add(size) > (*ctx).code_start
-            && CodePages::touches(
-                std::slice::from_raw_parts((*ctx).code_pages, (*ctx).code_page_runs),
-                address,
-                size,
-            )
-        {
-            (*ctx).epoch = STOPPED_EPOCH;
-        }
-    }
-}
-
-/// Hold the conservative shared-memory lock when this native call belongs to
-/// a parallel worker. The guard never crosses a service boundary; it covers
-/// exactly one checked guest-memory operation or fallback instruction.
-fn shared_memory_guard(ctx: *mut BlockContext) -> Option<std::sync::MutexGuard<'static, ()>> {
+/// Hold the page-granular read ordering for one checked guest-memory load in
+/// a parallel worker: the structure read side plus the read side of every
+/// stripe the span touches, in ascending order. Covers exactly one operation.
+fn shared_read_guard(
+    ctx: *mut BlockContext,
+    addr: u64,
+    size: usize,
+) -> Option<(
+    crate::parallel::Announcement,
+    crate::parallel::page_locks::ReadSpan<'static>,
+)> {
     if unsafe { (*ctx).memory_shared } == 0 {
         return None;
     }
-    Some(
-        crate::parallel::shared_memory::PARALLEL_MEMORY_LOCK
-            .lock()
-            .expect("parallel guest memory lock"),
-    )
+    // The announcement keeps backing storage alive across the access through
+    // the structural mutation protocol; the stripes carry data exclusion.
+    // Neither touches a shared global atomic with a read-modify-write, so
+    // disjoint parallel accesses scale instead of bouncing one cache line.
+    Some((
+        crate::parallel::Announcement::new(),
+        crate::parallel::page_locks::PARALLEL_PAGE_LOCKS.read_span(addr, size.max(1)),
+    ))
+}
+
+/// Write-side counterpart of [`shared_read_guard`] for stores and
+/// read-modify-write operations.
+fn shared_write_guard(
+    ctx: *mut BlockContext,
+    addr: u64,
+    size: usize,
+) -> Option<(
+    crate::parallel::Announcement,
+    crate::parallel::page_locks::WriteSpan<'static>,
+)> {
+    if unsafe { (*ctx).memory_shared } == 0 {
+        return None;
+    }
+    Some((
+        crate::parallel::Announcement::new(),
+        crate::parallel::page_locks::PARALLEL_PAGE_LOCKS.write_span(addr, size.max(1)),
+    ))
 }
 
 /// Count one checked guest-memory access made from translated code.
@@ -5503,7 +5572,7 @@ fn note_guest_memory_call(ctx: *mut BlockContext) {
 
 extern "C" fn write_u64_helper(ctx: *mut BlockContext, addr: u64, val: u64) {
     unsafe {
-        let _memory_guard = shared_memory_guard(ctx);
+        let _memory_guard = shared_write_guard(ctx, addr, 8);
         note_guest_memory_call(ctx);
         if (*ctx).exit_reason.is_some() {
             return;
@@ -5511,7 +5580,6 @@ extern "C" fn write_u64_helper(ctx: *mut BlockContext, addr: u64, val: u64) {
         if !check_guest_address(ctx, addr, 8) {
             return;
         }
-        note_store(ctx, addr, 8);
         let mem = &mut *(*ctx).memory_ptr;
         if let Err(e) = mem.guest_write_u64(addr, val) {
             fault(ctx, ExitReason::MemoryFault(e));
@@ -5521,7 +5589,7 @@ extern "C" fn write_u64_helper(ctx: *mut BlockContext, addr: u64, val: u64) {
 
 extern "C" fn read_u64_helper(ctx: *mut BlockContext, addr: u64) -> u64 {
     unsafe {
-        let _memory_guard = shared_memory_guard(ctx);
+        let _memory_guard = shared_read_guard(ctx, addr, 8);
         note_guest_memory_call(ctx);
         if (*ctx).exit_reason.is_some() {
             return 0;
@@ -5572,14 +5640,14 @@ fn fault(ctx: *mut BlockContext, reason: ExitReason) {
 /// Record an exit that ends the native call, so no link is followed after it.
 fn record_exit(ctx: *mut BlockContext, reason: ExitReason) {
     unsafe {
-        (*ctx).epoch = STOPPED_EPOCH;
+        (*ctx).epoch = 0;
         (*ctx).exit_reason = Some(reason);
     }
 }
 
 /// Read 16 bytes at any alignment; returned in X0 (low) and X1 (high).
 extern "C" fn read_u128_helper(ctx: *mut BlockContext, addr: u64) -> u128 {
-    let _memory_guard = shared_memory_guard(ctx);
+    let _memory_guard = shared_read_guard(ctx, addr, 16);
     note_guest_memory_call(ctx);
     if !check_guest_address(ctx, addr, 16) {
         return 0;
@@ -5602,12 +5670,11 @@ extern "C" fn read_aligned_u128_helper(ctx: *mut BlockContext, addr: u64) -> u12
 
 /// Write 16 bytes at any alignment; `value` arrives in X2 (low) and X3 (high).
 extern "C" fn write_u128_helper(ctx: *mut BlockContext, addr: u64, value: u128) {
-    let _memory_guard = shared_memory_guard(ctx);
+    let _memory_guard = shared_write_guard(ctx, addr, 16);
     note_guest_memory_call(ctx);
     if !check_guest_address(ctx, addr, 16) {
         return;
     }
-    note_store(ctx, addr, 16);
     let memory = unsafe { &mut *(*ctx).memory_ptr };
     if let Err(error) = memory.guest_write_bytes(addr, &value.to_le_bytes()) {
         fault(ctx, ExitReason::MemoryFault(error));
@@ -5626,7 +5693,7 @@ extern "C" fn write_aligned_u128_helper(ctx: *mut BlockContext, addr: u64, value
 /// whole operand is checked and read by one access, as the shared semantics
 /// read it, so a fault names the same first bad byte and nothing is written.
 extern "C" fn read_u256_helper(ctx: *mut BlockContext, addr: u64) {
-    let _memory_guard = shared_memory_guard(ctx);
+    let _memory_guard = shared_read_guard(ctx, addr, 32);
     note_guest_memory_call(ctx);
     if !check_guest_address(ctx, addr, 32) {
         return;
@@ -5651,12 +5718,11 @@ extern "C" fn read_aligned_u256_helper(ctx: *mut BlockContext, addr: u64) {
 
 /// Write [`BlockContext::vector_scratch`] as 32 bytes at any alignment.
 extern "C" fn write_u256_helper(ctx: *mut BlockContext, addr: u64) {
-    let _memory_guard = shared_memory_guard(ctx);
+    let _memory_guard = shared_write_guard(ctx, addr, 32);
     note_guest_memory_call(ctx);
     if !check_guest_address(ctx, addr, 32) {
         return;
     }
-    note_store(ctx, addr, 32);
     let [low, high] = unsafe { (*ctx).vector_scratch };
     let mut bytes = [0; 32];
     bytes[..16].copy_from_slice(&low.to_le_bytes());
@@ -5678,11 +5744,36 @@ extern "C" fn write_aligned_u256_helper(ctx: *mut BlockContext, addr: u64) {
 /// Execute one decoded instruction through the shared semantics.
 extern "C" fn execute_helper(ctx: *mut BlockContext, cpu: *mut CpuState, insn: *const Insn) {
     unsafe {
-        let _memory_guard = shared_memory_guard(ctx);
+        // The interpreter executes the shared semantics against memory
+        // directly, bypassing the striped helpers. Ordinary fallback
+        // instructions need no data exclusion beyond what real hardware
+        // provides — concurrent accesses race exactly as they would on
+        // silicon — so they only announce backing stability. Locked forms
+        // must be indivisible against striped accessors anywhere in the
+        // address space (the operand is decoded inside the interpreter), so
+        // they hold every stripe. Locked fallbacks are rare: the common
+        // locked instructions lower to native atomics.
+        let locked = (*insn).lock;
+        // Locked forms must be indivisible against every striped accessor.
+        // The structural boundary already provides exactly that exclusion
+        // through the mutation flag and quiescence scan; taking every stripe
+        // instead starved fatally when several workers ran locked fallbacks
+        // concurrently (4096 ascending acquisitions against continuous
+        // single-stripe traffic).
+        let _structural = if locked && (*ctx).memory_shared != 0 {
+            Some(crate::parallel::page_locks::PARALLEL_PAGE_LOCKS.structural())
+        } else {
+            None
+        };
+        let _announcement = if !locked && (*ctx).memory_shared != 0 {
+            Some(crate::parallel::Announcement::new())
+        } else {
+            None
+        };
         (*ctx).helper_instructions += 1;
-        // The shared semantics may store anywhere, translated code included,
-        // without passing through `note_store`.
-        (*ctx).epoch = STOPPED_EPOCH;
+        // The fallback may store anywhere, translated code included. The
+        // memory model bumps the mutation epoch for executable stores itself,
+        // so the chain notices within one link transfer.
         match x86_exec::execute(&mut *cpu, &mut *(*ctx).memory_ptr, &*insn) {
             Ok(None) => {}
             Ok(Some(reason)) => record_exit(ctx, reason),
@@ -5703,7 +5794,7 @@ extern "C" fn push_helper(ctx: *mut BlockContext, sp: u64, value: u64) -> u64 {
 
 extern "C" fn write_u16_helper(ctx: *mut BlockContext, addr: u64, val: u64) {
     unsafe {
-        let _memory_guard = shared_memory_guard(ctx);
+        let _memory_guard = shared_write_guard(ctx, addr, 2);
         note_guest_memory_call(ctx);
         if (*ctx).exit_reason.is_some() {
             return;
@@ -5711,7 +5802,6 @@ extern "C" fn write_u16_helper(ctx: *mut BlockContext, addr: u64, val: u64) {
         if !check_guest_address(ctx, addr, 2) {
             return;
         }
-        note_store(ctx, addr, 2);
         let mem = &mut *(*ctx).memory_ptr;
         if let Err(e) = mem.guest_write_u16(addr, val as u16) {
             fault(ctx, ExitReason::MemoryFault(e));
@@ -5721,7 +5811,7 @@ extern "C" fn write_u16_helper(ctx: *mut BlockContext, addr: u64, val: u64) {
 
 extern "C" fn write_u32_helper(ctx: *mut BlockContext, addr: u64, val: u64) {
     unsafe {
-        let _memory_guard = shared_memory_guard(ctx);
+        let _memory_guard = shared_write_guard(ctx, addr, 4);
         note_guest_memory_call(ctx);
         if (*ctx).exit_reason.is_some() {
             return;
@@ -5729,7 +5819,6 @@ extern "C" fn write_u32_helper(ctx: *mut BlockContext, addr: u64, val: u64) {
         if !check_guest_address(ctx, addr, 4) {
             return;
         }
-        note_store(ctx, addr, 4);
         let mem = &mut *(*ctx).memory_ptr;
         if let Err(e) = mem.guest_write_u32(addr, val as u32) {
             fault(ctx, ExitReason::MemoryFault(e));
@@ -5739,7 +5828,7 @@ extern "C" fn write_u32_helper(ctx: *mut BlockContext, addr: u64, val: u64) {
 
 extern "C" fn read_u32_helper(ctx: *mut BlockContext, addr: u64) -> u64 {
     unsafe {
-        let _memory_guard = shared_memory_guard(ctx);
+        let _memory_guard = shared_read_guard(ctx, addr, 4);
         note_guest_memory_call(ctx);
         if (*ctx).exit_reason.is_some() {
             return 0;
@@ -5760,7 +5849,7 @@ extern "C" fn read_u32_helper(ctx: *mut BlockContext, addr: u64) -> u64 {
 
 extern "C" fn write_u8_helper(ctx: *mut BlockContext, addr: u64, val: u64) {
     unsafe {
-        let _memory_guard = shared_memory_guard(ctx);
+        let _memory_guard = shared_write_guard(ctx, addr, 1);
         note_guest_memory_call(ctx);
         if (*ctx).exit_reason.is_some() {
             return;
@@ -5768,7 +5857,6 @@ extern "C" fn write_u8_helper(ctx: *mut BlockContext, addr: u64, val: u64) {
         if !check_guest_address(ctx, addr, 1) {
             return;
         }
-        note_store(ctx, addr, 1);
         let mem = &mut *(*ctx).memory_ptr;
         if let Err(e) = mem.guest_write_u8(addr, val as u8) {
             fault(ctx, ExitReason::MemoryFault(e));
@@ -5778,7 +5866,7 @@ extern "C" fn write_u8_helper(ctx: *mut BlockContext, addr: u64, val: u64) {
 
 extern "C" fn read_u8_helper(ctx: *mut BlockContext, addr: u64) -> u64 {
     unsafe {
-        let _memory_guard = shared_memory_guard(ctx);
+        let _memory_guard = shared_read_guard(ctx, addr, 1);
         note_guest_memory_call(ctx);
         if (*ctx).exit_reason.is_some() {
             return 0;
@@ -5799,7 +5887,7 @@ extern "C" fn read_u8_helper(ctx: *mut BlockContext, addr: u64) -> u64 {
 
 extern "C" fn read_u16_helper(ctx: *mut BlockContext, addr: u64) -> u64 {
     unsafe {
-        let _memory_guard = shared_memory_guard(ctx);
+        let _memory_guard = shared_read_guard(ctx, addr, 2);
         note_guest_memory_call(ctx);
         if (*ctx).exit_reason.is_some() {
             return 0;
@@ -6713,7 +6801,6 @@ mod tests {
         assert!(engine.limited_block_cache.is_empty());
         assert!(engine.decoded_blocks.is_empty());
         assert!(engine.links.chunks.is_empty());
-        assert!(engine.code_pages.runs.is_empty());
         assert_eq!(engine.jit.used(), 0);
         let mut fresh = CpuState::new(ENTRY, 0);
         let second = engine.run(&mut fresh, &mut memory, 10_000);
@@ -6773,7 +6860,6 @@ mod tests {
         assert!(engine.limited_block_cache.is_empty());
         assert!(engine.decoded_blocks.is_empty());
         assert!(engine.links.chunks.is_empty());
-        assert!(engine.code_pages.runs.is_empty());
         assert_eq!(engine.jit.used(), 0);
         let mut fresh = CpuState::new(ENTRY, 0);
         let second = engine.run(&mut fresh, &mut memory, 10_000);
@@ -10691,48 +10777,11 @@ mod tests {
     }
 
     #[test]
-    fn code_pages_merge_and_answer_page_granular_stores() {
-        let mut pages = CodePages::default();
-        pages.insert(0x1ffe, 4); // pages 1 and 2
-        pages.insert(0x5000, 1); // page 5
-        assert_eq!(pages.runs, [(1, 3), (5, 6)]);
-        pages.insert(0x3000, 0); // empty: nothing recorded
-        assert_eq!(pages.runs, [(1, 3), (5, 6)]);
-        pages.insert(0x3fff, 1); // page 3 touches the first run
-        assert_eq!(pages.runs, [(1, 4), (5, 6)]);
-        pages.insert(0x4000, 0x1000); // page 4 joins both runs
-        assert_eq!(pages.runs, [(1, 6)]);
-        pages.insert(0x9000, 0x10);
-        pages.insert(0x7000, 0x10);
-        assert_eq!(pages.runs, [(1, 6), (7, 8), (9, 10)]);
-
-        let runs = &pages.runs;
-        assert!(!CodePages::touches(runs, 0x0fff, 1));
-        // A store that straddles into a code page touches it.
-        assert!(CodePages::touches(runs, 0x0fff, 2));
-        assert!(CodePages::touches(runs, 0x5fff, 1));
-        assert!(!CodePages::touches(runs, 0x6000, 8));
-        assert!(CodePages::touches(runs, 0x6ffc, 8));
-        assert!(!CodePages::touches(runs, 0x8000, 16));
-        assert!(CodePages::touches(runs, 0x9800, 1));
-        assert!(!CodePages::touches(runs, 0xa000, 1));
-        assert!(!CodePages::touches(runs, u64::MAX, 8));
-
-        // The last page of the address space is representable.
-        pages.insert(u64::MAX, 1);
-        pages.insert(u64::MAX - 1, 16);
-        assert_eq!(
-            pages.runs.last(),
-            Some(&(u64::MAX >> 12, (u64::MAX >> 12) + 1))
-        );
-        assert!(CodePages::touches(&pages.runs, u64::MAX, 8));
-        assert!(CodePages::touches(&pages.runs, u64::MAX - 0xfff, 1));
-    }
-
-    #[test]
-    fn shared_semantics_instruction_ends_every_chain() {
+    fn shared_semantics_without_executable_stores_keeps_chains() {
         // mov ecx, 10; L: add al, 1; sub rcx, 1; jnz L; hlt. The 8-bit ADD
-        // runs through the shared semantics, which may store anywhere.
+        // runs through the shared semantics, but register-only fallback
+        // instructions write no memory, so no mutation epoch moves and the
+        // chain survives: invalidation is precise instead of conservative.
         let mut code = vec![0xB9, 10, 0, 0, 0];
         let head = ENTRY + code.len() as u64;
         code.extend_from_slice(&[0x04, 0x01, 0x48, 0x83, 0xE9, 0x01, 0x75]);
@@ -10741,7 +10790,7 @@ mod tests {
         code.push(0xF4);
         let engine = agree_three_ways(&code, MemoryPermissions::READ_EXECUTE, 1_000);
         assert_eq!(engine.metrics.interpreter_fallbacks, 10);
-        assert_eq!(engine.link_metrics.links_followed, 0);
+        assert!(engine.link_metrics.links_followed > 0);
     }
 
     #[test]
@@ -10841,7 +10890,7 @@ mod tests {
     }
 
     #[test]
-    fn parallel_workers_disable_native_branch_bypasses() {
+    fn parallel_workers_link_with_epoch_verification_only() {
         let mut template = DbtEngine::new(256 * 1024).unwrap();
         template.set_block_linking(true);
         template.native_branch_publication = true;
@@ -10849,7 +10898,11 @@ mod tests {
         template.return_stack_prediction = true;
         template.rip_hash_prediction = true;
         let worker = template.new_parallel_worker().unwrap();
-        assert!(!worker.links_enabled());
+        // Direct links are safe across workers because every transfer
+        // reverifies the target against the address space's live mutation
+        // epoch. The indirect-target prediction surfaces stay off: they are
+        // unmeasured speculation in parallel mode.
+        assert!(worker.links_enabled());
         assert!(!worker.native_branch_publication);
         assert!(!worker.dynamic_link_prediction);
         assert!(!worker.return_stack_prediction);

@@ -402,6 +402,64 @@ impl PackedSelect {
     }
 }
 
+/// Resource dimensions in the bounded translated graphics MIMG subset.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ImageDimension {
+    /// Two normalized coordinates.
+    D2,
+    /// Two normalized coordinates and an integral slice.
+    D2Array,
+    /// Synthetic graphics ABI: a three-component direction (the desktop ISA
+    /// physically receives projected face coordinates and a face identifier).
+    Cube,
+}
+
+impl ImageDimension {
+    pub const fn coordinate_count(self) -> u8 {
+        match self {
+            Self::D2 => 2,
+            Self::D2Array | Self::Cube => 3,
+        }
+    }
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::D2 => "SQ_RSRC_IMG_2D",
+            Self::D2Array => "SQ_RSRC_IMG_2D_ARRAY",
+            Self::Cube => "SQ_RSRC_IMG_CUBE",
+        }
+    }
+}
+
+/// MIMG sample operation supported by the dimension-aware graphics path.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GraphicsSampleMode {
+    Lz,
+    L,
+    Compare,
+    CompareLz,
+    CompareL,
+    Gather,
+}
+
+impl GraphicsSampleMode {
+    pub const fn comparison(self) -> bool {
+        matches!(self, Self::Compare | Self::CompareLz | Self::CompareL)
+    }
+    pub const fn explicit_lod(self) -> bool {
+        matches!(self, Self::L | Self::CompareL)
+    }
+    pub const fn mnemonic(self) -> &'static str {
+        match self {
+            Self::Lz => "image_sample_lz",
+            Self::L => "image_sample_l",
+            Self::Compare => "image_sample_c",
+            Self::CompareLz => "image_sample_c_lz",
+            Self::CompareL => "image_sample_c_l",
+            Self::Gather => "image_gather4",
+        }
+    }
+}
+
 /// Instruction forms accepted by the gfx1030 decoder.
 /// Vector operations use VGPR indices and scalar operations use SGPR indices.
 /// The buffer `resource` is the first SGPR of its four-word descriptor.
@@ -1083,6 +1141,32 @@ pub enum Instruction {
         /// Exactly one R/G/B/A bit selecting the gathered component.
         dmask: u8,
     },
+    /// Dimension-aware translated graphics sample.
+    ImageSampleGraphics {
+        dst: u8,
+        coord: u8,
+        resource: u8,
+        sampler: u8,
+        dmask: u8,
+        dimension: ImageDimension,
+        mode: GraphicsSampleMode,
+    },
+    /// Dimension-aware resource-information query.
+    ImageGetResInfoGraphics {
+        dst: u8,
+        coord: u8,
+        resource: u8,
+        dmask: u8,
+        dimension: ImageDimension,
+    },
+    /// Permanently narrows pixel execution to lanes satisfying an ordered binary32 compare.
+    GraphicsCompareX {
+        relation: CompareRelation,
+        src0: u8,
+        src1: u8,
+    },
+    /// Pixel-stage null export with DONE and VM set and all channels disabled.
+    ExportNull,
     /// Terminates the wave and waits for outstanding memory operations.
     EndProgram,
 }
@@ -1356,7 +1440,19 @@ impl Instruction {
             Self::ImageLoadMip { .. } => "image_load_mip",
             Self::ImageStore { .. } => "image_store",
             Self::ImageStoreMip { .. } => "image_store_mip",
-            Self::ImageGetResInfo { .. } => "image_get_resinfo",
+            Self::ImageGetResInfo { .. } | Self::ImageGetResInfoGraphics { .. } => {
+                "image_get_resinfo"
+            }
+            Self::ImageSampleGraphics { mode, .. } => mode.mnemonic(),
+            Self::GraphicsCompareX { relation, .. } => match relation {
+                CompareRelation::Less => "v_cmpx_lt_f32_e32",
+                CompareRelation::Equal => "v_cmpx_eq_f32_e32",
+                CompareRelation::LessOrEqual => "v_cmpx_le_f32_e32",
+                CompareRelation::Greater => "v_cmpx_gt_f32_e32",
+                CompareRelation::GreaterOrEqual => "v_cmpx_ge_f32_e32",
+                _ => "v_cmpx_unsupported_f32_e32",
+            },
+            Self::ExportNull => "exp",
             Self::ImageSampleLz { .. } => "image_sample_lz",
             Self::ImageSampleL { .. } => "image_sample_l",
             Self::ImageSampleB { .. } => "image_sample_b",
@@ -2366,6 +2462,53 @@ impl fmt::Display for Instruction {
                     " {destination}, v[{coord}:{last_coord}], s[{resource}:{last_res}], s[{sampler}:{last_samp}] dmask:0x{dmask:x} dim:SQ_RSRC_IMG_2D"
                 )
             }
+            Self::GraphicsCompareX { src0, src1, .. } => write!(formatter, " v{src0}, v{src1}"),
+            Self::ExportNull => formatter.write_str(" null, off, off, off, off done vm"),
+            Self::ImageSampleGraphics {
+                dst,
+                coord,
+                resource,
+                sampler,
+                dmask,
+                dimension,
+                mode,
+            } => {
+                let components = if mode == GraphicsSampleMode::Gather {
+                    4
+                } else {
+                    dmask.count_ones() as usize
+                };
+                let destination = if components == 1 {
+                    format!("v{dst}")
+                } else {
+                    format!("v[{dst}:{}]", usize::from(dst) + components - 1)
+                };
+                let last_coord = coord
+                    + dimension.coordinate_count()
+                    + u8::from(mode.comparison())
+                    + u8::from(mode.explicit_lod())
+                    - 1;
+                write!(
+                    formatter,
+                    " {destination}, v[{coord}:{last_coord}], s[{resource}:{}], s[{sampler}:{}] dmask:0x{dmask:x} dim:{}",
+                    resource + 7,
+                    sampler + 3,
+                    dimension.name()
+                )
+            }
+            Self::ImageGetResInfoGraphics {
+                dst,
+                coord,
+                resource,
+                dmask,
+                dimension,
+            } => write!(
+                formatter,
+                " v[{dst}:{}], v{coord}, s[{resource}:{}] dmask:0x{dmask:x} dim:{} unorm",
+                dst + 3,
+                resource + 7,
+                dimension.name()
+            ),
             Self::EndProgram => Ok(()),
         }
     }

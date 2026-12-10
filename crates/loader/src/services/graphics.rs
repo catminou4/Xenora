@@ -24,10 +24,10 @@ use crate::cpu::ExitReason;
 use crate::graphics::{
     CommandListType, D3D12_FILTER_MIN_MAG_MIP_POINT, D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
     D3D12_TEXTURE_ADDRESS_MODE_MIRROR, D3D12_TEXTURE_ADDRESS_MODE_MIRROR_ONCE,
-    DXGI_FORMAT_BC1_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM, DescriptorRange, DescriptorRangeType,
-    GraphicsBackendId, GraphicsContext, GraphicsError, GraphicsHandle, IndexFormat, ResourceDesc,
-    ResourceDimension, ResourceStates, RootParameter, RootSignatureDesc, SamplerDesc,
-    ShaderResourceViewDesc, ShaderVisibility, SrvDimension,
+    DXGI_FORMAT_R8G8B8A8_UNORM, DescriptorRange, DescriptorRangeType, GraphicsBackendId,
+    GraphicsContext, GraphicsError, GraphicsHandle, IndexFormat, ResourceDesc, ResourceDimension,
+    ResourceStates, RootParameter, RootSignatureDesc, SamplerDesc, ShaderResourceViewDesc,
+    ShaderVisibility, SrvDimension,
 };
 use crate::imports::{ImportRegistry, ServiceStatus, Win64Args};
 use crate::memory::{GuestMemory, MemoryError};
@@ -85,6 +85,7 @@ fn hresult(error: &GraphicsError) -> u64 {
         | GraphicsError::InvalidQueueHandle
         | GraphicsError::InvalidAllocatorHandle
         | GraphicsError::InvalidCommandListHandle
+        | GraphicsError::InvalidCommandSignatureHandle
         | GraphicsError::InvalidFenceHandle
         | GraphicsError::InvalidResourceHandle
         | GraphicsError::InvalidScissorRect
@@ -105,6 +106,7 @@ fn is_invalid_handle(error: &GraphicsError) -> bool {
             | GraphicsError::InvalidQueueHandle
             | GraphicsError::InvalidAllocatorHandle
             | GraphicsError::InvalidCommandListHandle
+            | GraphicsError::InvalidCommandSignatureHandle
             | GraphicsError::InvalidFenceHandle
             | GraphicsError::InvalidResourceHandle
     )
@@ -624,7 +626,7 @@ fn xenora_create_render_target(
 }
 
 fn guest_sampled_texture_format(format: u32) -> bool {
-    matches!(format, DXGI_FORMAT_R8G8B8A8_UNORM | DXGI_FORMAT_BC1_UNORM)
+    crate::graphics::TextureFormat::from_dxgi(format).is_some()
 }
 
 /// Create a sampled RGBA8 or BC1 texture whose tightly packed data are the
@@ -681,6 +683,7 @@ struct GuestTexture {
     width: u32,
     height: u32,
     mip_levels: u32,
+    layers: u32,
     format: u32,
     backing: u64,
 }
@@ -693,8 +696,8 @@ fn guest_texture_desc(bytes: &[u8; 64]) -> Option<GuestTexture> {
     let width = u32::try_from(wide(16)).ok()?;
     let supported = word(0) == D3D12_RESOURCE_DIMENSION_TEXTURE2D
         && (alignment == 0 || alignment == DEFAULT_PLACEMENT_ALIGNMENT)
-        // One slice, one sample, unknown layout and no flags.
-        && half(28) == 1
+        // Bounded array layers, one sample, unknown layout and no flags.
+        && (1..=16).contains(&half(28))
         && word(36) == 1
         && word(40) == 0
         && word(44) == 0
@@ -705,6 +708,7 @@ fn guest_texture_desc(bytes: &[u8; 64]) -> Option<GuestTexture> {
         height: word(24),
         // Zero asks D3D12 for the full chain, which is not supported.
         mip_levels: u32::from(half(30)),
+        layers: u32::from(half(28)),
         format: word(32),
         backing: wide(56),
     })
@@ -737,11 +741,12 @@ fn xenora_create_texture2d_from_desc(
         memory,
         GraphicsError::InvalidDeviceHandle,
         |handle| {
-            graphics.create_committed_texture2d_mips(
+            graphics.create_committed_texture2d_layers(
                 handle,
                 texture.width,
                 texture.height,
                 texture.mip_levels,
+                texture.layers,
                 texture.format,
                 ResourceStates::COMMON,
                 (texture.backing != 0).then_some(texture.backing),
@@ -808,6 +813,7 @@ fn write_shader_resource_view(
     memory: &GuestMemory,
     (device, heap, slot, resource): (u64, u64, u32, u64),
     desc: ShaderResourceViewDesc,
+    layers: (u32, u32),
 ) -> Result<u64, ExitReason> {
     let Some((heap_handle, heap_info)) = named_heap(state, heap, memory) else {
         return Ok(invalid_arg());
@@ -831,7 +837,15 @@ fn write_shader_resource_view(
         resource,
         memory,
         GraphicsError::InvalidResourceHandle,
-        |resource_handle| graphics.create_shader_resource_view(resource_handle, &desc, dest),
+        |resource_handle| {
+            graphics.create_shader_resource_view_layers(
+                resource_handle,
+                &desc,
+                layers.0,
+                layers.1,
+                dest,
+            )
+        },
     );
     match result {
         Ok(()) => Ok(ok()),
@@ -859,7 +873,7 @@ fn xenora_create_shader_resource_view(
         most_detailed_mip: 0,
         mip_levels: 1,
     };
-    write_shader_resource_view(state, memory, (device, heap, slot, resource), desc)
+    write_shader_resource_view(state, memory, (device, heap, slot, resource), desc, (0, 1))
 }
 
 /// `D3D12_SRV_DIMENSION_TEXTURE2D`.
@@ -870,19 +884,30 @@ const DEFAULT_COMPONENT_MAPPING: u32 = 0x1688;
 /// A `Texture2D` view from a 40-byte Win64
 /// `D3D12_SHADER_RESOURCE_VIEW_DESC`: default component mapping, plane zero and
 /// no LOD clamp.
-fn guest_view_desc(bytes: &[u8; 40]) -> Option<ShaderResourceViewDesc> {
+fn guest_view_desc(bytes: &[u8; 40]) -> Option<(ShaderResourceViewDesc, (u32, u32))> {
     let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap_or_default());
-    let supported = guest_sampled_texture_format(word(0))
-        && word(4) == D3D12_SRV_DIMENSION_TEXTURE2D
-        && word(8) == DEFAULT_COMPONENT_MAPPING
-        && word(24) == 0
-        && f32::from_bits(word(28)) == 0.0;
-    supported.then(|| ShaderResourceViewDesc {
-        format: word(0),
-        view_dimension: SrvDimension::Texture2D,
-        most_detailed_mip: word(16),
-        mip_levels: word(20),
-    })
+    if !guest_sampled_texture_format(word(0)) || word(8) != DEFAULT_COMPONENT_MAPPING {
+        return None;
+    }
+    let (view_dimension, layers) = match word(4) {
+        D3D12_SRV_DIMENSION_TEXTURE2D if word(24) == 0 && f32::from_bits(word(28)) == 0.0 => {
+            (SrvDimension::Texture2D, (0, 1))
+        }
+        5 if word(32) == 0 && f32::from_bits(word(36)) == 0.0 => {
+            (SrvDimension::Texture2DArray, (word(24), word(28)))
+        }
+        9 if f32::from_bits(word(24)) == 0.0 => (SrvDimension::TextureCube, (0, 6)),
+        _ => return None,
+    };
+    Some((
+        ShaderResourceViewDesc {
+            format: word(0),
+            view_dimension,
+            most_detailed_mip: word(16),
+            mip_levels: word(20),
+        },
+        layers,
+    ))
 }
 
 /// Write a shader resource view with an explicit mip range from a guest
@@ -901,10 +926,10 @@ fn xenora_create_shader_resource_view_from_desc(
     if !address.is_multiple_of(8) || memory.read_bytes(address, &mut bytes).is_err() {
         return Ok(invalid_arg());
     }
-    let Some(desc) = guest_view_desc(&bytes) else {
+    let Some((desc, layers)) = guest_view_desc(&bytes) else {
         return Ok(invalid_arg());
     };
-    write_shader_resource_view(state, memory, (device, heap, slot, resource), desc)
+    write_shader_resource_view(state, memory, (device, heap, slot, resource), desc, layers)
 }
 
 /// Write a sampler into a heap slot.
@@ -932,6 +957,7 @@ fn xenora_create_sampler(
     };
     let desc = SamplerDesc {
         filter,
+        comparison: None,
         address_u,
         address_v,
         address_w: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
@@ -981,13 +1007,30 @@ fn xenora_create_sampler_from_desc(
     ] = words;
     if address_w != D3D12_TEXTURE_ADDRESS_MODE_CLAMP
         || anisotropy != 1
-        || comparison != 1
+        || (filter & 0x80 == 0 && comparison != 1)
         || !f32::from_bits(max).is_finite()
     {
         return Ok(invalid_arg());
     }
+    let comparison = if filter & 0x80 != 0 {
+        use xenora_ref::depth::CompareFunction;
+        Some(match comparison {
+            1 => CompareFunction::Never,
+            2 => CompareFunction::Less,
+            3 => CompareFunction::Equal,
+            4 => CompareFunction::LessEqual,
+            5 => CompareFunction::Greater,
+            6 => CompareFunction::NotEqual,
+            7 => CompareFunction::GreaterEqual,
+            8 => CompareFunction::Always,
+            _ => return Ok(invalid_arg()),
+        })
+    } else {
+        None
+    };
     let desc = SamplerDesc {
         filter,
+        comparison,
         address_u,
         address_v,
         address_w,
@@ -1213,7 +1256,7 @@ fn xenora_set_graphics_root_descriptor_table(
     let root_parameter_index = args.get(1, memory).map_err(ExitReason::MemoryFault)? as u32;
     let heap = args.get(2, memory).map_err(ExitReason::MemoryFault)?;
     let slot = args.get(3, memory).map_err(ExitReason::MemoryFault)? as u32;
-    if root_parameter_index > 1 {
+    if root_parameter_index >= 64 {
         return Ok(invalid_arg());
     }
     let Some((heap_handle, heap_info)) = named_heap(state, heap, memory) else {
@@ -1256,7 +1299,10 @@ fn xenora_set_vertex_buffer(
     let resource = args.get(2, memory).map_err(ExitReason::MemoryFault)?;
     let offset = args.get(3, memory).map_err(ExitReason::MemoryFault)? as usize;
     let stride = args.get(4, memory).map_err(ExitReason::MemoryFault)? as usize;
-    if slot != 0 || stride < MIN_VERTEX_STRIDE {
+    if slot > 1
+        || (slot == 0 && stride < MIN_VERTEX_STRIDE)
+        || (slot == 1 && resource == 0 && (offset != 0 || stride != 0))
+    {
         return Ok(invalid_arg());
     }
     let mut graphics = lock_graphics(state)?;
@@ -1265,12 +1311,22 @@ fn xenora_set_vertex_buffer(
         memory,
         GraphicsError::InvalidCommandListHandle,
         |list_handle| {
+            if slot == 1 && resource == 0 {
+                return graphics.cmd_set_translated_instance_buffer(list_handle, None);
+            }
             with_handle(
                 resource,
                 memory,
                 GraphicsError::InvalidResourceHandle,
                 |resource_handle| {
-                    graphics.cmd_set_vertex_buffer(list_handle, resource_handle, offset, stride)
+                    if slot == 0 {
+                        graphics.cmd_set_vertex_buffer(list_handle, resource_handle, offset, stride)
+                    } else {
+                        graphics.cmd_set_translated_instance_buffer(
+                            list_handle,
+                            Some((resource_handle, offset, stride)),
+                        )
+                    }
                 },
             )
         },
@@ -1967,6 +2023,10 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
         translated_mrt::create_pipeline
     );
     export!(
+        "XenoraCreateTranslatedPipelineStateEx",
+        translated_mrt::create_pipeline_ex
+    );
+    export!(
         "XenoraSetTranslatedRenderTargets",
         translated_mrt::set_render_targets
     );
@@ -2003,6 +2063,24 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
     export!("XenoraSetViewport", xenora_set_viewport);
     export!("XenoraDraw", xenora_draw);
     export!("XenoraDrawIndexed", xenora_draw_indexed);
+    export!(
+        "XenoraDrawIndexedInstanced",
+        translated_mrt::draw_indexed_instanced
+    );
+    export!(
+        "XenoraSetTranslatedInputLayout",
+        translated_mrt::set_input_layout
+    );
+    export!(
+        "XenoraCreateCommandSignature",
+        translated_mrt::create_command_signature
+    );
+    export!("XenoraExecuteIndirect", translated_mrt::execute_indirect);
+    export!(
+        "XenoraDestroyCommandSignature",
+        translated_mrt::destroy_command_signature
+    );
+    export!("XenoraResourceBarrier", translated_mrt::resource_barrier);
     export!("XenoraCloseCommandList", xenora_close_command_list);
     export!("XenoraExecuteCommandLists", xenora_execute_command_lists);
     export!("XenoraReadbackResource", xenora_readback_resource);
@@ -2997,20 +3075,47 @@ mod tests {
             rsp: 0,
         };
         let valid = [0u32, 1, 4, 3, 0, 1, 1, 0, 0, 0, 0, 0, 1.0f32.to_bits()];
-        for (field, value) in [
-            (0, 0x15),
+        // Translated mip and shadow sampling made every point or linear
+        // `D3D12_FILTER` (including the comparison form), a LOD bias in
+        // [-16, 15.99] and an ordered nonzero MinLOD legal descriptors. The
+        // authored legacy draw refuses such a sampler when it executes; see
+        // `tests/graphics_textures.rs`. Filter values:
+        // https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ne-d3d12-d3d12_filter
+        let accepted = [0x01, 0x04, 0x05, 0x10, 0x11, 0x14, 0x15, 0x95]
+            .map(|filter| (0, filter, ok()))
+            .into_iter()
+            .chain(
+                [
+                    (4, 1.0f32.to_bits()),
+                    (4, (-16.0f32).to_bits()),
+                    (4, 15.99f32.to_bits()),
+                    (11, 1.0f32.to_bits()),
+                ]
+                .map(|(field, value)| (field, value, ok())),
+            );
+        let refused = [
+            (0, 0x02),  // no D3D12_FILTER uses this bit
+            (0, 0x55),  // ANISOTROPIC
+            (0, 0x115), // MINIMUM_MIN_MAG_MIP_LINEAR
+            (0, 0x195), // MAXIMUM_MIN_MAG_MIP_LINEAR
             (1, 0),
             (2, 6),
             (3, 2),
-            (4, 1.0f32.to_bits()),
+            (4, 16.0f32.to_bits()),
+            (4, (-16.5f32).to_bits()),
+            (4, f32::NAN.to_bits()),
             (5, 2),
             (6, 2),
             (7, 0.5f32.to_bits()),
-            (11, 1.0f32.to_bits()),
+            (11, 2.0f32.to_bits()), // above MaxLOD
+            (11, (-1.0f32).to_bits()),
+            (11, f32::NAN.to_bits()),
             (12, f32::NAN.to_bits()),
             (12, f32::INFINITY.to_bits()),
             (12, (-1.0f32).to_bits()),
-        ] {
+        ]
+        .map(|(field, value)| (field, value, invalid_arg()));
+        for (field, value, expected) in accepted.chain(refused) {
             let mut words = valid;
             words[field] = value;
             memory
@@ -3024,8 +3129,8 @@ mod tests {
                 .unwrap();
             assert_eq!(
                 xenora_create_sampler_from_desc(&state, &args, &mut memory).unwrap(),
-                invalid_arg(),
-                "field {field}"
+                expected,
+                "field {field} value {value:#x}"
             );
         }
         memory

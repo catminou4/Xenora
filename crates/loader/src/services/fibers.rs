@@ -28,7 +28,7 @@ const FIBER_METADATA_STRIDE: u64 = 16;
 /// Return address under a fiber start routine. Reaching it is a guest ABI
 /// violation rather than an implicit successful thread exit.
 pub(crate) const FIBER_RETURN: u64 =
-    super::threads::THREAD_RETURN - crate::imports::IMPORT_TRAMPOLINE_STRIDE;
+    crate::exceptions::VCH_RETURN - crate::imports::IMPORT_TRAMPOLINE_STRIDE;
 const _: () = assert!(FIBER_RETURN & !0xFFF == crate::imports::RETURN_SENTINEL_PAGE);
 
 #[derive(Clone)]
@@ -997,6 +997,8 @@ mod tests {
     #[test]
     fn fiber_return_stays_on_the_sentinel_page() {
         assert_ne!(FIBER_RETURN, super::super::threads::THREAD_RETURN);
+        assert_ne!(FIBER_RETURN, crate::exceptions::VEH_RETURN);
+        assert_ne!(FIBER_RETURN, crate::exceptions::VCH_RETURN);
         assert_eq!(FIBER_RETURN & !0xFFF, crate::imports::RETURN_SENTINEL_PAGE);
     }
 }

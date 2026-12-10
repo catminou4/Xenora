@@ -635,10 +635,10 @@ fn unsupported_objects_fail_at_creation() {
     for (desc, case) in [
         (
             SamplerDesc {
-                filter: 0x15,
+                filter: 0x55,
                 ..point
             },
-            "linear filter",
+            "anisotropic filter",
         ),
         (
             SamplerDesc {
@@ -658,10 +658,10 @@ fn unsupported_objects_fail_at_creation() {
         ),
         (
             SamplerDesc {
-                mip_lod_bias: 0.5,
+                mip_lod_bias: 16.0,
                 ..point
             },
-            "LOD bias",
+            "out-of-range LOD bias",
         ),
     ] {
         unsupported(ctx.create_sampler(&desc, dest), case);
@@ -896,6 +896,57 @@ fn bad_bindings_fail_and_never_draw() {
     // The same rig draws once its binding is valid.
     run(&mut rig, SLOT_0).expect("valid binding draws");
     assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+/// Linear filtering, LOD bias and MinLOD are legal descriptors because
+/// translated draws implement them. The authored draw point-samples one level,
+/// so it must refuse the list instead of ignoring them.
+#[test]
+fn a_textured_draw_refuses_an_advanced_sampler() {
+    let mut rig = rig();
+    let slot_0 = rig
+        .ctx
+        .cpu_descriptor_handle_for_heap_start(rig.sampler_heap)
+        .unwrap();
+    let point = SamplerDesc::point_clamp();
+    for (desc, case) in [
+        (
+            SamplerDesc {
+                filter: 0x15,
+                ..point
+            },
+            "linear filter",
+        ),
+        (
+            SamplerDesc {
+                mip_lod_bias: 1.0,
+                ..point
+            },
+            "LOD bias",
+        ),
+        (
+            SamplerDesc {
+                min_lod: 1.0,
+                ..point
+            },
+            "nonzero MinLOD",
+        ),
+    ] {
+        rig.ctx.create_sampler(&desc, slot_0).expect(case);
+        assert_eq!(
+            run(&mut rig, SLOT_0),
+            Err(GraphicsError::Unsupported(
+                "advanced sampler on legacy draw"
+            )),
+            "{case}"
+        );
+    }
+    // The same rig draws once the sampler is a point sampler again.
+    rig.ctx.create_sampler(&point, slot_0).unwrap();
+    assert_eq!(
+        run(&mut rig, SLOT_0).expect("point draw").pixels,
+        texture_a()
+    );
 }
 
 /// Off-centre and out-of-range coordinates: point sampling with clamping
@@ -1668,6 +1719,11 @@ fn native_metal_textured_draw_matches_references() {
                     &sampler,
                 )
             }
+            _ => {
+                return Err(GraphicsError::Unsupported(
+                    "texture format on legacy authored draw",
+                ));
+            }
         }
         .map_err(metal_error)
     });
@@ -1761,8 +1817,10 @@ fn mip_chains_and_view_levels_are_bounded() {
         (64, 7, DXGI_FORMAT_R8G8B8A8_UNORM, true),
         (64, 8, DXGI_FORMAT_R8G8B8A8_UNORM, false),
         (16, 3, DXGI_FORMAT_BC1_UNORM, true),
-        // Level 3 of a 16 by 16 BC1 texture is 2 by 2.
-        (16, 4, DXGI_FORMAT_BC1_UNORM, false),
+        // Tail levels of a block-aligned BC1 base use one rounded block.
+        (16, 5, DXGI_FORMAT_BC1_UNORM, true),
+        (16, 6, DXGI_FORMAT_BC1_UNORM, false),
+        (6, 2, DXGI_FORMAT_BC1_UNORM, false),
     ] {
         assert_eq!(
             create(&mut rig, size, levels, format).is_ok(),

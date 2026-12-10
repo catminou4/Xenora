@@ -93,12 +93,27 @@ pub(super) const IID_BUFFER_FACTORY: [u8; 16] = guid(
     0x11df,
     [0x8c, 0x49, 0x00, 0x1e, 0x4f, 0xc6, 0x86, 0xda],
 );
+// These public SDK IIDs coexist with the original synthetic fixture aliases.
+const IID_PUBLIC_BUFFER: [u8; 16] = guid(
+    0x905a0fe0,
+    0xbc53,
+    0x11df,
+    [0x8c, 0x49, 0x00, 0x1e, 0x4f, 0xc6, 0x86, 0xda],
+);
+pub(super) const IID_PUBLIC_BUFFER_FACTORY: [u8; 16] = guid(
+    0x71af914d,
+    0xc10f,
+    0x484b,
+    [0xbc, 0x50, 0x14, 0xbc, 0x62, 0x3b, 0x3a, 0x27],
+);
 pub(super) const IID_BUFFER_BYTE_ACCESS: [u8; 16] = guid(
     0x905a0fef,
     0xbc53,
     0x11df,
     [0x8c, 0x49, 0x00, 0x1e, 0x4f, 0xc6, 0x86, 0xda],
 );
+const IID_WEAK_REFERENCE: [u8; 16] = guid(0x37, 0, 0, [0xc0, 0, 0, 0, 0, 0, 0, 0x46]);
+const IID_WEAK_SOURCE: [u8; 16] = guid(0x38, 0, 0, [0xc0, 0, 0, 0, 0, 0, 0, 0x46]);
 pub(super) const IID_INSPECTABLE: [u8; 16] = guid(
     0xaf86e2e0,
     0xb12d,
@@ -130,6 +145,10 @@ pub(super) enum Data {
         capacity: u32,
     },
     BufferMarshaler,
+    BufferWeakReference {
+        target: u64,
+        serial: u64,
+    },
     InterfaceView,
 }
 #[derive(Clone)]
@@ -147,7 +166,10 @@ pub(super) enum Kind {
     ActivationFactory,
     Buffer,
     BufferFactory,
+    PublicBufferFactory,
     BufferByteAccess,
+    BufferWeakSource,
+    BufferWeakReference,
     BufferMarshaler,
 }
 struct Object {
@@ -155,6 +177,8 @@ struct Object {
     references: u32,
     data: Data,
     owner: Option<u64>,
+    public_winrt: bool,
+    serial: u64,
 }
 
 #[derive(Default)]
@@ -166,13 +190,14 @@ pub(crate) struct ComExt {
     mta_cookies: BTreeMap<u64, u32>,
     next_cookie: u64,
     mta_users: u32,
+    next_serial: u64,
 }
 
 fn ext(state: &ServicesState) -> std::sync::MutexGuard<'_, ComExt> {
     state.com_ext.lock().expect("COM extension state")
 }
 
-fn supported(kind: Kind, iid: &[u8; 16]) -> bool {
+fn supported(kind: Kind, public_winrt: bool, iid: &[u8; 16]) -> bool {
     *iid == IID_UNKNOWN
         || match kind {
             Kind::Stream => *iid == IID_STREAM,
@@ -185,14 +210,24 @@ fn supported(kind: Kind, iid: &[u8; 16]) -> bool {
                     || *iid == IID_AGILE_OBJECT
             }
             Kind::Buffer | Kind::BufferByteAccess => {
-                *iid == IID_BUFFER
-                    || *iid == IID_BUFFER_BYTE_ACCESS
+                *iid == if public_winrt {
+                    IID_PUBLIC_BUFFER
+                } else {
+                    IID_BUFFER
+                } || *iid == IID_BUFFER_BYTE_ACCESS
                     || *iid == IID_INSPECTABLE
                     || *iid == IID_AGILE_OBJECT
             }
-            Kind::BufferFactory => {
-                *iid == IID_BUFFER_FACTORY || *iid == IID_INSPECTABLE || *iid == IID_AGILE_OBJECT
+            Kind::BufferFactory | Kind::PublicBufferFactory => {
+                *iid == if kind == Kind::PublicBufferFactory {
+                    IID_PUBLIC_BUFFER_FACTORY
+                } else {
+                    IID_BUFFER_FACTORY
+                } || *iid == IID_INSPECTABLE
+                    || *iid == IID_AGILE_OBJECT
             }
+            Kind::BufferWeakSource => *iid == IID_WEAK_SOURCE,
+            Kind::BufferWeakReference => *iid == IID_WEAK_REFERENCE,
             Kind::BufferMarshaler => *iid == IID_MARSHAL,
         }
 }
@@ -225,8 +260,11 @@ pub(super) fn allocate_object(
     };
     let slots = match kind {
         Kind::Stream => 14,
-        Kind::AgileReference | Kind::RestrictedError => 4,
-        Kind::ActivationFactory | Kind::BufferFactory => 7,
+        Kind::AgileReference
+        | Kind::RestrictedError
+        | Kind::BufferWeakSource
+        | Kind::BufferWeakReference => 4,
+        Kind::ActivationFactory | Kind::BufferFactory | Kind::PublicBufferFactory => 7,
         Kind::BufferByteAccess => 4,
         Kind::Buffer | Kind::BufferMarshaler => 9,
         Kind::FreeThreadedMarshaler => 3,
@@ -276,7 +314,7 @@ pub(super) fn allocate_object(
             method("BufferTrustLevel"),
             method("FactoryActivateInstance"),
         ],
-        Kind::BufferFactory => vec![
+        Kind::BufferFactory | Kind::PublicBufferFactory => vec![
             method("QueryInterface"),
             method("AddRef"),
             method("Release"),
@@ -295,6 +333,18 @@ pub(super) fn allocate_object(
             method("BufferGetCapacity"),
             method("BufferGetLength"),
             method("BufferPutLength"),
+        ],
+        Kind::BufferWeakSource => vec![
+            method("QueryInterface"),
+            method("AddRef"),
+            method("Release"),
+            method("BufferGetWeakReference"),
+        ],
+        Kind::BufferWeakReference => vec![
+            method("QueryInterface"),
+            method("AddRef"),
+            method("Release"),
+            method("BufferResolveWeakReference"),
         ],
         Kind::BufferByteAccess => vec![
             method("QueryInterface"),
@@ -326,6 +376,11 @@ pub(super) fn allocate_object(
         memory.release_heap_allocation(heap, address);
         return Err(fault(error));
     }
+    let Some(serial) = ext.next_serial.checked_add(1) else {
+        memory.release_heap_allocation(heap, address);
+        return Ok(0);
+    };
+    ext.next_serial = serial;
     ext.objects.insert(
         address,
         Object {
@@ -333,6 +388,8 @@ pub(super) fn allocate_object(
             references: 1,
             data,
             owner: None,
+            public_winrt: false,
+            serial,
         },
     );
     Ok(address)
@@ -392,18 +449,29 @@ fn interface_view(
     if !ext.objects.contains_key(&canonical) {
         return Err(ExitReason::IllegalInstruction(0xfe));
     }
+    let public_winrt = ext
+        .objects
+        .get(&canonical)
+        .is_some_and(|object| object.public_winrt);
     let object = object_mut(&mut ext, view)?;
     object.owner = Some(canonical);
     object.references = 0;
+    object.public_winrt = public_winrt;
     ext.aliases.entry(canonical).or_default().insert(view);
     Ok(view)
 }
 
 /// Maps an IID implemented by a canonical object to either the canonical pointer (`None`)
 /// or an interface-specific view kind (`Some(kind)`). The outer `None` means unsupported.
-fn requested_interface(kind: Kind, iid: &[u8; 16]) -> Option<Option<Kind>> {
+fn requested_interface(kind: Kind, public_winrt: bool, iid: &[u8; 16]) -> Option<Option<Kind>> {
     if *iid == IID_UNKNOWN {
         return Some(None);
+    }
+    if public_winrt
+        && *iid == IID_WEAK_SOURCE
+        && matches!(kind, Kind::Buffer | Kind::ActivationFactory)
+    {
+        return Some(Some(Kind::BufferWeakSource));
     }
     match kind {
         Kind::Stream => (*iid == IID_STREAM).then_some(Some(Kind::Stream)),
@@ -425,22 +493,36 @@ fn requested_interface(kind: Kind, iid: &[u8; 16]) -> Option<Option<Kind>> {
                 Some(None)
             } else if *iid == IID_ACTIVATION_FACTORY {
                 Some(Some(Kind::ActivationFactory))
+            } else if *iid == IID_PUBLIC_BUFFER_FACTORY {
+                Some(Some(Kind::PublicBufferFactory))
             } else {
-                (*iid == IID_BUFFER_FACTORY).then_some(Some(Kind::BufferFactory))
+                (!public_winrt && *iid == IID_BUFFER_FACTORY).then_some(Some(Kind::BufferFactory))
             }
         }
         Kind::Buffer => {
             if *iid == IID_INSPECTABLE || *iid == IID_AGILE_OBJECT {
                 Some(None)
-            } else if *iid == IID_BUFFER {
+            } else if *iid
+                == if public_winrt {
+                    IID_PUBLIC_BUFFER
+                } else {
+                    IID_BUFFER
+                }
+            {
                 Some(Some(Kind::Buffer))
             } else {
                 (*iid == IID_BUFFER_BYTE_ACCESS).then_some(Some(Kind::BufferByteAccess))
             }
         }
         Kind::BufferMarshaler => (*iid == IID_MARSHAL).then_some(Some(Kind::BufferMarshaler)),
+        Kind::BufferWeakReference => {
+            (*iid == IID_WEAK_REFERENCE).then_some(Some(Kind::BufferWeakReference))
+        }
         // These kinds are views, never canonical logical objects.
-        Kind::BufferFactory | Kind::BufferByteAccess => None,
+        Kind::BufferFactory
+        | Kind::PublicBufferFactory
+        | Kind::BufferByteAccess
+        | Kind::BufferWeakSource => None,
     }
 }
 
@@ -459,12 +541,13 @@ pub(super) fn interface_pointer(
             .get(&address)
             .ok_or(ExitReason::IllegalInstruction(0xfe))?;
         let canonical = object.owner.unwrap_or(address);
-        let canonical_kind = ext
+        let canonical_object = ext
             .objects
             .get(&canonical)
-            .ok_or(ExitReason::IllegalInstruction(0xfe))?
-            .kind;
-        let Some(request) = requested_interface(canonical_kind, iid) else {
+            .ok_or(ExitReason::IllegalInstruction(0xfe))?;
+        let canonical_kind = canonical_object.kind;
+        let Some(request) = requested_interface(canonical_kind, canonical_object.public_winrt, iid)
+        else {
             return Ok(None);
         };
         (canonical, object.kind, canonical_kind, request)
@@ -479,6 +562,24 @@ pub(super) fn interface_pointer(
         return Ok(Some(canonical));
     }
     interface_view(state, memory, canonical, target).map(Some)
+}
+
+/// Mark buffers created through the public SDK profile while retaining the
+/// legacy synthetic GetIids results for established fixtures.
+pub(super) fn mark_public_winrt(state: &ServicesState, address: u64) {
+    let mut ext = ext(state);
+    let Ok(canonical) = canonical_address(&ext, address) else {
+        return;
+    };
+    if let Some(object) = ext.objects.get_mut(&canonical) {
+        object.public_winrt = true;
+    }
+    let views = ext.aliases.get(&canonical).cloned().unwrap_or_default();
+    for view in views {
+        if let Some(object) = ext.objects.get_mut(&view) {
+            object.public_winrt = true;
+        }
+    }
 }
 
 pub(super) fn release_object(
@@ -903,7 +1004,7 @@ pub(crate) fn co_get_marshal_size_max(
     let Some(target) = ext.objects.get(&canonical) else {
         return Ok(E_INVALIDARG);
     };
-    if !supported(target.kind, &iid) {
+    if !supported(target.kind, target.public_winrt, &iid) {
         return Ok(E_NOINTERFACE);
     }
     drop(ext);
@@ -943,7 +1044,7 @@ pub(crate) fn co_marshal_interface(
         let Some(target) = ext.objects.get_mut(&canonical) else {
             return Ok(E_INVALIDARG);
         };
-        if !supported(target.kind, &iid) {
+        if !supported(target.kind, target.public_winrt, &iid) {
             return Ok(E_NOINTERFACE);
         }
         target.references = match target.references.checked_add(1) {
@@ -1028,7 +1129,7 @@ pub(crate) fn co_unmarshal_interface(
         let ext = ext(context.state);
         ext.objects
             .get(&object)
-            .is_some_and(|target| supported(target.kind, &requested))
+            .is_some_and(|target| supported(target.kind, target.public_winrt, &requested))
     };
     if !exists {
         return Ok(E_INVALIDARG);
@@ -1112,7 +1213,7 @@ pub(crate) fn ro_get_agile_reference(
         let Some(target) = ext.objects.get_mut(&canonical) else {
             return Ok(E_INVALIDARG);
         };
-        if !supported(target.kind, &iid) {
+        if !supported(target.kind, target.public_winrt, &iid) {
             return Ok(E_NOINTERFACE);
         }
         target.references = match target.references.checked_add(1) {
@@ -1257,6 +1358,8 @@ pub(crate) fn register_object_methods(registry: &mut ImportRegistry, state: &Arc
         "BufferGetLength",
         "BufferPutLength",
         "BufferByteAccessBuffer",
+        "BufferGetWeakReference",
+        "BufferResolveWeakReference",
     ];
     names.dedup();
     for name in names {
@@ -1368,7 +1471,9 @@ pub(crate) fn register_object_methods(registry: &mut ImportRegistry, state: &Arc
                     if !object_ext
                         .objects
                         .get(&target)
-                        .is_some_and(|target_object| supported(target_object.kind, &iid))
+                        .is_some_and(|target_object| {
+                            supported(target_object.kind, target_object.public_winrt, &iid)
+                        })
                     {
                         return Ok(E_NOINTERFACE as u32 as u64);
                     }
@@ -1432,8 +1537,19 @@ pub(crate) fn register_object_methods(registry: &mut ImportRegistry, state: &Arc
                         return Err(ExitReason::IllegalInstruction(0xfe));
                     };
                     let iids: Vec<[u8; 16]> = match object.kind {
-                        Kind::ActivationFactory => vec![IID_ACTIVATION_FACTORY, IID_BUFFER_FACTORY],
-                        Kind::Buffer => vec![IID_BUFFER],
+                        Kind::ActivationFactory => vec![
+                            IID_ACTIVATION_FACTORY,
+                            if object.public_winrt {
+                                IID_PUBLIC_BUFFER_FACTORY
+                            } else {
+                                IID_BUFFER_FACTORY
+                            },
+                        ],
+                        Kind::Buffer => vec![if object.public_winrt {
+                            IID_PUBLIC_BUFFER
+                        } else {
+                            IID_BUFFER
+                        }],
                         _ => return Ok(E_INVALIDARG as u32 as u64),
                     };
                     drop(ext);
@@ -1507,8 +1623,21 @@ pub(crate) fn register_object_methods(registry: &mut ImportRegistry, state: &Arc
                         memory.release_heap_allocation(PROCESS_HEAP, base);
                         return Ok(E_OUTOFMEMORY as u32 as u64);
                     }
+                    let public = ext(&state)
+                        .objects
+                        .get(&args.rcx)
+                        .is_some_and(|factory| factory.kind == Kind::PublicBufferFactory);
+                    if public {
+                        mark_public_winrt(&state, object);
+                    }
                     memory.write_u64(args.r8, object).map_err(fault)?;
                     Ok(0)
+                }
+                "BufferGetWeakReference" => {
+                    buffer_get_weak(&state, args, memory).map(|hr| hr as u32 as u64)
+                }
+                "BufferResolveWeakReference" => {
+                    buffer_resolve_weak(&state, args, memory).map(|hr| hr as u32 as u64)
                 }
                 "BufferByteAccessBuffer" => {
                     if args.rdx == 0 {
@@ -1619,10 +1748,119 @@ pub(crate) fn register_object_methods(registry: &mut ImportRegistry, state: &Arc
         "BufferGetLength",
         "BufferPutLength",
         "BufferByteAccessBuffer",
+        "BufferGetWeakReference",
+        "BufferResolveWeakReference",
     ] {
         if let Some(index) = registry.service_index(MODULE, name) {
             methods.insert(name, trampolines.expose(index));
         }
     }
     ext(state).methods = Some(methods);
+}
+
+fn buffer_get_weak(
+    state: &ServicesState,
+    args: &Win64Args,
+    memory: &mut GuestMemory,
+) -> Outcome<i32> {
+    if args.rdx == 0 || memory.check_write(args.rdx, 8).is_err() {
+        return Ok(E_POINTER);
+    }
+    memory.write_u64(args.rdx, 0).map_err(fault)?;
+    let (target, serial) = {
+        let extensions = ext(state);
+        let target = canonical_address(&extensions, args.rcx)?;
+        let Some(object) = extensions.objects.get(&target) else {
+            return Ok(E_INVALIDARG);
+        };
+        if !object.public_winrt || !matches!(object.kind, Kind::Buffer | Kind::ActivationFactory) {
+            return Ok(E_NOINTERFACE);
+        }
+        (target, object.serial)
+    };
+    let weak = allocate_object(
+        state,
+        memory,
+        Kind::BufferWeakReference,
+        Data::BufferWeakReference { target, serial },
+    )?;
+    if weak == 0 {
+        return Ok(E_OUTOFMEMORY);
+    }
+    memory.write_u64(args.rdx, weak).map_err(fault)?;
+    Ok(S_OK)
+}
+fn buffer_resolve_weak(
+    state: &ServicesState,
+    args: &Win64Args,
+    memory: &mut GuestMemory,
+) -> Outcome<i32> {
+    if args.rdx == 0 || args.r8 == 0 || memory.check_write(args.r8, 8).is_err() {
+        return Ok(E_POINTER);
+    }
+    memory.write_u64(args.r8, 0).map_err(fault)?;
+    let requested = read_guid(memory, args.rdx)?;
+    let target = {
+        let mut extensions = ext(state);
+        let Some(weak) = extensions.objects.get(&args.rcx) else {
+            return Ok(E_INVALIDARG);
+        };
+        let Data::BufferWeakReference { target, serial } = weak.data else {
+            return Ok(E_INVALIDARG);
+        };
+        let Some(object) = extensions
+            .objects
+            .get_mut(&target)
+            .filter(|o| o.serial == serial)
+        else {
+            return Ok(S_OK);
+        };
+        let Some(references) = object.references.checked_add(1) else {
+            return Ok(E_OUTOFMEMORY);
+        };
+        // Hold one real strong reference across interface-view allocation.
+        object.references = references;
+        target
+    };
+    match interface_pointer(state, memory, target, &requested) {
+        Ok(Some(pointer)) if pointer != 0 => {
+            memory.write_u64(args.r8, pointer).map_err(fault)?;
+            Ok(S_OK)
+        }
+        other => {
+            release_object(state, memory, target)?;
+            match other {
+                Ok(Some(_)) => Ok(E_OUTOFMEMORY),
+                Ok(None) => Ok(E_NOINTERFACE),
+                Err(error) => Err(error),
+            }
+        }
+    }
+}
+
+/// Update length in the existing Buffer representation after writing its
+/// bytes from another WinRT service. Capacity and lifetime remain owned by COM.
+pub(super) fn buffer_set_bytes(
+    state: &ServicesState,
+    memory: &mut GuestMemory,
+    address: u64,
+    bytes: &[u8],
+) -> Result<(), i32> {
+    let mut extensions = ext(state);
+    let object = canonical_object_mut(&mut extensions, address).map_err(|_| E_INVALIDARG)?;
+    let Data::Buffer {
+        base,
+        length,
+        capacity,
+    } = &mut object.data
+    else {
+        return Err(E_INVALIDARG);
+    };
+    let count = u32::try_from(bytes.len()).map_err(|_| E_INVALIDARG)?;
+    if count > *capacity {
+        return Err(E_INVALIDARG);
+    }
+    memory.write_bytes(*base, bytes).map_err(|_| E_POINTER)?;
+    *length = count;
+    Ok(())
 }

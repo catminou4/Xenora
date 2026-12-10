@@ -42,6 +42,7 @@ fn token_user_reports_a_complete_amd64_header_and_sid() {
             ("advapi32.dll", "GetTokenInformation"),
             ("kernel32.dll", "GetCurrentProcess"),
             ("kernel32.dll", "GetLastError"),
+            ("kernel32.dll", "CloseHandle"),
         ] {
             assert!(
                 probe.imports.iter().any(|import| {

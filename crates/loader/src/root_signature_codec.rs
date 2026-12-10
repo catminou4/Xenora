@@ -102,6 +102,11 @@ impl RootSignature {
         if self.flags & !0x0fff != 0 {
             return Err(RootError::Unsupported);
         }
+        // Shader Model 6.6 dynamic-resource flags are global-heap flags and
+        // are explicitly invalid on DXR local root signatures.
+        if self.flags & 0x80 != 0 && self.flags & 0xc00 != 0 {
+            return Err(RootError::Invalid);
+        }
         let mut cost = 0u32;
         for p in &self.parameters {
             if p.visibility > 7 {
@@ -543,5 +548,22 @@ mod tests {
             ranges[0].count = u32::MAX;
         }
         assert_eq!(r.validate(), Err(RootError::Unsupported));
+    }
+
+    #[test]
+    fn directly_indexed_heap_flags_are_rejected_on_local_root_signatures() {
+        for flags in [0x400, 0x800, 0xc00] {
+            let root = RootSignature {
+                version: 2,
+                flags,
+                parameters: Vec::new(),
+            };
+            assert!(root.validate().is_ok());
+            let local = RootSignature {
+                flags: flags | 0x80,
+                ..root
+            };
+            assert_eq!(local.validate(), Err(RootError::Invalid));
+        }
     }
 }

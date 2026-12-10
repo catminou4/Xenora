@@ -364,9 +364,12 @@ impl ServicesState {
         let changed = {
             let mut slots = self.xinput.lock().unwrap();
             let slot = &mut slots[index as usize];
-            let changed =
-                slot.connected != state.is_some() || state.is_some_and(|next| slot.state != next);
+            let transition = slot.connected != state.is_some();
+            let changed = transition || state.is_some_and(|next| slot.state != next);
             slot.set(state, vibration_supported, battery);
+            if transition {
+                super::winrt_system::gamepad_changed(self, index, state.is_some());
+            }
             changed
         };
         if changed {
@@ -811,6 +814,12 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
             )
             .expect("valid XInput ordinal 100 registration");
     }
+}
+
+/// WinRT reads the same process-local controller slots as XInput.
+pub(super) fn winrt_snapshots(state: &ServicesState) -> [Option<(u32, XInputControllerState)>; 4] {
+    let slots = state.xinput.lock().expect("controller slots");
+    std::array::from_fn(|index| slots[index].get())
 }
 
 #[cfg(test)]

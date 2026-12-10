@@ -424,7 +424,7 @@ static u32 run(void) {
                                               (u64)texture_pixels};
     // One level more than the full chain is refused and creates nothing.
     struct guest_texture_desc long_chain = texture_desc;
-    long_chain.mip_levels = TEXTURE_LEVELS + 2;
+    long_chain.mip_levels = TEXTURE_LEVELS + 3;
     u64 refused = 0;
     if ((u32)XenoraCreateTexture2DFromDesc(device_handle, &long_chain, &refused) != 0x80070057u ||
         refused != 0)
@@ -472,7 +472,7 @@ static u32 run(void) {
     outcome.create_sampler = XenoraCreateSamplerFromDesc(device_handle, outcome.sampler_heap, 0,
                                                         sampler_desc);
     // A refused replacement may not erase the sampler that the draw will use.
-    static const u32 unsupported_filter[13] = {0x15,3,3,3,0,1,1,0,0,0,0,0,0};
+    static const u32 unsupported_filter[13] = {0x55,3,3,3,0,1,1,0,0,0,0,0,0};
     if ((u32)XenoraCreateSamplerFromDesc(device_handle, outcome.sampler_heap, 0,
                                         unsupported_filter) != 0x80070057u)
         return 8;

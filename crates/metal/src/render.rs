@@ -6,20 +6,27 @@ use std::time::{Duration, Instant};
 
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{NSObjectProtocol, ProtocolObject};
-use objc2::sel;
+use objc2::{ProtocolType, sel};
+use objc2_foundation::NSRange;
 use objc2_metal::{
     MTLAutoreleasedRenderPipelineReflection, MTLBinding, MTLBindingAccess, MTLBindingType,
     MTLBlendFactor, MTLBlendOperation, MTLBlitCommandEncoder, MTLBlitOption, MTLBuffer,
     MTLClearColor, MTLColorWriteMask, MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue,
-    MTLCompareFunction, MTLComputeCommandEncoder, MTLDepthStencilDescriptor, MTLDepthStencilState,
-    MTLDevice, MTLGPUFamily, MTLIndexType, MTLLoadAction, MTLOrigin, MTLPipelineOption,
-    MTLPixelFormat, MTLPrimitiveType, MTLRegion, MTLRenderCommandEncoder, MTLRenderPassDescriptor,
+    MTLCompareFunction, MTLComputeCommandEncoder, MTLCullMode, MTLDataType,
+    MTLDepthStencilDescriptor, MTLDepthStencilState, MTLDevice, MTLGPUFamily, MTLIndexType,
+    MTLIndirectCommandBuffer, MTLIndirectCommandBufferDescriptor, MTLIndirectCommandType,
+    MTLIndirectRenderCommand, MTLLoadAction, MTLOrigin, MTLPipelineOption, MTLPixelFormat,
+    MTLPrimitiveType, MTLRegion, MTLRenderCommandEncoder, MTLRenderPassDescriptor,
     MTLRenderPipelineDescriptor, MTLRenderPipelineState, MTLResidencySet, MTLResource,
     MTLResourceOptions, MTLSamplerState, MTLScissorRect, MTLShaderValidation, MTLSharedEvent,
     MTLSize, MTLStencilDescriptor, MTLStencilOperation, MTLStorageMode, MTLStoreAction, MTLTexture,
-    MTLTextureDescriptor, MTLTextureUsage, MTLViewport, MTLWinding,
+    MTLTextureBinding, MTLTextureDescriptor, MTLTextureUsage, MTLTriangleFillMode, MTLViewport,
+    MTLVisibilityResultMode, MTLWinding,
 };
 
+use xenora_ref::graphics::{
+    RefColorFormat, RefCullMode, RefFillMode, RefPrimitiveTopology, RefRasterState,
+};
 use xenora_texture::{Bc1Subresource, Bc1Upload};
 
 use super::{
@@ -27,8 +34,9 @@ use super::{
     complete_command, find_function, validate_source,
 };
 use crate::cache_key::{AttachmentKey, BindingLayout, PipelineKey, ShaderIdentity, Specialization};
+use crate::dxbc::{DXBC_ATTRIBUTE_BUFFER_START, NativeVertexLayout};
 
-const MAX_PIXELS: usize = 4096;
+pub(super) const MAX_PIXELS: usize = 4096;
 const PIXEL_FORMAT: MTLPixelFormat = MTLPixelFormat::RGBA8Unorm;
 /// The cache-key identifier of an RGBA8 attachment, as graphics passes use.
 const RGBA8_FORMAT_ID: u16 = 1;
@@ -261,9 +269,46 @@ impl NativeCompute {
         clear: [u8; 4],
     ) -> Result<(Vec<u8>, Option<f64>), MetalError> {
         self.render_rgba8_internal(
-            source, entries, vertices, colors, extent, clear, None, None, 1,
+            source, entries, vertices, colors, extent, clear, None, None, 1, false, false,
         )
         .map(|(mut pixels, gpu_time)| (pixels.remove(0), gpu_time))
+    }
+
+    /// Draw one indexed triangle through the bounded trusted-MSL witness ABI.
+    /// Indices are the fixed `0,1,2` triangle over the three position/color
+    /// records; this is a pipeline-path witness, not a general vertex-buffer API.
+    pub fn render_rgba8_indexed(
+        &self,
+        source: &str,
+        entries: [&str; 2],
+        vertices: &[[f32; 4]; 3],
+        colors: &[[f32; 4]; 3],
+        extent: [usize; 2],
+        clear: [u8; 4],
+    ) -> Result<Vec<u8>, MetalError> {
+        self.render_rgba8_internal(
+            source, entries, vertices, colors, extent, clear, None, None, 1, false, true,
+        )
+        .map(|(mut pixels, _)| pixels.remove(0))
+    }
+
+    /// Draw one triangle through a one-command `MTLIndirectCommandBuffer`.
+    /// The command carries the render pipeline and vertex buffers; execution
+    /// uses `executeCommandsInBuffer`. This is a bounded trusted-MSL runtime
+    /// witness, not a D3D12 command signature implementation.
+    pub fn render_rgba8_indirect(
+        &self,
+        source: &str,
+        entries: [&str; 2],
+        vertices: &[[f32; 4]; 3],
+        colors: &[[f32; 4]; 3],
+        extent: [usize; 2],
+        clear: [u8; 4],
+    ) -> Result<Vec<u8>, MetalError> {
+        self.render_rgba8_internal(
+            source, entries, vertices, colors, extent, clear, None, None, 1, true, false,
+        )
+        .map(|(mut pixels, _)| pixels.remove(0))
     }
 
     /// Draw one triangle with trusted MSL and optional bound sampled texture into a cleared RGBA8Unorm target.
@@ -299,6 +344,8 @@ impl NativeCompute {
             sampled.map(|(texture, sampler)| (texture.raw(), sampler)),
             None,
             1,
+            false,
+            false,
         )
         .map(|(mut pixels, _)| pixels.remove(0))
     }
@@ -334,6 +381,8 @@ impl NativeCompute {
             Some((binding.texture, sampler)),
             Some(&binding.residency),
             1,
+            false,
+            false,
         )
         .map(|(mut pixels, _)| pixels.remove(0))
     }
@@ -372,6 +421,8 @@ impl NativeCompute {
             Some((&bc1, sampler)),
             None,
             1,
+            false,
+            false,
         )
         .map(|(mut pixels, _)| pixels.remove(0))
     }
@@ -406,6 +457,8 @@ impl NativeCompute {
             None,
             None,
             target_count,
+            false,
+            false,
         )
         .map(|(pixels, _)| pixels)
     }
@@ -425,6 +478,8 @@ impl NativeCompute {
         )>,
         residency: Option<&ProtocolObject<dyn MTLResidencySet>>,
         target_count: usize,
+        indirect: bool,
+        indexed: bool,
     ) -> Result<(Vec<Vec<u8>>, Option<f64>), MetalError> {
         let pixels = width
             .checked_mul(height)
@@ -437,6 +492,12 @@ impl NativeCompute {
             ));
         }
         validate_source(source, &entries)?;
+        if indirect && indexed {
+            return Err(MetalError::new(
+                "indirect indexed render",
+                "indexed indirect draws are outside the bounded trusted witness",
+            ));
+        }
         if vertices
             .iter()
             .chain(colors)
@@ -451,7 +512,9 @@ impl NativeCompute {
 
         autoreleasepool(|_| {
             let key = rgba8_pipeline_key(source, entries, target_count, sampled.is_some())?;
-            let pipeline = self.cached_render_pipeline(key, source, entries, || {
+            let system_bindings = TranslatedSystemBindings::declared(source)?;
+            system_bindings.validate_available(u8::from(sampled.is_some()), false)?;
+            let build = || {
                 let options = compile_options()?;
                 let library = self.compile_library(source, &options)?;
                 let vertex = find_function(&library, entries[0])?;
@@ -459,6 +522,7 @@ impl NativeCompute {
                 let descriptor = MTLRenderPipelineDescriptor::new();
                 descriptor.setVertexFunction(Some(&vertex));
                 descriptor.setFragmentFunction(Some(&fragment));
+                descriptor.setSupportIndirectCommandBuffers(indirect);
                 for index in 0..target_count {
                     // SAFETY: target_count is bounded at four contiguous slots.
                     unsafe {
@@ -491,10 +555,33 @@ impl NativeCompute {
                         "pipeline reflection was unavailable",
                     )
                 })?;
-                validate_sampled_render_bindings(&reflection, sampled.is_some())?;
+                validate_sampled_render_bindings(&reflection, sampled.is_some(), system_bindings)?;
                 verify_render_validation(&pipeline)?;
                 Ok(pipeline)
-            })?;
+            };
+            let pipeline = if indirect {
+                // Indirect execution is a small explicit witness path. Avoid
+                // reusing a non-indirect pipeline because support is encoded in
+                // the render pipeline descriptor.
+                build()?
+            } else {
+                self.cached_render_pipeline(key, source, &entries, build)?
+            };
+            let lod_bias = system_bindings
+                .lod_bias
+                .then(|| self.new_buffer(&[0; 4]))
+                .transpose()?;
+            let sampling_fault = system_bindings
+                .sampling_fault
+                .then(|| self.new_buffer(&[0]))
+                .transpose()?;
+            let gather = if system_bindings.gather_sampler_mask & 1 != 0 {
+                let (_, sampler) = sampled
+                    .ok_or_else(|| MetalError::new("translated gather", "missing sampler 0"))?;
+                Some(gather_sampler(self.device(), sampler)?)
+            } else {
+                None
+            };
 
             // SAFETY: The nonzero dimensions are bounded by MAX_PIXELS, and
             // RGBA8Unorm is a renderable format on the selected Apple family.
@@ -543,6 +630,9 @@ impl NativeCompute {
             )?;
             let colors =
                 self.new_buffer(colors.map(|color| color.map(f32::to_bits)).as_flattened())?;
+            let indices = indexed
+                .then(|| self.new_buffer(&[0u32, 1, 2]))
+                .transpose()?;
             let command = self.queue.commandBuffer().ok_or_else(|| {
                 MetalError::new("commandBuffer", "render command buffer creation failed")
             })?;
@@ -575,17 +665,94 @@ impl NativeCompute {
             // SAFETY: Both buffers come from this device and each holds three
             // float4s. The trusted vertex entry may read only these records.
             // The render target format matches that of the pipeline.
-            unsafe {
-                encoder.setVertexBuffer_offset_atIndex(Some(&positions), 0, 0);
-                encoder.setVertexBuffer_offset_atIndex(Some(&colors), 0, 1);
-                if let Some((tex, samp)) = sampled {
-                    encoder.setFragmentTexture_atIndex(Some(tex), 0);
-                    encoder.setFragmentSamplerState_atIndex(Some(samp.raw()), 0);
+            if indirect {
+                if sampled.is_some()
+                    || gather.is_some()
+                    || lod_bias.is_some()
+                    || sampling_fault.is_some()
+                {
+                    return Err(MetalError::new(
+                        "indirect render bindings",
+                        "the bounded indirect witness supports untextured triangle draws",
+                    ));
                 }
-                encoder.drawPrimitives_vertexStart_vertexCount(MTLPrimitiveType::Triangle, 0, 3);
+                let descriptor = MTLIndirectCommandBufferDescriptor::new();
+                descriptor.setCommandTypes(MTLIndirectCommandType::Draw);
+                descriptor.setInheritBuffers(true);
+                descriptor.setInheritPipelineState(true);
+                // SAFETY: one command is allocated; positions/colors and the
+                // pipeline stay alive through synchronous completion below.
+                let indirect_buffer = unsafe {
+                    self.device
+                        .newIndirectCommandBufferWithDescriptor_maxCommandCount_options(
+                            &descriptor,
+                            1,
+                            MTLResourceOptions::empty(),
+                        )
+                }
+                .ok_or_else(|| {
+                    MetalError::new(
+                        "newIndirectCommandBufferWithDescriptor",
+                        "triangle indirect command buffer allocation failed",
+                    )
+                })?;
+                // SAFETY: zero is inside the one-command allocation, buffer
+                // extents match the three-float4 trusted vertex ABI, and all
+                // native objects remain live until command completion.
+                unsafe {
+                    encoder.setVertexBuffer_offset_atIndex(Some(&positions), 0, 0);
+                    encoder.setVertexBuffer_offset_atIndex(Some(&colors), 0, 1);
+                    let indirect_command = indirect_buffer.indirectRenderCommandAtIndex(0);
+                    indirect_command
+                        .drawPrimitives_vertexStart_vertexCount_instanceCount_baseInstance(
+                            MTLPrimitiveType::Triangle,
+                            0,
+                            3,
+                            1,
+                            0,
+                        );
+                    encoder.executeCommandsInBuffer_withRange(&indirect_buffer, NSRange::new(0, 1));
+                }
+            } else {
+                // SAFETY: Both buffers come from this device and each holds three
+                // float4s. The trusted vertex entry may read only these records.
+                // The render target format matches that of the pipeline.
+                unsafe {
+                    encoder.setVertexBuffer_offset_atIndex(Some(&positions), 0, 0);
+                    encoder.setVertexBuffer_offset_atIndex(Some(&colors), 0, 1);
+                    if let Some((tex, samp)) = sampled {
+                        encoder.setFragmentTexture_atIndex(Some(tex), 0);
+                        encoder.setFragmentSamplerState_atIndex(Some(samp.raw()), 0);
+                    }
+                    if let Some(gather) = &gather {
+                        encoder.setFragmentSamplerState_atIndex(Some(gather.raw()), 4);
+                    }
+                    if let Some(lod_bias) = &lod_bias {
+                        encoder.setFragmentBuffer_offset_atIndex(Some(lod_bias), 0, 4);
+                    }
+                    if let Some(sampling_fault) = &sampling_fault {
+                        encoder.setFragmentBuffer_offset_atIndex(Some(sampling_fault), 0, 5);
+                    }
+                    if indexed {
+                        encoder.drawIndexedPrimitives_indexCount_indexType_indexBuffer_indexBufferOffset(
+                            MTLPrimitiveType::Triangle,
+                            3,
+                            MTLIndexType::UInt32,
+                            indices.as_ref().expect("indexed witness index buffer"),
+                            0,
+                        );
+                    } else {
+                        encoder.drawPrimitives_vertexStart_vertexCount(
+                            MTLPrimitiveType::Triangle,
+                            0,
+                            3,
+                        );
+                    }
+                }
             }
             encoder.endEncoding();
             complete_command(&command)?;
+            check_sampling_fault(sampling_fault.as_deref())?;
 
             let region = MTLRegion {
                 origin: MTLOrigin { x: 0, y: 0, z: 0 },
@@ -619,6 +786,172 @@ impl NativeCompute {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct TranslatedSystemBindings {
+    lod_bias: bool,
+    sampling_fault: bool,
+    gather_sampler_mask: u8,
+    texture_mask: u8,
+    sampler_mask: u8,
+    instances: bool,
+}
+
+impl TranslatedSystemBindings {
+    /// The compiler emits these exact declarations. Metal reflection can
+    /// omit real bindings after driver pipeline reuse, so it must not be
+    /// the authority for which declared resources need to be populated.
+    fn declared(source: &str) -> Result<Self, MetalError> {
+        let invalid = || {
+            MetalError::new(
+                "translated binding contract",
+                "invalid reserved system binding declaration",
+            )
+        };
+        let lod_bias = source.contains("constant float* xenora_lod_bias [[buffer(4)]]");
+        let sampling_fault =
+            source.contains("device atomic_uint* xenora_sampling_fault [[buffer(5)]]");
+        if (source.contains("xenora_lod_bias")
+            && !lod_bias
+            && !source.contains("constant float* xenora_lod_bias [[buffer(7)]]"))
+            || (source.contains("xenora_sampling_fault")
+                && !sampling_fault
+                && !source.contains("device atomic_uint* xenora_sampling_fault [[buffer(8)]]"))
+        {
+            return Err(invalid());
+        }
+        let mut declared = Self {
+            lod_bias,
+            sampling_fault,
+            instances: source.contains("device const float4* instances [[buffer(6)]]"),
+            ..Self::default()
+        };
+        for slot in 0..4 {
+            let gather_name = format!("xenora_gather_sampler{slot}");
+            let gather_declaration = format!("sampler {gather_name} [[sampler({})]]", slot + 4);
+            if source.contains(&gather_declaration) {
+                declared.gather_sampler_mask |= 1 << slot;
+            } else if source.contains(&gather_name) {
+                return Err(invalid());
+            }
+            if [
+                "texture2d<float, access::sample>",
+                "texture2d_array<float, access::sample>",
+                "texturecube<float, access::sample>",
+                "depth2d<float>",
+                "depth2d_array<float>",
+                "depthcube<float>",
+            ]
+            .iter()
+            .any(|kind| source.contains(&format!("{kind} tex{slot} [[texture({slot})]]")))
+            {
+                declared.texture_mask |= 1 << slot;
+            }
+            if source.contains(&format!("sampler samp{slot} [[sampler({slot})]]")) {
+                declared.sampler_mask |= 1 << slot;
+            }
+        }
+        // Reject any other reserved gather name, including an unsupported
+        // logical slot, rather than letting an omitted reflection hide it.
+        for (offset, name) in source.match_indices("xenora_gather_sampler") {
+            let suffix = &source[offset + name.len()..];
+            let slot = suffix.as_bytes().first().copied();
+            if !matches!(slot, Some(b'0'..=b'3'))
+                || suffix
+                    .as_bytes()
+                    .get(1)
+                    .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+            {
+                return Err(invalid());
+            }
+        }
+        Ok(declared)
+    }
+
+    fn validate_available(self, sampled_mask: u8, instances: bool) -> Result<(), MetalError> {
+        let required = self.texture_mask | self.sampler_mask | self.gather_sampler_mask;
+        if required & !sampled_mask != 0
+            || (self.sampling_fault || self.lod_bias) && sampled_mask == 0
+            || self.instances && !instances
+        {
+            return Err(MetalError::new(
+                "translated binding contract",
+                "missing declared sampled resource or instance stream",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Always validate reflected reserved bindings, even if Metal reports
+    /// them unused. Ordinary bindings retain their existing reflection rules.
+    fn validate_reserved(self, binding: &ProtocolObject<dyn MTLBinding>) -> Option<bool> {
+        let slot = binding.index();
+        let name = binding.name().to_string();
+        let kind = binding.r#type();
+        let read_only = binding.access() == MTLBindingAccess::ReadOnly;
+        if name == "xenora_lod_bias" || kind == MTLBindingType::Buffer && slot == 4 {
+            return Some(
+                self.lod_bias
+                    && name == "xenora_lod_bias"
+                    && kind == MTLBindingType::Buffer
+                    && slot == 4
+                    && read_only,
+            );
+        }
+        if name == "xenora_sampling_fault" || kind == MTLBindingType::Buffer && slot == 5 {
+            return Some(
+                self.sampling_fault
+                    && name == "xenora_sampling_fault"
+                    && kind == MTLBindingType::Buffer
+                    && slot == 5
+                    && binding.access() == MTLBindingAccess::ReadWrite,
+            );
+        }
+        if name.starts_with("xenora_gather_sampler")
+            || kind == MTLBindingType::Sampler && (4..8).contains(&slot)
+        {
+            return Some(
+                kind == MTLBindingType::Sampler
+                    && (4..8).contains(&slot)
+                    && read_only
+                    && name == format!("xenora_gather_sampler{}", slot - 4)
+                    && self.gather_sampler_mask & (1 << (slot - 4)) != 0,
+            );
+        }
+        None
+    }
+}
+
+fn check_sampling_fault(fault: Option<&ProtocolObject<dyn MTLBuffer>>) -> Result<(), MetalError> {
+    if let Some(fault) = fault {
+        // SAFETY: the shared buffer holds exactly one initialized u32, and
+        // this helper is called only after GPU completion.
+        let flags = unsafe { fault.contents().cast::<u32>().as_ptr().read() };
+        if flags != 0 {
+            return Err(MetalError::new(
+                "translated image sample domain",
+                "a fragment used invalid texture coordinates, LOD or gradients",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn gather_sampler(
+    device: &ProtocolObject<dyn MTLDevice>,
+    sampler: &crate::sampler::MetalSampler,
+) -> Result<crate::sampler::MetalSampler, MetalError> {
+    crate::sampler::MetalSampler::new(
+        device,
+        xenora_texture::SamplerDesc {
+            min_lod: 0.0,
+            max_lod: 0.0,
+            mip_filter: xenora_texture::FilterMode::Nearest,
+            explicit_mip: None,
+            ..*sampler.desc()
+        },
+    )
+}
+
 /// Validate the fixed binding contract of the bounded textured render
 /// primitive against the shader reflection emitted by Metal. Vertex buffer 0
 /// is positions and vertex buffer 1 is colors; fragment texture/sampler 0 are
@@ -628,9 +961,10 @@ impl NativeCompute {
 fn validate_sampled_render_bindings(
     reflection: &MTLAutoreleasedRenderPipelineReflection,
     sampled: bool,
+    system_bindings: TranslatedSystemBindings,
 ) -> Result<(), MetalError> {
     validate_render_vertex_bindings(&reflection.vertexBindings())?;
-    validate_render_fragment_bindings(&reflection.fragmentBindings(), sampled)
+    validate_render_fragment_bindings(&reflection.fragmentBindings(), sampled, system_bindings)
 }
 
 fn validate_render_vertex_bindings(
@@ -657,17 +991,20 @@ fn validate_render_vertex_bindings(
 fn validate_render_fragment_bindings(
     bindings: &objc2_foundation::NSArray<ProtocolObject<dyn MTLBinding>>,
     sampled: bool,
+    system_bindings: TranslatedSystemBindings,
 ) -> Result<(), MetalError> {
     for index in 0..bindings.count() {
         let binding = bindings.objectAtIndex(index);
-        if !binding.isUsed() {
-            continue;
-        }
         let slot = binding.index();
-        let supported = match binding.r#type() {
-            MTLBindingType::Texture => sampled && slot == 0,
-            MTLBindingType::Sampler => sampled && slot == 0,
-            _ => false,
+        let supported = if let Some(supported) = system_bindings.validate_reserved(&binding) {
+            supported
+        } else if !binding.isUsed() {
+            continue;
+        } else {
+            match binding.r#type() {
+                MTLBindingType::Texture | MTLBindingType::Sampler => sampled && slot == 0,
+                _ => false,
+            }
         };
         if !supported {
             return Err(MetalError::new(
@@ -1026,7 +1363,7 @@ impl NativeCompute {
         depth_format: MTLPixelFormat,
     ) -> Result<Retained<ProtocolObject<dyn MTLRenderPipelineState>>, MetalError> {
         let key = fixture_pipeline_key(entry, textured, depth_format == DEPTH_FORMAT, 0)?;
-        self.cached_render_pipeline(key, DEPTH_SOURCE, ["depth_vertex", entry], || {
+        self.cached_render_pipeline(key, DEPTH_SOURCE, &["depth_vertex", entry], || {
             let descriptor = self.fixture_descriptor(entry)?;
             descriptor.setDepthAttachmentPixelFormat(depth_format);
             self.build_fixture_pipeline(&descriptor)
@@ -1528,11 +1865,17 @@ pub struct TranslatedDepth {
     pub write: bool,
 }
 
+/// A native texture view and sampler bound at matching fragment slots.
+pub struct TranslatedSampledTexture<'a> {
+    pub slot: u8,
+    pub texture: &'a ProtocolObject<dyn MTLTexture>,
+    pub sampler: &'a crate::sampler::MetalSampler,
+    pub lod_bias: f32,
+}
+
 /// A complete indexed triangle-list draw through MSL generated by
-/// `xenora_shader::compile_graphics`. Unlike the fixed triangle primitives,
-/// vertex buffers contain every vertex record and Metal performs the indexed
-/// fetch in one draw, so overlapping triangles share one persistent depth
-/// attachment in API order.
+/// `xenora_shader::compile_graphics`. Metal performs the indexed fetch in one
+/// draw, so all instances share one persistent depth attachment in API order.
 pub struct TranslatedIndexedScene<'a> {
     pub source: &'a str,
     /// Vertex then fragment entry names.
@@ -1548,6 +1891,11 @@ pub struct TranslatedIndexedScene<'a> {
     pub start_index: usize,
     pub index_count: usize,
     pub base_vertex: i32,
+    pub instance_count: usize,
+    pub start_instance_location: usize,
+    /// Optional float4 stream indexed by the absolute Metal instance_id.
+    pub instances: Option<&'a [[f32; 4]]>,
+    pub sampled_textures: &'a [TranslatedSampledTexture<'a>],
     /// RGBA8 sampled texture and sampler for fragment texture/sampler slot 0.
     pub texture: Option<(
         &'a crate::texture_pipeline::MetalRgba8Texture,
@@ -1658,6 +2006,83 @@ pub struct TranslatedIndexedPassOutput {
     pub stencil: Option<Vec<u8>>,
 }
 
+/// Cull modes used by a bounded DXBC triangle-list render.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DxbcCullMode {
+    None,
+    Front,
+    Back,
+}
+
+pub(super) type NativeTexture = Retained<ProtocolObject<dyn MTLTexture>>;
+
+#[derive(Default)]
+pub(super) struct TranslatedNativeSurfaces {
+    pub colors: Vec<NativeTexture>,
+    pub depth: Option<NativeTexture>,
+    visible_fragments: Option<usize>,
+    pixel_uavs: [Vec<u32>; 8],
+}
+
+// Preserve native DXBC input attributes at 19..26. The ordinary DXBC
+// vertex pass reserves b0 at 2, extra constants at 10..16, IDs at 9,
+// and explicit extra registers at 17.
+const DXBC_VERTEX_SRV_SLOTS: [usize; 8] = [3, 4, 5, 6, 27, 28, 29, 30];
+
+pub(crate) type DxbcPassReadback = (TranslatedIndexedPassOutput, Option<usize>, [Vec<u32>; 8]);
+
+pub(crate) struct DxbcStageBindings<'a> {
+    pub vertex_textures: [Option<&'a ProtocolObject<dyn MTLTexture>>; 8],
+    pub vertex_samplers: [Option<&'a crate::MetalSampler>; 8],
+    pub extra_vertex_registers: &'a [[[f32; 4]; 6]],
+    pub textures: [Option<&'a ProtocolObject<dyn MTLTexture>>; 8],
+    pub samplers: [Option<&'a crate::MetalSampler>; 8],
+    pub vertex_constants: [&'a [u32]; 8],
+    pub pixel_constants: [&'a [u32]; 8],
+    pub vertex_buffers: [&'a [u32]; 8],
+    pub pixel_buffers: [&'a [u32]; 8],
+    pub pixel_uavs: [&'a [u32]; 8],
+}
+
+#[derive(Default)]
+pub(super) struct ExtendedTranslatedPass<'a> {
+    pub vertex_textures: &'a [TranslatedSampledTexture<'a>],
+    pub raster: RefRasterState,
+    pub color_formats: &'a [RefColorFormat],
+    pub color_surfaces: &'a [Option<NativeTexture>],
+    pub depth_surface: Option<&'a NativeTexture>,
+    pub strict_texture_types: bool,
+    pub dxbc_viewport: Option<[f32; 6]>,
+    pub dxbc_count_visibility: bool,
+    pub dxbc_depth_bias: Option<(f32, f32, f32)>,
+    pub dxbc_vertex_ids: Option<&'a [[u32; 2]]>,
+    pub dxbc_stage_bindings: Option<&'a DxbcStageBindings<'a>>,
+    pub dxbc_color_formats: &'a [crate::dxbc::ColorFormat],
+}
+
+impl ExtendedTranslatedPass<'_> {
+    fn format(&self, slot: usize) -> MTLPixelFormat {
+        if let Some(format) = self.dxbc_color_formats.get(slot) {
+            return format.metal();
+        }
+        match self
+            .color_formats
+            .get(slot)
+            .copied()
+            .unwrap_or(RefColorFormat::Rgba8Unorm)
+        {
+            RefColorFormat::Rgba8Unorm => PIXEL_FORMAT,
+            RefColorFormat::R32Float => MTLPixelFormat::R32Float,
+        }
+    }
+
+    fn color_bytes(&self, slot: usize) -> usize {
+        self.dxbc_color_formats
+            .get(slot)
+            .map_or(4, |format| format.texel_bytes())
+    }
+}
+
 impl NativeCompute {
     /// Execute one translated indexed scene and synchronously read back its
     /// color and depth attachments. The source remains trusted MSL at this
@@ -1695,7 +2120,9 @@ impl NativeCompute {
             fragment_constant_buffer_bytes: [0; 4],
             writes_depth: false,
         };
-        let output = self.render_translated_pass_inner(&pass, true)?;
+        let output = self
+            .render_translated_pass_inner(&pass, true, &ExtendedTranslatedPass::default())?
+            .0;
         Ok(TranslatedIndexedOutput {
             color: output.colors.into_iter().next().expect("one color target"),
             depth: output.depth,
@@ -1713,18 +2140,137 @@ impl NativeCompute {
         &self,
         pass: &TranslatedIndexedPass<'_>,
     ) -> Result<TranslatedIndexedPassOutput, MetalError> {
-        self.render_translated_pass_inner(pass, false)
+        if pass.colors.is_empty() {
+            return Err(MetalError::new(
+                "translated indexed pass",
+                "expected one to four color attachments",
+            ));
+        }
+        Ok(self
+            .render_translated_pass_inner(pass, false, &ExtendedTranslatedPass::default())?
+            .0)
     }
 
-    fn render_translated_pass_inner(
+    /// Execute a preflighted DXBC triangle list using the same native
+    /// attachment load/store and readback path as translated graphics.
+    /// Position, auxiliary and vertex constant buffers occupy slots 0, 1 and
+    /// 2 respectively; additional shader bindings remain subject to reflection
+    /// and the supplied scene contract. A viewport supplies x, y, width,
+    /// height, minimum depth and maximum depth.
+    ///
+    /// # Errors
+    /// Refuses invalid viewport, geometry, bindings, attachments, device
+    /// capability or native submission failure.
+    pub fn render_dxbc_pass(
+        &self,
+        pass: &TranslatedIndexedPass<'_>,
+        viewport: [f32; 6],
+        cull: DxbcCullMode,
+    ) -> Result<TranslatedIndexedPassOutput, MetalError> {
+        self.render_dxbc_pass_with_visibility(
+            pass,
+            viewport,
+            cull,
+            false,
+            false,
+            None,
+            None,
+            None,
+            &[],
+        )
+        .map(|(output, _, _)| output)
+    }
+
+    /// Execute the DXBC pass, optionally reading Metal's count of visible
+    /// samples from the render pass's visibility result buffer.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn render_dxbc_pass_with_visibility(
+        &self,
+        pass: &TranslatedIndexedPass<'_>,
+        viewport: [f32; 6],
+        cull: DxbcCullMode,
+        wireframe: bool,
+        count_visibility: bool,
+        depth_bias: Option<(f32, f32, f32)>,
+        system_ids: Option<&[[u32; 2]]>,
+        stage_bindings: Option<&DxbcStageBindings<'_>>,
+        color_formats: &[crate::dxbc::ColorFormat],
+    ) -> Result<DxbcPassReadback, MetalError> {
+        let [x, y, width, height, near, far] = viewport;
+        if viewport.iter().any(|value| !value.is_finite())
+            || width <= 0.0
+            || height <= 0.0
+            || x.abs() > 32767.0
+            || y.abs() > 32767.0
+            || width > 32767.0
+            || height > 32767.0
+            || !(0.0..=1.0).contains(&near)
+            || !(near..=1.0).contains(&far)
+            || pass
+                .scene
+                .vertex_constants
+                .iter()
+                .any(|binding| binding.slot != 0)
+            || !pass.scene.fragment_constants.is_empty()
+            || pass.colors.len() > 4
+            || pass.writes_depth
+                != pass
+                    .scene
+                    .source
+                    .contains("dxbc_depth_range [[buffer(18)]]")
+            || depth_bias.is_some_and(|(constant, slope, clamp)| {
+                !constant.is_finite()
+                    || !slope.is_finite()
+                    || !clamp.is_finite()
+                    || pass.depth.is_none()
+                    || pass.writes_depth
+            })
+        {
+            return Err(MetalError::new(
+                "DXBC raster",
+                "viewport or bindings outside profile",
+            ));
+        }
+        let raster = RefRasterState {
+            cull: match cull {
+                DxbcCullMode::None => RefCullMode::None,
+                DxbcCullMode::Front => RefCullMode::Front,
+                DxbcCullMode::Back => RefCullMode::Back,
+            },
+            fill: if wireframe {
+                RefFillMode::Wireframe
+            } else {
+                RefFillMode::Solid
+            },
+            ..Default::default()
+        };
+        let (output, surfaces) = self.render_translated_pass_inner(
+            pass,
+            false,
+            &ExtendedTranslatedPass {
+                raster,
+                dxbc_viewport: Some(viewport),
+                dxbc_count_visibility: count_visibility,
+                dxbc_depth_bias: depth_bias,
+                dxbc_vertex_ids: system_ids,
+                dxbc_stage_bindings: stage_bindings,
+                dxbc_color_formats: color_formats,
+                ..Default::default()
+            },
+        )?;
+        Ok((output, surfaces.visible_fragments, surfaces.pixel_uavs))
+    }
+
+    pub(super) fn render_translated_pass_inner(
         &self,
         draw: &TranslatedIndexedPass<'_>,
         legacy: bool,
-    ) -> Result<TranslatedIndexedPassOutput, MetalError> {
+        extended: &ExtendedTranslatedPass<'_>,
+    ) -> Result<(TranslatedIndexedPassOutput, TranslatedNativeSurfaces), MetalError> {
         let scene = draw.scene;
-        validate_translated_scene(scene, legacy)?;
+        validate_translated_scene(scene, legacy, extended)?;
         if !legacy {
-            validate_translated_pass(draw)?;
+            validate_translated_pass(draw, extended)?;
         }
         if draw.stencil.is_some() && !self.device.supportsFamily(MTLGPUFamily::Apple7) {
             return Err(MetalError::new(
@@ -1744,6 +2290,12 @@ impl NativeCompute {
                     "sampled texture belongs to a different Metal device",
                 ));
             }
+            if sampler.comparison().is_some() {
+                return Err(MetalError::new(
+                    "translated sampler",
+                    "comparison sampler requires a depth texture",
+                ));
+            }
             if !std::ptr::eq(Retained::as_ptr(&sampler.raw().device()), self.device()) {
                 return Err(MetalError::new(
                     "device mismatch",
@@ -1752,7 +2304,85 @@ impl NativeCompute {
             }
         }
 
+        for binding in scene
+            .sampled_textures
+            .iter()
+            .chain(extended.vertex_textures)
+        {
+            if binding.sampler.comparison().is_some()
+                && binding.texture.pixelFormat() != MTLPixelFormat::Depth32Float
+            {
+                return Err(MetalError::new(
+                    "translated sampler",
+                    "comparison sampler requires a depth texture",
+                ));
+            }
+            if !std::ptr::eq(Retained::as_ptr(&binding.texture.device()), self.device())
+                || !std::ptr::eq(
+                    Retained::as_ptr(&binding.sampler.raw().device()),
+                    self.device(),
+                )
+            {
+                return Err(MetalError::new(
+                    "device mismatch",
+                    "sampled bindings belong to a different device",
+                ));
+            }
+        }
+
         autoreleasepool(|_| {
+            let fragment_source = scene
+                .source
+                .split_once(&format!("{}(", scene.entries[1]))
+                .map_or(scene.source, |(_, body)| body);
+            let mut system_bindings = if extended.dxbc_stage_bindings.is_some() {
+                TranslatedSystemBindings::default()
+            } else {
+                TranslatedSystemBindings::declared(fragment_source)?
+            };
+            system_bindings.instances = scene
+                .source
+                .contains("device const float4* instances [[buffer(6)]]");
+            let vertex_source = scene
+                .source
+                .split_once(&format!("{}(", scene.entries[0]))
+                .map_or("", |(_, body)| {
+                    body.split("\nfragment ").next().unwrap_or(body)
+                });
+            let vertex_lod =
+                vertex_source.contains("constant float* xenora_lod_bias [[buffer(7)]]");
+            let vertex_fault =
+                vertex_source.contains("device atomic_uint* xenora_sampling_fault [[buffer(8)]]");
+            if vertex_source.contains("xenora_lod_bias") && !vertex_lod
+                || vertex_source.contains("xenora_sampling_fault") && !vertex_fault
+                || (vertex_lod || vertex_fault) && extended.vertex_textures.is_empty()
+            {
+                return Err(MetalError::new(
+                    "translated binding contract",
+                    "invalid vertex sampling system binding declaration",
+                ));
+            }
+            let sampled_mask = scene
+                .sampled_textures
+                .iter()
+                .fold(u8::from(scene.texture.is_some()), |mask, binding| {
+                    mask | (1 << binding.slot)
+                });
+            system_bindings.validate_available(sampled_mask, scene.instances.is_some())?;
+            let native_layout =
+                if extended.dxbc_viewport.is_some() && scene.source.contains("[[attribute(0)]]") {
+                    let extra = extended
+                        .dxbc_stage_bindings
+                        .map_or(&[][..], |bindings| bindings.extra_vertex_registers);
+                    Some(NativeVertexLayout::new(
+                        scene.positions,
+                        scene.attributes,
+                        extra,
+                        scene.instance_count,
+                    )?)
+                } else {
+                    None
+                };
             let build = || {
                 let options = compile_options()?;
                 let library = self.compile_library(scene.source, &options)?;
@@ -1761,11 +2391,14 @@ impl NativeCompute {
                 let descriptor = MTLRenderPipelineDescriptor::new();
                 descriptor.setVertexFunction(Some(&vertex));
                 descriptor.setFragmentFunction(Some(&fragment));
+                if let Some(layout) = &native_layout {
+                    descriptor.setVertexDescriptor(Some(&layout.descriptor()));
+                }
                 for (slot, target) in draw.colors.iter().enumerate() {
                     // SAFETY: Pass validation bounds the color count to four.
                     let attachment =
                         unsafe { descriptor.colorAttachments().objectAtIndexedSubscript(slot) };
-                    attachment.setPixelFormat(PIXEL_FORMAT);
+                    attachment.setPixelFormat(extended.format(slot));
                     attachment.setWriteMask(target.write_mask.metal());
                     attachment.setBlendingEnabled(target.blend.is_some());
                     if let Some(blend) = target.blend {
@@ -1808,7 +2441,14 @@ impl NativeCompute {
                         "pipeline reflection was unavailable",
                     )
                 })?;
-                validate_translated_reflection(scene, &reflection)?;
+                validate_translated_reflection(
+                    scene,
+                    &reflection,
+                    system_bindings,
+                    extended,
+                    vertex_lod,
+                    vertex_fault,
+                )?;
                 verify_render_validation(&pipeline)?;
                 Ok(pipeline)
             };
@@ -1818,7 +2458,7 @@ impl NativeCompute {
                 self.cached_render_pipeline(
                     translated_scene_key(scene)?,
                     scene.source,
-                    scene.entries,
+                    &scene.entries,
                     build,
                 )?
             } else {
@@ -1827,23 +2467,40 @@ impl NativeCompute {
             let [width, height] = scene.extent;
             let pixels = width * height;
             let pass = MTLRenderPassDescriptor::renderPassDescriptor();
+            let visibility = extended
+                .dxbc_count_visibility
+                .then(|| self.new_buffer(&[0, 0]))
+                .transpose()?;
+            if let Some(buffer) = &visibility {
+                pass.setVisibilityResultBuffer(Some(buffer));
+            }
             let mut colors = Vec::with_capacity(draw.colors.len());
             for (slot, target) in draw.colors.iter().enumerate() {
-                let color = self.new_target(
-                    PIXEL_FORMAT,
-                    width,
-                    height,
-                    MTLStorageMode::Shared,
-                    MTLTextureUsage::RenderTarget,
-                )?;
+                let retained = extended.color_surfaces.get(slot).and_then(Option::as_ref);
+                let color = if let Some(surface) = retained {
+                    surface.clone()
+                } else {
+                    self.new_target(
+                        extended.format(slot),
+                        width,
+                        height,
+                        MTLStorageMode::Shared,
+                        MTLTextureUsage::RenderTarget | MTLTextureUsage::ShaderRead,
+                    )?
+                };
                 // SAFETY: Every slot is bounded to 0..4 and every Load image
-                // contains exactly width * height * 4 bytes.
+                // contains the checked width * height * texel size bytes.
                 let attachment = unsafe { pass.colorAttachments().objectAtIndexedSubscript(slot) };
                 attachment.setTexture(Some(&color));
                 match target.load {
                     TranslatedLoad::Clear(rgba) => {
                         attachment.setLoadAction(MTLLoadAction::Clear);
-                        let [red, green, blue, alpha] = rgba.map(|value| f64::from(value) / 255.0);
+                        let [red, green, blue, alpha] =
+                            if extended.format(slot) == MTLPixelFormat::R32Float {
+                                [f64::from(f32::from_le_bytes(rgba)), 0.0, 0.0, 1.0]
+                            } else {
+                                rgba.map(|value| f64::from(value) / 255.0)
+                            };
                         attachment.setClearColor(MTLClearColor {
                             red,
                             green,
@@ -1852,13 +2509,15 @@ impl NativeCompute {
                         });
                     }
                     TranslatedLoad::Load(bytes) => {
-                        unsafe {
-                            color.replaceRegion_mipmapLevel_withBytes_bytesPerRow(
-                                whole(width, height),
-                                0,
-                                NonNull::from(bytes).cast(),
-                                width * 4,
-                            );
+                        if retained.is_none() {
+                            unsafe {
+                                color.replaceRegion_mipmapLevel_withBytes_bytesPerRow(
+                                    whole(width, height),
+                                    0,
+                                    NonNull::from(bytes).cast(),
+                                    width * extended.color_bytes(slot),
+                                );
+                            }
                         }
                         attachment.setLoadAction(MTLLoadAction::Load);
                     }
@@ -1868,17 +2527,17 @@ impl NativeCompute {
             }
             let depth_texture = (draw.depth.is_some() || draw.stencil.is_some())
                 .then(|| {
-                    self.new_target(
-                        depth_format,
-                        width,
-                        height,
-                        MTLStorageMode::Private,
-                        if legacy {
-                            MTLTextureUsage::RenderTarget | MTLTextureUsage::ShaderRead
-                        } else {
-                            MTLTextureUsage::RenderTarget
-                        },
-                    )
+                    if let Some(surface) = extended.depth_surface {
+                        Ok(surface.clone())
+                    } else {
+                        self.new_target(
+                            depth_format,
+                            width,
+                            height,
+                            MTLStorageMode::Private,
+                            MTLTextureUsage::RenderTarget | MTLTextureUsage::ShaderRead,
+                        )
+                    }
                 })
                 .transpose()?;
             if let Some(texture) = &depth_texture {
@@ -1893,21 +2552,23 @@ impl NativeCompute {
                         }
                         TranslatedLoad::Load(values) => {
                             attachment.setLoadAction(MTLLoadAction::Load);
-                            let bytes: Vec<u8> = values
-                                .iter()
-                                .flat_map(|value| value.to_le_bytes())
-                                .collect();
-                            self.transfer_translated_plane(
-                                texture,
-                                scene.extent,
-                                4,
-                                if draw.stencil.is_some() {
-                                    MTLBlitOption::DepthFromDepthStencil
-                                } else {
-                                    MTLBlitOption::None
-                                },
-                                Some(&bytes),
-                            )?;
+                            if extended.depth_surface.is_none() {
+                                let bytes: Vec<u8> = values
+                                    .iter()
+                                    .flat_map(|value| value.to_le_bytes())
+                                    .collect();
+                                self.transfer_translated_plane(
+                                    texture,
+                                    scene.extent,
+                                    4,
+                                    if draw.stencil.is_some() {
+                                        MTLBlitOption::DepthFromDepthStencil
+                                    } else {
+                                        MTLBlitOption::None
+                                    },
+                                    Some(&bytes),
+                                )?;
+                            }
                         }
                     }
                 }
@@ -1934,20 +2595,88 @@ impl NativeCompute {
                 }
             }
 
-            let positions: Vec<u32> = scene
-                .positions
-                .as_flattened()
-                .iter()
-                .map(|value| value.to_bits())
-                .collect();
-            let attributes: Vec<u32> = scene
-                .attributes
-                .as_flattened()
-                .iter()
-                .map(|value| value.to_bits())
-                .collect();
-            let positions = self.new_buffer(&positions)?;
-            let attributes = self.new_buffer(&attributes)?;
+            let vertex_buffers = if let Some(layout) = &native_layout {
+                layout
+                    .streams
+                    .iter()
+                    .enumerate()
+                    .map(|(register, words)| {
+                        Ok((
+                            DXBC_ATTRIBUTE_BUFFER_START + register,
+                            self.new_buffer(words)?,
+                        ))
+                    })
+                    .collect::<Result<Vec<_>, MetalError>>()?
+            } else {
+                [scene.positions, scene.attributes]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(slot, records)| {
+                        let words: Vec<u32> = records
+                            .as_flattened()
+                            .iter()
+                            .map(|value| value.to_bits())
+                            .collect();
+                        Ok((slot, self.new_buffer(&words)?))
+                    })
+                    .collect::<Result<Vec<_>, MetalError>>()?
+            };
+            let system_ids = extended
+                .dxbc_vertex_ids
+                .map(|ids| self.new_buffer(ids.as_flattened()))
+                .transpose()?;
+            let instances = scene
+                .instances
+                .filter(|records| !records.is_empty())
+                .map(|records| {
+                    let words = records
+                        .as_flattened()
+                        .iter()
+                        .map(|value| value.to_bits())
+                        .collect::<Vec<_>>();
+                    self.new_buffer(&words)
+                })
+                .transpose()?;
+            let mut lod_bias = [0_u32; 4];
+            for binding in scene.sampled_textures {
+                lod_bias[usize::from(binding.slot)] = binding.lod_bias.to_bits();
+            }
+            let lod_bias = system_bindings
+                .lod_bias
+                .then(|| self.new_buffer(&lod_bias))
+                .transpose()?;
+            let sampling_fault = system_bindings
+                .sampling_fault
+                .then(|| self.new_buffer(&[0]))
+                .transpose()?;
+            let mut vertex_bias = [0_u32; 4];
+            for binding in extended.vertex_textures {
+                vertex_bias[usize::from(binding.slot)] = binding.lod_bias.to_bits();
+            }
+            let vertex_bias = vertex_lod
+                .then(|| self.new_buffer(&vertex_bias))
+                .transpose()?;
+            let vertex_fault_buffer = vertex_fault.then(|| self.new_buffer(&[0])).transpose()?;
+            let mut gather_samplers = Vec::new();
+            for slot in 0..4 {
+                if system_bindings.gather_sampler_mask & (1 << slot) == 0 {
+                    continue;
+                }
+                let sampler = scene
+                    .sampled_textures
+                    .iter()
+                    .find(|binding| usize::from(binding.slot) == slot)
+                    .map(|binding| binding.sampler)
+                    .or_else(|| {
+                        if slot == 0 {
+                            scene.texture.map(|(_, sampler)| sampler)
+                        } else {
+                            None
+                        }
+                    })
+                    .ok_or_else(|| MetalError::new("translated gather", "missing sampler"))?;
+                gather_samplers.push((slot + 4, gather_sampler(self.device(), sampler)?));
+            }
             let indices = self.new_buffer(&scene.indices.words())?;
             let vertex_constants = scene
                 .vertex_constants
@@ -1977,6 +2706,54 @@ impl NativeCompute {
                     self.new_buffer(&words)
                 })
                 .collect::<Result<Vec<_>, _>>()?;
+            let mut dxbc_vertex_constants = Vec::new();
+            let mut dxbc_pixel_constants = Vec::new();
+            let mut dxbc_pixel_uavs = Vec::new();
+            if let Some(bindings) = extended.dxbc_stage_bindings {
+                if native_layout.is_none() && !bindings.extra_vertex_registers.is_empty() {
+                    let words: Vec<u32> = bindings
+                        .extra_vertex_registers
+                        .iter()
+                        .flatten()
+                        .flatten()
+                        .map(|value| value.to_bits())
+                        .collect();
+                    dxbc_vertex_constants.push((17, self.new_buffer(&words)?));
+                }
+                for (slot, words) in bindings.vertex_constants.iter().enumerate().skip(1) {
+                    if !words.is_empty() {
+                        dxbc_vertex_constants.push((9 + slot, self.new_buffer(words)?));
+                    }
+                }
+                for (slot, words) in bindings.pixel_constants.iter().enumerate() {
+                    if !words.is_empty() {
+                        dxbc_pixel_constants.push((10 + slot, self.new_buffer(words)?));
+                    }
+                }
+                for (slot, words) in bindings.vertex_buffers.iter().enumerate() {
+                    if !words.is_empty() {
+                        dxbc_vertex_constants
+                            .push((DXBC_VERTEX_SRV_SLOTS[slot], self.new_buffer(words)?));
+                    }
+                }
+                for (slot, words) in bindings.pixel_buffers.iter().enumerate() {
+                    if !words.is_empty() {
+                        dxbc_pixel_constants.push((19 + slot, self.new_buffer(words)?));
+                    }
+                }
+                for (slot, words) in bindings.pixel_uavs.iter().enumerate() {
+                    if !words.is_empty() {
+                        dxbc_pixel_uavs.push((slot, self.new_buffer(words)?));
+                    }
+                }
+            }
+            let dxbc_depth_range = if let Some([_, _, _, _, near, far]) =
+                extended.dxbc_viewport.filter(|_| draw.writes_depth)
+            {
+                Some(self.new_buffer(&[near.to_bits(), far.to_bits()])?)
+            } else {
+                None
+            };
             let depth_state = if draw.depth.is_some() || draw.stencil.is_some() {
                 let descriptor = MTLDepthStencilDescriptor::new();
                 if let Some(depth) = draw.depth {
@@ -2030,21 +2807,47 @@ impl NativeCompute {
             if let Some(depth_state) = depth_state {
                 encoder.setDepthStencilState(Some(&depth_state));
             }
-            encoder.setViewport(MTLViewport {
-                originX: 0.0,
-                originY: 0.0,
-                width: width as f64,
-                height: height as f64,
-                znear: 0.0,
-                zfar: 1.0,
-            });
+            let viewport = match extended.dxbc_viewport {
+                Some([x, y, w, h, near, far]) => MTLViewport {
+                    originX: f64::from(x),
+                    originY: f64::from(y),
+                    width: f64::from(w),
+                    height: f64::from(h),
+                    znear: f64::from(near),
+                    zfar: f64::from(far),
+                },
+                None => MTLViewport {
+                    originX: 0.0,
+                    originY: 0.0,
+                    width: width as f64,
+                    height: height as f64,
+                    znear: 0.0,
+                    zfar: 1.0,
+                },
+            };
+            encoder.setViewport(viewport);
             encoder.setFrontFacingWinding(if draw.front_counter_clockwise {
                 MTLWinding::CounterClockwise
             } else {
                 MTLWinding::Clockwise
             });
+            encoder.setCullMode(match extended.raster.cull {
+                RefCullMode::None => MTLCullMode::None,
+                RefCullMode::Front => MTLCullMode::Front,
+                RefCullMode::Back => MTLCullMode::Back,
+            });
+            encoder.setTriangleFillMode(match extended.raster.fill {
+                RefFillMode::Solid => MTLTriangleFillMode::Fill,
+                RefFillMode::Wireframe => MTLTriangleFillMode::Lines,
+            });
             if let Some(stencil) = draw.stencil {
                 encoder.setStencilReferenceValue(u32::from(stencil.reference));
+            }
+            if let Some((constant, slope, clamp)) = extended.dxbc_depth_bias {
+                encoder.setDepthBias_slopeScale_clamp(constant, slope, clamp);
+            }
+            if visibility.is_some() {
+                encoder.setVisibilityResultMode_offset(MTLVisibilityResultMode::Counting, 0);
             }
             let visible = draw
                 .scissor
@@ -2062,12 +2865,18 @@ impl NativeCompute {
             // SAFETY: Validation bounded every vertex, index range and fetched
             // vertex. All buffers and textures belong to this device and live
             // until after completion. Reflection proved every used binding is
-            // one of the slots populated here: positions and attributes at
-            // vertex buffers 0/1, logical vertex constant buffers at slots
-            // 2+slot, logical fragment constants at slot, and texture/sampler 0.
+            // one of the slots populated here: legacy positions/attributes
+            // at buffers 0/1 or native DXBC stage inputs at buffers 19..27,
+            // logical vertex constant buffers at slots
+            // 2+slot, instances at vertex buffer 6, logical fragment constants
+            // at slot, LOD bias at fragment buffer 4, and texture/sampler 0..3.
             unsafe {
-                encoder.setVertexBuffer_offset_atIndex(Some(&positions), 0, 0);
-                encoder.setVertexBuffer_offset_atIndex(Some(&attributes), 0, 1);
+                for (slot, buffer) in &vertex_buffers {
+                    encoder.setVertexBuffer_offset_atIndex(Some(buffer), 0, *slot);
+                }
+                if let Some(ids) = &system_ids {
+                    encoder.setVertexBuffer_offset_atIndex(Some(ids), 0, 9);
+                }
                 for (binding, buffer) in scene.vertex_constants.iter().zip(&vertex_constants) {
                     encoder.setVertexBuffer_offset_atIndex(
                         Some(buffer),
@@ -2086,31 +2895,128 @@ impl NativeCompute {
                     encoder.setFragmentTexture_atIndex(Some(texture.raw()), 0);
                     encoder.setFragmentSamplerState_atIndex(Some(sampler.raw()), 0);
                 }
-                if visible {
+                for (slot, buffer) in &dxbc_vertex_constants {
+                    encoder.setVertexBuffer_offset_atIndex(Some(buffer), 0, *slot);
+                }
+                for (slot, buffer) in &dxbc_pixel_constants {
+                    encoder.setFragmentBuffer_offset_atIndex(Some(buffer), 0, *slot);
+                }
+                for (slot, buffer) in &dxbc_pixel_uavs {
+                    encoder.setFragmentBuffer_offset_atIndex(Some(buffer), 0, *slot);
+                }
+                if let Some(range) = &dxbc_depth_range {
+                    encoder.setFragmentBuffer_offset_atIndex(Some(range), 0, 18);
+                }
+                if let Some(bindings) = extended.dxbc_stage_bindings {
+                    for (slot, texture) in bindings.vertex_textures.iter().enumerate() {
+                        if let Some(texture) = texture {
+                            encoder.setVertexTexture_atIndex(Some(texture), slot);
+                        }
+                    }
+                    for (slot, sampler) in bindings.vertex_samplers.iter().enumerate() {
+                        if let Some(sampler) = sampler {
+                            encoder.setVertexSamplerState_atIndex(Some(sampler.raw()), slot);
+                        }
+                    }
+                    for (slot, texture) in bindings.textures.iter().enumerate() {
+                        if let Some(texture) = texture {
+                            encoder.setFragmentTexture_atIndex(Some(texture), slot);
+                        }
+                    }
+                    for (slot, sampler) in bindings.samplers.iter().enumerate() {
+                        if let Some(sampler) = sampler {
+                            encoder.setFragmentSamplerState_atIndex(Some(sampler.raw()), slot);
+                        }
+                    }
+                }
+                for binding in scene.sampled_textures {
+                    let slot = usize::from(binding.slot);
+                    encoder.setFragmentTexture_atIndex(Some(binding.texture), slot);
+                    encoder.setFragmentSamplerState_atIndex(Some(binding.sampler.raw()), slot);
+                }
+                for (slot, sampler) in &gather_samplers {
+                    encoder.setFragmentSamplerState_atIndex(Some(sampler.raw()), *slot);
+                }
+                for binding in extended.vertex_textures {
+                    let slot = usize::from(binding.slot);
+                    encoder.setVertexTexture_atIndex(Some(binding.texture), slot);
+                    encoder.setVertexSamplerState_atIndex(Some(binding.sampler.raw()), slot);
+                }
+                if let Some(bias) = &vertex_bias {
+                    encoder.setVertexBuffer_offset_atIndex(Some(bias), 0, 7);
+                }
+                if let Some(fault) = &vertex_fault_buffer {
+                    encoder.setVertexBuffer_offset_atIndex(Some(fault), 0, 8);
+                }
+                if let Some(instances) = &instances {
+                    encoder.setVertexBuffer_offset_atIndex(Some(instances), 0, 6);
+                }
+                if let Some(lod_bias) = &lod_bias {
+                    encoder.setFragmentBuffer_offset_atIndex(Some(lod_bias), 0, 4);
+                }
+                if let Some(sampling_fault) = &sampling_fault {
+                    encoder.setFragmentBuffer_offset_atIndex(Some(sampling_fault), 0, 5);
+                }
+                if visible && scene.instance_count != 0 {
                     encoder.drawIndexedPrimitives_indexCount_indexType_indexBuffer_indexBufferOffset_instanceCount_baseVertex_baseInstance(
-                        MTLPrimitiveType::Triangle,
+                        match extended.raster.topology {
+                            RefPrimitiveTopology::TriangleList => MTLPrimitiveType::Triangle,
+                            RefPrimitiveTopology::TriangleStrip => MTLPrimitiveType::TriangleStrip,
+                            RefPrimitiveTopology::LineList => MTLPrimitiveType::Line,
+                        },
                         scene.index_count,
                         index_type,
                         &indices,
                         scene.start_index * scene.indices.size(),
-                        1,
+                        scene.instance_count,
                         scene.base_vertex as isize,
-                        0,
+                        scene.start_instance_location,
                     );
                 }
             }
             encoder.endEncoding();
             complete_command(&command)?;
+            check_sampling_fault(sampling_fault.as_deref())?;
+            check_sampling_fault(vertex_fault_buffer.as_deref())?;
 
+            let visible_fragments = visibility
+                .as_ref()
+                .map(|buffer| {
+                    // SAFETY: the visibility buffer has two initialized words;
+                    // the render command completed and Metal writes an unsigned
+                    // 64-bit count at the aligned offset zero.
+                    let count = unsafe { buffer.contents().cast::<u64>().as_ptr().read() };
+                    usize::try_from(count)
+                        .map_err(|_| MetalError::new("DXBC visibility", "sample count overflow"))
+                })
+                .transpose()?;
+            let mut pixel_uavs = std::array::from_fn(|_| Vec::new());
+            for (slot, buffer) in &dxbc_pixel_uavs {
+                let words = buffer.length() / size_of::<u32>();
+                // SAFETY: this shared buffer holds an aligned, initialized
+                // u32 aperture; the render command has completed.
+                pixel_uavs[*slot] = unsafe {
+                    std::slice::from_raw_parts(buffer.contents().cast::<u32>().as_ptr(), words)
+                }
+                .to_vec();
+            }
+            let retained = TranslatedNativeSurfaces {
+                colors: colors.clone(),
+                depth: depth_texture.clone(),
+                visible_fragments,
+                pixel_uavs,
+            };
             let colors = colors
                 .into_iter()
-                .map(|color| {
-                    let mut output = vec![0; pixels * 4];
+                .enumerate()
+                .map(|(slot, color)| {
+                    let texel_bytes = extended.color_bytes(slot);
+                    let mut output = vec![0; pixels * texel_bytes];
                     // SAFETY: GPU writes completed and the shared destination holds the entire image.
                     unsafe {
                         color.getBytes_bytesPerRow_fromRegion_mipmapLevel(
                             NonNull::from(output.as_mut_slice()).cast(),
-                            width * 4,
+                            width * texel_bytes,
                             whole(width, height),
                             0,
                         );
@@ -2155,11 +3061,49 @@ impl NativeCompute {
                     )?);
                 }
             }
-            Ok(TranslatedIndexedPassOutput {
-                colors,
-                depth,
-                stencil,
-            })
+            Ok((
+                TranslatedIndexedPassOutput {
+                    colors,
+                    depth,
+                    stencil,
+                },
+                retained,
+            ))
+        })
+    }
+
+    /// Upload a D32_FLOAT snapshot for DXBC comparison sampling, using a
+    /// private depth texture and the same checked staging blit as depth
+    /// attachment load/readback.
+    pub(crate) fn dxbc_depth_sample_texture(
+        &self,
+        extent: [usize; 2],
+        words: &[u32],
+    ) -> Result<NativeTexture, MetalError> {
+        let [width, height] = extent;
+        if !(1..=crate::dxbc::MAX_DIMENSION).contains(&width)
+            || !(1..=crate::dxbc::MAX_DIMENSION).contains(&height)
+            || words.len() != width * height
+            || words
+                .iter()
+                .any(|&word| !(0.0..=1.0).contains(&f32::from_bits(word)))
+        {
+            return Err(MetalError::new(
+                "DXBC shadow texture",
+                "invalid depth snapshot",
+            ));
+        }
+        autoreleasepool(|_| {
+            let texture = self.new_target(
+                MTLPixelFormat::Depth32Float,
+                width,
+                height,
+                MTLStorageMode::Private,
+                MTLTextureUsage::ShaderRead,
+            )?;
+            let bytes: Vec<_> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+            self.transfer_translated_plane(&texture, extent, 4, MTLBlitOption::None, Some(&bytes))?;
+            Ok(texture)
         })
     }
 
@@ -2172,6 +3116,25 @@ impl NativeCompute {
         texel_bytes: usize,
         option: MTLBlitOption,
         upload: Option<&[u8]>,
+    ) -> Result<Vec<u8>, MetalError> {
+        self.transfer_translated_subresource(
+            texture,
+            [width, height],
+            texel_bytes,
+            option,
+            upload,
+            [0, 0],
+        )
+    }
+
+    pub(super) fn transfer_translated_subresource(
+        &self,
+        texture: &ProtocolObject<dyn MTLTexture>,
+        [width, height]: [usize; 2],
+        texel_bytes: usize,
+        option: MTLBlitOption,
+        upload: Option<&[u8]>,
+        [slice, mip]: [usize; 2],
     ) -> Result<Vec<u8>, MetalError> {
         let row = width * texel_bytes;
         let stride = row.next_multiple_of(256);
@@ -2204,9 +3167,9 @@ impl NativeCompute {
                         row,
                     );
                 }
-                blit.copyFromBuffer_sourceOffset_sourceBytesPerRow_sourceBytesPerImage_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin_options(&staging, 0, stride, len, region.size, texture, 0, 0, region.origin, option);
+                blit.copyFromBuffer_sourceOffset_sourceBytesPerRow_sourceBytesPerImage_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin_options(&staging, 0, stride, len, region.size, texture, slice, mip, region.origin, option);
             } else {
-                blit.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toBuffer_destinationOffset_destinationBytesPerRow_destinationBytesPerImage_options(texture, 0, 0, region.origin, region.size, &staging, 0, stride, len, option);
+                blit.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toBuffer_destinationOffset_destinationBytesPerRow_destinationBytesPerImage_options(texture, slice, mip, region.origin, region.size, &staging, 0, stride, len, option);
             }
         }
         blit.endEncoding();
@@ -2309,35 +3272,63 @@ impl NativeCompute {
 fn validate_translated_scene(
     scene: &TranslatedIndexedScene<'_>,
     legacy: bool,
+    extended: &ExtendedTranslatedPass<'_>,
 ) -> Result<(), MetalError> {
     let invalid = |reason: &str| Err(MetalError::new("translated indexed scene", reason));
     let [width, height] = scene.extent;
-    if !(1..=MAX_TRANSLATED_SCENE_WIDTH).contains(&width)
-        || !(1..=MAX_TRANSLATED_SCENE_HEIGHT).contains(&height)
-    {
-        return invalid("extent outside the bounded 1920x1080 target");
+    let maximum = if extended.dxbc_viewport.is_some() {
+        [crate::dxbc::MAX_DIMENSION; 2]
+    } else {
+        [MAX_TRANSLATED_SCENE_WIDTH, MAX_TRANSLATED_SCENE_HEIGHT]
+    };
+    if !(1..=maximum[0]).contains(&width) || !(1..=maximum[1]).contains(&height) {
+        return invalid("extent outside the bounded target");
     }
     validate_source(scene.source, &scene.entries)?;
+    let declares_ids = scene
+        .source
+        .contains("device const uint2* system_ids [[buffer(9)]]");
+    if extended.dxbc_viewport.is_some()
+        && (declares_ids != extended.dxbc_vertex_ids.is_some()
+            || extended
+                .dxbc_vertex_ids
+                .is_some_and(|ids| ids.len() != scene.positions.len()))
+    {
+        return invalid("DXBC vertex system ID metadata does not match the shader or stream");
+    }
     if scene.positions.len() != scene.attributes.len()
         || !(1..=MAX_INDEXED_VERTICES).contains(&scene.positions.len())
         || !(1..=MAX_INDICES).contains(&scene.indices.len())
     {
         return invalid("positions/attributes or indices outside the bounded counts");
     }
-    if scene
-        .positions
-        .iter()
-        .chain(scene.attributes)
-        .flatten()
-        .any(|value| !value.is_finite())
+    if extended.dxbc_viewport.is_none()
+        && scene
+            .positions
+            .iter()
+            .chain(scene.attributes)
+            .flatten()
+            .any(|value| !value.is_finite())
     {
         return Err(MetalError::new(
             "render input",
             "expected finite vertex data",
         ));
     }
-    if scene.index_count == 0 || !scene.index_count.is_multiple_of(3) {
-        return invalid("index count must be a nonzero multiple of 3");
+    let count_valid = match extended.raster.topology {
+        RefPrimitiveTopology::TriangleList => {
+            scene.index_count != 0 && scene.index_count.is_multiple_of(3)
+        }
+        RefPrimitiveTopology::TriangleStrip => scene.index_count >= 3,
+        RefPrimitiveTopology::LineList => {
+            scene.index_count != 0 && scene.index_count.is_multiple_of(2)
+        }
+    };
+    if !count_valid
+        || extended.raster.primitive_restart
+            && extended.raster.topology != RefPrimitiveTopology::TriangleStrip
+    {
+        return invalid("invalid topology, index count or restart state");
     }
     let end = scene
         .start_index
@@ -2346,18 +3337,70 @@ fn validate_translated_scene(
         .ok_or_else(|| {
             MetalError::new("translated indexed scene", "index range past the buffer")
         })?;
+    let native_attributes =
+        extended.dxbc_viewport.is_some() && scene.source.contains("[[attribute(0)]]");
+    let vertex_count = if native_attributes {
+        if scene.instance_count == 0
+            || scene.start_instance_location != 0
+            || !scene.positions.len().is_multiple_of(scene.instance_count)
+        {
+            return invalid("invalid native DXBC vertex or instance range");
+        }
+        scene.positions.len() / scene.instance_count
+    } else {
+        scene.positions.len()
+    };
     for position in scene.start_index..end {
         let index = scene.indices.index(position);
         if index == scene.indices.restart() {
-            return invalid("primitive-restart indices are unsupported");
+            if extended.raster.primitive_restart {
+                continue;
+            }
+            return invalid("primitive-restart index without restart enabled");
         }
         let vertex = i64::from(index) + i64::from(scene.base_vertex);
-        if !(0..scene.positions.len() as i64).contains(&vertex) {
+        if !(0..vertex_count as i64).contains(&vertex) {
             return invalid("an index fetches a vertex outside the vertex buffers");
         }
     }
-    validate_translated_constants(scene.vertex_constants)?;
-    validate_translated_constants(scene.fragment_constants)?;
+    let instance_end = scene
+        .start_instance_location
+        .checked_add(scene.instance_count)
+        .filter(|&end| u32::try_from(end).is_ok())
+        .ok_or_else(|| MetalError::new("translated indexed scene", "instance range overflow"))?;
+    if scene.instance_count > 1024
+        || scene
+            .index_count
+            .checked_mul(scene.instance_count)
+            .is_none_or(|work| work > 65536)
+    {
+        return invalid("instance count or indexed instance work exceeds bounds");
+    }
+    if let Some(records) = scene.instances
+        && (scene.instance_count != 0 && instance_end > records.len()
+            || records.iter().flatten().any(|value| !value.is_finite()))
+    {
+        return invalid("instance range or data is invalid");
+    }
+    let mut sampled_slots = [false; 4];
+    sampled_slots[0] = scene.texture.is_some();
+    for binding in scene.sampled_textures {
+        let slot = usize::from(binding.slot);
+        if slot >= sampled_slots.len() || sampled_slots[slot] || !binding.lod_bias.is_finite() {
+            return invalid("invalid or duplicate sampled texture slot");
+        }
+        sampled_slots[slot] = true;
+    }
+    let mut vertex_slots = [false; 4];
+    for binding in extended.vertex_textures {
+        let slot = usize::from(binding.slot);
+        if slot >= vertex_slots.len() || vertex_slots[slot] || !binding.lod_bias.is_finite() {
+            return invalid("invalid or duplicate vertex sampled texture slot");
+        }
+        vertex_slots[slot] = true;
+    }
+    validate_translated_constants(scene.vertex_constants, extended.dxbc_viewport.is_some())?;
+    validate_translated_constants(scene.fragment_constants, extended.dxbc_viewport.is_some())?;
     if legacy
         && let Some(depth) = scene.depth
         && (!(0.0..=1.0).contains(&depth.clear)
@@ -2368,18 +3411,35 @@ fn validate_translated_scene(
     Ok(())
 }
 
-fn validate_translated_pass(draw: &TranslatedIndexedPass<'_>) -> Result<(), MetalError> {
+fn validate_translated_pass(
+    draw: &TranslatedIndexedPass<'_>,
+    extended: &ExtendedTranslatedPass<'_>,
+) -> Result<(), MetalError> {
+    let dxbc = extended.dxbc_viewport.is_some();
     let invalid = |reason| MetalError::new("translated indexed pass", reason);
     let [width, height] = draw.scene.extent;
     let pixels = width * height;
-    if !(1..=4).contains(&draw.colors.len()) {
-        return Err(invalid("expected one to four color attachments"));
+    if draw.colors.len() > 4
+        || draw.colors.is_empty() && draw.depth.is_none() && draw.stencil.is_none()
+    {
+        return Err(invalid(
+            "expected at least one attachment and at most four color attachments",
+        ));
     }
-    for color in draw.colors {
-        if let TranslatedLoad::Load(bytes) = color.load
-            && bytes.len() != pixels * 4
-        {
-            return Err(invalid("color load has incorrect byte length"));
+    if !extended.dxbc_color_formats.is_empty()
+        && extended.dxbc_color_formats.len() != draw.colors.len()
+    {
+        return Err(invalid("DXBC color formats do not match attachments"));
+    }
+    for (slot, color) in draw.colors.iter().enumerate() {
+        match color.load {
+            TranslatedLoad::Load(bytes) if bytes.len() != pixels * extended.color_bytes(slot) => {
+                return Err(invalid("color load has incorrect byte length"));
+            }
+            TranslatedLoad::Clear(_) if !extended.dxbc_color_formats.is_empty() => {
+                return Err(invalid("typed DXBC clear requires packed attachment bytes"));
+            }
+            _ => {}
         }
     }
     if draw.writes_depth && draw.depth.is_none() {
@@ -2421,9 +3481,13 @@ fn validate_translated_pass(draw: &TranslatedIndexedPass<'_>) -> Result<(), Meta
                 .iter()
                 .find(|binding| usize::from(binding.slot) == slot)
                 .map_or(0, |binding| binding.bytes.len());
-            if required > MAX_TRANSLATED_CONSTANT_BUFFER_BYTES
-                || actual != required.next_multiple_of(256)
-            {
+            let valid_extent = if dxbc {
+                required <= 65536 && required.is_multiple_of(16) && actual == required
+            } else {
+                required <= MAX_TRANSLATED_CONSTANT_BUFFER_BYTES
+                    && actual == required.next_multiple_of(256)
+            };
+            if !valid_extent {
                 return Err(invalid(
                     "constant buffer length or stage differs from compiler metadata",
                 ));
@@ -2435,6 +3499,7 @@ fn validate_translated_pass(draw: &TranslatedIndexedPass<'_>) -> Result<(), Meta
 
 fn validate_translated_constants(
     constants: &[TranslatedConstantBuffer<'_>],
+    dxbc: bool,
 ) -> Result<(), MetalError> {
     let mut seen = [false; 4];
     for binding in constants {
@@ -2446,12 +3511,16 @@ fn validate_translated_constants(
             ));
         }
         seen[slot] = true;
-        if !(256..=MAX_TRANSLATED_CONSTANT_BUFFER_BYTES).contains(&binding.bytes.len())
-            || !binding.bytes.len().is_multiple_of(256)
-        {
+        let len = binding.bytes.len();
+        let valid = if dxbc {
+            (16..=65536).contains(&len) && len.is_multiple_of(16)
+        } else {
+            (256..=MAX_TRANSLATED_CONSTANT_BUFFER_BYTES).contains(&len) && len.is_multiple_of(256)
+        };
+        if !valid {
             return Err(MetalError::new(
                 "translated indexed scene",
-                "constant buffer length must be a nonzero multiple of 256 up to 4096",
+                "constant buffer length outside the selected profile",
             ));
         }
     }
@@ -2463,12 +3532,20 @@ fn translated_scene_key(scene: &TranslatedIndexedScene<'_>) -> Result<PipelineKe
     for binding in scene.vertex_constants {
         vertex = vertex.with_buffer(usize::from(binding.slot) + 2)?;
     }
+    if scene.instances.is_some() {
+        vertex = vertex.with_buffer(6)?;
+    }
     let mut fragment = BindingLayout::empty();
     for binding in scene.fragment_constants {
         fragment = fragment.with_buffer(usize::from(binding.slot))?;
     }
     if scene.texture.is_some() {
         fragment = fragment.with_texture(0)?.with_sampler(0)?;
+    }
+    for binding in scene.sampled_textures {
+        fragment = fragment
+            .with_texture(usize::from(binding.slot))?
+            .with_sampler(usize::from(binding.slot))?;
     }
     Ok(PipelineKey::render(
         (ShaderIdentity::new(scene.source, scene.entries[0]), vertex),
@@ -2490,20 +3567,117 @@ fn translated_scene_key(scene: &TranslatedIndexedScene<'_>) -> Result<PipelineKe
 fn validate_translated_reflection(
     scene: &TranslatedIndexedScene<'_>,
     reflection: &MTLAutoreleasedRenderPipelineReflection,
+    system_bindings: TranslatedSystemBindings,
+    extended: &ExtendedTranslatedPass<'_>,
+    vertex_lod: bool,
+    vertex_fault: bool,
 ) -> Result<(), MetalError> {
     let mut vertex_constants = [false; 4];
     for binding in scene.vertex_constants {
         vertex_constants[usize::from(binding.slot)] = true;
     }
+    let native_attributes =
+        extended.dxbc_viewport.is_some() && scene.source.contains("[[attribute(0)]]");
     for index in 0..reflection.vertexBindings().count() {
         let binding = reflection.vertexBindings().objectAtIndex(index);
-        if !binding.isUsed() {
-            continue;
-        }
         let slot = binding.index();
-        let supported = binding.access() == MTLBindingAccess::ReadOnly
-            && binding.r#type() == MTLBindingType::Buffer
-            && (slot <= 1 || (2..6).contains(&slot) && vertex_constants[slot - 2]);
+        let name = binding.name().to_string();
+        let kind = binding.r#type();
+        let read_only = binding.access() == MTLBindingAccess::ReadOnly;
+        let supported = if extended.dxbc_viewport.is_some()
+            && (name == "system_ids" || kind == MTLBindingType::Buffer && slot == 9)
+        {
+            extended.dxbc_vertex_ids.is_some()
+                && name == "system_ids"
+                && kind == MTLBindingType::Buffer
+                && slot == 9
+                && read_only
+        } else if native_attributes
+            && kind == MTLBindingType::Buffer
+            && (DXBC_ATTRIBUTE_BUFFER_START..DXBC_ATTRIBUTE_BUFFER_START + 8).contains(&slot)
+        {
+            read_only
+        } else if name == "extra_registers" || kind == MTLBindingType::Buffer && slot == 17 {
+            !native_attributes
+                && name == "extra_registers"
+                && kind == MTLBindingType::Buffer
+                && slot == 17
+                && read_only
+                && extended
+                    .dxbc_stage_bindings
+                    .is_some_and(|bindings| !bindings.extra_vertex_registers.is_empty())
+        } else if kind == MTLBindingType::Buffer
+            && (10..17).contains(&slot)
+            && extended.dxbc_stage_bindings.is_some()
+        {
+            read_only
+                && extended
+                    .dxbc_stage_bindings
+                    .is_some_and(|bindings| !bindings.vertex_constants[slot - 9].is_empty())
+        } else if name == "xenora_sampling_fault" || kind == MTLBindingType::Buffer && slot == 8 {
+            vertex_fault
+                && kind == MTLBindingType::Buffer
+                && slot == 8
+                && name == "xenora_sampling_fault"
+                && binding.access() == MTLBindingAccess::ReadWrite
+        } else if name == "xenora_lod_bias" || kind == MTLBindingType::Buffer && slot == 7 {
+            vertex_lod
+                && kind == MTLBindingType::Buffer
+                && slot == 7
+                && name == "xenora_lod_bias"
+                && read_only
+        } else if !binding.isUsed() {
+            continue;
+        } else {
+            read_only
+                && match kind {
+                    MTLBindingType::Buffer
+                        if extended.dxbc_stage_bindings.is_some()
+                            && DXBC_VERTEX_SRV_SLOTS.contains(&slot) =>
+                    {
+                        extended.dxbc_stage_bindings.is_some_and(|bindings| {
+                            DXBC_VERTEX_SRV_SLOTS
+                                .iter()
+                                .position(|&binding| binding == slot)
+                                .is_some_and(|index| !bindings.vertex_buffers[index].is_empty())
+                        })
+                    }
+                    MTLBindingType::Buffer => {
+                        (!native_attributes && slot <= 1)
+                            || (2..6).contains(&slot) && vertex_constants[slot - 2]
+                            || slot == 6 && scene.instances.is_some()
+                    }
+                    MTLBindingType::Texture if extended.dxbc_stage_bindings.is_some() => extended
+                        .dxbc_stage_bindings
+                        .and_then(|bindings| bindings.vertex_textures.get(slot))
+                        .and_then(|texture| *texture)
+                        .is_some_and(|texture| reflected_texture_matches(&binding, texture, true)),
+                    MTLBindingType::Sampler if extended.dxbc_stage_bindings.is_some() => {
+                        extended.dxbc_stage_bindings.is_some_and(|bindings| {
+                            bindings
+                                .vertex_samplers
+                                .get(slot)
+                                .is_some_and(Option::is_some)
+                        })
+                    }
+                    MTLBindingType::Texture => extended
+                        .vertex_textures
+                        .iter()
+                        .find(|resource| usize::from(resource.slot) == slot)
+                        .is_some_and(|resource| {
+                            reflected_texture_matches(
+                                &binding,
+                                resource.texture,
+                                extended.strict_texture_types,
+                            )
+                        }),
+                    MTLBindingType::Sampler => extended
+                        .vertex_textures
+                        .iter()
+                        .any(|resource| usize::from(resource.slot) == slot),
+                    _ => false,
+                }
+        };
         if !supported {
             return Err(MetalError::new(
                 "validate render reflection",
@@ -2515,20 +3689,98 @@ fn validate_translated_reflection(
     for binding in scene.fragment_constants {
         fragment_constants[usize::from(binding.slot)] = true;
     }
+    let has_sampled_slot = |slot| {
+        scene.texture.is_some() && slot == 0
+            || scene
+                .sampled_textures
+                .iter()
+                .any(|binding| usize::from(binding.slot) == slot)
+    };
     for index in 0..reflection.fragmentBindings().count() {
         let binding = reflection.fragmentBindings().objectAtIndex(index);
-        if !binding.isUsed() {
-            continue;
-        }
         let slot = binding.index();
-        let supported = binding.access() == MTLBindingAccess::ReadOnly
-            && match binding.r#type() {
-                MTLBindingType::Buffer => slot < 4 && fragment_constants[slot],
-                MTLBindingType::Texture | MTLBindingType::Sampler => {
-                    scene.texture.is_some() && slot == 0
+        let supported = if extended.dxbc_viewport.is_some()
+            && binding.r#type() == MTLBindingType::Buffer
+            && slot == 18
+        {
+            binding.name().to_string() == "dxbc_depth_range"
+                && binding.access() == MTLBindingAccess::ReadOnly
+        } else if let Some(bindings) = extended.dxbc_stage_bindings {
+            if !binding.isUsed() {
+                continue;
+            }
+            if binding.r#type() == MTLBindingType::Buffer && slot < 8 {
+                binding.name().to_string() == format!("output_{slot}")
+                    && binding.access() == MTLBindingAccess::ReadWrite
+                    && !bindings.pixel_uavs[slot].is_empty()
+            } else {
+                binding.access() == MTLBindingAccess::ReadOnly
+                    && match binding.r#type() {
+                        MTLBindingType::Texture => bindings
+                            .textures
+                            .get(slot)
+                            .and_then(|texture| *texture)
+                            .or_else(|| {
+                                scene
+                                    .sampled_textures
+                                    .iter()
+                                    .find(|resource| usize::from(resource.slot) == slot)
+                                    .map(|resource| resource.texture)
+                            })
+                            .or_else(|| {
+                                if slot == 0 {
+                                    scene.texture.map(|(texture, _)| texture.raw())
+                                } else {
+                                    None
+                                }
+                            })
+                            .is_some_and(|texture| {
+                                reflected_texture_matches(&binding, texture, true)
+                            }),
+                        MTLBindingType::Sampler => {
+                            bindings.samplers.get(slot).is_some_and(Option::is_some)
+                                || has_sampled_slot(slot)
+                        }
+                        MTLBindingType::Buffer if (10..18).contains(&slot) => {
+                            !bindings.pixel_constants[slot - 10].is_empty()
+                        }
+                        MTLBindingType::Buffer if (19..27).contains(&slot) => {
+                            !bindings.pixel_buffers[slot - 19].is_empty()
+                        }
+                        _ => false,
+                    }
+            }
+        } else if let Some(supported) = system_bindings.validate_reserved(&binding) {
+            supported
+        } else if !binding.isUsed() {
+            continue;
+        } else {
+            binding.access() == MTLBindingAccess::ReadOnly
+                && match binding.r#type() {
+                    MTLBindingType::Buffer => slot < 4 && fragment_constants[slot],
+                    MTLBindingType::Texture => scene
+                        .sampled_textures
+                        .iter()
+                        .find(|resource| usize::from(resource.slot) == slot)
+                        .map(|resource| resource.texture)
+                        .or_else(|| {
+                            if slot == 0 {
+                                scene.texture.map(|(texture, _)| texture.raw())
+                            } else {
+                                None
+                            }
+                        })
+                        .is_some_and(|texture| {
+                            reflected_texture_matches(
+                                &binding,
+                                texture,
+                                extended.strict_texture_types,
+                            )
+                        }),
+                    MTLBindingType::Sampler => has_sampled_slot(slot),
+                    _ => false,
                 }
-                _ => false,
-            };
+        };
         if !supported {
             return Err(MetalError::new(
                 "validate render reflection",
@@ -2537,6 +3789,30 @@ fn validate_translated_reflection(
         }
     }
     Ok(())
+}
+
+fn reflected_texture_matches(
+    binding: &ProtocolObject<dyn MTLBinding>,
+    texture: &ProtocolObject<dyn MTLTexture>,
+    strict_float: bool,
+) -> bool {
+    let Some(protocol) = <dyn MTLTextureBinding>::protocol() else {
+        return false;
+    };
+    if !binding.conformsToProtocol(protocol) {
+        return false;
+    }
+    // SAFETY: The Objective-C runtime verified the binding conforms to the
+    // MTLTextureBinding protocol. ProtocolObject is a representation of the
+    // same underlying object regardless of its protocol parameter.
+    let binding = unsafe {
+        NonNull::from(binding)
+            .cast::<ProtocolObject<dyn MTLTextureBinding>>()
+            .as_ref()
+    };
+    binding.textureType() == texture.textureType()
+        && binding.isDepthTexture() == (texture.pixelFormat() == MTLPixelFormat::Depth32Float)
+        && (!strict_float || binding.textureDataType() == MTLDataType::Float)
 }
 
 fn whole(width: usize, height: usize) -> MTLRegion {
@@ -2798,7 +4074,7 @@ impl NativeCompute {
         draw: &BlendDraw,
     ) -> Result<Retained<ProtocolObject<dyn MTLRenderPipelineState>>, MetalError> {
         let key = fixture_pipeline_key("depth_flat", false, false, blend_bits(draw))?;
-        self.cached_render_pipeline(key, DEPTH_SOURCE, ["depth_vertex", "depth_flat"], || {
+        self.cached_render_pipeline(key, DEPTH_SOURCE, &["depth_vertex", "depth_flat"], || {
             let descriptor = self.fixture_descriptor("depth_flat")?;
             // SAFETY: Slot zero is the only color attachment for this pipeline.
             let attachment = unsafe { descriptor.colorAttachments().objectAtIndexedSubscript(0) };
@@ -2819,7 +4095,7 @@ impl NativeCompute {
 
 /// The key of a translated or hosted RGBA8 triangle pipeline: positions and
 /// colours at vertex buffers 0 and 1, and optionally a texture and sampler.
-fn rgba8_pipeline_key(
+pub(super) fn rgba8_pipeline_key(
     source: &str,
     entries: [&str; 2],
     targets: usize,
@@ -2894,4 +4170,48 @@ fn blend_bits(draw: &BlendDraw) -> u64 {
         }
     }
     bits
+}
+
+#[cfg(test)]
+mod translated_binding_tests {
+    use super::TranslatedSystemBindings;
+
+    #[test]
+    fn compiler_declarations_require_bindings_even_without_reflection() {
+        let source = r"
+            device const float4* instances [[buffer(6)]],
+            texture2d<float, access::sample> tex0 [[texture(0)]],
+            texture2d<float, access::sample> tex1 [[texture(1)]],
+            sampler samp0 [[sampler(0)]],
+            sampler xenora_gather_sampler1 [[sampler(5)]],
+            constant float* xenora_lod_bias [[buffer(4)]],
+            device atomic_uint* xenora_sampling_fault [[buffer(5)]]
+        ";
+        let bindings = TranslatedSystemBindings::declared(source).unwrap();
+        assert!(bindings.lod_bias);
+        assert!(bindings.sampling_fault);
+        assert_eq!(bindings.gather_sampler_mask, 0b0010);
+        assert_eq!(bindings.texture_mask, 0b0011);
+        assert_eq!(bindings.sampler_mask, 0b0001);
+        assert!(bindings.instances);
+        assert!(bindings.validate_available(0b0011, true).is_ok());
+        assert!(bindings.validate_available(0b0001, true).is_err());
+        assert!(bindings.validate_available(0b0010, true).is_err());
+        assert!(bindings.validate_available(0b0011, false).is_err());
+    }
+
+    #[test]
+    fn reserved_bindings_must_have_exact_abi_declarations() {
+        for source in [
+            "constant float* xenora_lod_bias [[buffer(3)]]",
+            "device atomic_uint* xenora_sampling_fault [[buffer(4)]]",
+            "sampler xenora_gather_sampler1 [[sampler(4)]]",
+            "sampler xenora_gather_sampler4 [[sampler(8)]]",
+        ] {
+            assert!(
+                TranslatedSystemBindings::declared(source).is_err(),
+                "{source}"
+            );
+        }
+    }
 }

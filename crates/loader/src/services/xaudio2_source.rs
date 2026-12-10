@@ -462,10 +462,11 @@ impl VoiceCallbacks {
         if remaining == 0 {
             // Settle residual high-ratio source progress without reporting
             // the next unread buffer's start before the next processing pass.
-            let finishes = self
-                .state
-                .xaudio2()
-                .finish_render_events(&self.pass_engines)?;
+            let finishes = self.state.xaudio2().prepare_render_events_with(
+                &self.pass_engines,
+                memory,
+                true,
+            )?;
             if !finishes.is_empty() {
                 return self.enqueue(finishes);
             }
@@ -503,10 +504,10 @@ impl VoiceCallbacks {
         // Notify a buffer's start before any of its bytes can be read. The
         // callback may write the samples, requeue data or change voice state,
         // so the next invocation prepares again after all callbacks retire.
-        let starts = self
-            .state
-            .xaudio2()
-            .prepare_render_events(&self.pass_engines)?;
+        let starts =
+            self.state
+                .xaudio2()
+                .prepare_render_events_with(&self.pass_engines, memory, false)?;
         if !starts.is_empty() {
             return self.enqueue(starts);
         }

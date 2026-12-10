@@ -4031,7 +4031,7 @@ fn virtual_memory_is_mapped_released_and_bounded() {
         ([0, 0, COMMIT_RESERVE, 0x04], 87),
         ([0, 4096, 0x1000, 0x04], 487),
         ([0, 4096, 0x4000, 0x04], 87),
-        ([0, 4096, COMMIT_RESERVE, 0x40], 87),
+        ([0, 4096, COMMIT_RESERVE, 0x80], 87),
         ([address, 4096, COMMIT_RESERVE, 0x04], 487),
         ([0, u64::MAX, COMMIT_RESERVE, 0x04], 87),
         ([0, 1 << 40, COMMIT_RESERVE, 0x04], 8),
@@ -4168,7 +4168,7 @@ fn virtual_memory_protect_failures_leave_memory_unchanged() {
     const COMMIT_RESERVE: u64 = 0x3000;
     const NO_ACCESS: u64 = 0x01;
     const READ_WRITE: u64 = 0x04;
-    const EXECUTE_READWRITE: u64 = 0x40;
+    const EXECUTE_WRITECOPY: u64 = 0x80;
     let address = guest.call("VirtualAlloc", &[0, 0x2000, COMMIT_RESERVE, READ_WRITE]);
     assert_ne!(address, 0);
     guest.memory.write_u8(address, 0x77).unwrap();
@@ -4177,9 +4177,9 @@ fn virtual_memory_protect_failures_leave_memory_unchanged() {
         // Zero size and a null output pointer are invalid parameters.
         ([address, 0, READ_WRITE, SCRATCH + 0x40], 87),
         ([address, 0x1000, READ_WRITE, 0], 87),
-        // Executable translations need cache invalidation and are explicitly
-        // outside this non-executable protection slice.
-        ([address, 0x1000, EXECUTE_READWRITE, SCRATCH + 0x40], 50),
+        // Copy-on-write executable ownership remains explicitly outside the
+        // implemented protection slice.
+        ([address, 0x1000, EXECUTE_WRITECOPY, SCRATCH + 0x40], 50),
         ([address, 0x1000, 0xffff, SCRATCH + 0x40], 87),
         // The second page is committed but the third page is a hole, so this
         // range is not completely committed.
@@ -7617,7 +7617,7 @@ fn the_locale_is_en_us_and_answers_its_strings() {
     assert_eq!(guest.memory.read_u16(CPBUF).unwrap(), u16::from(b'.'));
     // The failures: another locale, an unknown type, the number form.
     assert_eq!(
-        guest.call("GetLocaleInfoW", &[0x040C, 0x1001, CPBUF, 32]),
+        guest.call("GetLocaleInfoW", &[0x7FFF, 0x1001, CPBUF, 32]),
         0
     );
     assert_eq!(guest.last_error(), 87, "ERROR_INVALID_PARAMETER");
@@ -7713,13 +7713,13 @@ fn the_string_comparison_services_answer_in_byte_order() {
     ];
     assert_eq!(call6(&mut guest, "CompareStringW", &args), 2);
 
-    // Failures: another locale, unsupported flags.
-    let args = [0x040C, 0, SCRATCH, u64::MAX, SCRATCH, u64::MAX];
+    // Failures: an unknown locale, an unsupported flag.
+    let args = [0x7FFF, 0, SCRATCH, u64::MAX, SCRATCH, u64::MAX];
     assert_eq!(call6(&mut guest, "CompareStringA", &args), 0);
     assert_eq!(guest.last_error(), 87);
-    let args = [0x0409, 4, SCRATCH, u64::MAX, SCRATCH, u64::MAX];
+    let args = [0x0409, 0x4000_0000, SCRATCH, u64::MAX, SCRATCH, u64::MAX];
     assert_eq!(call6(&mut guest, "CompareStringA", &args), 0);
-    assert_eq!(guest.last_error(), 87);
+    assert_eq!(guest.last_error(), 1004);
 
     // GetStringTypeW classifies ASCII for CT_CTYPE1, terminator included for -1.
     let got = guest.call(
@@ -7735,13 +7735,13 @@ fn the_string_comparison_services_answer_in_byte_order() {
     assert_eq!(guest.memory.read_u16(SCRATCH + 0x84).unwrap(), upper_c);
     // The terminator is classified too for -1: U+0000 is a control character.
     assert_eq!(guest.memory.read_u16(SCRATCH + 0x86).unwrap(), 0x20);
-    // CT_CTYPE2 is refused.
+    // A type that is not one of CT_CTYPE1/2/3 is refused as flags.
     let got = guest.call(
         "GetStringTypeW",
-        &[2, SCRATCH + 0x30, u64::MAX, SCRATCH + 0x80],
+        &[8, SCRATCH + 0x30, u64::MAX, SCRATCH + 0x80],
     );
     assert_eq!(got, 0);
-    assert_eq!(guest.last_error(), 87);
+    assert_eq!(guest.last_error(), 1004);
 
     // LCMapStringW maps ASCII case, counts the terminator for -1, answers the
     // required size for a null destination, and fails a small buffer.
@@ -7773,14 +7773,14 @@ fn the_string_comparison_services_answer_in_byte_order() {
     );
     assert_eq!(small, 0);
     assert_eq!(guest.last_error(), 122);
-    // Sort keys and friends are refused.
+    // Title casing is refused; no word segmenter is modelled.
     let bad = call6(
         &mut guest,
         "LCMapStringW",
-        &[0x0409, 0x400, SCRATCH + 0x40, u64::MAX, SCRATCH + 0xA0, 8],
+        &[0x0409, 0x300, SCRATCH + 0x40, u64::MAX, SCRATCH + 0xA0, 8],
     );
     assert_eq!(bad, 0);
-    assert_eq!(guest.last_error(), 87);
+    assert_eq!(guest.last_error(), 1004);
 }
 
 #[test]

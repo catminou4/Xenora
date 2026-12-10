@@ -21,7 +21,7 @@ pub enum RefIndices<'a> {
 }
 
 impl RefIndices<'_> {
-    fn len(self) -> usize {
+    pub(crate) fn len(self) -> usize {
         match self {
             Self::U16(indices) => indices.len(),
             Self::U32(indices) => indices.len(),
@@ -41,6 +41,14 @@ impl RefIndices<'_> {
             Self::U32(indices) => indices.get(position).copied(),
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum RefPrimitiveTopology {
+    #[default]
+    TriangleList,
+    TriangleStrip,
+    LineList,
 }
 
 /// One indexed draw: a range of the index buffer, a signed base vertex and a fill.
@@ -107,6 +115,64 @@ pub fn fetch(
                 .ok_or(IndexedRefError::VertexRange(draw_number, position))
         })
         .collect()
+}
+
+/// Assemble a bounded translated draw. Restart resets strip history and
+/// alternating winding. Line primitives duplicate the second vertex only as
+/// a storage convention; they are rasterized as two-vertex lines.
+pub(crate) fn fetch_primitives(
+    indices: RefIndices<'_>,
+    range: std::ops::Range<usize>,
+    base_vertex: i32,
+    vertex_count: usize,
+    topology: RefPrimitiveTopology,
+    restart: bool,
+) -> Result<Vec<[usize; 3]>, IndexedRefError> {
+    if restart && topology != RefPrimitiveTopology::TriangleStrip {
+        return Err(IndexedRefError::Count(0));
+    }
+    let mut result = Vec::new();
+    let mut run = Vec::new();
+    for position in range {
+        let raw = indices
+            .get(position)
+            .ok_or(IndexedRefError::IndexRange(0))?;
+        if raw == indices.restart() {
+            if !restart {
+                return Err(IndexedRefError::Restart(0, position));
+            }
+            run.clear();
+            continue;
+        }
+        let vertex = usize::try_from(i64::from(raw) + i64::from(base_vertex))
+            .ok()
+            .filter(|&index| index < vertex_count)
+            .ok_or(IndexedRefError::VertexRange(0, position))?;
+        run.push(vertex);
+        match topology {
+            RefPrimitiveTopology::TriangleList if run.len() == 3 => {
+                result.push([run[0], run[1], run[2]]);
+                run.clear();
+            }
+            RefPrimitiveTopology::LineList if run.len() == 2 => {
+                result.push([run[0], run[1], run[1]]);
+                run.clear();
+            }
+            RefPrimitiveTopology::TriangleStrip if run.len() >= 3 => {
+                let i = run.len() - 3;
+                result.push(if i.is_multiple_of(2) {
+                    [run[i], run[i + 1], run[i + 2]]
+                } else {
+                    [run[i + 1], run[i], run[i + 2]]
+                });
+            }
+            _ => {}
+        }
+    }
+    if topology != RefPrimitiveTopology::TriangleStrip && !run.is_empty() {
+        return Err(IndexedRefError::Count(0));
+    }
+    Ok(result)
 }
 
 /// Render indexed draws in order over a target cleared to `clear_color`.

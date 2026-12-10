@@ -5,6 +5,7 @@
 //! documentation; the model itself is synthetic and headless.
 
 use super::geometry::{Rect, creation_rect};
+use super::paint::{PaintState, WM_PAINT};
 use super::{MODULE, MSG_SIZE, MessageState, WM_CLOSE, WM_TIMER, discard_window_messages, timers};
 use crate::cpu::ExitReason;
 use crate::imports::{
@@ -48,7 +49,7 @@ pub(super) struct WindowClass {
 pub(super) struct Window {
     atom: u16,
     owner: u32,
-    visible: bool,
+    pub(super) visible: bool,
     showing: bool,
     destroying: bool,
     /// The effective procedure: the class procedure until `GWLP_WNDPROC`
@@ -62,6 +63,7 @@ pub(super) struct Window {
     /// Window rectangle in synthetic screen coordinates. The client rectangle
     /// is derived from it and the style.
     pub rect: Rect,
+    pub paint: PaintState,
 }
 
 #[derive(Default)]
@@ -85,6 +87,20 @@ impl WindowState {
 
     pub(super) fn get(&self, hwnd: u64) -> Option<&Window> {
         self.windows.get(&hwnd)
+    }
+
+    pub(super) fn get_mut(&mut self, hwnd: u64) -> Option<&mut Window> {
+        self.windows.get_mut(&hwnd)
+    }
+
+    pub(super) fn find_paint(&self, owner: u32, filter: impl Fn(u64) -> bool) -> Option<u64> {
+        self.windows.iter().find_map(|(&hwnd, window)| {
+            (window.owner == owner
+                && !window.destroying
+                && (!window.paint.region.is_empty() || window.paint.internal)
+                && filter(hwnd))
+            .then_some(hwnd)
+        })
     }
 
     pub(super) fn instance_of(&self, hwnd: u64) -> Option<u64> {
@@ -303,6 +319,7 @@ fn register_class(
 pub(super) struct Desktop {
     pub windows: Arc<Mutex<WindowState>>,
     pub messages: Arc<Mutex<MessageState>>,
+    pub state: Arc<ServicesState>,
 }
 
 impl Desktop {
@@ -330,6 +347,7 @@ impl Desktop {
         if !retired.is_empty() {
             let mut messages = self.messages.lock().expect("guest message queues");
             for hwnd in retired {
+                crate::services::gdi32::destroy_window(state, hwnd);
                 discard_window_messages(&mut messages.queues, hwnd);
                 timers::remove_window(&mut messages, hwnd);
             }
@@ -342,6 +360,7 @@ impl Desktop {
             windows.retired_scratch.push(scratch);
         }
         windows.windows.remove(&hwnd);
+        crate::services::gdi32::destroy_window(&self.state, hwnd);
         let mut messages = self.messages.lock().expect("guest message queues");
         discard_window_messages(&mut messages.queues, hwnd);
         timers::remove_window(&mut messages, hwnd);
@@ -534,6 +553,7 @@ fn start_creation(
             ex_style: exstyle,
             extra,
             rect,
+            paint: PaintState::default(),
         },
     );
     windows.last_window = hwnd;
@@ -728,6 +748,7 @@ pub(super) fn register(
     let desktop = Desktop {
         windows: Arc::clone(windows),
         messages: Arc::clone(messages),
+        state: Arc::clone(state),
     };
 
     for (symbol, unicode) in [("RegisterClassExA", false), ("RegisterClassExW", true)] {
@@ -825,12 +846,16 @@ pub(super) fn register(
                         0,
                     ));
                 }
-                let valid = default_desktop
-                    .windows
-                    .lock()
-                    .expect("guest windows")
-                    .windows
-                    .contains_key(&args.rcx);
+                let mut windows = default_desktop.windows.lock().expect("guest windows");
+                let valid = if let Some(window) = windows.get_mut(args.rcx) {
+                    if message == WM_PAINT {
+                        window.paint.clear();
+                        window.paint.internal = false;
+                    }
+                    true
+                } else {
+                    false
+                };
                 Ok(CallbackStart::Return(u64::from(
                     valid && u64::from(message) == WM_NCCREATE,
                 )))
@@ -979,6 +1004,9 @@ pub(super) fn register(
                     Ok(window) => window,
                     Err(error) => return Ok(refuse(&dispatch_state, teb, error)),
                 };
+                if id == WM_PAINT {
+                    window.paint.internal = false;
+                }
                 let entry = window.wndproc;
                 Ok(CallbackStart::Call {
                     task: Box::new(DispatchTask),

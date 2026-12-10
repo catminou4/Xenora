@@ -9,16 +9,14 @@
 use crate::consts::{
     XAUDIO2_END_OF_STREAM, XAUDIO2_LOOP_INFINITE, XAUDIO2_MAX_BUFFER_BYTES, XAUDIO2_MAX_LOOP_COUNT,
 };
-use crate::format::WaveFormat;
+use crate::format::{SampleFormat, WaveFormat};
 use crate::hresult::Error;
 
 /// An XAUDIO2_BUFFER as the guest lays it out on x64.
 ///
-/// The field order and the padding are the x64 layout of the public
-/// structure: the flags, the byte count and the 64-bit audio address, then
-/// the play region, the loop region and the loop count, then four bytes of
-/// padding that the structure carries, and finally the 64-bit client
-/// context.
+/// The public packed layout contains flags, byte count, 64-bit audio
+/// address, play and loop regions, loop count and the 64-bit client context
+/// at offset 36.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BufferDesc {
     /// Buffer flags. Only XAUDIO2_END_OF_STREAM is understood.
@@ -49,7 +47,7 @@ impl BufferDesc {
 
     /// Reads an XAUDIO2_BUFFER from the bytes the guest laid out.
     ///
-    /// The padding at bytes 36 to 40 is not part of any field and is ignored.
+    /// The packed layout places the 64-bit context at byte 36.
     pub fn parse(bytes: &[u8; 44]) -> Self {
         BufferDesc {
             flags: read_u32(bytes, 0),
@@ -64,11 +62,55 @@ impl BufferDesc {
         }
     }
 
+    /// Applies declared XMA2 play and loop metadata when the submission does
+    /// not name its own regions. Explicit buffer fields remain authoritative.
+    pub(crate) fn with_format_defaults(&self, format: &WaveFormat) -> Result<Self, Error> {
+        let mut desc = *self;
+        if let SampleFormat::Xma2(metadata) = format.format {
+            if desc.play_begin == 0
+                && desc.play_length == 0
+                && desc.loop_begin == 0
+                && desc.loop_length == 0
+                && desc.loop_count == 0
+            {
+                desc.play_begin = metadata.play_begin;
+                desc.play_length = metadata.play_length;
+                if metadata.loop_count != 0 {
+                    desc.loop_begin = metadata.loop_begin;
+                    desc.loop_length = metadata.loop_length;
+                    desc.loop_count = u32::from(metadata.loop_count);
+                }
+            } else if ![
+                desc.play_begin,
+                desc.play_length,
+                desc.loop_begin,
+                desc.loop_length,
+            ]
+            .iter()
+            .all(|value| value.is_multiple_of(128))
+            {
+                // XAUDIO2_BUFFER documents 128-sample PlayBegin alignment;
+                // use the documented Xbox 360 region-boundary granularity
+                // for all explicit endpoints in this bounded model.
+                return Err(Error::InvalidArg(
+                    "XMA2 buffer regions must use 128-sample boundaries",
+                ));
+            }
+        }
+        Ok(desc)
+    }
+
     /// The play and loop regions the model derives from this description.
     ///
     /// The plan is computed against the block alignment of the voice, because
     /// every offset and length in a buffer description is counted in frames.
-    pub(crate) fn plan(&self, format: &WaveFormat) -> Result<BufferPlan, Error> {
+    /// `first_range_bytes` is the length at `audio_data`; a fragmented
+    /// extent can have a larger logical byte count in `audio_bytes`.
+    pub(crate) fn plan(
+        &self,
+        format: &WaveFormat,
+        first_range_bytes: u32,
+    ) -> Result<BufferPlan, Error> {
         if self.flags & !XAUDIO2_END_OF_STREAM != 0 {
             return Err(Error::InvalidArg("the buffer carries an unknown flag"));
         }
@@ -94,7 +136,7 @@ impl BufferDesc {
         }
         if self
             .audio_data
-            .checked_add(u64::from(self.audio_bytes))
+            .checked_add(u64::from(first_range_bytes))
             .is_none()
         {
             return Err(Error::InvalidArg("the buffer address range overflows"));

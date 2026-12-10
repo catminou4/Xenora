@@ -1,0 +1,23 @@
+[package]
+name = "xenora-dxbc"
+description = "Bounded public DXBC shader decoding, interpretation and Metal translation"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+gpu-tests = []
+
+[dev-dependencies]
+md-5 = "0.10.6"
+xenora-metal = { path = "../metal" }
+xenora-texture = { path = "../texture" }
+
+[[test]]
+name = "native_metal"
+path = "tests/native_metal.rs"
+required-features = ["gpu-tests"]

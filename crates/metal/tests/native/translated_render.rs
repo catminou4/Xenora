@@ -804,6 +804,10 @@ fn translated_indexed_mvp_texture_depth_scene() {
             start_index: 0,
             index_count: indices.len(),
             base_vertex: 0,
+            instance_count: 1,
+            start_instance_location: 0,
+            instances: None,
+            sampled_textures: &[],
             texture: Some((&texture, &sampler)),
             vertex_constants: &[xenora_metal::TranslatedConstantBuffer {
                 slot: 0,
@@ -903,6 +907,10 @@ fn translated_indexed_mrt_depth_stencil_load_blend_scissor() {
         start_index: 0,
         index_count: 3,
         base_vertex: 0,
+        instance_count: 1,
+        start_instance_location: 0,
+        instances: None,
+        sampled_textures: &[],
         texture: None,
         vertex_constants: &vertex_constants,
         fragment_constants: &fragment_constants,
@@ -1220,6 +1228,10 @@ fn translated_indexed_mrt_sample_and_stencil_faces() {
         start_index: 0,
         index_count: 3,
         base_vertex: 0,
+        instance_count: 1,
+        start_instance_location: 0,
+        instances: None,
+        sampled_textures: &[],
         texture: Some((&texture, &sampler)),
         vertex_constants: &[],
         fragment_constants: &bindings,
@@ -1333,6 +1345,12 @@ fn translated_draw_adapter_preserves_loaded_colors_and_fractional_blend() {
         start_index: 0,
         index_count: 3,
         base_vertex: 0,
+        instance_count: 1,
+        start_instance_location: 0,
+        instances: None,
+        sampled_textures: &[],
+        vertex_sampled_textures: &[],
+        raster: xenora_ref::graphics::RefRasterState::default(),
         texture: Some((&texels, 1, 1)),
         vertex_constant_buffers: &[],
         pixel_constant_buffers: &[RefConstantBuffer {
@@ -1341,11 +1359,13 @@ fn translated_draw_adapter_preserves_loaded_colors_and_fractional_blend() {
         }],
         colors: &[
             RefColorTarget {
+                format: xenora_ref::graphics::RefColorFormat::Rgba8Unorm,
                 initial: RefAttachment::Clear(CLEAR),
                 blend: None,
                 mask: [true, false, true, true],
             },
             RefColorTarget {
+                format: xenora_ref::graphics::RefColorFormat::Rgba8Unorm,
                 initial: RefAttachment::Load(&destination),
                 blend: Some(RefBlend {
                     source_rgb: RefBlendFactor::SourceAlpha,
@@ -1448,6 +1468,12 @@ fn translated_draw_adapter_stencil_operations_and_comparisons() {
         start_index: 0,
         index_count: 3,
         base_vertex: 0,
+        instance_count: 1,
+        start_instance_location: 0,
+        instances: None,
+        sampled_textures: &[],
+        vertex_sampled_textures: &[],
+        raster: xenora_ref::graphics::RefRasterState::default(),
         texture: Some((&texels, 1, 1)),
         vertex_constant_buffers: &[],
         pixel_constant_buffers: &[RefConstantBuffer {
@@ -1455,6 +1481,7 @@ fn translated_draw_adapter_stencil_operations_and_comparisons() {
             bytes: &cbv,
         }],
         colors: &[RefColorTarget {
+            format: xenora_ref::graphics::RefColorFormat::Rgba8Unorm,
             initial: RefAttachment::Clear(CLEAR),
             blend: None,
             mask: [true; 4],
@@ -1621,5 +1648,759 @@ fn translated_draw_adapter_stencil_operations_and_comparisons() {
         );
         assert_eq!(actual.depth.unwrap(), expected_depth, "{compare:?}");
         assert_eq!(actual.stencil.unwrap(), expected_stencil, "{compare:?}");
+    }
+}
+
+#[test]
+fn indexed_instances_use_absolute_instance_id_and_native_mips() {
+    use xenora_metal::{
+        IndexBuffer, MetalBcTexture, MetalRgba8Texture, MetalRgba8TextureDesc, MetalSampler,
+        Rgba8MipLevel, TranslatedIndexedScene, TranslatedSampledTexture,
+    };
+    use xenora_texture::{AddressMode, SamplerDesc};
+
+    let gpu = context();
+    // Original compressed blocks, not decoded RGBA8. All BC1 indices select
+    // endpoint zero. The three logical levels are red, green and blue.
+    let mut blocks = vec![0; 32 + 8 + 8];
+    for block in blocks[..32].as_chunks_mut::<8>().0 {
+        block[..2].copy_from_slice(&0xf800_u16.to_le_bytes());
+    }
+    blocks[32..34].copy_from_slice(&0x07e0_u16.to_le_bytes());
+    blocks[40..42].copy_from_slice(&0x001f_u16.to_le_bytes());
+    let bc = MetalBcTexture::upload_bc1(gpu.device(), 8, 8, 3, &blocks).unwrap();
+    let rgba = MetalRgba8Texture::upload(
+        gpu.device(),
+        MetalRgba8TextureDesc::new(2, 2, 2).unwrap(),
+        &[
+            Rgba8MipLevel::new_packed(0, 2, 2, &[255; 16]),
+            Rgba8MipLevel::new_packed(1, 1, 1, &[0, 0, 255, 255]),
+        ],
+    )
+    .unwrap();
+    let sampler = MetalSampler::new(
+        gpu.device(),
+        SamplerDesc {
+            address_u: AddressMode::Wrap,
+            address_v: AddressMode::Mirror,
+            ..SamplerDesc::nearest_clamp()
+        },
+    )
+    .unwrap();
+    let sampled = [
+        TranslatedSampledTexture {
+            slot: 0,
+            texture: bc.raw(),
+            sampler: &sampler,
+            lod_bias: 1.0,
+        },
+        TranslatedSampledTexture {
+            slot: 1,
+            texture: rgba.raw(),
+            sampler: &sampler,
+            lod_bias: 0.0,
+        },
+    ];
+    let source = r"
+#include <metal_stdlib>
+using namespace metal;
+struct V { float4 position [[position]]; float2 uv; uint id [[flat]]; };
+vertex V instanced(uint vertex_id [[vertex_id]], uint instance_id [[instance_id]],
+                  device const float4* positions [[buffer(0)]],
+                  device const float4* instances [[buffer(6)]]) {
+    float4 position = positions[vertex_id];
+    position.x = position.x * 0.5 + instances[instance_id].x;
+    return V { position, float2(1.5, -0.5), instance_id };
+}
+fragment float4 sampled(V in [[stage_in]], texture2d<float, access::sample> tex0 [[texture(0)]],
+                        texture2d<float, access::sample> tex1 [[texture(1)]],
+                        sampler samp0 [[sampler(0)]], sampler samp1 [[sampler(1)]],
+                        constant float* xenora_lod_bias [[buffer(4)]]) {
+    return in.id == 1
+        ? tex0.sample(samp0, in.uv, level(xenora_lod_bias[0]))
+        : tex1.sample(samp1, in.uv, level(float(in.id - 1) + xenora_lod_bias[1]));
+}
+";
+    // Two rectangles, using one index buffer and the nonzero base instance.
+    let positions = [
+        [-1.0, -1.0, 0.5, 1.0],
+        [1.0, -1.0, 0.5, 1.0],
+        [-1.0, 1.0, 0.5, 1.0],
+        [1.0, 1.0, 0.5, 1.0],
+    ];
+    let instances = [
+        [3.0, 0.0, 0.0, 0.0],
+        [-0.5, 0.0, 0.0, 0.0],
+        [0.5, 0.0, 0.0, 0.0],
+    ];
+    let scene = TranslatedIndexedScene {
+        source,
+        entries: ["instanced", "sampled"],
+        extent: [4, 2],
+        clear_color: CLEAR,
+        positions: &positions,
+        attributes: &[[0.0; 4]; 4],
+        indices: IndexBuffer::U16(&[0, 1, 2, 2, 1, 3]),
+        start_index: 0,
+        index_count: 6,
+        base_vertex: 0,
+        instance_count: 2,
+        start_instance_location: 1,
+        instances: Some(&instances),
+        sampled_textures: &sampled,
+        texture: None,
+        vertex_constants: &[],
+        fragment_constants: &[],
+        depth: None,
+    };
+    let expected = [
+        [0, 255, 0, 255],
+        [0, 255, 0, 255],
+        [0, 0, 255, 255],
+        [0, 0, 255, 255],
+    ]
+    .concat()
+    .repeat(2);
+    assert_eq!(
+        gpu.render_translated_indexed(&scene).unwrap().color,
+        expected
+    );
+    let no_op = TranslatedIndexedScene {
+        instance_count: 0,
+        ..scene
+    };
+    assert_eq!(
+        gpu.render_translated_indexed(&no_op).unwrap().color,
+        CLEAR.repeat(8)
+    );
+    let invalid = TranslatedIndexedScene {
+        instance_count: 3,
+        ..scene
+    };
+    assert!(gpu.render_translated_indexed(&invalid).is_err());
+    let missing_stream = TranslatedIndexedScene {
+        instances: None,
+        ..scene
+    };
+    assert!(gpu.render_translated_indexed(&missing_stream).is_err());
+    let missing_texture = TranslatedIndexedScene {
+        sampled_textures: &sampled[..1],
+        ..scene
+    };
+    assert!(gpu.render_translated_indexed(&missing_texture).is_err());
+}
+
+#[test]
+fn compiled_instancing_and_explicit_mips_match_reference() {
+    use xenora_ref::depth::CompareFunction;
+    use xenora_ref::graphics::{
+        RefAttachment, RefColorTarget, RefConstantBuffer, RefDepthTarget, RefGraphicsSampler,
+        RefGraphicsTexture, RefGraphicsTextureFormat, RefTranslatedDraw, render_translated_draw,
+    };
+    use xenora_ref::indexed::RefIndices;
+
+    let vs = include_bytes!("../../../../fixtures/rdna2/x9-instanced-vs.bin");
+    let ps = include_bytes!("../../../../fixtures/rdna2/x9-multi-sample-ps.bin");
+    let compiled = compile_graphics(Architecture::Gfx1030, vs, ps).unwrap();
+    let gpu = context();
+    let positions = [
+        [-1.0, 0.25, 0.25, 1.0],
+        [-0.5, 0.25, 0.25, 1.0],
+        [-0.75, 0.875, 0.25, 1.0],
+    ];
+    let instances = [[0.0; 4], [0.5, 0.0, 0.0, 0.0], [1.0, 0.0, 1.0, 0.0]];
+    let rgba = [
+        255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 0, 255, 0, 255,
+    ];
+    let bc1 = [0x1f, 0, 0, 0, 0, 0, 0, 0];
+    let textures = [
+        RefGraphicsTexture {
+            dimension: xenora_ref::graphics::RefTextureDimension::D2,
+            slot: 0,
+            format: RefGraphicsTextureFormat::Rgba8Unorm,
+            width: 2,
+            height: 2,
+            mips: 2,
+            bytes: &rgba,
+            sampler: RefGraphicsSampler {
+                address_u: 1,
+                address_v: 2,
+                ..RefGraphicsSampler::point_clamp()
+            },
+        },
+        RefGraphicsTexture {
+            dimension: xenora_ref::graphics::RefTextureDimension::D2,
+            slot: 1,
+            format: RefGraphicsTextureFormat::Bc1Unorm,
+            width: 2,
+            height: 2,
+            mips: 1,
+            bytes: &bc1,
+            sampler: RefGraphicsSampler::point_clamp(),
+        },
+    ];
+    let mut matrix = [0_u8; 256];
+    matrix[..4].copy_from_slice(&1.0_f32.to_le_bytes());
+    matrix[12..16].copy_from_slice(&1.0_f32.to_le_bytes());
+    let constants = [
+        RefConstantBuffer {
+            slot: 0,
+            bytes: &matrix,
+        },
+        RefConstantBuffer {
+            slot: 1,
+            bytes: &[0; 256],
+        },
+    ];
+    let draw = RefTranslatedDraw {
+        vertex_shader: vs,
+        pixel_shader: ps,
+        extent: [4, 2],
+        positions: &positions,
+        attributes: &[[1.25, -0.25, 0.0, 1.0]; 3],
+        indices: RefIndices::U16(&[0, 1, 2]),
+        start_index: 0,
+        index_count: 3,
+        base_vertex: 0,
+        instance_count: 2,
+        start_instance_location: 1,
+        instances: Some(&instances),
+        texture: None,
+        sampled_textures: &textures,
+        vertex_sampled_textures: &[],
+        raster: xenora_ref::graphics::RefRasterState::default(),
+        vertex_constant_buffers: &constants,
+        pixel_constant_buffers: &[],
+        colors: &[RefColorTarget {
+            format: xenora_ref::graphics::RefColorFormat::Rgba8Unorm,
+            initial: RefAttachment::Clear(CLEAR),
+            blend: None,
+            mask: [true; 4],
+        }; 2],
+        depth: Some(RefDepthTarget {
+            initial: RefAttachment::Clear(1.0),
+            compare: CompareFunction::Less,
+            write: true,
+        }),
+        stencil: None,
+        scissor: None,
+        front_counter_clockwise: false,
+    };
+    let actual = gpu
+        .render_translated_draw(
+            &compiled.msl,
+            ENTRIES,
+            &draw,
+            compiled.graphics_vertex_constant_buffer_bytes,
+            compiled.graphics_fragment_constant_buffer_bytes,
+            compiled.graphics_writes_depth,
+        )
+        .unwrap();
+    let expected = render_translated_draw(&draw).unwrap();
+    assert_eq!(actual, expected);
+    assert_eq!(actual.colors[0][1], [255, 0, 0, 255]);
+    assert_eq!(actual.colors[0][2], [0, 255, 0, 255]);
+    assert_eq!(actual.colors[1][1], [0, 0, 255, 255]);
+}
+
+#[test]
+fn compiled_gradient_and_gather_use_distinct_mip_rules() {
+    use xenora_ref::graphics::{
+        RefAttachment, RefColorTarget, RefGraphicsSampler, RefGraphicsTexture,
+        RefGraphicsTextureFormat, RefTranslatedDraw, render_translated_draw,
+    };
+    use xenora_ref::indexed::RefIndices;
+
+    let vs = include_bytes!("../../../../fixtures/rdna2/x9-varying-vs.bin");
+    let ps = include_bytes!("../../../../fixtures/rdna2/x9-sample-d-gather-resinfo-ps.bin");
+    let compiled = compile_graphics(Architecture::Gfx1030, vs, ps).unwrap();
+    // At the center of each pixel the UV is (x/4 + 5/32, y/4 + 5/32).
+    // Adjacent pixels have gradients (1/4,0) and (0,1/4), matching the
+    // explicit SampleD operands. For an 8x8 image that selects mip 1.
+    let attributes = [
+        [0.03125, 1.03125, 0.0, 1.0],
+        [2.03125, 1.03125, 0.0, 1.0],
+        [0.03125, -0.96875, 0.0, 1.0],
+    ];
+    let mut mip_chain = [255, 0, 0, 255].repeat(64);
+    mip_chain.extend([0, 255, 0, 255].repeat(16));
+    mip_chain.extend([0, 0, 255, 255].repeat(4));
+    let textures = [
+        RefGraphicsTexture {
+            dimension: xenora_ref::graphics::RefTextureDimension::D2,
+            slot: 0,
+            format: RefGraphicsTextureFormat::Rgba8Unorm,
+            width: 8,
+            height: 8,
+            mips: 3,
+            bytes: &mip_chain,
+            sampler: RefGraphicsSampler::point_clamp(),
+        },
+        RefGraphicsTexture {
+            dimension: xenora_ref::graphics::RefTextureDimension::D2,
+            slot: 1,
+            format: RefGraphicsTextureFormat::Rgba8Unorm,
+            width: 8,
+            height: 8,
+            mips: 3,
+            bytes: &mip_chain,
+            sampler: RefGraphicsSampler {
+                min_lod: 1.0,
+                max_lod: 2.0,
+                ..RefGraphicsSampler::point_clamp()
+            },
+        },
+        RefGraphicsTexture {
+            dimension: xenora_ref::graphics::RefTextureDimension::D2,
+            slot: 2,
+            format: RefGraphicsTextureFormat::Rgba8Unorm,
+            width: 8,
+            height: 8,
+            mips: 3,
+            bytes: &mip_chain,
+            sampler: RefGraphicsSampler::point_clamp(),
+        },
+    ];
+    let draw = RefTranslatedDraw {
+        vertex_shader: vs,
+        pixel_shader: ps,
+        extent: [4, 4],
+        positions: &POSITIONS,
+        attributes: &attributes,
+        indices: RefIndices::U16(&[0, 1, 2]),
+        start_index: 0,
+        index_count: 3,
+        base_vertex: 0,
+        instance_count: 1,
+        start_instance_location: 0,
+        instances: None,
+        texture: None,
+        sampled_textures: &textures,
+        vertex_sampled_textures: &[],
+        raster: xenora_ref::graphics::RefRasterState::default(),
+        vertex_constant_buffers: &[],
+        pixel_constant_buffers: &[],
+        colors: &[RefColorTarget {
+            format: xenora_ref::graphics::RefColorFormat::Rgba8Unorm,
+            initial: RefAttachment::Clear(CLEAR),
+            blend: None,
+            mask: [true; 4],
+        }; 3],
+        depth: None,
+        stencil: None,
+        scissor: None,
+        front_counter_clockwise: false,
+    };
+    let expected = render_translated_draw(&draw).unwrap();
+    let gpu = context();
+    // The driver's reflected resource list may change when identical shader
+    // pipelines are reused. Every invocation must still bind the full ABI.
+    for _ in 0..4 {
+        let actual = gpu
+            .render_translated_draw(
+                &compiled.msl,
+                ENTRIES,
+                &draw,
+                compiled.graphics_vertex_constant_buffer_bytes,
+                compiled.graphics_fragment_constant_buffer_bytes,
+                compiled.graphics_writes_depth,
+            )
+            .unwrap();
+        assert_eq!(actual, expected);
+        assert_eq!(actual.colors[0], vec![[0, 255, 0, 255]; 16]);
+        // The implicit gradient AND sampler minLOD would each select green.
+        // Gather instead reads the red component at view level zero.
+        assert_eq!(actual.colors[1], vec![[255; 4]; 16]);
+        assert_eq!(actual.colors[2], vec![[255, 255, 255, 96]; 16]);
+    }
+    let missing = RefTranslatedDraw {
+        sampled_textures: &textures[..1],
+        ..draw
+    };
+    assert!(
+        gpu.render_translated_draw(
+            &compiled.msl,
+            ENTRIES,
+            &missing,
+            compiled.graphics_vertex_constant_buffer_bytes,
+            compiled.graphics_fragment_constant_buffer_bytes,
+            compiled.graphics_writes_depth,
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("missing declared sampled resource")
+    );
+}
+
+#[test]
+fn compiled_bc1_intermediate_palette_and_transparency() {
+    use xenora_ref::graphics::{
+        RefAttachment, RefColorTarget, RefGraphicsSampler, RefGraphicsTexture,
+        RefGraphicsTextureFormat, RefTranslatedDraw, render_translated_draw,
+    };
+    use xenora_ref::indexed::RefIndices;
+
+    let vs = include_bytes!("../../../../fixtures/rdna2/x9-varying-vs.bin");
+    let ps = include_bytes!("../../../../fixtures/rdna2/x9-sample-ps.bin");
+    let compiled = compile_graphics(Architecture::Gfx1030, vs, ps).unwrap();
+    // Left block: RGB565 red then blue, selectors 2 and 3 alternate.
+    // Right block: RGB565 black then dark red (8,0,0), selectors 2 and 3
+    // alternate. The three-color palette's selector 3 is transparent.
+    let blocks = [
+        0x00, 0xf8, 0x1f, 0x00, 0xee, 0xee, 0xee, 0xee, 0x00, 0x00, 0x00, 0x08, 0xee, 0xee, 0xee,
+        0xee,
+    ];
+    let textures = [RefGraphicsTexture {
+        dimension: xenora_ref::graphics::RefTextureDimension::D2,
+        slot: 0,
+        format: RefGraphicsTextureFormat::Bc1Unorm,
+        width: 8,
+        height: 4,
+        mips: 1,
+        bytes: &blocks,
+        sampler: RefGraphicsSampler::point_clamp(),
+    }];
+    let draw = RefTranslatedDraw {
+        vertex_shader: vs,
+        pixel_shader: ps,
+        extent: [8, 4],
+        positions: &POSITIONS,
+        attributes: &[
+            [0.0, 1.0, 0.0, 1.0],
+            [2.0, 1.0, 0.0, 1.0],
+            [0.0, -1.0, 0.0, 1.0],
+        ],
+        indices: RefIndices::U16(&[0, 1, 2]),
+        start_index: 0,
+        index_count: 3,
+        base_vertex: 0,
+        instance_count: 1,
+        start_instance_location: 0,
+        instances: None,
+        texture: None,
+        sampled_textures: &textures,
+        vertex_sampled_textures: &[],
+        raster: xenora_ref::graphics::RefRasterState::default(),
+        vertex_constant_buffers: &[],
+        pixel_constant_buffers: &[],
+        colors: &[RefColorTarget {
+            format: xenora_ref::graphics::RefColorFormat::Rgba8Unorm,
+            initial: RefAttachment::Clear(CLEAR),
+            blend: None,
+            mask: [true; 4],
+        }],
+        depth: None,
+        stencil: None,
+        scissor: None,
+        front_counter_clockwise: false,
+    };
+    let actual = context()
+        .render_translated_draw(
+            &compiled.msl,
+            ENTRIES,
+            &draw,
+            compiled.graphics_vertex_constant_buffer_bytes,
+            compiled.graphics_fragment_constant_buffer_bytes,
+            compiled.graphics_writes_depth,
+        )
+        .unwrap();
+    assert_eq!(actual, render_translated_draw(&draw).unwrap());
+    let row = [
+        [170, 0, 85, 255],
+        [85, 0, 170, 255],
+        [170, 0, 85, 255],
+        [85, 0, 170, 255],
+        [4, 0, 0, 255],
+        [0; 4],
+        [4, 0, 0, 255],
+        [0; 4],
+    ];
+    assert_eq!(actual.colors[0], row.repeat(4));
+}
+
+#[test]
+fn compiled_invalid_sample_refuses_cpu_and_native_readback() {
+    use xenora_metal::{MetalRgba8Texture, MetalRgba8TextureDesc, MetalSampler, Rgba8MipLevel};
+    use xenora_ref::graphics::{
+        RefAttachment, RefColorTarget, RefTranslatedDraw, render_translated_draw,
+    };
+    use xenora_ref::indexed::RefIndices;
+
+    let vs = include_bytes!("../../../../fixtures/rdna2/x9-varying-vs.bin");
+    let ps = include_bytes!("../../../../fixtures/rdna2/x9-invalid-sample-ps.bin");
+    let compiled = compile_graphics(Architecture::Gfx1030, vs, ps).unwrap();
+    let rgba = [255, 0, 0, 255];
+    let draw = RefTranslatedDraw {
+        vertex_shader: vs,
+        pixel_shader: ps,
+        extent: [4, 4],
+        positions: &POSITIONS,
+        attributes: &[[0.0; 4]; 3],
+        indices: RefIndices::U16(&[0, 1, 2]),
+        start_index: 0,
+        index_count: 3,
+        base_vertex: 0,
+        instance_count: 1,
+        start_instance_location: 0,
+        instances: None,
+        texture: Some((&rgba, 1, 1)),
+        sampled_textures: &[],
+        vertex_sampled_textures: &[],
+        raster: xenora_ref::graphics::RefRasterState::default(),
+        vertex_constant_buffers: &[],
+        pixel_constant_buffers: &[],
+        colors: &[RefColorTarget {
+            format: xenora_ref::graphics::RefColorFormat::Rgba8Unorm,
+            initial: RefAttachment::Clear(CLEAR),
+            blend: None,
+            mask: [true; 4],
+        }],
+        depth: None,
+        stencil: None,
+        scissor: None,
+        front_counter_clockwise: false,
+    };
+    assert!(render_translated_draw(&draw).is_err());
+    let gpu = context();
+    let error = gpu
+        .render_translated_draw(
+            &compiled.msl,
+            ENTRIES,
+            &draw,
+            compiled.graphics_vertex_constant_buffer_bytes,
+            compiled.graphics_fragment_constant_buffer_bytes,
+            compiled.graphics_writes_depth,
+        )
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("translated image sample domain"),
+        "{error}"
+    );
+    let texture = MetalRgba8Texture::upload(
+        gpu.device(),
+        MetalRgba8TextureDesc::new(1, 1, 1).unwrap(),
+        &[Rgba8MipLevel::new_packed(0, 1, 1, &rgba)],
+    )
+    .unwrap();
+    let sampler =
+        MetalSampler::new(gpu.device(), xenora_texture::SamplerDesc::nearest_clamp()).unwrap();
+    let error = gpu
+        .render_rgba8_sampled(
+            &compiled.msl,
+            ENTRIES,
+            &POSITIONS,
+            &[[0.0; 4]; 3],
+            [4, 4],
+            CLEAR,
+            Some((&texture, &sampler)),
+        )
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("translated image sample domain"),
+        "{error}"
+    );
+}
+
+#[test]
+fn translated_depth_array_and_cube_comparison_are_native() {
+    use xenora_ref::depth::CompareFunction;
+    use xenora_ref::graphics::{
+        RefAttachment, RefColorFormat, RefColorTarget, RefGraphicsSampler, RefGraphicsTexture,
+        RefGraphicsTextureFormat, RefRasterState, RefTextureDimension, RefTranslatedDraw,
+        render_translated_draw,
+    };
+    use xenora_ref::indexed::RefIndices;
+
+    let vs = include_bytes!("../../../../fixtures/rdna2/x9-constant-vs.bin");
+    let ps = include_bytes!("../../../../fixtures/rdna2/x9-shadow-array-cube-ps.bin");
+    let compiled = compile_graphics(Architecture::Gfx1030, vs, ps)
+        .expect("compile layered depth comparison pair");
+    let gpu = context();
+    // The fixture compares reference 0.5 against array slice 1 and cube
+    // face +X. Those sites produce opposite outcomes under Less; all other
+    // slices and faces invert the intended answer.
+    let array = [0.25_f32; 4]
+        .into_iter()
+        .chain([0.75; 4])
+        .flat_map(f32::to_le_bytes)
+        .collect::<Vec<_>>();
+    let cube = [0.25_f32; 4]
+        .into_iter()
+        .chain([0.75; 20])
+        .flat_map(f32::to_le_bytes)
+        .collect::<Vec<_>>();
+    let comparison = RefGraphicsSampler {
+        comparison: Some(CompareFunction::Less),
+        ..RefGraphicsSampler::point_clamp()
+    };
+    let samples = [
+        RefGraphicsTexture {
+            slot: 0,
+            dimension: RefTextureDimension::Array { layers: 2 },
+            format: RefGraphicsTextureFormat::D32Float,
+            width: 2,
+            height: 2,
+            mips: 1,
+            bytes: &array,
+            sampler: comparison,
+        },
+        RefGraphicsTexture {
+            slot: 1,
+            dimension: RefTextureDimension::Cube,
+            format: RefGraphicsTextureFormat::D32Float,
+            width: 2,
+            height: 2,
+            mips: 1,
+            bytes: &cube,
+            sampler: comparison,
+        },
+    ];
+    let colors = [RefColorTarget {
+        format: RefColorFormat::Rgba8Unorm,
+        initial: RefAttachment::Clear(CLEAR),
+        blend: None,
+        mask: [true; 4],
+    }];
+    let draw = RefTranslatedDraw {
+        vertex_shader: vs,
+        pixel_shader: ps,
+        extent: [4, 4],
+        positions: &POSITIONS,
+        attributes: &[[0.; 4]; 3],
+        indices: RefIndices::U16(&[0, 1, 2]),
+        start_index: 0,
+        index_count: 3,
+        base_vertex: 0,
+        instance_count: 1,
+        start_instance_location: 0,
+        instances: None,
+        texture: None,
+        sampled_textures: &samples,
+        vertex_sampled_textures: &[],
+        raster: RefRasterState::default(),
+        vertex_constant_buffers: &[],
+        pixel_constant_buffers: &[],
+        colors: &colors,
+        depth: None,
+        stencil: None,
+        scissor: None,
+        front_counter_clockwise: false,
+    };
+    let expected = vec![[255, 0, 128, 255]; 16];
+    assert_eq!(
+        render_translated_draw(&draw)
+            .expect("independent depth slice and face comparison")
+            .colors[0],
+        expected
+    );
+    let actual = gpu
+        .render_translated_draw(
+            &compiled.msl,
+            ENTRIES,
+            &draw,
+            compiled.graphics_vertex_constant_buffer_bytes,
+            compiled.graphics_fragment_constant_buffer_bytes,
+            compiled.graphics_writes_depth,
+        )
+        .expect("native depth array and cube comparison");
+    assert_eq!(actual.colors[0], expected);
+}
+
+#[test]
+fn translated_all_comparison_functions_exact_center_pcf() {
+    use xenora_ref::depth::CompareFunction;
+    use xenora_ref::graphics::{
+        RefAttachment, RefColorFormat, RefColorTarget, RefGraphicsSampler, RefGraphicsTexture,
+        RefGraphicsTextureFormat, RefRasterState, RefTextureDimension, RefTranslatedDraw,
+        render_translated_draw,
+    };
+    use xenora_ref::indexed::RefIndices;
+
+    let vs = include_bytes!("../../../../fixtures/rdna2/x9-varying-vs.bin");
+    let ps = include_bytes!("../../../../fixtures/rdna2/x9-shadow-ps.bin");
+    let compiled = compile_graphics(Architecture::Gfx1030, vs, ps)
+        .expect("compile all comparison sample forms");
+    let gpu = context();
+    // (0.5, 0.5) samples all four texel centers with equal weight.
+    // Reference depth 0.5 has one greater stored depth, one equal and two
+    // lower. Resolve each relation before filtering these four binary taps.
+    let depth = [0.25_f32, 0.75, 0.5, 0.25]
+        .into_iter()
+        .flat_map(f32::to_le_bytes)
+        .collect::<Vec<_>>();
+    let colors = [RefColorTarget {
+        format: RefColorFormat::Rgba8Unorm,
+        initial: RefAttachment::Clear(CLEAR),
+        blend: None,
+        mask: [true; 4],
+    }];
+    for (compare, expected) in [
+        (CompareFunction::Never, 0),
+        (CompareFunction::Less, 64),
+        (CompareFunction::Equal, 64),
+        (CompareFunction::LessEqual, 128),
+        (CompareFunction::Greater, 128),
+        (CompareFunction::NotEqual, 191),
+        (CompareFunction::GreaterEqual, 191),
+        (CompareFunction::Always, 255),
+    ] {
+        let samples = [RefGraphicsTexture {
+            slot: 0,
+            dimension: RefTextureDimension::D2,
+            format: RefGraphicsTextureFormat::D32Float,
+            width: 2,
+            height: 2,
+            mips: 1,
+            bytes: &depth,
+            sampler: RefGraphicsSampler {
+                filter: 0x14,
+                comparison: Some(compare),
+                ..RefGraphicsSampler::point_clamp()
+            },
+        }];
+        let draw = RefTranslatedDraw {
+            vertex_shader: vs,
+            pixel_shader: ps,
+            extent: [4, 4],
+            positions: &POSITIONS,
+            attributes: &[[0.5, 0.5, 0.5, 1.0]; 3],
+            indices: RefIndices::U16(&[0, 1, 2]),
+            start_index: 0,
+            index_count: 3,
+            base_vertex: 0,
+            instance_count: 1,
+            start_instance_location: 0,
+            instances: None,
+            texture: None,
+            sampled_textures: &samples,
+            vertex_sampled_textures: &[],
+            raster: RefRasterState::default(),
+            vertex_constant_buffers: &[],
+            pixel_constant_buffers: &[],
+            colors: &colors,
+            depth: None,
+            stencil: None,
+            scissor: None,
+            front_counter_clockwise: false,
+        };
+        let expected = vec![[expected, expected, expected, 255]; 16];
+        assert_eq!(
+            render_translated_draw(&draw)
+                .expect("independent PCF reference")
+                .colors[0],
+            expected,
+            "CPU {compare:?}"
+        );
+        let actual = gpu
+            .render_translated_draw(
+                &compiled.msl,
+                ENTRIES,
+                &draw,
+                compiled.graphics_vertex_constant_buffer_bytes,
+                compiled.graphics_fragment_constant_buffer_bytes,
+                compiled.graphics_writes_depth,
+            )
+            .expect("native center PCF");
+        assert_eq!(actual.colors[0], expected, "Metal {compare:?}");
     }
 }

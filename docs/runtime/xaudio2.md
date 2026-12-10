@@ -247,17 +247,187 @@ its complete per-channel header. The decoder reads only submitted bytes,
 decodes complete payload bytes and pads the remaining decoded frames with
 silence. Compressed play and loop lengths still select whole decoded blocks.
 The decoder checks predictor indexes, delta, block and sample counts before
-producing finite normalized PCM. Custom coefficients, WMA and other codecs
-are outside this implementation. XMA1 is unsupported. The XMA2 extension is read only at its fixed public size and
-checked for structural allocation and range bounds before explicit refusal.
-No XMA codec or proprietary DSP is implemented.
+producing finite normalized PCM. Custom coefficients, XMA1 and other
+unmodeled wave-format encodings are refused. The XMA2 source format and
+standalone WMA Pro frame decoder described below support a bounded additional
+codec profile.
+
+## XMA2 source format and packet decoding
+
+`WAVE_FORMAT_XMA2` (`0x0166`) uses the packed 52-byte
+`XMA2WAVEFORMATEX` structure. The loader first reads the base header and
+requires `cbSize == 34`, then reads the complete extension through checked
+guest memory. The public fixed layout is as follows.
+
+| Field | Offset | Size |
+| --- | ---: | ---: |
+| WAVEFORMATEX | 0 | 18 |
+| NumStreams | 18 | 2 |
+| ChannelMask | 20 | 4 |
+| SamplesEncoded | 24 | 4 |
+| BytesPerBlock | 28 | 4 |
+| PlayBegin | 32 | 4 |
+| PlayLength | 36 | 4 |
+| LoopBegin | 40 | 4 |
+| LoopLength | 44 | 4 |
+| LoopCount | 48 | 1 |
+| EncoderVersion | 49 | 1 |
+| BlockCount | 50 | 2 |
+
+The fixed structure has no trailing seek table or stream descriptors. The
+speaker order follows the canonical channel mask. The voice model accepts version 4,
+16-bit source depth, `nBlockAlign == 2 * nChannels`, rates 24, 32, 44.1 and
+48 kHz, and mono, stereo, quad (FL, FR, BL, BR) or 5.1 with an unspecified or
+canonical speaker mask. Each stream has two channels except the last stream
+of an odd-channel configuration. The packet reader bounds the number of
+streams to eight. The voice graph currently admits at most three for 5.1.
+The average compressed byte rate is metadata. Block sizes must be nonzero
+multiples of 2,048 bytes, block and sample counts must be consistent, and the
+declared extent is limited to 64 MiB. Invalid structures or ranges report
+`E_INVALIDARG`. Structurally valid unmodeled configurations report
+`E_NOTIMPL`.
+
+Public layout and buffer sources: [DirectXTK Wave Formats](https://github.com/microsoft/DirectXTK/wiki/Wave-Formats),
+[XAUDIO2_BUFFER](https://learn.microsoft.com/en-us/windows/win32/api/xaudio2/ns-xaudio2-xaudio2_buffer),
+[SubmitSourceBuffer](https://learn.microsoft.com/en-us/windows/win32/api/xaudio2/nf-xaudio2-ixaudio2sourcevoice-submitsourcebuffer).
+
+The `xma` module reads fixed 2,048-byte packets. Each has a 32-bit
+most-significant-bit-first header containing a six-bit frame-start count, a
+15-bit continued-frame bit count, three bits required to be zero under this
+bounded profile and an eight-bit file-order packet skip count. Stream `s`
+starts at packet `s`. Frames begin with a 15-bit length that includes the
+prefix itself and can cross packets, including across a length-prefix split.
+Packet-local zero fill is checked once the declared frame starts are consumed.
+
+`XmaPacketReader` retains the current packet and at most one lookahead per
+stream, plus bounded ownership metadata and one exact frame. It reads on
+demand and validates continuation lengths, frame-start counts, zero padding,
+frame lengths and overlapping packet ownership as it advances. Complete
+traversal also detects unowned packets. `Xma2Data::parse` uses the same reader
+and validates the complete extent before returning any frame.
+
+## WMA Pro spectral decoder
+
+`xma_decoder::XmaDecoder` consumes reassembled `XmaFrame` values. Its XMA2
+profile uses 512 samples per channel per frame and up to four subframes of
+128, 256 or 512 samples. A standalone `WmaProDecoder` accepts explicitly
+configured WMA Pro frames, separate from container/packet extraction. Public
+compression-flag and sample-rate rules select transform lengths from 64 to
+8,192 and up to 32 subframes, with one to eight channels. It supports common
+and independent channel partitions, variable-length coefficient codes with
+scalar/vector and run-level escapes, critical-band scale factors with DPCM,
+resampling and differential reuse, stereo sum/difference and per-band
+multichannel decorrelation with explicit rotations or published default
+matrices through six channels. The generic LFE channel applies the cutoff
+formula described by the public decoder reading to the spectrum. That cutoff
+is a Xenora interpretation of the public reading. The pinned implementation's
+subsequent inverse-scaling writes leave its exact LFE output uncertain.
+
+The inverse type-IV cosine transform uses a radix-two FFT with f64
+intermediate values and sine windows adapted to adjacent block sizes.
+Overlap history is retained across frames. The first raw output is the
+priming interval and `finish` emits retained half-frame history followed by
+zeros. Frame parsing, inverse scaling and overlap are transactional on
+failure. The bit reader, codebook depth, subframe count, compressed-frame
+storage, escape and quantizer ranges are bounded. Unsupported frame-level
+postprocessing, reserved transform flags and unknown generic compression
+flags return explicit errors. The optional DRC byte is consumed as metadata,
+and raw trim metadata is exposed by `last_trim`.
+
+The format interpretation was re-derived from public FFmpeg n7.1 at commit
+`b08d7969c550a804a59511c7b83f2dd8cc0499b8`:
+[`wmaprodec.c`](https://github.com/FFmpeg/FFmpeg/blob/b08d7969c550a804a59511c7b83f2dd8cc0499b8/libavcodec/wmaprodec.c),
+[`wma.c`](https://github.com/FFmpeg/FFmpeg/blob/b08d7969c550a804a59511c7b83f2dd8cc0499b8/libavcodec/wma.c) and
+[`wma_common.c`](https://github.com/FFmpeg/FFmpeg/blob/b08d7969c550a804a59511c7b83f2dd8cc0499b8/libavcodec/wma_common.c).
+The original Rust implementation uses attributed numerical codebooks, critical
+frequencies and default decorrelation matrices derived from
+[`libavcodec/wmaprodata.h`](https://github.com/FFmpeg/FFmpeg/blob/b08d7969c550a804a59511c7b83f2dd8cc0499b8/libavcodec/wmaprodata.h)
+under LGPL-2.1-or-later. The table module preserves its original copyright
+notice and describes the prefix-tree representation. See
+[dependency license decisions](../licenses.md).
+
+## XMA2 playback and fragmented submissions
+
+The voice renderer discards the first priming output of each stream and joins
+subsequent 512-sample blocks and the final overlap tail in stream order.
+Declared sample coordinates determine play and loop regions. A submission
+with all region fields zero uses the format's defaults. A nonzero explicit
+region overrides those defaults, with 128-sample alignment in the explicit
+buffer descriptors as described for Xbox XMA buffers in public Microsoft
+XAudio2 documentation. Metadata defaults retain exact sample coordinates.
+Finite repeats and infinite repeats (255), `ExitLoop`, `GetState` and
+end-of-stream use the existing source clock. The model preserves authored
+loop sample positions; continuity depends on the authored signal at the
+loop endpoints. Nonzero bitstream trim is refused by source voices until
+its relationship to the XMA2 container timeline is established. The raw
+frame decoder exposes the data without applying the public FFmpeg file
+reader's separate start and end trimming conventions.
+
+Packet-aligned submissions can form a fragmented logical extent. The first
+fragment supplies the optional play and loop region. Subsequent fragments
+carry zero region fields. The extent becomes ready at its nominal block
+count and size, or when an end-of-stream submission identifies a shorter
+final block. Pending extents count towards the 64 physical-buffer limit and
+are silent until complete. All fragment contexts receive `OnBufferStart` in
+submission order before the extent is read. The first context remains the
+current context during playback and looping. Processing-pass byte estimates
+account for pending explicit regions before estimating nominal extents. All fragments remain owned until
+retirement and then receive `OnBufferEnd` in order. A final end-of-stream
+flag generates the stream-end event. This grouped ownership convention is
+Xenora's bounded policy for packet chains that span guest buffers; individual
+fragment completion timing has no Windows or Xbox comparison.
+
+The renderer reads packets directly from validated guest ranges, including
+noncontiguous fragments and a codec frame crossing a fragment boundary. It
+allocates decoder state only when audio is first read. Each active extent
+caches three decoded frames and one loop checkpoint. A discontinuous seek
+requiring at least 4,096 new frame decodes is refused. No full decompressed
+asset is retained. Malformed traversed packets or frames fail without
+committing the failed render segment, and the guest pump delivers
+`OnVoiceError`. Physical packet read faults identify the fragment context;
+codec syntax faults identify the fragment where the frame begins. Selected
+play regions can finish before the whole extent is traversed, so an unused
+suffix is not certified. The memoryless clock APIs refuse active compressed
+playback. Rate changes through `SetSourceSampleRate` are explicitly refused
+for XMA2.
+
+Decoded samples pass through the existing frequency-ratio resampler,
+spatialization matrix, voice/channel gain, filters, submix, effects and
+mastering graph. The quad default routing adds rear channels to the
+corresponding fronts during stereo fold-down and maps them to back channels
+in a 5.1 destination. This is a bounded CPU and headless audio model, with
+no hardware decoder or real-device timing claim.
+
+Independent synthetic PCM references are generated with Python's standard
+library. Tests compare original compressed frames with analytical full-window
+PCM, including variable-size transitions, spectral band energy, peak frequency
+bin, temporal error and correlation, coefficient escapes and multistream
+alignment. The sustained 997 Hz sine and a 350–6,800 Hz sweep combined with
+a 2,140 Hz tone are generated by direct forward MDCT and quantization, and
+the reconstructed targets measure 73.68 dB and 72.34 dB signal-to-noise
+ratio respectively in the local synthetic test. Deterministic mutation tests exercise compressed packet and frame
+inputs and malformed format headers. The original PE32+ witness covers
+stereo and fragmented 5.1 playback, callbacks, loops, exact capture and
+corrupt-input refusal under the ARM64 translator and x86-64 interpreter.
+The evidence is limited to public format reading and locally executed
+synthetic data; no proprietary Xbox encoder, Windows/Xbox audio output or
+commercial game has been used. Independent maintainer acceptance is pending.
+
+Reproduce the codec vectors and PE witnesses with:
+
+```sh
+python3 crates/xaudio2/tests/xma_decode_oracle.py --check
+fixtures/pe/xaudio2-xma2/build.sh --check
+cargo test --locked -p xenora-xaudio2
+cargo test --locked -p xenora-loader --test guest_xaudio2_xma2 --test xaudio2_services
+```
 
 The model checks buffer lengths, alignment, offset overflow, play/loop
 regions, flags and the 64-buffer queue limit. Compressed-buffer regions are
 translated from aligned blocks to decoded frame positions. The guest owns
-audio payload bytes until the buffer completes or the voice stops or is
-destroyed. The loader validates the entire readable range on submission;
-the mixer obtains the required bytes through `GuestMemory` during rendering.
+audio payload bytes until the buffer completes, is flushed, or the voice is
+destroyed. Stopping alone retains the queued buffer. The loader validates the
+entire readable range on submission. The mixer obtains the required bytes through `GuestMemory` during rendering.
 The model stores guest addresses and lengths. Malformed or stale bytes
 produce explicit faults and source callback errors. A failed source does
 not commit its failed render segment.
@@ -518,8 +688,8 @@ cargo test --locked -j 4 -p xenora-audio --test output native_finish_drains_a_pa
 ```
 
 Engine flags, XAPOs implemented by a guest, other effect libraries such as
-FXAPO or HRTF, `xaudio2_8.dll`, WMA, XMA decoding, engine callback
-registration, spatial audio, host microphone capture and commercial Xbox
+FXAPO or HRTF, `xaudio2_8.dll`, guest WMA Pro containers, XMA1 decoding, engine callback
+registration, host microphone capture and commercial Xbox
 execution remain unsupported. No filter or reverb output has been compared with Windows or Xbox
 audio, and independent acceptance of the filters and effects is pending.
 The real-time path has bounded processing and buffering, and the reported

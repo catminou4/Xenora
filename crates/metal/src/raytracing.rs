@@ -603,6 +603,14 @@ pub struct TopLevelAccelerationStructure {
 }
 
 impl TopLevelAccelerationStructure {
+    pub(crate) fn structure(&self) -> &Structure {
+        &self.structure
+    }
+
+    pub(crate) fn bottom_level(&self) -> &[Structure] {
+        &self.bottom_level
+    }
+
     /// Number of instances in the structure.
     #[must_use]
     pub fn instance_count(&self) -> usize {

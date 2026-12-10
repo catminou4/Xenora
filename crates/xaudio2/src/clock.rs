@@ -48,7 +48,7 @@ fn source_progress(source: &SourceState) -> u64 {
     u64::from(source.format.sample_rate) * scaled_ratio(source) + source.frame_remainder
 }
 
-fn bytes_required(source: &SourceState, frames: u32) -> u32 {
+fn bytes_required(source: &SourceState, frames: u32) -> Result<u32, Error> {
     let available = source.queue.iter().fold(0u64, |available, buffer| {
         let loops = if buffer.loops_remaining() {
             if buffer.desc.loop_count == XAUDIO2_LOOP_INFINITE {
@@ -62,9 +62,51 @@ fn bytes_required(source: &SourceState, frames: u32) -> u32 {
         available.saturating_add(u64::from(buffer.play_end - buffer.cursor) + loops)
     });
     let missing = u64::from(frames).saturating_sub(available) as u32;
-    missing
+    if let crate::SampleFormat::Xma2(metadata) = source.format.format {
+        let nominal_bytes = u64::from(metadata.bytes_per_block) * u64::from(metadata.block_count);
+        let nominal_play = if metadata.play_length == 0 {
+            metadata.samples_encoded
+        } else {
+            metadata.play_length
+        };
+        let duration = if u32::from(metadata.loop_count) == XAUDIO2_LOOP_INFINITE {
+            u64::MAX
+        } else {
+            u64::from(nominal_play)
+                + u64::from(metadata.loop_length) * u64::from(metadata.loop_count)
+        };
+        let mut missing = u64::from(missing);
+        let mut bytes = 0;
+        // The first pending extent may override the format's play and loop
+        // region. Account for its exact duration before estimating the
+        // remaining nominal extents.
+        if missing != 0
+            && let Some(first) = source.pending_xma.first()
+        {
+            let mut desc = first.with_format_defaults(&source.format)?;
+            desc.audio_bytes = nominal_bytes as u32;
+            let plan = desc.plan(&source.format, first.audio_bytes)?;
+            let pending_duration = if desc.loop_count == XAUDIO2_LOOP_INFINITE {
+                u64::MAX
+            } else {
+                let loop_length = plan.loop_end.map_or(0, |end| end - plan.loop_begin);
+                u64::from(plan.play_end - plan.play_begin)
+                    + u64::from(loop_length) * u64::from(desc.loop_count)
+            };
+            missing = missing.saturating_sub(pending_duration);
+            let supplied = source
+                .pending_xma
+                .iter()
+                .map(|part| u64::from(part.audio_bytes))
+                .sum::<u64>();
+            bytes = nominal_bytes.saturating_sub(supplied);
+        }
+        bytes = bytes.saturating_add(missing.div_ceil(duration).saturating_mul(nominal_bytes));
+        return Ok(u32::try_from(bytes).unwrap_or(u32::MAX));
+    }
+    Ok(missing
         .div_ceil(source.format.frames_per_block())
-        .saturating_mul(u32::from(source.format.block_align))
+        .saturating_mul(u32::from(source.format.block_align)))
 }
 
 impl Runtime {
@@ -155,7 +197,7 @@ impl Runtime {
                 let frames = self.render_input_requirement(voice, device_frames)?;
                 events.push((
                     voice,
-                    ProcessingEvent::PassStart(bytes_required(source, frames)),
+                    ProcessingEvent::PassStart(bytes_required(source, frames)?),
                 ));
             }
         }
@@ -201,6 +243,11 @@ impl Runtime {
             if !source.started {
                 continue;
             }
+            if !source.queue.is_empty()
+                && matches!(source.format.format, crate::SampleFormat::Xma2(_))
+            {
+                return Err(Error::InvalidCall("XMA2 playback requires a packet reader"));
+            }
             let mut source = source.clone();
             let progress = source_progress(&source);
             let frames = (progress / QUANTUM_SCALE) as u32;
@@ -210,7 +257,7 @@ impl Runtime {
             }
             events.push((
                 voice,
-                ProcessingEvent::PassStart(bytes_required(&source, frames)),
+                ProcessingEvent::PassStart(bytes_required(&source, frames)?),
             ));
             if !source.queue.is_empty() {
                 source.frame_remainder = progress % QUANTUM_SCALE;

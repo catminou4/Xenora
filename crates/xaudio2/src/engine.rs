@@ -261,6 +261,7 @@ impl Runtime {
             pending_advance: 0,
             previous_frame: None,
             queue: VecDeque::new(),
+            pending_xma: Vec::new(),
         };
         let mut voice = Voice::new(VoiceKind::Source(state), engine, u32::from(format.channels));
         voice.filter = voice_filter(flags);

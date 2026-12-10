@@ -38,6 +38,7 @@ pub(crate) mod root_signature_codec;
 pub mod runtime;
 #[rustfmt::skip]
 pub mod runtime_table;
+pub(crate) mod peb;
 pub mod scheduler;
 pub mod services;
 pub mod session_report;

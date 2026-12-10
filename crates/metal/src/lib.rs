@@ -3,6 +3,9 @@
 #[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
 compile_error!("Xenora's Metal backend requires ARM64 macOS");
 
+pub mod d3d9;
+pub mod dxbc;
+
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 mod compute;
 
@@ -30,16 +33,17 @@ pub use cache_key::{
 };
 
 pub use compute::{
-    BlendDraw, BlendFactor, BlendOperation, BlendPass, BlendState, ColorWriteMask,
-    ConstantBufferBinding, DepthCompare, DepthDraw, DepthFill, DepthOutput, DepthPass, DepthState,
-    GraphicsColorFormat, GraphicsColorTarget, GraphicsPass, GraphicsPassDraw, GraphicsPassOutput,
-    GuestBuffer, GuestBufferView, IndexBuffer, IndexedDraw, IndexedPass,
-    MAX_TRANSLATED_CONSTANT_BUFFER_BYTES, MAX_TRANSLATED_SCENE_HEIGHT, MAX_TRANSLATED_SCENE_WIDTH,
-    MetalError, NativeCompute, PipelineCacheStats, RunProfile, Submission, SubmissionGate,
-    TranslatedColorAttachment, TranslatedConstantBuffer, TranslatedDepth,
-    TranslatedDepthAttachment, TranslatedIndexedOutput, TranslatedIndexedPass,
-    TranslatedIndexedPassOutput, TranslatedIndexedScene, TranslatedLoad,
+    BindlessMeshDraw, BindlessTexture2D, BlendDraw, BlendFactor, BlendOperation, BlendPass,
+    BlendState, ColorWriteMask, ConstantBufferBinding, DepthCompare, DepthDraw, DepthFill,
+    DepthOutput, DepthPass, DepthState, DxbcCullMode, GraphicsColorFormat, GraphicsColorTarget,
+    GraphicsPass, GraphicsPassDraw, GraphicsPassOutput, GuestBuffer, GuestBufferView, IndexBuffer,
+    IndexedDraw, IndexedPass, MAX_TRANSLATED_CONSTANT_BUFFER_BYTES, MAX_TRANSLATED_SCENE_HEIGHT,
+    MAX_TRANSLATED_SCENE_WIDTH, MeshDraw, MetalError, NativeCompute, PipelineCacheStats,
+    RunProfile, Submission, SubmissionGate, TranslatedColorAttachment, TranslatedConstantBuffer,
+    TranslatedDepth, TranslatedDepthAttachment, TranslatedIndexedOutput, TranslatedIndexedPass,
+    TranslatedIndexedPassOutput, TranslatedIndexedScene, TranslatedLoad, TranslatedSampledTexture,
     TranslatedStencilAttachment, TranslatedStencilFace, TranslatedStencilOperation,
+    TranslatedSurfaceBindings, TranslatedSurfaceCache, TranslatedSurfaceCacheStats,
     validate_msl_source,
 };
 

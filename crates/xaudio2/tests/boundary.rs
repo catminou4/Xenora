@@ -547,7 +547,7 @@ fn stereo_adpcm_decodes_independent_predictors_and_clipping() {
 }
 
 #[test]
-fn xma_metadata_is_bounded_and_decoder_refusal_is_explicit() {
+fn xma_metadata_is_bounded_and_supported_formats_are_explicit() {
     let mut header = wave(0x166, 2, 48_000, 24_000, 4, 16).to_vec();
     header[16..18].copy_from_slice(&34u16.to_le_bytes());
     header.extend_from_slice(&1u16.to_le_bytes()); // streams
@@ -556,9 +556,27 @@ fn xma_metadata_is_bounded_and_decoder_refusal_is_explicit() {
     }
     header.extend_from_slice(&[0, 4, 1, 0]); // loop count, encoder version, block count
     assert_eq!(WaveFormat::required_size(&header[..18]).unwrap(), 52);
+    let format = WaveFormat::parse(&header).unwrap();
+    let SampleFormat::Xma2(metadata) = format.format else {
+        panic!("expected XMA2 metadata");
+    };
+    assert_eq!(metadata.streams, 1);
+    assert_eq!(metadata.channel_mask, 3);
+    assert_eq!(metadata.samples_encoded, 512);
+    assert_eq!(metadata.bytes_per_block, 2048);
+    assert_eq!(metadata.block_count, 1);
+    assert_eq!(format.frame_count(2048), Ok(512));
     assert!(matches!(
-        WaveFormat::parse(&header),
-        Err(Error::NotImplemented(_))
+        format.frame_count(2047),
+        Err(Error::InvalidArg(_))
+    ));
+    assert!(matches!(
+        format.frame_count(4096),
+        Err(Error::InvalidArg(_))
+    ));
+    assert!(matches!(
+        format.decode_block(&[0; 4]),
+        Err(Error::InvalidCall(_))
     ));
     assert!(matches!(
         WaveFormat::parse(&header[..51]),

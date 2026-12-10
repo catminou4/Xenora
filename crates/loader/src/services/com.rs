@@ -428,6 +428,11 @@ pub(crate) fn co_create_instance(
         .memory
         .read_bytes(iid, &mut interface)
         .map_err(fault)?;
+    if let Some(result) =
+        super::wincodec::activate(context, &class, &interface, outer, class_context, object)
+    {
+        return Ok(result);
+    }
     if let Some(result) = super::wasapi::activate(
         context.state,
         context.memory,

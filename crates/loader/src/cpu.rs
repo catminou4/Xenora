@@ -272,6 +272,9 @@ pub enum ExitReason {
     SimdException,
     /// A host service changed a register the Win64 ABI requires it to preserve.
     ServiceAbiViolation,
+    /// A runtime service requests a noncontinuable guest SEH exception.
+    /// Import dispatch consumes this at the service call boundary.
+    ServiceRaised(u32),
     /// The guest ended its own process with this exit status. Only the guest
     /// stops; the host keeps running.
     ProcessExit(u32),
@@ -306,6 +309,7 @@ impl fmt::Display for ExitReason {
             Self::SimdException => write!(f, "guest SIMD floating-point exception"),
             Self::ProcessExit(status) => write!(f, "guest process exited with status {status}"),
             Self::CallbackReturned => write!(f, "guest callback returned to the host"),
+            Self::ServiceRaised(code) => write!(f, "guest service exception 0x{code:08x}"),
             Self::InvalidUnwind => write!(f, "guest exception dispatch or unwind failed"),
             Self::ServiceAbiViolation => {
                 write!(f, "host service changed a nonvolatile guest register")

@@ -23,6 +23,8 @@ const IMPORTS: &[(&str, &str)] = &[
     (KERNEL32, "Process32Next"),
     (KERNEL32, "IsWow64Process"),
     (KERNEL32, "GetCurrentProcessId"),
+    (KERNEL32, "GetCurrentThreadId"),
+    (KERNEL32, "CreateThread"),
     (KERNEL32, "GetProcessTimes"),
     (KERNEL32, "OpenProcess"),
     (KERNEL32, "ReadProcessMemory"),
@@ -32,25 +34,35 @@ const IMPORTS: &[(&str, &str)] = &[
 ];
 
 const ENTRY: u64 = SCRATCH;
-const ERROR_NO_MORE_FILES: u64 = 259;
+const ERROR_NO_MORE_FILES: u64 = 18;
 const ERROR_INVALID_HANDLE: u64 = 6;
 const TH32CS_SNAPPROCESS: u64 = 2;
 
 #[test]
 fn the_snapshot_enumerates_the_one_process() {
     let mut guest = Guest::new(IMPORTS, &[]);
+    // This harness drives the DBT without attaching a scheduler, so no live
+    // thread exists and the snapshot counts none. A scheduler-attached run
+    // (where CreateThread succeeds) is covered by the compiled guest fixture,
+    // which checks the real count and thread ids from inside the guest.
     let own_pid = guest.call("GetCurrentProcessId", &[]) as u32;
     let snapshot = guest.call("CreateToolhelp32Snapshot", &[TH32CS_SNAPPROCESS, 0]);
     assert_ne!(snapshot, 0);
-    // First answers the machine's one process with one thread and no parent.
-    guest.memory.write_u32(ENTRY, 0x248).unwrap();
+    // First answers the machine's one process with the live thread count and
+    // no parent. PROCESSENTRY32W is 0x238 bytes on x64: cntThreads sits at
+    // 0x1C, the parent at 0x20 and szExeFile at 0x2C.
+    guest.memory.write_u32(ENTRY, 0x238).unwrap();
     assert_eq!(guest.call("Process32FirstW", &[snapshot, ENTRY]), 1);
     assert_eq!(guest.u32_at(ENTRY + 8), own_pid);
-    assert_eq!(guest.u32_at(ENTRY + 0x18), 1, "one thread");
+    assert_eq!(
+        guest.u32_at(ENTRY + 0x1C),
+        0,
+        "no scheduler-attached thread"
+    );
     assert_eq!(guest.u32_at(ENTRY + 0x20), 0, "no parent");
     let mut units = [0u16; 17];
     for (slot, unit) in units.iter_mut().enumerate() {
-        *unit = guest.u16_at(ENTRY + 0x28 + slot as u64 * 2);
+        *unit = guest.u16_at(ENTRY + 0x2C + slot as u64 * 2);
     }
     let name: String = units
         .iter()
@@ -67,7 +79,7 @@ fn the_snapshot_enumerates_the_one_process() {
     assert_eq!(guest.call("CloseHandle", &[snapshot]), 1);
     // The narrow width enumerates the same process.
     let narrow = guest.call("CreateToolhelp32Snapshot", &[TH32CS_SNAPPROCESS, 0]);
-    guest.memory.write_u32(ENTRY, 0x128).unwrap();
+    guest.memory.write_u32(ENTRY, 0x130).unwrap();
     assert_eq!(guest.call("Process32First", &[narrow, ENTRY]), 1);
     assert_eq!(guest.u32_at(ENTRY + 8), own_pid);
     assert_eq!(guest.call("Process32Next", &[narrow, ENTRY]), 0);

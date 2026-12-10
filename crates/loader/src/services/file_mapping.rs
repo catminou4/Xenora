@@ -21,15 +21,17 @@
 //!   Xenora's conservative 1/16 RAM (1 GiB cap) policy while backing pages
 //!   sparsely on first write.
 
-use super::{ERROR_ACCESS_DENIED, GuestObject, MappingViewEntry, ObjectState, ServicesState};
+use super::session_namespace::{NamedObject, read_name};
+use super::{ERROR_ACCESS_DENIED, GuestObject, MappingViewEntry, ServicesState};
 use crate::cpu::ExitReason;
 use crate::memory::{
     ALLOCATION_GRANULARITY, GuestMemory, MemoryError, MemoryPermissions, SparsePageStorage,
 };
-use std::collections::BTreeSet;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 const ERROR_INVALID_HANDLE: u32 = 6;
+const ERROR_FILE_NOT_FOUND: u32 = 2;
+const ERROR_ALREADY_EXISTS: u32 = 183;
 const ERROR_FILE_INVALID: u32 = 1006;
 const ERROR_INVALID_PARAMETER: u32 = 87;
 const ERROR_NOT_ENOUGH_MEMORY: u32 = 8;
@@ -57,97 +59,84 @@ const MAX_LOGICAL_FILE_SIZE: u64 = i64::MAX as u64;
 /// The shared content of one mapping object.
 type Backing = Arc<Mutex<SparsePageStorage>>;
 
+pub(super) struct NamedMapping {
+    size: u64,
+    backing: Backing,
+    protection: u32,
+    path: Option<Arc<str>>,
+}
+
+impl NamedMapping {
+    fn handle(self: &Arc<Self>, access: u64) -> GuestObject {
+        GuestObject::FileMapping {
+            size: self.size,
+            backing: Arc::clone(&self.backing),
+            protection: self.protection,
+            access,
+            section: Some(Arc::clone(self)),
+            path: self.path.clone(),
+        }
+    }
+}
+
+fn mapping_access(protection: u32, access: u64) -> bool {
+    match access {
+        FILE_MAP_COPY | FILE_MAP_READ => true,
+        FILE_MAP_WRITE | FILE_MAP_READ_WRITE | FILE_MAP_ALL_ACCESS => {
+            matches!(protection, 0x04 | 0x40)
+        }
+        _ => false,
+    }
+}
+
 fn mapping_backing_budget(physical_memory: Option<u64>) -> u64 {
     physical_memory.map_or(MAX_BACKING_SIZE, |bytes| {
         (bytes / 16).min(MAX_TOTAL_BACKING_SIZE)
     })
 }
 
-/// Count each reserved anonymous backing once, even when both a handle and a
-/// live view retain it, and even after all its handles have closed.
-fn backing_capacity(objects: &ObjectState) -> u64 {
-    let handles = objects.handles.values().filter_map(|object| match object {
-        GuestObject::FileMapping {
-            backing,
-            charged_capacity,
-            ..
-        } => Some((backing, *charged_capacity)),
-        _ => None,
-    });
-    let views = objects
-        .mapping_views
-        .values()
-        .map(|entry| (&entry.backing, entry.charged_capacity));
-    let mut seen = BTreeSet::new();
-    handles
-        .chain(views)
-        .filter(|(backing, _)| seen.insert(Arc::as_ptr(backing)))
-        .map(|(_, charged)| charged)
-        .sum()
+/// Weak references account for each reserved paging-file backing once across
+/// the session, including sections retained only by a process's live view.
+#[derive(Default)]
+pub(super) struct BackingReservations {
+    backings: Vec<(Weak<Mutex<SparsePageStorage>>, u64)>,
 }
 
-/// Called with the object-table lock held so the accounting and insertion
-/// cannot race another creation.
-fn reserve_backing(objects: &ObjectState, size: u64, limit: u64) -> Option<Backing> {
-    let remaining = limit.saturating_sub(backing_capacity(objects));
-    if size > remaining {
-        return None;
+impl BackingReservations {
+    fn capacity(&mut self) -> u64 {
+        self.backings
+            .retain(|(backing, _)| backing.strong_count() != 0);
+        self.backings.iter().map(|(_, charge)| *charge).sum()
     }
-    Some(Arc::new(Mutex::new(SparsePageStorage {
-        len: size,
-        ..SparsePageStorage::default()
-    })))
-}
 
-fn backing_of(objects: &ObjectState, object: u64) -> Option<(u64, Backing, u32, u64)> {
-    match objects.handles.get(&object) {
-        Some(GuestObject::FileMapping {
-            size,
-            backing,
-            protection,
-            charged_capacity,
-        }) => Some((*size, Arc::clone(backing), *protection, *charged_capacity)),
-        _ => None,
+    fn reserve(&mut self, size: u64, limit: u64) -> Option<Backing> {
+        if size > limit.saturating_sub(self.capacity()) {
+            return None;
+        }
+        let backing = Arc::new(Mutex::new(SparsePageStorage {
+            len: size,
+            ..SparsePageStorage::default()
+        }));
+        self.backings.push((Arc::downgrade(&backing), size));
+        Some(backing)
     }
-}
-
-/// Live views reconcile directly into `SparsePageStorage`, so suspending at
-/// spawn does not require copying views out.
-pub(super) fn sync_views_to_backings(_state: &ServicesState, _memory: &GuestMemory) {}
-
-/// The addresses of the live views, for a spawn to tell apart what the
-/// child creates from what the parent already held.
-pub(super) fn live_view_addresses(state: &ServicesState) -> Vec<u64> {
-    state
-        .objects
-        .lock()
-        .expect("guest object state")
-        .mapping_views
-        .keys()
-        .copied()
-        .collect()
-}
-
-/// Drop every live view whose address is not in `keep`. A finished child
-/// never unmaps cleanly - its shell memory is sticky - and its guest
-/// memory no longer exists, so its entries would only collide with the
-/// next process's allocations.
-pub(super) fn drop_views_except(state: &ServicesState, keep: &[u64]) {
-    let mut objects = state.objects.lock().expect("guest object state");
-    objects.mapping_views.retain(|base, _| keep.contains(base));
 }
 
 // ---- typed file-mapping services, one per catalog handler ----
 
 /// CreateFileMapping in either width: supports anonymous paging-file sections
 /// as well as sparse synthetic `C:` file handles.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn create_file_mapping_typed(
     state: &ServicesState,
+    memory: &GuestMemory,
     teb: u64,
     file: u64,
     protect: u64,
     size_high: u64,
     size_low: u64,
+    name: u64,
+    wide: bool,
 ) -> Result<u64, ExitReason> {
     let protect = protect as u32;
     if protect == 0 || protect & !PAGE_PROTECTIONS != 0 {
@@ -155,23 +144,59 @@ pub(super) fn create_file_mapping_typed(
     }
     let requested_size = (u64::from(size_high as u32) << 32) | u64::from(size_low as u32);
     let limit = mapping_backing_budget(super::sysinfo::HostCapabilities::detect().physical_memory);
+    let name = if name == 0 {
+        None
+    } else {
+        match read_name(memory, name, wide) {
+            Ok(name) => Some(name),
+            Err(error) => return state.fail(teb, error, 0),
+        }
+    };
+    let mut names = state.session.named.lock().expect("session namespace");
     let mut objects = state.objects.lock().expect("guest object state");
     let Some(handle) = objects.next_handle() else {
         return state.fail(teb, ERROR_NOT_ENOUGH_MEMORY, 0);
     };
-    let (size, backing, charged_capacity) = if file == INVALID_HANDLE_VALUE_FILE {
+    if let Some(name) = &name
+        && let Some(existing) = names.get(name)
+    {
+        let NamedObject::Mapping(existing) = existing else {
+            return state.fail(teb, ERROR_INVALID_HANDLE, 0);
+        };
+        if let Some(existing) = existing.upgrade() {
+            // Existing sections retain their original size and protection.
+            if existing.protection != protect {
+                return state.fail(teb, ERROR_ACCESS_DENIED, 0);
+            }
+            objects.insert_handle(handle, existing.handle(FILE_MAP_ALL_ACCESS));
+            state.set_last_error(teb, ERROR_ALREADY_EXISTS);
+            return Ok(handle);
+        }
+    }
+    if name.is_some()
+        && let Err(error) = names.check_capacity()
+    {
+        return state.fail(teb, error, 0);
+    }
+    let (size, backing, path) = if file == INVALID_HANDLE_VALUE_FILE {
         if requested_size == 0 {
             return state.fail(teb, ERROR_FILE_INVALID, 0);
         }
         if requested_size > MAX_BACKING_SIZE {
             return state.fail(teb, ERROR_NOT_ENOUGH_MEMORY, 0);
         }
-        let Some(backing) = reserve_backing(&objects, requested_size, limit) else {
+        let Some(backing) = state
+            .session
+            .backings
+            .lock()
+            .expect("section reservations")
+            .reserve(requested_size, limit)
+        else {
             return state.fail(teb, ERROR_NOT_ENOUGH_MEMORY, 0);
         };
-        (requested_size, backing, requested_size)
+        (requested_size, backing, None)
     } else {
-        let open_file = match objects.handles.get(&file) {
+        let open_file = match objects.owned_handle(file, state.process_id) {
             Some(GuestObject::File(open_file)) => open_file.clone(),
             _ => return state.fail(teb, ERROR_INVALID_HANDLE, 0),
         };
@@ -212,17 +237,75 @@ pub(super) fn create_file_mapping_typed(
             }
             size
         };
-        (size, backing, 0)
+        // File objects store canonical VFS keys, retaining the drive only
+        // for package files. Capture that guest path at section creation.
+        let path = if super::files::overlay_mount::is_package_key(&open_file.path) {
+            open_file.path
+        } else {
+            format!("c:\\{}", open_file.path)
+        };
+        (size, backing, Some(Arc::<str>::from(path)))
     };
-    objects.insert_handle(
-        handle,
+    let object = if let Some(name) = name {
+        let section = Arc::new(NamedMapping {
+            size,
+            backing,
+            protection: protect,
+            path,
+        });
+        if let Err(error) = names.insert(name, NamedObject::Mapping(Arc::downgrade(&section))) {
+            return state.fail(teb, error, 0);
+        }
+        state.set_last_error(teb, 0);
+        section.handle(FILE_MAP_ALL_ACCESS)
+    } else {
         GuestObject::FileMapping {
             size,
             backing,
             protection: protect,
-            charged_capacity,
-        },
-    );
+            access: FILE_MAP_ALL_ACCESS,
+            section: None,
+            path,
+        }
+    };
+    objects.insert_handle(handle, object);
+    Ok(handle)
+}
+
+pub(super) fn open_file_mapping_typed(
+    state: &ServicesState,
+    memory: &GuestMemory,
+    teb: u64,
+    access: u64,
+    inherit: u64,
+    name: u64,
+    wide: bool,
+) -> Result<u64, ExitReason> {
+    if inherit != 0 {
+        return state.fail(teb, super::ERROR_NOT_SUPPORTED, 0);
+    }
+    let name = match read_name(memory, name, wide) {
+        Ok(name) => name,
+        Err(error) => return state.fail(teb, error, 0),
+    };
+    let mut names = state.session.named.lock().expect("session namespace");
+    let Some(existing) = names.get(&name) else {
+        return state.fail(teb, ERROR_FILE_NOT_FOUND, 0);
+    };
+    let NamedObject::Mapping(existing) = existing else {
+        return state.fail(teb, ERROR_INVALID_HANDLE, 0);
+    };
+    let Some(existing) = existing.upgrade() else {
+        return state.fail(teb, ERROR_FILE_NOT_FOUND, 0);
+    };
+    if !mapping_access(existing.protection, access) {
+        return state.fail(teb, ERROR_ACCESS_DENIED, 0);
+    }
+    let mut objects = state.objects.lock().expect("guest object state");
+    let Some(handle) = objects.next_handle() else {
+        return state.fail(teb, ERROR_NOT_ENOUGH_MEMORY, 0);
+    };
+    objects.insert_handle(handle, existing.handle(access));
     Ok(handle)
 }
 
@@ -240,10 +323,44 @@ pub(super) fn map_view_of_file_typed(
     requested: u64,
     placed: u64,
 ) -> Result<u64, ExitReason> {
-    let mut objects = state.objects.lock().expect("guest object state");
-    let Some((size, backing, protection, charged_capacity)) = backing_of(&objects, object) else {
+    let objects = state.objects.lock().expect("guest object state");
+    let Some(GuestObject::FileMapping {
+        size,
+        backing,
+        protection,
+        access: granted,
+        section,
+        path,
+    }) = objects.owned_handle(object, state.process_id)
+    else {
         return state.fail(teb, ERROR_INVALID_HANDLE, 0);
     };
+    let (size, backing, protection, section, path) = (
+        *size,
+        Arc::clone(backing),
+        *protection,
+        section.clone(),
+        path.clone(),
+    );
+    // FILE_MAP_WRITE also allows a read view; FILE_MAP_COPY only allows a
+    // private writable or read-only view.
+    let permitted = match *granted {
+        FILE_MAP_ALL_ACCESS => true,
+        FILE_MAP_WRITE | FILE_MAP_READ_WRITE => matches!(
+            access,
+            FILE_MAP_WRITE
+                | FILE_MAP_READ_WRITE
+                | FILE_MAP_READ
+                | FILE_MAP_COPY
+                | FILE_MAP_ALL_ACCESS
+        ),
+        FILE_MAP_READ | FILE_MAP_COPY => matches!(access, FILE_MAP_READ | FILE_MAP_COPY),
+        _ => false,
+    };
+    if !permitted {
+        return state.fail(teb, ERROR_ACCESS_DENIED, 0);
+    }
+    drop(objects);
     let (permissions, allocation_protect, copy_on_write) = match access {
         FILE_MAP_COPY => (MemoryPermissions::READ_WRITE, PAGE_WRITECOPY, true),
         FILE_MAP_READ => (MemoryPermissions::READ_ONLY, PAGE_READONLY, false),
@@ -291,14 +408,19 @@ pub(super) fn map_view_of_file_typed(
             return state.fail(teb, ERROR_NOT_ENOUGH_MEMORY, 0);
         }
     };
-    objects.mapping_views.insert(
-        address,
-        MappingViewEntry {
-            length,
-            backing,
-            charged_capacity,
-        },
-    );
+    state
+        .mapping_views
+        .lock()
+        .expect("process mapping views")
+        .insert(
+            address,
+            MappingViewEntry {
+                length,
+                _backing: backing,
+                _section: section,
+                path,
+            },
+        );
     Ok(address)
 }
 
@@ -311,9 +433,8 @@ pub(super) fn flush_view_of_file_typed(
     base_address: u64,
     size: u64,
 ) -> Result<u64, ExitReason> {
-    let objects = state.objects.lock().expect("guest object state");
-    let found = objects
-        .mapping_views
+    let views = state.mapping_views.lock().expect("process mapping views");
+    let found = views
         .range(..=base_address)
         .next_back()
         .and_then(|(&base, entry)| {
@@ -339,8 +460,8 @@ pub(super) fn unmap_view_of_file_typed(
     memory: &mut GuestMemory,
     address: u64,
 ) -> Result<u64, ExitReason> {
-    let mut objects = state.objects.lock().expect("guest object state");
-    let Some(entry) = objects.mapping_views.remove(&address) else {
+    let mut views = state.mapping_views.lock().expect("process mapping views");
+    let Some(entry) = views.remove(&address) else {
         return state.fail(teb, ERROR_INVALID_HANDLE, 0);
     };
     let valid_len = usize::try_from(entry.length)
@@ -355,6 +476,7 @@ pub(super) fn unmap_view_of_file_typed(
 
 #[cfg(test)]
 mod tests {
+    use super::super::ObjectState;
     use super::*;
 
     #[test]
@@ -369,7 +491,8 @@ mod tests {
     fn backing_charge_deduplicates_references_and_recovers_after_retirement() {
         let mut objects = ObjectState::default();
         let budget = 8192;
-        let backing = reserve_backing(&objects, 4096, budget).unwrap();
+        let mut reservations = BackingReservations::default();
+        let backing = reservations.reserve(4096, budget).unwrap();
         assert_eq!(backing.lock().unwrap().allocated_bytes(), 0);
         for handle in [4, 8] {
             objects.insert_handle(
@@ -378,34 +501,34 @@ mod tests {
                     size: 4096,
                     backing: Arc::clone(&backing),
                     protection: 4,
-                    charged_capacity: 4096,
+                    access: FILE_MAP_ALL_ACCESS,
+                    section: None,
+                    path: None,
                 },
             );
         }
-        objects.mapping_views.insert(
-            0x10000,
-            MappingViewEntry {
-                length: 4096,
-                backing: Arc::clone(&backing),
-                charged_capacity: 4096,
-            },
-        );
-        assert_eq!(backing_capacity(&objects), 4096);
-        assert!(reserve_backing(&objects, 4097, budget).is_none());
-        assert!(reserve_backing(&objects, 4096, budget).is_some());
+        let view = MappingViewEntry {
+            length: 4096,
+            _backing: Arc::clone(&backing),
+            _section: None,
+            path: None,
+        };
+        assert_eq!(reservations.capacity(), 4096);
+        assert!(reservations.reserve(4097, budget).is_none());
+        assert!(reservations.reserve(4096, budget).is_some());
         objects.handles.clear();
-        assert_eq!(backing_capacity(&objects), 4096);
-        assert!(reserve_backing(&objects, budget, budget).is_none());
-        objects.mapping_views.clear();
+        assert_eq!(reservations.capacity(), 4096);
+        assert!(reservations.reserve(budget, budget).is_none());
+        drop(view);
         drop(backing);
-        assert_eq!(backing_capacity(&objects), 0);
-        assert!(reserve_backing(&objects, budget, budget).is_some());
+        assert_eq!(reservations.capacity(), 0);
+        assert!(reservations.reserve(budget, budget).is_some());
     }
 
     #[test]
     fn live_shared_and_cow_views_cohere_and_keep_writes_isolated() {
-        let objects = ObjectState::default();
-        let backing = reserve_backing(&objects, 8192, 8192).unwrap();
+        let mut reservations = BackingReservations::default();
+        let backing = reservations.reserve(8192, 8192).unwrap();
         let mut memory = GuestMemory::new();
         let shared = memory
             .map_view(
@@ -446,17 +569,18 @@ mod tests {
         let address = 0x10000;
         let teb = 0x70000;
         {
-            let mut objects = state.objects.lock().unwrap();
-            let backing = reserve_backing(&objects, 4096, 4096).unwrap();
-            objects.mapping_views.insert(
+            let mut reservations = state.session.backings.lock().unwrap();
+            let backing = reservations.reserve(4096, 4096).unwrap();
+            state.mapping_views.lock().unwrap().insert(
                 address,
                 MappingViewEntry {
                     length: 4096,
-                    backing,
-                    charged_capacity: 4096,
+                    _backing: backing,
+                    _section: None,
+                    path: None,
                 },
             );
-            assert_eq!(backing_capacity(&objects), 4096);
+            assert_eq!(reservations.capacity(), 4096);
         }
         let mut memory = GuestMemory::new();
         assert_eq!(
@@ -469,7 +593,7 @@ mod tests {
             0
         );
         assert_eq!(state.last_error(teb), ERROR_INVALID_ADDRESS);
-        assert_eq!(backing_capacity(&state.objects.lock().unwrap()), 0);
+        assert_eq!(state.session.backings.lock().unwrap().capacity(), 0);
         assert_eq!(
             unmap_view_of_file_typed(&state, teb, &mut memory, address).unwrap(),
             0
@@ -480,13 +604,16 @@ mod tests {
     #[test]
     fn serialized_object_creations_cannot_overbook_backing_capacity() {
         let objects = std::sync::Mutex::new(ObjectState::default());
+        let reservations = std::sync::Mutex::new(BackingReservations::default());
         let successes = std::thread::scope(|scope| {
             let workers: Vec<_> = (0..8)
                 .map(|_| {
                     let objects = &objects;
+                    let reservations = &reservations;
                     scope.spawn(move || {
                         let mut objects = objects.lock().unwrap();
-                        let Some(backing) = reserve_backing(&objects, 4096, 16384) else {
+                        let Some(backing) = reservations.lock().unwrap().reserve(4096, 16384)
+                        else {
                             return false;
                         };
                         let handle = objects.next_handle().unwrap();
@@ -496,7 +623,9 @@ mod tests {
                                 size: 4096,
                                 backing,
                                 protection: 4,
-                                charged_capacity: 4096,
+                                access: FILE_MAP_ALL_ACCESS,
+                                section: None,
+                                path: None,
                             },
                         );
                         true
@@ -510,6 +639,185 @@ mod tests {
                 .count()
         });
         assert_eq!(successes, 4);
-        assert_eq!(backing_capacity(&objects.lock().unwrap()), 16384);
+        assert_eq!(reservations.lock().unwrap().capacity(), 16384);
+    }
+    #[test]
+    fn child_opens_mapping_with_separate_views_at_the_same_address() {
+        let parent = Arc::new(ServicesState::new(Arc::new(
+            crate::services::MockClock::new(0),
+        )));
+        let child = parent.child_for_spawn();
+        let mut parent_memory = GuestMemory::new();
+        let mut child_memory = GuestMemory::new();
+        for memory in [&mut parent_memory, &mut child_memory] {
+            memory
+                .map_region(0x1000, 4096, MemoryPermissions::READ_WRITE)
+                .unwrap();
+            memory.write_bytes(0x1000, b"Local\\Section\0").unwrap();
+        }
+        parent.activate_process();
+        let created = create_file_mapping_typed(
+            &parent,
+            &parent_memory,
+            0,
+            u64::MAX,
+            4,
+            0,
+            4096,
+            0x1000,
+            false,
+        )
+        .unwrap();
+        assert_ne!(created, 0);
+        assert_eq!(
+            map_view_of_file_typed(
+                &child,
+                0,
+                &mut child_memory,
+                created,
+                FILE_MAP_READ,
+                0,
+                0,
+                0,
+                0
+            )
+            .unwrap(),
+            0
+        );
+        assert_eq!(child.last_error(0), ERROR_INVALID_HANDLE);
+        child.activate_process();
+        let opened =
+            open_file_mapping_typed(&child, &child_memory, 0, FILE_MAP_WRITE, 0, 0x1000, false)
+                .unwrap();
+        assert_ne!(opened, 0);
+        let parent_view = map_view_of_file_typed(
+            &parent,
+            0,
+            &mut parent_memory,
+            created,
+            FILE_MAP_WRITE,
+            0,
+            0,
+            0,
+            0x20000,
+        )
+        .unwrap();
+        let child_view = map_view_of_file_typed(
+            &child,
+            0,
+            &mut child_memory,
+            opened,
+            FILE_MAP_WRITE,
+            0,
+            0,
+            0,
+            0x20000,
+        )
+        .unwrap();
+        assert_eq!(parent_view, 0x20000);
+        assert_eq!(child_view, parent_view);
+        child_memory.write_u8(child_view, 42).unwrap();
+        assert_eq!(parent_memory.read_u8(parent_view).unwrap(), 42);
+        let read_handle =
+            open_file_mapping_typed(&child, &child_memory, 0, FILE_MAP_READ, 0, 0x1000, false)
+                .unwrap();
+        assert_ne!(read_handle, 0);
+        assert_eq!(
+            map_view_of_file_typed(
+                &child,
+                0,
+                &mut child_memory,
+                read_handle,
+                FILE_MAP_WRITE,
+                0,
+                0,
+                0,
+                0
+            )
+            .unwrap(),
+            0
+        );
+        assert_eq!(child.last_error(0), ERROR_ACCESS_DENIED);
+        let copy = map_view_of_file_typed(
+            &child,
+            0,
+            &mut child_memory,
+            read_handle,
+            FILE_MAP_COPY,
+            0,
+            0,
+            0,
+            0x40000,
+        )
+        .unwrap();
+        assert_eq!(copy, 0x40000);
+        assert_eq!(child_memory.read_u8(copy).unwrap(), 42);
+        child_memory.write_u8(copy, 99).unwrap();
+        assert_eq!(parent_memory.read_u8(parent_view).unwrap(), 42);
+        assert_eq!(
+            unmap_view_of_file_typed(&child, 0, &mut child_memory, copy).unwrap(),
+            1
+        );
+        let same = create_file_mapping_typed(
+            &child,
+            &child_memory,
+            0,
+            u64::MAX,
+            4,
+            0,
+            8192,
+            0x1000,
+            false,
+        )
+        .unwrap();
+        assert_ne!(same, 0);
+        assert_eq!(child.last_error(0), ERROR_ALREADY_EXISTS);
+        assert_eq!(
+            map_view_of_file_typed(
+                &child,
+                0,
+                &mut child_memory,
+                same,
+                FILE_MAP_WRITE,
+                0,
+                0,
+                8192,
+                0
+            )
+            .unwrap(),
+            0
+        );
+        assert_eq!(child.last_error(0), ERROR_INVALID_PARAMETER);
+        assert_eq!(
+            super::super::events::create_event_typed(
+                &child,
+                &child_memory,
+                0,
+                0,
+                0,
+                0,
+                0x1000,
+                false
+            )
+            .unwrap(),
+            0
+        );
+        assert_eq!(child.last_error(0), ERROR_INVALID_HANDLE);
+        assert_eq!(
+            unmap_view_of_file_typed(&child, 0, &mut child_memory, child_view).unwrap(),
+            1
+        );
+        assert_eq!(
+            flush_view_of_file_typed(&parent, 0, &mut parent_memory, parent_view, 0).unwrap(),
+            1
+        );
+        assert_eq!(parent_memory.read_u8(parent_view).unwrap(), 42);
+        let separate = ServicesState::new(Arc::new(crate::services::MockClock::new(0)));
+        assert_eq!(
+            open_file_mapping_typed(&separate, &child_memory, 0, FILE_MAP_READ, 0, 0x1000, false)
+                .unwrap(),
+            0
+        );
+        assert_eq!(separate.last_error(0), ERROR_FILE_NOT_FOUND);
     }
 }

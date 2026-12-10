@@ -180,6 +180,11 @@ pub(crate) fn validate_gpu_request(request: &StorageRequest) -> Result<(), GpuBa
             "GDeflate tiled streams are not implemented by the Metal codec set",
         ));
     }
+    if request.compression == Compression::Zstd {
+        return Err(GpuBatchError::InvalidRequest(
+            "Zstandard frames are not implemented by the Metal codec set",
+        ));
+    }
     if request.source_len == 0 || request.uncompressed_size == 0 {
         return Err(GpuBatchError::InvalidRequest(
             "zero-length requests are not valid GPU codec work",
@@ -300,7 +305,7 @@ pub(crate) fn decode_prepared_on_gpu(
                 Compression::Zlib => 1,
                 Compression::Deflate => 2,
                 Compression::Lz4Block => 3,
-                Compression::Lz4Frame | Compression::GDeflate => {
+                Compression::Lz4Frame | Compression::GDeflate | Compression::Zstd => {
                     unreachable!("validated before batching")
                 }
             };
@@ -349,7 +354,7 @@ pub(crate) fn decode_prepared_on_gpu(
                 Compression::None => StorageFailure::SizeMismatch,
                 Compression::Zlib | Compression::Deflate => StorageFailure::ZlibOrDeflate,
                 Compression::Lz4Block => StorageFailure::Lz4Block,
-                Compression::Lz4Frame | Compression::GDeflate => {
+                Compression::Lz4Frame | Compression::GDeflate | Compression::Zstd => {
                     unreachable!("validated before batching")
                 }
             }),

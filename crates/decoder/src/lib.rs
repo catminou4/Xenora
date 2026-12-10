@@ -6,14 +6,14 @@ pub use xenora_isa::{
     Architecture, BufferLoadWidth, BufferStoreWidth, CompareRelation, DataShareArithmeticOp,
     DataShareBitwiseOp, DataShareD16ReadWidth, DataShareExchangeOp, DataShareMinMaxOp, DataShareOp,
     DataSharePairStride, DataShareReadWidth, DataShareWideWidth, DataShareWriteWidth, Dpp16Control,
-    DppKind, DppSource, ExportTarget, ImageSampleOp, Instruction, InterpolationPhase, PackedSelect,
-    ScalarAluOp, ScalarBitTestOp, ScalarCompareOp, ScalarImmediateCompareOp, ScalarImmediateOp,
-    ScalarSource, ScalarUnaryOp, SoppControlOp, TypedBufferFormat, TypedBufferWidth, VectorAluOp,
-    VectorAluVop3Op, VectorBinaryVop3Op, VectorCarryVop3Op, VectorCndmaskVop3Op, VectorCompareOp,
-    VectorCompareVop3Op, VectorCompareVop3PairOp, VectorF16TernaryVop3Op, VectorF16Vop3Op,
-    VectorFloatAluVop3Op, VectorIntegerTernaryVop3Op, VectorLdexpF16Vop3Op, VectorPackF16Vop3Op,
-    VectorPackedOp, VectorSource, VectorSwapOp, VectorTernaryVop3Op, VectorUnaryOp,
-    VectorUnaryVop3Op,
+    DppKind, DppSource, ExportTarget, GraphicsSampleMode, ImageDimension, ImageSampleOp,
+    Instruction, InterpolationPhase, PackedSelect, ScalarAluOp, ScalarBitTestOp, ScalarCompareOp,
+    ScalarImmediateCompareOp, ScalarImmediateOp, ScalarSource, ScalarUnaryOp, SoppControlOp,
+    TypedBufferFormat, TypedBufferWidth, VectorAluOp, VectorAluVop3Op, VectorBinaryVop3Op,
+    VectorCarryVop3Op, VectorCndmaskVop3Op, VectorCompareOp, VectorCompareVop3Op,
+    VectorCompareVop3PairOp, VectorF16TernaryVop3Op, VectorF16Vop3Op, VectorFloatAluVop3Op,
+    VectorIntegerTernaryVop3Op, VectorLdexpF16Vop3Op, VectorPackF16Vop3Op, VectorPackedOp,
+    VectorSource, VectorSwapOp, VectorTernaryVop3Op, VectorUnaryOp, VectorUnaryVop3Op,
 };
 use xenora_isa::{
     BUFFER_ATOMIC_ADD, BUFFER_ATOMIC_CMPSWAP, BUFFER_LOAD_DWORDX2, BUFFER_LOAD_DWORDX4,
@@ -501,6 +501,16 @@ fn decode_gfx1030(bytes: &[u8], offset: usize) -> Result<(Instruction, u8), Deco
         let done = first & (1 << 11) != 0;
         let valid_mask = first & (1 << 12) != 0;
         let reserved = first & 0x03ff_e000 != 0;
+        if enable == 0
+            && target_index == 9
+            && done
+            && valid_mask
+            && !compressed
+            && !reserved
+            && sources == [0; 4]
+        {
+            return Ok((Instruction::ExportNull, len));
+        }
         let target = if enable != 0xf || compressed || reserved {
             None
         } else {
@@ -1018,6 +1028,87 @@ fn decode_gfx1030(bytes: &[u8], offset: usize) -> Result<(Instruction, u8), Deco
         };
         return Ok((instruction, len));
     }
+    // Public gfx1030 MIMG opcodes, checked with native LLVM MC. Preserve the
+    // existing 2D compute variants and route only the added graphics forms here.
+    if first & 0xfc00_0001 == 0xf000_0000 {
+        let opcode = (first >> 18) & 0x7f;
+        let dim = (first >> 3) & 7;
+        let mode = match opcode {
+            40 => Some(GraphicsSampleMode::Compare),
+            44 => Some(GraphicsSampleMode::CompareL),
+            47 => Some(GraphicsSampleMode::CompareLz),
+            36 if dim != 1 => Some(GraphicsSampleMode::L),
+            39 if dim != 1 => Some(GraphicsSampleMode::Lz),
+            64 if dim != 1 => Some(GraphicsSampleMode::Gather),
+            _ => None,
+        };
+        if mode.is_some() || (opcode == 14 && dim != 1) {
+            let dimension = match dim {
+                1 => ImageDimension::D2,
+                3 => ImageDimension::Cube,
+                5 => ImageDimension::D2Array,
+                _ => {
+                    return Err(unsupported(
+                        mode.map_or("image_get_resinfo", GraphicsSampleMode::mnemonic),
+                        "unsupported translated resource dimension",
+                    ));
+                }
+            };
+            let second = word(bytes, 8)?;
+            // Reuse validation for all modifiers, DMASK and descriptor registers,
+            // with the 2D DIM/coordinate span temporarily normalized.
+            let validation_op = match mode {
+                Some(GraphicsSampleMode::Gather) => ImageSampleOp::ImageGather4,
+                Some(_) => ImageSampleOp::ImageSampleLz,
+                None => ImageSampleOp::ImageGetResInfo,
+            };
+            let (dst, coord, resource, sampler, dmask) =
+                image_sample_operands((first & !0x38) | 8, second, validation_op).map_err(
+                    |error| match error {
+                        DecodeErrorKind::UnsupportedForm { detail, .. } => unsupported(
+                            mode.map_or("image_get_resinfo", GraphicsSampleMode::mnemonic),
+                            detail,
+                        ),
+                        other => other,
+                    },
+                )?;
+            let instruction = if let Some(mode) = mode {
+                let count = dimension.coordinate_count()
+                    + u8::from(mode.comparison())
+                    + u8::from(mode.explicit_lod());
+                if coord.checked_add(count - 1).is_none() {
+                    return Err(unsupported(
+                        mode.mnemonic(),
+                        "coordinate tuple exceeds v255",
+                    ));
+                }
+                if mode.comparison() && dmask != 1 {
+                    return Err(unsupported(
+                        mode.mnemonic(),
+                        "bounded comparison sampling requires dmask:0x1",
+                    ));
+                }
+                Instruction::ImageSampleGraphics {
+                    dst,
+                    coord,
+                    resource,
+                    sampler,
+                    dmask,
+                    dimension,
+                    mode,
+                }
+            } else {
+                Instruction::ImageGetResInfoGraphics {
+                    dst,
+                    coord,
+                    resource,
+                    dmask,
+                    dimension,
+                }
+            };
+            return Ok((instruction, 8));
+        }
+    }
     if let Some(op) = ImageSampleOp::from_word(first) {
         // Non-NSA MIMG is two dwords; the form never takes a literal.
         let len = 8;
@@ -1152,6 +1243,30 @@ fn decode_gfx1030(bytes: &[u8], offset: usize) -> Result<(Instruction, u8), Deco
         let dst = (first >> 17) as u8;
         let src = first as u8;
         return Ok((Instruction::VectorSwap { op, dst, src }, 4));
+    }
+    // VOPC compare-and-update-EXEC, bounded register-only binary32 forms.
+    // gfx1030 opcode table and native LLVM MC confirm these encodings.
+    let compare_x = match first & 0xfffe_0000 {
+        0x7c22_0000 => Some(CompareRelation::Less),
+        0x7c24_0000 => Some(CompareRelation::Equal),
+        0x7c26_0000 => Some(CompareRelation::LessOrEqual),
+        0x7c28_0000 => Some(CompareRelation::Greater),
+        0x7c2c_0000 => Some(CompareRelation::GreaterOrEqual),
+        _ => None,
+    };
+    if let Some(relation) = compare_x {
+        let source = first & 0x1ff;
+        if !(256..=511).contains(&source) {
+            return Err(unsupported("v_cmpx_f32", "expected two VGPR operands"));
+        }
+        return Ok((
+            Instruction::GraphicsCompareX {
+                relation,
+                src0: (source - 256) as u8,
+                src1: ((first >> 9) & 255) as u8,
+            },
+            4,
+        ));
     }
     if let Some(op) = VectorCompareOp::from_word(first) {
         return vector_compare(op, first, bytes);
@@ -2158,7 +2273,8 @@ fn move_b32(first: u32, bytes: &[u8]) -> Result<(Instruction, u8), DecodeErrorKi
             VectorSource::Immediate(192u32.wrapping_sub(source)),
             base_len,
         ),
-        // AMD RDNA 2 ISA Table 77: VOP1 source selector 242 supplies +1.0f.
+        // AMD RDNA 2 ISA Table 77: selectors 240 and 242 supply +0.5f and +1.0f.
+        240 => (VectorSource::Immediate(0x3f00_0000), base_len),
         242 => (VectorSource::Immediate(0x3f80_0000), base_len),
         SRC_DPP8 | SRC_DPP8_FI | SRC_DPP16 => dpp_source(bytes, source, "v_mov_b32_e32")?,
         255 => {
@@ -2169,7 +2285,7 @@ fn move_b32(first: u32, bytes: &[u8]) -> Result<(Instruction, u8), DecodeErrorKi
         _ => {
             return Err(unsupported(
                 "v_mov_b32_e32",
-                "expected a VGPR, normal SGPR, vcc_lo, inline integer, inline +1.0f or literal",
+                "expected a VGPR, normal SGPR, vcc_lo, inline integer, inline +0.5f/+1.0f or literal",
             ));
         }
     };
@@ -2717,7 +2833,7 @@ fn vop3_ldexp_f16(
     ))
 }
 
-const HANDWRITTEN_FORMS: [(&str, EncodingFamily); 50] = [
+const HANDWRITTEN_FORMS: [(&str, EncodingFamily); 58] = [
     ("BUFFER_LOAD_UBYTE", EncodingFamily::Mubuf),
     ("BUFFER_LOAD_SBYTE", EncodingFamily::Mubuf),
     ("BUFFER_LOAD_USHORT", EncodingFamily::Mubuf),
@@ -2768,6 +2884,14 @@ const HANDWRITTEN_FORMS: [(&str, EncodingFamily); 50] = [
     ("V_INTERP_P1_F32", EncodingFamily::Vintrp),
     ("V_INTERP_P2_F32", EncodingFamily::Vintrp),
     ("V_MOV_B32", EncodingFamily::Vop1),
+    ("IMAGE_SAMPLE_C", EncodingFamily::Mimg),
+    ("IMAGE_SAMPLE_C_L", EncodingFamily::Mimg),
+    ("IMAGE_SAMPLE_C_LZ", EncodingFamily::Mimg),
+    ("V_CMPX_LT_F32", EncodingFamily::Vopc),
+    ("V_CMPX_EQ_F32", EncodingFamily::Vopc),
+    ("V_CMPX_LE_F32", EncodingFamily::Vopc),
+    ("V_CMPX_GT_F32", EncodingFamily::Vopc),
+    ("V_CMPX_GE_F32", EncodingFamily::Vopc),
 ];
 
 fn vop3_unary_vgpr(

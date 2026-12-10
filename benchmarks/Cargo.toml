@@ -22,6 +22,7 @@ xenora-metal = { path = "../crates/metal" }
 xenora-frame = { path = "../crates/frame" }
 xenora-isa = { path = "../crates/isa" }
 xenora-loader = { path = "../crates/loader" }
+xenora-dxil = { path = "../crates/dxil" }
 
 [[bench]]
 name = "gfx1030_identify"
@@ -41,4 +42,8 @@ harness = false
 
 [[bench]]
 name = "memory_pressure"
+harness = false
+
+[[bench]]
+name = "mesh_paths"
 harness = false

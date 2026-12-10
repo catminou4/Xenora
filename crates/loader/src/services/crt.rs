@@ -470,11 +470,8 @@ integer_conversion!(crt_wcstoui64, false, true, StringUnit::Wide);
 const P_WAIT: u64 = 0;
 
 /// `_P_NOWAIT`: the spawn answers a process handle instead of the exit
-/// status, and `_cwait`/`waitpid` collect the child later. The machine runs
-/// the child to completion inside the spawn either way - process
-/// concurrency does not exist - which is exact for the spawn-then-wait
-/// pattern shells use, and documented in the PR as the limit for programs
-/// that truly overlap parent and child.
+/// status, and `_cwait` collects the child later. Scheduled callers submit
+/// a session worker; detached callers keep the bounded synchronous path.
 const P_NOWAIT: u64 = 1;
 
 /// The child runs with a generous but finite step budget: enough for real
@@ -556,7 +553,7 @@ fn flatten_command_line(argv: &[String]) -> String {
 
 #[allow(clippy::too_many_arguments)] // the four spawn arguments plus the typed dispatch context
 pub(super) fn spawnve(
-    state: &ServicesState,
+    state: &Arc<ServicesState>,
     memory: &mut GuestMemory,
     teb: u64,
     mode: i32,
@@ -609,13 +606,12 @@ pub(super) fn spawnve(
     // `-c` argument pre-quoted, and only the reparse makes it one word.
     let argv = super::process::parse_command_line(&flatten_command_line(&verbatim));
 
-    let child = state.child_for_spawn();
     // The environment vector is the child's whole environment, as the CRT
     // contracts it: the parent's kernel32 block - which `child_for_spawn`
     // copies as a starting point - is not part of a spawn that carries
     // an explicit vector. Entries are the same pointer-array encoding as
     // argv, `NAME=value` strings split at the first '='.
-    if envp != 0 {
+    let environment = if envp != 0 {
         let envp_bytes = spawn_string_vector(memory, envp, wide)?;
         let mut entries = Vec::with_capacity(envp_bytes.len());
         for entry in &envp_bytes {
@@ -631,7 +627,7 @@ pub(super) fn spawnve(
                 }
             }
         }
-        *child.environment.lock().expect("guest environment") = entries;
+        entries
     } else {
         // A null environment vector inherits the parent's CRT environment,
         // as the CRT contracts the spawn it performs: the copy `_putenv`
@@ -662,54 +658,93 @@ pub(super) fn spawnve(
                 }
             }
         }
-        *child.environment.lock().expect("guest environment") = entries;
+        entries
+    };
+    if mode == P_NOWAIT as i32 && state.session_schedule.registered(state.process_id) {
+        let (handle, process) = {
+            let mut objects = state.objects.lock().expect("guest object state");
+            let Some(handle) = objects.next_handle() else {
+                set_errno(memory, teb, 12)?;
+                return Ok(u64::MAX);
+            };
+            let process = objects.insert_child_process(handle, 259, false, String::new());
+            if state.job_process.inherit_job(&process.job).is_err() {
+                process.complete(process.job.requested_exit().unwrap_or(3));
+                objects.handles.remove(&handle);
+                set_errno(memory, teb, 12)?;
+                return Ok(u64::MAX);
+            }
+            (handle, process)
+        };
+        let pid = process.id;
+        state
+            .pending_children
+            .lock()
+            .expect("pending children")
+            .insert(
+                pid,
+                super::PendingChild {
+                    argv,
+                    process,
+                    standard_handles: [0; 3],
+                    inherit_crt: true,
+                    environment: Some(environment),
+                },
+            );
+        if !start_pending_child(state, pid) {
+            state
+                .objects
+                .lock()
+                .expect("guest object state")
+                .handles
+                .remove(&handle);
+            set_errno(memory, teb, 12)?;
+            return Ok(u64::MAX);
+        }
+        state
+            .spawn_children
+            .lock()
+            .expect("spawn children")
+            .insert(handle);
+        return Ok(handle);
+    }
+    if !state.reserve_child_launch() {
+        set_errno(memory, teb, 12)?;
+        return Ok(u64::MAX);
+    }
+    let child = state.child_for_spawn();
+    *child.environment.lock().expect("guest environment") = environment;
+    if state.job_process.inherit_job(&child.job_process).is_err() {
+        set_errno(memory, teb, 12)?;
+        return Ok(u64::MAX);
+    }
+    let refs: Vec<&str> = argv.iter().map(String::as_str).collect();
+    if child.set_program_arguments(&refs).is_err() {
+        child.job_process.finish();
+        set_errno(memory, teb, EINVAL)?;
+        return Ok(u64::MAX);
     }
     {
         // The descriptors the child inherited are references of its own,
         // as Windows handle inheritance adds to the kernel object's count.
         let child_streams = child.crt_streams();
         let mut drive = child.objects.lock().expect("guest object state");
+        let previous = std::mem::replace(&mut drive.active_process, child.process_id);
         child_streams.count_inherited_pipe_references(&mut drive, &[]);
-    }
-    {
-        let refs: Vec<&str> = argv.iter().map(String::as_str).collect();
-        if child.set_program_arguments(&refs).is_err() {
-            set_errno(memory, teb, EINVAL)?;
-            return Ok(u64::MAX);
-        }
+        drive.active_process = previous;
     }
     let mut imports = ImportRegistry::new();
     crate::services::register_standard_services(&mut imports, Arc::clone(&child));
-    // Shared-memory hand-off: the suspended parent's writes live in its own
-    // views, so they copy out to the backing stores before the child maps
-    // them, and the views the child leaves behind drop with its memory.
-    super::file_mapping::sync_views_to_backings(state, memory);
-    let parent_views = super::file_mapping::live_view_addresses(state);
-    let run = crate::startup::run_synthetic_startup_scheduled_with_budget(
-        &image,
-        crate::startup::StartupLayout {
-            image_base: 0x150000000,
-            stack_top: 0x200010000,
-            tls_base: 0x300000000,
+    child.activate_process();
+    let run = run_child_image(&child, &image, imports);
+    child.exit_process(match &run {
+        Ok(startup) => match startup.execution.exit_reason {
+            ExitReason::ProcessExit(code) => code,
+            _ => 3,
         },
-        imports,
-        Arc::clone(&child),
-        CHILD_STEP_BUDGET,
-        crate::scheduler::DEFAULT_QUANTUM,
-        crate::pe::DEFAULT_MAPPED_IMAGE_BUDGET,
-        |_| {},
-    );
-    super::file_mapping::drop_views_except(state, &parent_views);
-    // Process exit closes the child's descriptors: its pipe ends stop
-    // counting for the readers, as they would once the writer died.
-    {
-        let mut child_streams = child.crt_streams();
-        let mut drive = child.objects.lock().expect("guest object state");
-        child_streams.close_pipe_ends_for_exit(&mut drive);
-    }
-    // The positions the child left on inherited file descriptors write back
-    // into the parent's streams: one advancing position across the two
-    // processes, as the shared open file description behaves on Windows.
+        Err(_) => 3,
+    });
+    state.activate_process();
     state
         .crt_streams()
         .absorb_child_positions(&child.crt_streams());
@@ -739,106 +774,191 @@ pub(super) fn spawnve(
     }
 }
 
-/// Run a deferred `CreateProcess` child to completion, as the parent's wait
-/// reaches it: the machine has no concurrent processes, so the child
-/// executes exactly where the synchronous world can no longer proceed
-/// without it. The execution mirrors the spawn child's: same image
-/// re-execution, same hand-off ordering, same pipe-end closing at exit -
-/// except the standard descriptors come from the startup structure's
-/// handles instead of plain inheritance, and the exit lands in the process
-/// object rather than a spawn answer. Returns whether a pending launch
-/// was taken for this process.
-pub(crate) fn run_pending_child(
-    state: &Arc<ServicesState>,
-    process_id: u32,
-    memory: &mut GuestMemory,
-) -> bool {
-    let spec = {
-        let mut pending = state.pending_children.lock().expect("pending children");
-        match pending.remove(&process_id) {
-            Some(spec) => spec,
-            None => return false,
-        }
-    };
-    let status = execute_pending_child(state, &spec, memory).unwrap_or_else(|| {
-        let mut objects = state.objects.lock().expect("guest object state");
-        for handle in spec.standard_handles {
-            if matches!(
-                objects.handles.get(&handle),
-                Some(super::GuestObject::Pipe { .. })
-            ) {
-                let _ = objects.close_pipe_handle(handle);
-            }
-        }
-        3
-    });
-    spec.process.complete(status);
-    true
-}
-
-fn execute_pending_child(
+/// Construct the child's separate service state and capture redirection at
+/// creation, before the parent can modify or close its own descriptors.
+fn prepare_child(
     state: &Arc<ServicesState>,
     spec: &super::PendingChild,
-    memory: &mut GuestMemory,
-) -> Option<u32> {
-    let image = state.spawn_image()?;
-    let child = state.child_for_spawn();
-    // An explicit environment block replaces the inheritance the child
-    // state cloned, as CreateProcess contracts it.
+    managed: bool,
+) -> Option<Arc<ServicesState>> {
+    let child = state.child_for_process(&spec.process, managed, spec.inherit_crt);
     if let Some(environment) = &spec.environment {
         *child.environment.lock().expect("guest environment") = environment.clone();
     }
     let arguments: Vec<&str> = spec.argv.iter().map(String::as_str).collect();
     child.set_program_arguments(&arguments).ok()?;
     {
-        let mut child_streams = child.crt_streams();
-        let mut drive = child.objects.lock().expect("guest object state");
-        // Each explicit standard descriptor takes the reference reserved
-        // at CreateProcess. Count the remaining inherited descriptors.
+        let mut streams = child.crt_streams();
+        let mut console = child.console();
+        console.initialize();
         for (fd, handle) in spec.standard_handles.into_iter().enumerate() {
             if handle != 0 {
-                child_streams.wire_handle_as_fd(fd as u32, handle);
+                streams.wire_handle_as_fd(fd as u32, handle);
+                match fd {
+                    0 => console.input_handle = Some(handle),
+                    1 => console.output_handle = Some(handle),
+                    _ => console.error_handle = Some(handle),
+                }
             }
         }
-        child_streams.count_inherited_pipe_references(&mut drive, &spec.standard_handles);
     }
-    let mut imports = ImportRegistry::new();
-    crate::services::register_standard_services(&mut imports, Arc::clone(&child));
-    super::file_mapping::sync_views_to_backings(state, memory);
-    let parent_views = super::file_mapping::live_view_addresses(state);
-    let run = crate::startup::run_synthetic_startup_scheduled_with_budget(
-        &image,
-        crate::startup::StartupLayout {
-            image_base: 0x150000000,
-            stack_top: 0x200010000,
-            tls_base: 0x300000000,
-        },
-        imports,
-        Arc::clone(&child),
-        CHILD_STEP_BUDGET,
-        crate::scheduler::DEFAULT_QUANTUM,
-        crate::pe::DEFAULT_MAPPED_IMAGE_BUDGET,
-        |_| {},
-    );
-    super::file_mapping::drop_views_except(state, &parent_views);
-    {
-        let mut child_streams = child.crt_streams();
+    if spec.inherit_crt {
+        let streams = child.crt_streams();
         let mut drive = child.objects.lock().expect("guest object state");
-        child_streams.close_pipe_ends_for_exit(&mut drive);
+        let previous = std::mem::replace(&mut drive.active_process, child.process_id);
+        streams.count_inherited_pipe_references(&mut drive, &spec.standard_handles);
+        drive.active_process = previous;
     }
-    state
-        .crt_streams()
-        .absorb_child_positions(&child.crt_streams());
-    Some(match run {
-        Ok(startup) => match startup.execution.exit_reason {
-            ExitReason::ProcessExit(status) => {
-                state.forward_child_output(&child.standard_output(), &child.standard_error());
-                status
+    Some(child)
+}
+
+fn run_child_image(
+    child: &Arc<ServicesState>,
+    image: &[u8],
+    imports: ImportRegistry,
+) -> Result<crate::startup::StartupResult, Box<dyn std::error::Error>> {
+    let layout = crate::startup::StartupLayout {
+        image_base: 0x150000000,
+        stack_top: 0x200010000,
+        tls_base: 0x300000000,
+    };
+    let quantum = child
+        .child_quantum
+        .load(std::sync::atomic::Ordering::Relaxed);
+    if child
+        .child_interpreted
+        .load(std::sync::atomic::Ordering::Relaxed)
+    {
+        crate::startup::run_synthetic_startup_interpreted_scheduled(
+            image,
+            layout,
+            imports,
+            Arc::clone(child),
+            CHILD_STEP_BUDGET,
+            quantum,
+            |_| {},
+        )
+    } else {
+        crate::startup::run_synthetic_startup_scheduled_with_budget(
+            image,
+            layout,
+            imports,
+            Arc::clone(child),
+            CHILD_STEP_BUDGET,
+            quantum,
+            crate::pe::DEFAULT_MAPPED_IMAGE_BUDGET,
+            |_| {},
+        )
+    }
+}
+
+fn execute_child(state: &Arc<ServicesState>, child: &Arc<ServicesState>, image: &[u8]) {
+    child.activate_process();
+    if child.exit_status().is_none() {
+        let mut imports = ImportRegistry::new();
+        crate::services::register_standard_services(&mut imports, Arc::clone(child));
+        let status = match run_child_image(child, image, imports) {
+            Ok(startup) => match startup.execution.exit_reason {
+                ExitReason::ProcessExit(code) => code,
+                _ => 3,
+            },
+            Err(_) => 3,
+        };
+        child.exit_process(status);
+    }
+    state.forward_child_output(&child.standard_output(), &child.standard_error());
+}
+
+/// Reserve a process turn before starting its native worker. No guest
+/// instruction executes until the parent yields its current turn.
+pub(crate) fn start_pending_child(state: &Arc<ServicesState>, process_id: u32) -> bool {
+    let Some(spec) = state
+        .pending_children
+        .lock()
+        .expect("pending children")
+        .remove(&process_id)
+    else {
+        return false;
+    };
+    let setup = state
+        .reserve_child_launch()
+        .then(|| state.spawn_image().zip(prepare_child(state, &spec, true)))
+        .flatten();
+    let Some((image, child)) = setup else {
+        state
+            .objects
+            .lock()
+            .expect("guest object state")
+            .close_process_handles(process_id);
+        spec.process.complete(3);
+        return false;
+    };
+    let schedule = Arc::clone(&state.session_schedule);
+    if !schedule.register(process_id) {
+        child.exit_process(3);
+        return false;
+    }
+    let parent = Arc::clone(state);
+    let worker_schedule = Arc::clone(&schedule);
+    let worker_child = Arc::clone(&child);
+    let result = std::thread::Builder::new()
+        .name(format!("xenora-guest-{process_id}"))
+        .spawn(move || {
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                if worker_schedule.claim(process_id) {
+                    execute_child(&parent, &worker_child, &image);
+                } else {
+                    worker_child.exit_process(3);
+                }
+            }));
+            if outcome.is_err() {
+                worker_child.exit_process(3);
             }
-            _ => 3,
-        },
-        Err(_) => 3,
-    })
+            worker_schedule.leave(process_id);
+        });
+    if result.is_err() {
+        schedule.leave(process_id);
+        child.exit_process(3);
+        return false;
+    }
+    true
+}
+
+/// Detached callers retain the bounded run-to-completion launch path.
+pub(crate) fn run_pending_child(
+    state: &Arc<ServicesState>,
+    process_id: u32,
+    _memory: &mut GuestMemory,
+) -> bool {
+    let Some(spec) = state
+        .pending_children
+        .lock()
+        .expect("pending children")
+        .remove(&process_id)
+    else {
+        return false;
+    };
+    if spec
+        .process
+        .ended
+        .load(std::sync::atomic::Ordering::Acquire)
+    {
+        return true;
+    }
+    if state.reserve_child_launch()
+        && let Some((image, child)) = state.spawn_image().zip(prepare_child(state, &spec, false))
+    {
+        execute_child(state, &child, &image);
+        state.activate_process();
+    } else {
+        state
+            .objects
+            .lock()
+            .expect("guest object state")
+            .close_process_handles(process_id);
+        spec.process.complete(3);
+    }
+    true
 }
 
 /// Run the deferred `CreateProcess` child feeding a pipe before the pipe's
@@ -940,18 +1060,39 @@ pub(crate) fn run_pending_writer_for_stream(
     }
 }
 
-/// `_cwait`: collect a `_P_NOWAIT` child. The child finished inside its
-/// spawn, so the wait never blocks: the status is either already there or
-/// the handle is not a child, the documented EINVAL. The return is the
-/// handle itself, as the CRT contract states.
+/// `_cwait`: collect a `_P_NOWAIT` child, waiting cooperatively if its
+/// scheduled process is still alive. Detached spawns already completed.
 pub(super) fn cwait_collect(
-    state: &ServicesState,
+    state: &Arc<ServicesState>,
     memory: &mut GuestMemory,
     teb: u64,
     status_ptr: u64,
     handle: u64,
 ) -> Result<u64, ExitReason> {
     const EINVAL: u32 = 22;
+    if !state
+        .spawn_children
+        .lock()
+        .expect("spawn children")
+        .contains(&handle)
+    {
+        set_errno(memory, teb, EINVAL)?;
+        return Ok(u64::MAX);
+    }
+    let has_process = matches!(
+        state
+            .objects
+            .lock()
+            .expect("guest object state")
+            .owned_handle(handle, state.process_id),
+        Some(super::GuestObject::ChildProcess(_))
+    );
+    if !has_process
+        || super::events::wait_for_single(state, memory, teb, handle, u32::MAX, 0, false)? != 0
+    {
+        set_errno(memory, teb, EINVAL)?;
+        return Ok(u64::MAX);
+    }
     match state.collect_spawn_child(handle) {
         Some(status) => {
             if status_ptr != 0 {
@@ -2113,6 +2254,7 @@ fn windows_form(vfs_path: &str) -> String {
 }
 
 const ENOENT: u32 = 2;
+const ERROR_PATH_NOT_FOUND: u32 = 3;
 
 fn read_crt_string(memory: &GuestMemory, address: u64, limit: u64) -> Result<String, MemoryError> {
     let mut bytes = Vec::new();
@@ -2176,14 +2318,23 @@ pub(super) fn crt_chdir(
     path: u64,
 ) -> Result<u64, ExitReason> {
     let input = read_crt_string(memory, path, 260).map_err(ExitReason::MemoryFault)?;
-    // The working directory stays on the synthetic drive: a name on the
-    // package drive resolves to no directory here.
+    let Some(resolved) = existing_directory(state, &input) else {
+        set_errno(memory, teb, ENOENT)?;
+        return Ok(u64::from(u32::MAX));
+    };
+    crate::peb::set_directory(memory, &windows_form(&resolved)).map_err(ExitReason::MemoryFault)?;
+    state.crt_streams().set_working_directory(resolved);
+    Ok(0)
+}
+
+fn existing_directory(state: &ServicesState, input: &str) -> Option<String> {
+    // The working directory stays on the synthetic drive.
     let resolved = {
         let streams = state.crt_streams();
         streams
-            .package_drive_name(&input)
+            .package_drive_name(input)
             .is_none()
-            .then(|| resolve_directory(&streams.working_directory(), &input))
+            .then(|| resolve_directory(&streams.working_directory(), input))
     };
     let exists = resolved.as_ref().is_some_and(|resolved| {
         resolved.is_empty() || {
@@ -2191,12 +2342,70 @@ pub(super) fn crt_chdir(
             objects.directories.contains(resolved)
         }
     });
-    let Some(resolved) = resolved.filter(|_| exists) else {
-        set_errno(memory, teb, ENOENT)?;
-        return Ok(u64::from(u32::MAX));
+    resolved.filter(|_| exists)
+}
+
+pub(super) fn get_current_directory_typed(
+    state: &ServicesState,
+    memory: &mut GuestMemory,
+    teb: u64,
+    capacity: u32,
+    buffer: u64,
+    wide: bool,
+) -> Result<u32, ExitReason> {
+    let form = windows_form(&state.crt_streams().working_directory());
+    let (bytes, count) = if wide {
+        let units: Vec<_> = form.encode_utf16().chain([0]).collect();
+        let count = units.len() as u32;
+        (
+            units
+                .into_iter()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>(),
+            count,
+        )
+    } else {
+        let mut bytes = form.into_bytes();
+        bytes.push(0);
+        let count = bytes.len() as u32;
+        (bytes, count)
     };
+    if capacity < count {
+        return Ok(count);
+    }
+    if memory.write_bytes(buffer, &bytes).is_err() {
+        return state.fail(teb, super::ERROR_NOACCESS, 0);
+    }
+    Ok(count - 1)
+}
+
+pub(super) fn set_current_directory_typed(
+    state: &ServicesState,
+    memory: &mut GuestMemory,
+    teb: u64,
+    path: u64,
+    wide: bool,
+) -> Result<bool, ExitReason> {
+    let name = if wide {
+        super::files::read_guest_path(memory, path)
+    } else {
+        super::files::read_guest_path_a(memory, path)
+    };
+    let name = match name {
+        Ok(Some(name)) => name,
+        Ok(None) => return state.fail(teb, super::ERROR_INVALID_PARAMETER, false),
+        Err(_) => return state.fail(teb, super::ERROR_NOACCESS, false),
+    };
+    let name = name.strip_prefix("c:").unwrap_or(&name);
+    if name.contains(':') || name.starts_with("\\\\") {
+        return state.fail(teb, ERROR_PATH_NOT_FOUND, false);
+    }
+    let Some(resolved) = existing_directory(state, name) else {
+        return state.fail(teb, ERROR_PATH_NOT_FOUND, false);
+    };
+    crate::peb::set_directory(memory, &windows_form(&resolved)).map_err(ExitReason::MemoryFault)?;
     state.crt_streams().set_working_directory(resolved);
-    Ok(0)
+    Ok(true)
 }
 
 /// The console key input stops the guest honestly: the machine's console

@@ -60,7 +60,7 @@ fn rejected_event_creation_leaves_the_live_handle_table_unchanged() {
     for symbol in ["CreateEventExA", "CreateEventExW"] {
         for (args, error) in [
             ([1, 0, 0, SYNCHRONIZE], 50),
-            ([0, 1, 0, SYNCHRONIZE], 50),
+            ([0, 1, 0, SYNCHRONIZE], 998),
             ([0, 0, 0, 0x8000_0000], 50),
             ([0, 0, 0x8000_0000, SYNCHRONIZE], 87),
         ] {

@@ -595,3 +595,16 @@ with mingw-w64, the calls are imports of `ucrtbase.dll`. It is built at
 `crates/cli/tests/run_program.rs` runs all three through `xenora run`.
 Provenance is as for Gate A2: the source and scripts are Xenora's, and the
 executables are test output that contains mingw-w64 startup code.
+
+## CNG block ciphers and key derivation
+
+`tests/compat_fixtures/cng_cipher_guest.c` (#2916) is an original
+freestanding program that derives an AES-256 key with
+`BCryptDeriveKeyPBKDF2`, chains padded CBC calls through `pbIV`, runs ECB,
+CFB8 and CFB128, and checks the refusals. Built by
+`build-cng-cipher-guest.sh` with Xcode clang and lld, the calls are imports of
+`bcrypt.dll` and `kernel32.dll`. Its expected bytes are copied from NIST
+SP 800-38A and RFC 7914, and from LibreSSL for the padded chain.
+`cargo test -p xenora-loader --test guest_cng_cipher` runs it on the
+interpreter and the ARM64 translator; the exit status names the first failed
+check.

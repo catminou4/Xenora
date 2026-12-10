@@ -2188,7 +2188,7 @@ fn test_guest_event_signaling_through_iat() {
     assert_eq!(wait(manual, 0), u32::MAX as u64);
     assert_eq!(error(), 6);
     assert_eq!(call(kernel, "CreateEventW", &[0, 0, 0, 1]), 0);
-    assert_eq!(error(), 50);
+    assert_eq!(error(), 998);
     let copy = call_service_fixture(
         &state,
         kernel,
@@ -2703,12 +2703,17 @@ fn test_virtual_allocation_release_through_iat() {
     assert_eq!(error, 0);
     assert!(memory.read_u32(address).is_err());
 
+    let (memory, address, error) = run([0, 0x1000, 0x3000, 0x40], None);
+    assert_ne!(address, 0);
+    assert_eq!(error, 0);
+    assert!(memory.fetch_instruction_byte(address).is_ok());
+
     for (args, expected_error) in [
         ([0, 0, 0x3000, 4], 87),
         ([0, u64::MAX, 0x3000, 4], 87),
         ([0, 65 * 1024 * 1024, 0x3000, 4], 8),
         ([0, 0x1000, 0x4000, 4], 87),
-        ([0, 0x1000, 0x3000, 0x40], 87),
+        ([0, 0x1000, 0x3000, 0x80], 87),
         ([IMAGE + 0x1000, 1, 0x3000, 4], 487),
     ] {
         let (_, value, error) = run(args, None);

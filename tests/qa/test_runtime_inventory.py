@@ -91,6 +91,13 @@ class RuntimeInventory(unittest.TestCase):
                 )
             )
 
+    def test_parse_variadic_callback_task_record(self):
+        task, = parse_services_text(
+            CALLBACK_SAMPLE.replace("callback kernel32.dll", "callback_variadic kernel32.dll")
+        )
+        self.assertTrue(task.callback)
+        self.assertEqual(task.signature, "(index: u32, ...) -> u32")
+
     def test_parse_callback_task_record(self):
         services = parse_services_text(SAMPLE + CALLBACK_SAMPLE)
         self.assertEqual(len(services), 4)

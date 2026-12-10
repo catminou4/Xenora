@@ -25,14 +25,14 @@
 //!   reasons do not carry the detail a record needs (which #GP cause, which
 //!   MXCSR flag), and their Windows codes are not on the pages read.
 //! - Faults inside host services, faults with no address, faults in a
-//!   process with no exception directory and faults whose stack has no room
-//!   for the dispatcher still stop the guest as before.
+//!   process with neither an exception directory nor a vectored exception
+//!   handler, and faults whose stack has no room for the dispatcher still stop
+//!   the guest as before.
 //! - A fault no frame accepts stops the guest with the original reason, at
 //!   the faulting instruction. The unhandled-exception filter is not called.
 
 use super::{
-    Dispatch, EXCEPTION_CONTEXT_AT, RECORD_AT, RECORD_SIZE, fault, scratch_below, walk,
-    write_context,
+    Dispatch, EXCEPTION_CONTEXT_AT, RECORD_AT, RECORD_SIZE, fault, scratch_below, write_context,
 };
 use crate::cpu::{CpuState, ExitReason, Register};
 use crate::memory::{GuestMemory, MemoryError};
@@ -41,6 +41,7 @@ const STATUS_BREAKPOINT: u32 = 0x8000_0003;
 const STATUS_ACCESS_VIOLATION: u32 = 0xC000_0005;
 const STATUS_ILLEGAL_INSTRUCTION: u32 = 0xC000_001D;
 const STATUS_INTEGER_DIVIDE_BY_ZERO: u32 = 0xC000_0094;
+const STATUS_GUARD_PAGE_VIOLATION: u32 = 0x8000_0001;
 
 const READ: u64 = 0;
 const WRITE: u64 = 1;
@@ -73,7 +74,23 @@ fn record_for(
                 "execute" => EXECUTE,
                 _ => READ,
             };
-            Some((STATUS_ACCESS_VIOLATION, vec![kind, address]))
+            if required == "guard" {
+                // Guest data accessors disarm the one-shot page before they
+                // surface the fault so a continuation can re-execute the
+                // instruction. Instruction fetches do not have that mutation
+                // point, so consume here too; the second call is harmless.
+                memory.consume_guard_page(address);
+                let kind = if fetch {
+                    EXECUTE
+                } else if write_fault == Some(address) {
+                    WRITE
+                } else {
+                    READ
+                };
+                Some((STATUS_GUARD_PAGE_VIOLATION, vec![kind, address]))
+            } else {
+                Some((STATUS_ACCESS_VIOLATION, vec![kind, address]))
+            }
         }
         ExitReason::IllegalInstruction(0xCC)
             if fetch && matches!(memory.fetch_instruction_byte(cpu.rip), Ok(0xCC)) =>
@@ -107,7 +124,7 @@ pub(crate) fn dispatch_fault(
     cpu: &mut CpuState,
     memory: &mut GuestMemory,
 ) -> Result<(), ExitReason> {
-    if memory.function_tables.is_empty() {
+    if memory.function_tables.is_empty() && memory.vectored_exception_handlers.is_empty() {
         return Err(reason);
     }
     let Some((code, parameters)) = record_for(reason, fetch, cpu, memory) else {
@@ -132,7 +149,7 @@ pub(crate) fn dispatch_fault(
     }
     let origin = cpu.clone();
     write_context(memory, scratch + EXCEPTION_CONTEXT_AT, &origin)?;
-    walk(Dispatch::search(origin, scratch, fetch), cpu, memory)
+    super::start_search(Dispatch::search(origin, scratch, fetch), cpu, memory)
 }
 
 #[cfg(test)]
@@ -301,5 +318,24 @@ mod tests {
             Err(ExitReason::DivideError)
         );
         assert_eq!(cpu, before);
+    }
+    #[test]
+    fn vectored_handlers_run_even_without_a_function_table() {
+        let mut memory = memory_with(&[0x90]);
+        memory
+            .map_region(0x8000, 0x8000, MemoryPermissions::READ_WRITE)
+            .unwrap();
+        memory
+            .vectored_exception_handlers
+            .push(crate::exceptions::VectoredHandler {
+                handle: 1,
+                entry: 0x1000,
+            });
+        let mut cpu = CpuState::new(0x1000, 0xF000);
+
+        dispatch_fault(ExitReason::DivideError, false, &mut cpu, &mut memory).unwrap();
+
+        assert_eq!(cpu.rip, 0x1000);
+        assert!(!memory.vectored_frames.is_empty());
     }
 }

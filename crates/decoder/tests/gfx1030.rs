@@ -2029,7 +2029,12 @@ fn reference_op(instruction: Instruction) -> Op {
             sampler,
             dmask,
         },
-        Instruction::Export { .. } | Instruction::Interpolate { .. } => {
+        Instruction::Export { .. }
+        | Instruction::Interpolate { .. }
+        | Instruction::ExportNull
+        | Instruction::GraphicsCompareX { .. }
+        | Instruction::ImageSampleGraphics { .. }
+        | Instruction::ImageGetResInfoGraphics { .. } => {
             panic!("compute reference matrix received a graphics instruction")
         }
 

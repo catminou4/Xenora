@@ -404,7 +404,7 @@ impl NativeCompute {
         fragment: &ProtocolObject<dyn objc2_metal::MTLFunction>,
     ) -> Result<Retained<ProtocolObject<dyn MTLRenderPipelineState>>, MetalError> {
         let key = graphics_pipeline_key(pass)?;
-        self.cached_render_pipeline(key, pass.source, pass.entries, || {
+        self.cached_render_pipeline(key, pass.source, &pass.entries, || {
             let descriptor = MTLRenderPipelineDescriptor::new();
             descriptor.setVertexFunction(Some(vertex));
             descriptor.setFragmentFunction(Some(fragment));

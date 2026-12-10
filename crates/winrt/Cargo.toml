@@ -1,0 +1,10 @@
+[package]
+name = "xenora-winrt"
+description = "Bounded, original WinRT data primitives"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true

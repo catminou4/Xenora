@@ -1780,13 +1780,17 @@ impl StandardStreams {
 
     /// `_dup` and `_dup2` (#459). The duplication shares the file position,
     /// as the CRT's does; the standard descriptors duplicate as any other.
-    pub(super) fn duplicate_descriptor(&mut self, fd: i32) -> Outcome<i32> {
+    pub(super) fn duplicate_descriptor(
+        &mut self,
+        drive: &mut ObjectState,
+        fd: i32,
+    ) -> Outcome<i32> {
         if fd < 0 {
             return Ok(Err(Failed(-1, EBADF)));
         }
         Ok(self
             .opened
-            .descriptor_duplicate(fd as u32)
+            .descriptor_duplicate(drive, fd as u32)
             .map(|fd| fd as i32)
             .map_err(|errno| Failed(-1, errno)))
     }
@@ -3463,7 +3467,10 @@ mod tests {
             .expect("direct write");
         // The shell's redirection frame saves stdout before rewiring it:
         // the duplication happens while 1 is still the standard stream.
-        let saved = streams.opened.descriptor_duplicate(1).expect("save stdout");
+        let saved = streams
+            .opened
+            .descriptor_duplicate(&mut drive, 1)
+            .expect("save stdout");
         // Dup2 the file onto 1: writes through the stdout stream must reach
         // the file rather than the capture.
         streams

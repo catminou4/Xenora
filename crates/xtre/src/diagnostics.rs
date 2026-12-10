@@ -312,6 +312,7 @@ fn exit_reason_code(reason: ExitReason) -> &'static str {
         ExitReason::GeneralProtection => "general-protection",
         ExitReason::SimdException => "simd-exception",
         ExitReason::ServiceAbiViolation => "service-abi-violation",
+        ExitReason::ServiceRaised(_) => "service-raised-exception",
         ExitReason::ProcessExit(_) => "process-exit",
         ExitReason::GuestBlocked => "guest-blocked",
         ExitReason::GuestYield => "guest-yield",

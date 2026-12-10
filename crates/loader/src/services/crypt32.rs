@@ -5,8 +5,8 @@
 //!
 //! Clean-room sources are the public Microsoft Learn reference pages for
 //! wincrypt.h and dpapi.h. There is no macOS or Windows keychain access, no
-//! system certificate store, no X.509 chain validation and no network
-//! revocation checking. DPAPI protection is authenticated local encryption
+//! host system certificate store or network revocation checking. Explicit
+//! session trust anchors and bounded X.509 chain validation live in `chain`. DPAPI protection is authenticated local encryption
 //! scoped to this process session; it is not the Windows user or machine
 //! credential store and protects nothing across host reboots.
 
@@ -19,6 +19,12 @@ use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes256Gcm, Key, Nonce};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+use xenora_tls::{pk::SigningKey, x509::Certificate};
+
+mod chain;
+pub(crate) use chain::*;
+mod pfx;
+pub(crate) use pfx::*;
 
 const ERROR_INVALID_DATA: u32 = 13;
 const ERROR_INVALID_PARAMETER: u32 = 87;
@@ -26,6 +32,7 @@ const ERROR_NOT_ENOUGH_MEMORY: u32 = 8;
 const ERROR_MORE_DATA: u32 = 234;
 const ERROR_INVALID_USER_BUFFER: u32 = 1784;
 const ERROR_NOT_SUPPORTED: u32 = 50;
+const CRYPT_E_NOT_FOUND: u32 = 0x8009_2004;
 const CRYPT_E_EXISTS: u32 = 0x8009_2005;
 const CRYPT_E_PENDING_CLOSE: u32 = 0x8009_200F;
 
@@ -68,7 +75,7 @@ const CERT_STORE_PROV_SYSTEM_W: u64 = 10;
 const CERT_STORE_PROV_SYSTEM_REGISTRY_A: u64 = 12;
 const CERT_STORE_PROV_SYSTEM_REGISTRY_W: u64 = 13;
 const X509_ASN_ENCODING: u32 = 1;
-const PKCS_7_ASN_ENCODING: u32 = 2;
+const PKCS_7_ASN_ENCODING: u32 = 0x0001_0000;
 const CERT_CLOSE_STORE_FORCE_FLAG: u32 = 0x1;
 const CERT_CLOSE_STORE_CHECK_FLAG: u32 = 0x2;
 const CERT_STORE_ADD_NEW: u32 = 1;
@@ -77,6 +84,9 @@ const CERT_STORE_ADD_REPLACE_EXISTING: u32 = 3;
 const CERT_STORE_ADD_ALWAYS: u32 = 4;
 const CERT_FIND_ANY: u32 = 0;
 const CERT_FIND_SHA1_HASH: u32 = 0x1 << 16;
+const CERT_FIND_SUBJECT_STR_A: u32 = (7 << 16) | 7;
+const CERT_FIND_SUBJECT_STR_W: u32 = (8 << 16) | 7;
+const CERT_FIND_ISSUER_NAME: u32 = (2 << 16) | 4;
 const CERT_CONTEXT_GUEST_BYTES: u64 = 40;
 const MAX_CERT_STORES: usize = 64;
 const MAX_CERTS_PER_STORE: usize = 256;
@@ -89,6 +99,10 @@ struct CertStore {
     #[allow(dead_code)]
     encoding: u32,
     certs: Vec<Vec<u8>>,
+    root: bool,
+    disallowed: bool,
+    pfx_keys: BTreeMap<Vec<u8>, pfx::Association>,
+    pfx_attributes: BTreeMap<Vec<u8>, xenora_cng::pkcs12::Attributes>,
 }
 
 struct CertContext {
@@ -97,9 +111,13 @@ struct CertContext {
     #[allow(dead_code)]
     encoding: u32,
     der_guest: u64,
+    info_guest: u64,
     #[allow(dead_code)]
     der_len: u32,
     references: u32,
+    der: Vec<u8>,
+    signing_key: Option<SigningKey>,
+    pfx_key: Option<pfx::Association>,
 }
 
 pub(crate) struct Crypt32State {
@@ -107,6 +125,9 @@ pub(crate) struct Crypt32State {
     next_store: u64,
     stores: BTreeMap<u64, CertStore>,
     contexts: BTreeMap<u64, CertContext>,
+    roots: Vec<Vec<u8>>,
+    disallowed: Vec<Vec<u8>>,
+    chains: BTreeMap<u64, chain::ChainContext>,
 }
 
 impl Default for Crypt32State {
@@ -116,11 +137,14 @@ impl Default for Crypt32State {
             next_store: FIRST_STORE_HANDLE,
             stores: BTreeMap::new(),
             contexts: BTreeMap::new(),
+            roots: Vec::new(),
+            disallowed: Vec::new(),
+            chains: BTreeMap::new(),
         }
     }
 }
 
-fn fill_random(bytes: &mut [u8]) -> Result<(), ()> {
+pub(crate) fn fill_random(bytes: &mut [u8]) -> Result<(), ()> {
     use std::io::Read;
     let mut source = std::fs::File::open("/dev/urandom").map_err(|_| ())?;
     source.read_exact(bytes).map_err(|_| ())
@@ -1143,8 +1167,34 @@ pub(crate) fn cert_open_store_typed(
     para: u64,
 ) -> Result<u64, ExitReason> {
     let fail = |error| state.fail(teb, error, 0);
-    if para != 0 || crypt_prov != 0 {
+    if crypt_prov != 0 {
         return fail(ERROR_INVALID_PARAMETER);
+    }
+    let system_provider = matches!(
+        provider,
+        CERT_STORE_PROV_SYSTEM_A
+            | CERT_STORE_PROV_SYSTEM_W
+            | CERT_STORE_PROV_SYSTEM_REGISTRY_A
+            | CERT_STORE_PROV_SYSTEM_REGISTRY_W
+    );
+    let mut root = false;
+    let mut disallowed = false;
+    if para != 0 {
+        if !system_provider {
+            return fail(ERROR_INVALID_PARAMETER);
+        }
+        let wide = matches!(
+            provider,
+            CERT_STORE_PROV_SYSTEM_W | CERT_STORE_PROV_SYSTEM_REGISTRY_W
+        );
+        let Some(name) = chain::read_text(memory, para, wide, 64) else {
+            return fail(ERROR_INVALID_PARAMETER);
+        };
+        root = name.eq_ignore_ascii_case("ROOT");
+        disallowed = name.eq_ignore_ascii_case("Disallowed");
+        if !root && !disallowed {
+            return fail(ERROR_NOT_SUPPORTED);
+        }
     }
     let memory_provider = if provider < 0x1_0000 {
         matches!(
@@ -1162,7 +1212,14 @@ pub(crate) fn cert_open_store_typed(
     if !memory_provider {
         return fail(ERROR_NOT_SUPPORTED);
     }
-    if flags != 0 && flags & 0xffff == 0 && flags > 0xffff {
+    if (root || disallowed) && !matches!(flags, 0 | 0x10000) {
+        return fail(ERROR_NOT_SUPPORTED);
+    }
+    if flags != 0
+        && flags & 0xffff == 0
+        && flags > 0xffff
+        && !((root || disallowed) && flags == 0x10000)
+    {
         return fail(ERROR_INVALID_PARAMETER);
     }
     let mut crypt = state.crypt32.lock().expect("crypt32 state");
@@ -1173,11 +1230,22 @@ pub(crate) fn cert_open_store_typed(
     crypt.next_store += 1;
     // System providers are empty local memory stores: Xenora exposes no macOS
     // or Windows system certificate databases.
+    let certs = if root {
+        crypt.roots.clone()
+    } else if disallowed {
+        crypt.disallowed.clone()
+    } else {
+        Vec::new()
+    };
     crypt.stores.insert(
         handle,
         CertStore {
             encoding: encoding as u32,
-            certs: Vec::new(),
+            certs,
+            root,
+            disallowed,
+            pfx_keys: BTreeMap::new(),
+            pfx_attributes: BTreeMap::new(),
         },
     );
     Ok(handle)
@@ -1193,6 +1261,7 @@ fn live_contexts_in_store(crypt: &Crypt32State, store: u64) -> usize {
 
 pub(crate) fn cert_close_store_typed(
     state: &ServicesState,
+    memory: &mut GuestMemory,
     teb: u64,
     store: u64,
     flags: u64,
@@ -1207,7 +1276,17 @@ pub(crate) fn cert_close_store_typed(
     }
     let flags32 = flags as u32;
     if flags32 & CERT_CLOSE_STORE_FORCE_FLAG != 0 {
-        crypt.contexts.retain(|_, context| context.store != store);
+        let retired: Vec<_> = crypt
+            .contexts
+            .iter()
+            .filter(|(_, context)| context.store == store)
+            .map(|(&address, _)| address)
+            .collect();
+        for address in retired {
+            if let Some(context) = crypt.contexts.remove(&address) {
+                free_context_memory(memory, address, context.der_guest, context.info_guest);
+            }
+        }
         return Ok(true);
     }
     // Contexts keep their own copies and stay valid; the store object itself
@@ -1243,16 +1322,37 @@ fn create_context(
         memory.release_heap_allocation(PROCESS_HEAP, der_guest);
         return Ok(0);
     }
-    memory
+    let info_guest = if let Ok(cert) = Certificate::parse(der) {
+        match chain::allocate_cert_info(memory, &cert) {
+            Ok(address) if address != 0 => address,
+            _ => {
+                memory.release_heap_allocation(PROCESS_HEAP, context_guest);
+                memory.release_heap_allocation(PROCESS_HEAP, der_guest);
+                return Ok(0);
+            }
+        }
+    } else {
+        // Preserve the legacy memory-store shape-only fixture contract.
+        0
+    };
+    if let Err(error) = memory
         .write_bytes(der_guest, der)
         .and_then(|_| memory.write_u32(context_guest, encoding))
         .and_then(|_| memory.write_u32(context_guest + 4, 0))
         .and_then(|_| memory.write_u64(context_guest + 8, der_guest))
         .and_then(|_| memory.write_u32(context_guest + 16, der.len() as u32))
         .and_then(|_| memory.write_u32(context_guest + 20, 0))
-        .and_then(|_| memory.write_u64(context_guest + 24, 0))
+        .and_then(|_| memory.write_u64(context_guest + 24, info_guest))
         .and_then(|_| memory.write_u64(context_guest + 32, store))
-        .map_err(ExitReason::MemoryFault)?;
+    {
+        free_context_memory(memory, context_guest, der_guest, info_guest);
+        return Err(ExitReason::MemoryFault(error));
+    }
+    let pfx_key = crypt
+        .stores
+        .get(&store)
+        .and_then(|entry| entry.pfx_keys.get(der))
+        .cloned();
     crypt.contexts.insert(
         context_guest,
         CertContext {
@@ -1260,15 +1360,27 @@ fn create_context(
             index,
             encoding,
             der_guest,
+            info_guest,
             der_len: der.len() as u32,
             references: 1,
+            der: der.to_vec(),
+            signing_key: None,
+            pfx_key,
         },
     );
     let _ = state;
     Ok(context_guest)
 }
 
-fn free_context_memory(memory: &mut GuestMemory, context_guest: u64, der_guest: u64) {
+fn free_context_memory(
+    memory: &mut GuestMemory,
+    context_guest: u64,
+    der_guest: u64,
+    info_guest: u64,
+) {
+    if info_guest != 0 {
+        memory.release_heap_allocation(PROCESS_HEAP, info_guest);
+    }
     memory.release_heap_allocation(PROCESS_HEAP, context_guest);
     memory.release_heap_allocation(PROCESS_HEAP, der_guest);
 }
@@ -1298,48 +1410,43 @@ pub(crate) fn cert_add_encoded_certificate_to_store_typed(
     if !basic_der_shape(&der) {
         return fail(ERROR_INVALID_DATA);
     }
+    if context_out != 0 && memory.check_write(context_out, 8).is_err() {
+        return fail(ERROR_INVALID_PARAMETER);
+    }
     let mut crypt = state.crypt32.lock().expect("crypt32 state");
+    let Some(entry) = crypt.stores.get(&store) else {
+        return fail(ERROR_INVALID_PARAMETER);
+    };
+    let root = entry.root;
+    let disallowed = entry.disallowed;
+    if (root || disallowed) && Certificate::parse(&der).is_err() {
+        return fail(ERROR_INVALID_DATA);
+    }
     let position = {
         let Some(entry) = crypt.stores.get(&store) else {
             return fail(ERROR_INVALID_PARAMETER);
         };
         entry.certs.iter().position(|existing| *existing == der)
     };
-    let add_index = {
-        let entry = crypt.stores.get_mut(&store).expect("store checked");
-        let exists = position.is_some();
-        match disposition as u32 {
-            CERT_STORE_ADD_ALWAYS => {
-                if entry.certs.len() >= MAX_CERTS_PER_STORE {
-                    return fail(ERROR_NOT_ENOUGH_MEMORY);
-                }
-                entry.certs.push(der.clone());
-                entry.certs.len() - 1
-            }
-            CERT_STORE_ADD_NEW => {
-                if exists {
-                    return state.fail(teb, CRYPT_E_EXISTS, false);
-                }
-                if entry.certs.len() >= MAX_CERTS_PER_STORE {
-                    return fail(ERROR_NOT_ENOUGH_MEMORY);
-                }
-                entry.certs.push(der.clone());
-                entry.certs.len() - 1
-            }
-            CERT_STORE_ADD_REPLACE_EXISTING | CERT_STORE_ADD_USE_EXISTING | 0 => {
-                if exists {
-                    position.unwrap()
-                } else {
-                    if entry.certs.len() >= MAX_CERTS_PER_STORE {
-                        return fail(ERROR_NOT_ENOUGH_MEMORY);
-                    }
-                    entry.certs.push(der.clone());
-                    entry.certs.len() - 1
-                }
-            }
-            _ => return fail(ERROR_INVALID_PARAMETER),
+    let count = entry.certs.len();
+    let add_index = match disposition as u32 {
+        CERT_STORE_ADD_ALWAYS => count,
+        CERT_STORE_ADD_NEW if position.is_some() => return fail(CRYPT_E_EXISTS),
+        CERT_STORE_ADD_NEW => count,
+        CERT_STORE_ADD_REPLACE_EXISTING | CERT_STORE_ADD_USE_EXISTING | 0 => {
+            position.unwrap_or(count)
         }
+        _ => return fail(ERROR_INVALID_PARAMETER),
     };
+    let limit = if root || disallowed {
+        64
+    } else {
+        MAX_CERTS_PER_STORE
+    };
+    if add_index == count && count >= limit {
+        return fail(ERROR_NOT_ENOUGH_MEMORY);
+    }
+    // Allocate the requested context before publishing a trust-store change.
     if context_out != 0 {
         let context = create_context(
             state, memory, &mut crypt, store, add_index, encoding32, &der,
@@ -1347,9 +1454,37 @@ pub(crate) fn cert_add_encoded_certificate_to_store_typed(
         if context == 0 {
             return fail(ERROR_NOT_ENOUGH_MEMORY);
         }
-        memory
-            .write_u64(context_out, context)
-            .map_err(ExitReason::MemoryFault)?;
+        if let Err(error) = memory.write_u64(context_out, context) {
+            release_context_locked(&mut crypt, memory, context);
+            return Err(ExitReason::MemoryFault(error));
+        }
+    }
+    if add_index == count {
+        crypt
+            .stores
+            .get_mut(&store)
+            .expect("store checked")
+            .certs
+            .push(der);
+    }
+    if root {
+        crypt.roots = crypt.stores.get(&store).expect("root store").certs.clone();
+        let roots = crypt.roots.clone();
+        for entry in crypt.stores.values_mut().filter(|entry| entry.root) {
+            entry.certs.clone_from(&roots);
+        }
+    }
+    if disallowed {
+        crypt.disallowed = crypt
+            .stores
+            .get(&store)
+            .expect("disallowed store")
+            .certs
+            .clone();
+        let blocked = crypt.disallowed.clone();
+        for entry in crypt.stores.values_mut().filter(|entry| entry.disallowed) {
+            entry.certs.clone_from(&blocked);
+        }
     }
     Ok(true)
 }
@@ -1380,43 +1515,68 @@ fn enum_or_find(
         }
         context.index + 1
     };
-    let hash_wanted = if find_type == CERT_FIND_SHA1_HASH {
-        if find_para == 0 {
-            return fail(ERROR_INVALID_PARAMETER);
+    if prev != 0 {
+        release_context_locked(&mut crypt, memory, prev);
+    }
+    enum Find {
+        Any,
+        Hash(Vec<u8>),
+        Subject(String),
+        Issuer(Vec<u8>),
+    }
+    let criteria = match find_type {
+        CERT_FIND_ANY => Find::Any,
+        CERT_FIND_SHA1_HASH | CERT_FIND_ISSUER_NAME => {
+            let Some((len, data)) = read_blob_soft(memory, find_para) else {
+                return fail(ERROR_INVALID_PARAMETER);
+            };
+            if (find_type == CERT_FIND_SHA1_HASH && len != 20)
+                || len == 0
+                || len as usize > MAX_CERT_BYTES
+            {
+                return fail(ERROR_INVALID_PARAMETER);
+            }
+            let Some(bytes) = read_guest_soft(memory, data, len as usize) else {
+                return fail(ERROR_INVALID_PARAMETER);
+            };
+            if find_type == CERT_FIND_SHA1_HASH {
+                Find::Hash(bytes)
+            } else {
+                Find::Issuer(bytes)
+            }
         }
-        let Some((len, data)) = read_blob_soft(memory, find_para) else {
-            return fail(ERROR_INVALID_PARAMETER);
-        };
-        if len != 20 {
-            return fail(ERROR_INVALID_PARAMETER);
+        CERT_FIND_SUBJECT_STR_A | CERT_FIND_SUBJECT_STR_W => {
+            let Some(name) = chain::read_text(
+                memory,
+                find_para,
+                find_type == CERT_FIND_SUBJECT_STR_W,
+                1024,
+            ) else {
+                return fail(ERROR_INVALID_PARAMETER);
+            };
+            Find::Subject(name.to_lowercase())
         }
-        let Some(hash) = read_guest_soft(memory, data, 20) else {
-            return fail(ERROR_INVALID_PARAMETER);
-        };
-        Some(hash)
-    } else if find_type == CERT_FIND_ANY {
-        None
-    } else {
-        return fail(ERROR_NOT_SUPPORTED);
+        _ => return fail(ERROR_NOT_SUPPORTED),
     };
     let found = {
         let entry = crypt.stores.get(&store).expect("store checked");
         (start..entry.certs.len()).find(|&index| {
-            hash_wanted.as_ref().is_none_or(|hash| {
-                use sha1::Digest as _;
-                let digest: [u8; 20] = sha1::Sha1::digest(&entry.certs[index]).into();
-                digest[..] == hash[..]
-            })
+            let bytes = &entry.certs[index];
+            match &criteria {
+                Find::Any => true,
+                Find::Hash(hash) => sha1::Sha1::digest(bytes)[..] == hash[..],
+                Find::Subject(name) => Certificate::parse(bytes)
+                    .ok()
+                    .and_then(|cert| cert.common_name)
+                    .is_some_and(|cn| cn.to_lowercase().contains(name)),
+                Find::Issuer(name) => {
+                    Certificate::parse(bytes).is_ok_and(|cert| cert.issuer == *name)
+                }
+            }
         })
     };
-    // Enumeration and find consume the previous context exactly as documented.
-    if prev != 0
-        && let Some(context) = crypt.contexts.remove(&prev)
-    {
-        free_context_memory(memory, prev, context.der_guest);
-    }
     let Some(index) = found else {
-        return Ok(0);
+        return fail(CRYPT_E_NOT_FOUND);
     };
     let der = crypt.stores.get(&store).expect("store").certs[index].clone();
     create_context(
@@ -1488,8 +1648,27 @@ pub(crate) fn cert_duplicate_certificate_context_typed(
     let Some(context) = crypt.contexts.get_mut(&context_guest) else {
         return state.fail(teb, ERROR_INVALID_PARAMETER, 0);
     };
-    context.references = context.references.saturating_add(1);
+    let Some(next) = context.references.checked_add(1) else {
+        return state.fail(teb, ERROR_NOT_ENOUGH_MEMORY, 0);
+    };
+    context.references = next;
     Ok(context_guest)
+}
+
+fn release_context_locked(
+    crypt: &mut Crypt32State,
+    memory: &mut GuestMemory,
+    context_guest: u64,
+) -> bool {
+    let Some(context) = crypt.contexts.get_mut(&context_guest) else {
+        return false;
+    };
+    context.references -= 1;
+    if context.references == 0 {
+        let context = crypt.contexts.remove(&context_guest).expect("context");
+        free_context_memory(memory, context_guest, context.der_guest, context.info_guest);
+    }
+    true
 }
 
 pub(crate) fn cert_free_certificate_context_typed(
@@ -1501,19 +1680,9 @@ pub(crate) fn cert_free_certificate_context_typed(
         return Ok(true);
     }
     let mut crypt = state.crypt32.lock().expect("crypt32 state");
-    let Some(context) = crypt.contexts.get_mut(&context_guest) else {
-        return Ok(true);
-    };
-    context.references = context.references.saturating_sub(1);
-    if context.references == 0 {
-        let context = crypt.contexts.remove(&context_guest).expect("context");
-        free_context_memory(memory, context_guest, context.der_guest);
-    }
-    Ok(true)
+    Ok(release_context_locked(&mut crypt, memory, context_guest))
 }
 
-// The PKCS#7 message encoding bit is accepted in encoding-type fields but no
-// PKCS#7 decoding exists; it is documented rather than rejected because the
-// public contract treats the pair as a bitmask.
+// Encoding-type fields are public bitmasks; PKCS#7 verification is in chain.rs.
 const _: u32 = PKCS_7_ASN_ENCODING;
 const _: u32 = CRYPT_STRING_STRICT;

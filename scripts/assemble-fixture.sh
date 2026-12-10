@@ -15,6 +15,8 @@ mode=${1:-}
 fixtures='add bitwise-branch float-exact or shifts ashr
     mubuf-subdword-load mubuf-subdword-store
     x9-constant-vs x9-constant-ps x9-varying-vs x9-varying-ps x9-multivarying-vs x9-multivarying-ps x9-mrt-ps x9-depth-ps x9-transform-vs x9-cbv-ps x9-mvp-vs x9-sample-ps
+    x9-instanced-vs x9-multi-sample-ps x9-sample-d-gather-resinfo-ps x9-instance-id-ps x9-invalid-sample-ps
+    x9-cmpx-ps x9-shadow-ps x9-shadow-array-cube-ps x9-shadow-main-ps x9-shadow-depth-ps x9-shadow-sampled-vs x9-array-cube-ps
     x9-mrt4-depth-ps x9-mrt4-long-cbv-ps x9-mrt-cbv-vs x9-mrt-sample-ps
     x9-half-vs x9-half-ps x9-int-ps x9-packed-ps x9-frexp-ps x9-f16-alu-ps x9-packed-sel-ps x9-vop3-f16-ps x9-vop3-fma-ps x9-vop3-ldexp-ps x9-vop3-min3-ps x9-vop3-med3-ps x9-vop3-pack-ps x9-vop3-max-ps x9-vop3-unary-ps x9-vop3-cvt-ps x9-vop3-round-ps x9-vop3-flr-rpi-ps
     scalar-alu vector-compare scalar-logic scalar-compare scalar-unary scalar-saveexec

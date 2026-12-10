@@ -47,6 +47,17 @@ pub enum ComputeOutputMemory {
     FlatAperture,
 }
 
+/// Texture view required by a translated graphics stage's sampling operations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GraphicsTextureKind {
+    Color2d,
+    Color2dArray,
+    ColorCube,
+    Depth2d,
+    Depth2dArray,
+    DepthCube,
+}
+
 #[derive(Debug)]
 pub struct CompiledShader {
     pub disassembly: String,
@@ -67,8 +78,32 @@ pub struct CompiledShader {
     pub graphics_color_count: usize,
     /// Whether the fragment stage exports depth (MRTZ).
     pub graphics_writes_depth: bool,
-    /// Whether the fragment stage uses texture and sampler slot zero.
+    /// Whether the fragment stage uses any texture slot.
     pub graphics_uses_texture: bool,
+    /// Bit mask of required translated fragment texture slots (t0-t3).
+    pub graphics_texture_mask: u8,
+    /// Bit mask of required translated fragment sampler slots (s0-s3).
+    pub graphics_sampler_mask: u8,
+    /// Exact translated fragment texture-view types (t0-t3).
+    pub graphics_texture_kinds: [Option<GraphicsTextureKind>; 4],
+    /// Exact translated vertex texture-view types (t0-t3).
+    pub graphics_vertex_texture_kinds: [Option<GraphicsTextureKind>; 4],
+    /// Required vertex SRV slots.
+    pub graphics_vertex_texture_mask: u8,
+    /// Required vertex sampler slots.
+    pub graphics_vertex_sampler_mask: u8,
+    /// Fragment sampler slots that must use comparison filtering.
+    pub graphics_comparison_sampler_mask: u8,
+    /// Vertex sampler slots that must use comparison filtering.
+    pub graphics_vertex_comparison_sampler_mask: u8,
+    /// Fragment comparison slots that require a single-mip view.
+    pub graphics_implicit_comparison_texture_mask: u8,
+    /// Whether vertex sampling requires the per-sampler LOD-bias buffer.
+    pub graphics_vertex_uses_lod_bias: bool,
+    /// Whether the vertex stage reads the optional instance attribute buffer.
+    pub graphics_uses_instance_attributes: bool,
+    /// Whether fragment sampling requires the per-sampler LOD bias buffer.
+    pub graphics_uses_lod_bias: bool,
 }
 
 /// Optional translation passes applied after verification.
@@ -3387,6 +3422,18 @@ pub fn compile_with(
         graphics_color_count: 0,
         graphics_writes_depth: false,
         graphics_uses_texture: false,
+        graphics_texture_mask: 0,
+        graphics_sampler_mask: 0,
+        graphics_texture_kinds: [None; 4],
+        graphics_vertex_texture_kinds: [None; 4],
+        graphics_vertex_texture_mask: 0,
+        graphics_vertex_sampler_mask: 0,
+        graphics_comparison_sampler_mask: 0,
+        graphics_vertex_comparison_sampler_mask: 0,
+        graphics_implicit_comparison_texture_mask: 0,
+        graphics_vertex_uses_lod_bias: false,
+        graphics_uses_instance_attributes: false,
+        graphics_uses_lod_bias: false,
     })
 }
 
@@ -4682,7 +4729,12 @@ fn lift(decoded: &[DecodedInstruction], code_len: usize) -> Result<Vec<(usize, O
             Instruction::ScalarBufferLoad { resource, .. } if resource != 0 => {
                 "unsupported resource or buffer index"
             }
-            Instruction::Export { .. } | Instruction::Interpolate { .. } => {
+            Instruction::Export { .. }
+            | Instruction::ExportNull
+            | Instruction::GraphicsCompareX { .. }
+            | Instruction::ImageSampleGraphics { .. }
+            | Instruction::ImageGetResInfoGraphics { .. }
+            | Instruction::Interpolate { .. } => {
                 "graphics instruction is unsupported in a compute fixture"
             }
             Instruction::ImageLoad { resource, .. }
@@ -7848,7 +7900,12 @@ fn lift(decoded: &[DecodedInstruction], code_len: usize) -> Result<Vec<(usize, O
                 ds_seen = true;
                 continue;
             }
-            Instruction::Export { .. } | Instruction::Interpolate { .. } => {
+            Instruction::Export { .. }
+            | Instruction::ExportNull
+            | Instruction::GraphicsCompareX { .. }
+            | Instruction::ImageSampleGraphics { .. }
+            | Instruction::ImageGetResInfoGraphics { .. }
+            | Instruction::Interpolate { .. } => {
                 return Err(error(
                     "graphics instruction is unsupported in a compute fixture",
                 ));

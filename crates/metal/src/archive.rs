@@ -16,7 +16,8 @@ use objc2::runtime::ProtocolObject;
 use objc2_foundation::{NSArray, NSString, NSURL};
 use objc2_metal::{
     MTLBinaryArchive, MTLBinaryArchiveDescriptor, MTLComputePipelineDescriptor,
-    MTLComputePipelineState, MTLDevice, MTLFunction, MTLPipelineOption,
+    MTLComputePipelineState, MTLDevice, MTLFunction, MTLMeshRenderPipelineDescriptor,
+    MTLPipelineOption, MTLRenderPipelineState,
 };
 
 use crate::compute::MetalError;
@@ -151,6 +152,51 @@ impl PipelineBinaryArchive {
                 })?;
             self.stats.recorded_functions = self.stats.recorded_functions.saturating_add(1);
             Ok(())
+        })
+    }
+
+    /// Records the object, mesh and fragment functions referenced by `descriptor`.
+    pub fn add_mesh_pipeline(
+        &mut self,
+        descriptor: &MTLMeshRenderPipelineDescriptor,
+    ) -> Result<(), MetalError> {
+        autoreleasepool(|_| {
+            self.archive
+                .addMeshRenderPipelineFunctionsWithDescriptor_error(descriptor)
+                .map_err(|error| {
+                    MetalError::new(
+                        "addMeshRenderPipelineFunctionsWithDescriptor",
+                        error.localizedDescription().to_string(),
+                    )
+                })?;
+            self.stats.recorded_functions = self.stats.recorded_functions.saturating_add(1);
+            Ok(())
+        })
+    }
+
+    /// Builds a mesh pipeline state searching this binary archive first.
+    pub fn compile_mesh_pipeline(
+        &mut self,
+        device: &ProtocolObject<dyn MTLDevice>,
+        descriptor: &MTLMeshRenderPipelineDescriptor,
+    ) -> Result<Retained<ProtocolObject<dyn MTLRenderPipelineState>>, MetalError> {
+        autoreleasepool(|_| {
+            let archive_ref: &ProtocolObject<dyn MTLBinaryArchive> = &self.archive;
+            let archives = NSArray::from_slice(&[archive_ref]);
+            descriptor.setBinaryArchives(Some(&archives));
+            self.stats.archive_lookups = self.stats.archive_lookups.saturating_add(1);
+            device
+                .newRenderPipelineStateWithMeshDescriptor_options_reflection_error(
+                    descriptor,
+                    MTLPipelineOption::None,
+                    None,
+                )
+                .map_err(|error| {
+                    MetalError::new(
+                        "newRenderPipelineStateWithMeshDescriptor",
+                        error.localizedDescription().to_string(),
+                    )
+                })
         })
     }
 

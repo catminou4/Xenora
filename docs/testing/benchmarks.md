@@ -76,6 +76,26 @@ cargo build --release -p xenora-benchmarks
 MTL_DEBUG_LAYER=0 MTL_SHADER_VALIDATION=0 ./target/release/xenora-bench --reps 7
 ```
 
+
+## Bounded mesh-path comparison
+
+`cargo bench --locked -p xenora-benchmarks --bench mesh_paths` compares three
+fixed 8 by 8 synthetic render witnesses on native Metal: one indexed triangle
+draw, one classic non-indexed indirect-command-buffer triangle draw, and one
+object/mesh/fragment dispatch. Every warm-up and timed iteration must reproduce
+the CPU-reference image exactly before its timing is accepted. These witnesses
+are intentionally tiny and are not identical shader workloads; the reported
+host-synchronous milliseconds primarily expose submission/readback overhead,
+not raster throughput. Numbers are local host evidence only.
+
+A local Apple M1 Max release run with default validation environment produced
+30 timed samples after five warm-ups per case: indexed direct median 1.0984 ms
+(minimum 0.4604 ms), classic indirect one-command median 1.1062 ms (minimum
+0.5015 ms), and mesh direct median 2.6608 ms (minimum 0.7742 ms). Because other
+processes were active on the host and validation settings were only the default
+environment, this run is a correctness-gated local baseline, not a controlled
+performance result or an optimization conclusion.
+
 ## Metal binary32 intrinsic precision probes
 
 On Apple Silicon with macOS 15 or later, Xcode 16 or later and Python 3, run

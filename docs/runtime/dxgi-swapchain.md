@@ -11,16 +11,21 @@ execution and Xbox compatibility remain unsupported.
 
 `dxgi.dll` registers `CreateDXGIFactory`, `CreateDXGIFactory1` and
 `CreateDXGIFactory2`. The factory supports the `IDXGIFactory` through
-`IDXGIFactory4` interface identities. Creation accepts zero flags. The factory
+`IDXGIFactory5` interface identities. Creation accepts zero flags. The
+Factory5 CheckFeatureSupport call returns FALSE for PRESENT_ALLOW_TEARING. The factory
 exposes one synthetic adapter at index zero via `EnumAdapters`, `EnumAdapters1`
 and `EnumAdapterByLuid`. The adapter supports `IDXGIAdapter`, `IDXGIAdapter1`
 and `IDXGIAdapter2`. `GetDesc`, `GetDesc1` and `GetDesc2` write 304-, 312-
-and 320-byte Win64 descriptors. The adapter name is Xenora Synthetic Adapter,
+and 320-byte Win64 descriptors. The adapter name is Apple Silicon (Xenora),
 with a synthetic LUID, the software adapter flag and zero PCI identity and
 memory-reporting fields. It represents a virtual adapter even when drawing on
 native Metal. The one output describes USER32's synthetic 1920 × 1080 primary
-monitor, with a 60/1 progressive mode for either admitted pixel format.
-The display mode list supports count queries and reports insufficient capacity.
+monitor. For RGBA8 and BGRA8, GetDisplayModeList exposes six synthetic
+progressive modes at 60/1 Hz (640×480, 800×600, 1024×768, 1280×720,
+1600×900, 1920×1080). It supports count queries and reports insufficient
+capacity. FindClosestMatchingMode ranks these modes by resolution distance
+and resolves the admitted default fields deterministically; a live D3D11
+device permits the unknown-format request.
 `WaitForVBlank` cooperatively waits 17 milliseconds on the guest scheduler;
 this relative interval is a synthetic cadence and uses no display timing.
 
@@ -37,14 +42,16 @@ generation.
 ## Swapchain creation
 
 `IDXGIFactory2::CreateSwapChainForHwnd` takes a live `HWND`, an opaque direct
-command-queue handle produced by `XenoraCreateCommandQueue`, a pointer to the
-48-byte `DXGI_SWAP_CHAIN_DESC1`, null fullscreen and output-restriction
-pointers, and a writable result pointer. The queue is a Xenora handle.
+command-queue handle produced by `XenoraCreateCommandQueue` or a live
+D3D11 device from its enumerated adapter, a pointer to the 48-byte
+`DXGI_SWAP_CHAIN_DESC1`, optional windowed fullscreen description, null
+output restriction, and a writable result pointer. The D3D11 path retains the
+controlling device. Exclusive fullscreen is unsupported.
 The supported descriptor fields are:
 
 | Field | Admitted values |
 | --- | --- |
-| Width, Height | 1–512 pixels per axis; zero takes that dimension from the current client rectangle |
+| Width, Height | 1–512 pixels per axis for Xenora direct queues; 1–2048 for D3D11 devices; zero takes that dimension from the current client rectangle |
 | Format | `R8G8B8A8_UNORM` (28), `B8G8R8A8_UNORM` (87) |
 | Stereo | `FALSE` |
 | SampleDesc | Count 1, Quality 0 |
@@ -56,8 +63,8 @@ The supported descriptor fields are:
 | Flags | Zero or `DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT` |
 
 One live swapchain is permitted for each window. The graphics context bounds
-its swapchain resources to 96 back-buffers, each at most 512 × 512 × 4
-bytes, for at most 96 MiB of logical back-buffer backing. This bounds only
+its swapchain resources to 96 back-buffers and 96 MiB of aggregate logical
+RGBA8 backing. D3D11 permits larger individual buffers within that budget. This bounds only
 the synthetic resource allocation; actual host unified-memory capacity
 remains unknown to the DXGI descriptors, which report zero memory metrics. The adapter exposes
 `IDXGISwapChain` through `IDXGISwapChain3`, including the inherited vtable
@@ -72,11 +79,21 @@ alias in the synthetic graphics command path. The alias is valid while its
 COM reference count is positive. Both admitted formats use tightly packed
 logical RGBA8 resource bytes. The declared DXGI format survives in descriptors
 and capture metadata. The BGRA format does not imply native BGRA guest byte
-layout, and the alias implements no Direct3D resource interface.
+layout, and this standalone synthetic surface alias implements the DXGI
+surface interface. A D3D11 swapchain created using either
+`D3D11CreateDeviceAndSwapChain` or `CreateSwapChainForHwnd` has a separate
+logical texture identity and internal surface lease, with
+D3D11 back-buffer rotation and render-target unbinding. See the
+[guest D3D11 runtime contract](d3d11-dxbc.md).
 
 The guest records and executes its drawing commands in the associated direct
 queue, then calls `Present` or `Present1`. `Present1` accepts a readable
-32-byte `DXGI_PRESENT_PARAMETERS` with zero dirty/scroll fields. Presentation
+32-byte `DXGI_PRESENT_PARAMETERS`. A flip-sequential chain with a preceding
+full frame admits up to 64 in-bounds dirty rectangles and an optional scroll
+rectangle with a signed offset. The logical result starts from the preceding
+coherent frame, scrolls its defined source region and overlays dirty pixels
+from the current buffer. Partial presentation requires a full initial frame
+after creation or resize and is invalid for flip-discard chains. Presentation
 validates the live window, supported flags and interval, and the current
 back-buffer resource state. Successful submission makes the selected
 buffer observable, updates the present and synthetic refresh counters and
@@ -104,15 +121,18 @@ the current value. The creation flags must remain unchanged. Any live surface
 reference or recorded command-list reference to an old buffer prevents
 replacement. Once the references are released, the runtime allocates new
 resources and replaces the old buffers, resets the index to zero and keeps the
-cumulative present statistics. A failed resize preserves the old resources.
+cumulative present statistics. A successful resize also clears the preceding coherent image used for partial presentation. A failed resize preserves the old resources.
 A destroyed window prevents further presentation and resizing.
+ResizeTarget updates the caller-owned synthetic client geometry (up to
+1920 by 1080) and sends WM_SIZE synchronously. The back-buffer extent changes
+only through ResizeBuffers.
 
 ## Host observation and native presentation
 
 The graphics context records up to sixteen recent successful explicit
-presentations, with sequence, dimensions, declared format, backend and owned
+presentations within a 64 MiB pixel-history budget, with sequence, dimensions, declared format, backend and owned
 RGBA8 pixels, along with a total count. The software-reference mode publishes
-these bytes deterministically. In native Metal mode the CLI installs a
+these bytes deterministically. Local CPU tests cover partial-present parsing and composition, while a native Metal test checks the composed 4-by-2 texture against independently expected pixels (CLAIM-DXGI-PARTIAL-PRESENT-LOCAL). In native Metal mode the CLI installs a
 `MetalGuestPresenter`. Its worker owns headless `MetalPresenter` rings,
 uploads the logical RGBA8 image to a Metal texture, and encodes a native blit
 to the ring texture. It waits for checked GPU completion and reads back that
@@ -127,7 +147,7 @@ identity, dimensions and format. The most recently presented frame is also
 published through the existing graphics observation state. These are headless
 synthetic captures. The guest `HWND` does not create a macOS native window,
 and there is no physical scan-out, tearing, fullscreen, composition, swapchain
-color-space selection, surface mapping or Direct3D device COM interface.
+color-space selection or public surface mapping.
 
 ## Reproduce the original guest witness
 

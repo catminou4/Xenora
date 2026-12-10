@@ -20,6 +20,7 @@ const SYNTHETIC_REFRESH_MS: u32 = 17;
 const S_OK: u64 = 0;
 const E_NOTIMPL: u64 = 0x8000_4001;
 const E_NOINTERFACE: u64 = 0x8000_4002;
+const E_INVALIDARG: u64 = 0x8007_0057;
 const E_POINTER: u64 = 0x8000_4003;
 const E_OUTOFMEMORY: u64 = 0x8007_000e;
 const DXGI_ERROR_INVALID_CALL: u64 = 0x887a_0001;
@@ -76,6 +77,12 @@ const IID_FACTORY4: [u8; 16] = guid(
     0x464f,
     [0xbf, 0x0c, 0x21, 0xca, 0x39, 0xe5, 0x16, 0x8a],
 );
+const IID_FACTORY5: [u8; 16] = guid(
+    0x7632e1f5,
+    0xee65,
+    0x4dca,
+    [0x87, 0xfd, 0x84, 0xcd, 0x75, 0xf8, 0x83, 0x8d],
+);
 const IID_ADAPTER: [u8; 16] = guid(
     0x2411e7e1,
     0x12ac,
@@ -131,6 +138,7 @@ pub(crate) struct DxgiState {
     // whose last reference was released; no new object may take its place.
     objects: BTreeMap<u64, Option<Object>>,
     vtables: Vtables,
+    released_d3d11_devices: Vec<u64>,
 }
 
 impl DxgiState {
@@ -161,11 +169,8 @@ impl DxgiState {
             return Some(object.refs);
         }
         let object = self.objects.get_mut(&address)?.take()?;
-        if matches!(
-            &object.kind,
-            ObjectKind::SwapChain(_) | ObjectKind::Surface(_)
-        ) {
-            swapchain::release(state, address, object.kind);
+        if let Some(device) = swapchain::release(state, address, object.kind) {
+            self.released_d3d11_devices.push(device);
         }
         if let Some(parent) = object.parent {
             self.release(state, parent);
@@ -278,7 +283,7 @@ fn supported(kind: &ObjectKind, iid: &[u8; 16]) -> bool {
     match kind {
         ObjectKind::Factory { .. } => matches!(
             *iid,
-            IID_FACTORY | IID_FACTORY1 | IID_FACTORY2 | IID_FACTORY3 | IID_FACTORY4
+            IID_FACTORY | IID_FACTORY1 | IID_FACTORY2 | IID_FACTORY3 | IID_FACTORY4 | IID_FACTORY5
         ),
         ObjectKind::Adapter => matches!(*iid, IID_ADAPTER | IID_ADAPTER1 | IID_ADAPTER2),
         ObjectKind::Output => *iid == IID_OUTPUT,
@@ -625,7 +630,7 @@ fn adapter_desc(d: &DxgiState, args: &Win64Args, memory: &mut GuestMemory, versi
     // Win64 layout: WCHAR[128], four UINTs, three SIZE_Ts, LUID,
     // then Flags (v1) and preemption granularities (v2).
     let mut bytes = [0u8; 320];
-    wide_name(&mut bytes[..256], "Xenora Synthetic Adapter");
+    wide_name(&mut bytes[..256], "Apple Silicon (Xenora)");
     // No physical PCI identity, dedicated or shared memory budget is claimed.
     bytes[296..304].copy_from_slice(&ADAPTER_LUID.to_le_bytes());
     bytes[304..308].copy_from_slice(&2u32.to_le_bytes()); // synthetic/software adapter
@@ -687,6 +692,29 @@ fn output_desc(
     write_descriptor(memory, args.rdx, &bytes)
 }
 
+// Synthetic progressive modes, independent of the physical host display.
+const DISPLAY_EXTENTS: [[u32; 2]; 6] = [
+    [640, 480],
+    [800, 600],
+    [1024, 768],
+    [1280, 720],
+    [1600, 900],
+    [1920, 1080],
+];
+
+fn display_mode(extent: [u32; 2], format: u32) -> [u8; 28] {
+    let mut bytes = [0; 28];
+    for (slot, value) in bytes
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip([extent[0], extent[1], 60, 1, format, 1, 1])
+    {
+        slot.copy_from_slice(&value.to_le_bytes());
+    }
+    bytes
+}
+
 fn display_modes(
     d: &mut DxgiState,
     _: &ServicesState,
@@ -701,14 +729,20 @@ fn display_modes(
         return DXGI_ERROR_UNSUPPORTED;
     }
     let format = args.rdx as u32;
-    // One progressive synthetic output, supporting RGBA8 and BGRA8.
-    let count = u32::from(matches!(format, 28 | 87));
+    let count = if matches!(format, 28 | 87) {
+        DISPLAY_EXTENTS.len() as u32
+    } else {
+        0
+    };
     if args.r9 == 0 {
         return E_POINTER;
     }
     let Ok(desc) = args.get(4, memory) else {
         return E_POINTER;
     };
+    if memory.check_write(args.r9, 4).is_err() {
+        return E_POINTER;
+    }
     if desc != 0 && count != 0 {
         let Ok(capacity) = memory.read_u32(args.r9) else {
             return E_POINTER;
@@ -720,14 +754,10 @@ fn display_modes(
                 E_POINTER
             };
         }
-        if memory.check_write(args.r9, 4).is_err() || memory.check_write(desc, 28).is_err() {
-            return E_POINTER;
-        }
-        let values = [1920u32, 1080, 60, 1, format, 1, 1]; // progressive, centered
-        let mut bytes = [0; 28];
-        for (slot, value) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(values) {
-            slot.copy_from_slice(&value.to_le_bytes());
-        }
+        let bytes: Vec<u8> = DISPLAY_EXTENTS
+            .iter()
+            .flat_map(|&extent| display_mode(extent, format))
+            .collect();
         if memory.write_bytes(desc, &bytes).is_err() {
             return E_POINTER;
         }
@@ -737,6 +767,108 @@ fn display_modes(
     } else {
         E_POINTER
     }
+}
+
+fn closest_matching_mode(
+    d: &DxgiState,
+    args: &Win64Args,
+    memory: &mut GuestMemory,
+    device_present: bool,
+) -> u64 {
+    if !matches!(d.live(args.rcx).map(|o| &o.kind), Some(ObjectKind::Output)) {
+        return DXGI_ERROR_INVALID_CALL;
+    }
+    let mut bytes = [0; 28];
+    if args.rdx == 0 || args.r8 == 0 || memory.read_bytes(args.rdx, &mut bytes).is_err() {
+        return E_POINTER;
+    }
+    let [
+        width,
+        height,
+        numerator,
+        denominator,
+        format,
+        scanline,
+        scaling,
+    ] = std::array::from_fn(|i| u32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap()));
+    if (width == 0) != (height == 0)
+        || (numerator != 0 && denominator == 0)
+        || scanline > 3
+        || scaling > 2
+    {
+        return DXGI_ERROR_INVALID_CALL;
+    }
+    // The virtual Direct3D device supports both synthetic display formats.
+    // For unspecified format, choose RGBA8 only with a live concerned device.
+    let format = match format {
+        28 | 87 => format,
+        0 if device_present => 28,
+        0 => return DXGI_ERROR_INVALID_CALL,
+        _ => return DXGI_ERROR_UNSUPPORTED,
+    };
+    let extent = if width == 0 {
+        [1920, 1080]
+    } else {
+        *DISPLAY_EXTENTS
+            .iter()
+            .min_by_key(|extent| {
+                u64::from(extent[0].abs_diff(width)) + u64::from(extent[1].abs_diff(height))
+            })
+            .expect("synthetic mode list is nonempty")
+    };
+    write_descriptor(memory, args.r8, &display_mode(extent, format))
+}
+
+fn expose_closest_matching_mode(registry: &mut ImportRegistry, state: &Arc<ServicesState>) -> u64 {
+    let shared = Arc::clone(state);
+    registry.register_with_status(
+        INTERNAL,
+        "FindClosestMatchingMode",
+        ServiceStatus::Partial,
+        move |args: &Win64Args, _: &mut CpuState, memory: &mut GuestMemory| {
+            let device = if args.r9 == 0 {
+                None
+            } else {
+                match super::d3d11::retain_swapchain_device(&shared, args.r9) {
+                    Ok((device, _, _)) => Some(device),
+                    Err(_) => return Ok(DXGI_ERROR_INVALID_CALL),
+                }
+            };
+            let result = {
+                let d = shared.dxgi.lock().expect("DXGI state");
+                closest_matching_mode(&d, args, memory, device.is_some())
+            };
+            if let Some(device) = device {
+                super::d3d11::release_swapchain_device(&shared, device);
+            }
+            Ok(result)
+        },
+    );
+    let index = registry
+        .service_index(INTERNAL, "FindClosestMatchingMode")
+        .unwrap();
+    registry.dynamic_trampolines().expose(index)
+}
+
+fn check_feature_support(
+    d: &mut DxgiState,
+    _: &ServicesState,
+    args: &Win64Args,
+    _: &mut CpuState,
+    memory: &mut GuestMemory,
+) -> u64 {
+    if !matches!(
+        d.live(args.rcx).map(|o| &o.kind),
+        Some(ObjectKind::Factory { .. })
+    ) {
+        return DXGI_ERROR_INVALID_CALL;
+    }
+    // DXGI_FEATURE_PRESENT_ALLOW_TEARING is the only feature in this profile.
+    // The headless presenter does not implement tearing.
+    if args.rdx as u32 != 0 || args.r9 as u32 != 4 {
+        return E_INVALIDARG;
+    }
+    write_descriptor(memory, args.r8, &0u32.to_le_bytes())
 }
 
 // Model one synthetic refresh as 17 ms on the cooperative guest clock.
@@ -779,14 +911,136 @@ fn expose(
         name,
         ServiceStatus::Partial,
         move |args: &Win64Args, cpu: &mut CpuState, memory: &mut GuestMemory| {
-            let mut d = shared.dxgi.lock().expect("DXGI state");
-            Ok::<u64, ExitReason>(method(&mut d, &shared, args, cpu, memory))
+            let (result, released) = {
+                let mut d = shared.dxgi.lock().expect("DXGI state");
+                let result = method(&mut d, &shared, args, cpu, memory);
+                (result, std::mem::take(&mut d.released_d3d11_devices))
+            };
+            finish_device_releases(&shared, released);
+            Ok::<u64, ExitReason>(result)
         },
     );
     let index = registry
         .service_index(INTERNAL, name)
         .expect("registered DXGI method");
     registry.dynamic_trampolines().expose(index)
+}
+
+/// The chain owns a D3D11 device reference transferred by its creator upon
+/// success. DXGI returns any final device references after dropping its lock.
+fn finish_device_releases(state: &ServicesState, released: Vec<u64>) {
+    for device in released {
+        super::d3d11::release_swapchain_device(state, device);
+    }
+}
+
+/// A D3D11 device owns one synthetic adapter reference, and the adapter in
+/// turn retains its factory. The combined device/swapchain path uses that
+/// very factory, so GetParent returns the same live identity.
+pub(super) fn create_d3d11_adapter(
+    state: &ServicesState,
+    memory: &mut GuestMemory,
+) -> Result<u64, u64> {
+    let mut d = state.dxgi.lock().expect("DXGI state");
+    let factory = d.create(memory, ObjectKind::Factory { flags: 0, hwnd: 0 }, None)?;
+    let adapter = d.create(memory, ObjectKind::Adapter, Some(factory));
+    d.release(state, factory);
+    adapter
+}
+
+pub(super) fn retain_d3d11_adapter(state: &ServicesState, adapter: u64) -> Result<u64, u64> {
+    let mut d = state.dxgi.lock().expect("DXGI state");
+    if !matches!(
+        d.live(adapter).map(|object| &object.kind),
+        Some(ObjectKind::Adapter)
+    ) {
+        return Err(DXGI_ERROR_INVALID_CALL);
+    }
+    d.add_ref(adapter).ok_or(E_OUTOFMEMORY)?;
+    Ok(adapter)
+}
+
+pub(super) fn return_d3d11_adapter(
+    state: &ServicesState,
+    memory: &mut GuestMemory,
+    adapter: u64,
+    iid: Option<u64>,
+    output: u64,
+) -> Result<u64, u64> {
+    let mut d = state.dxgi.lock().expect("DXGI state");
+    let status = if let Some(iid) = iid {
+        return_interface(&mut d, memory, adapter, iid, output)
+    } else {
+        if !write_output(memory, output, 0) {
+            return Err(E_POINTER);
+        }
+        d.add_ref(adapter).ok_or(E_OUTOFMEMORY)?;
+        if !write_output(memory, output, adapter) {
+            d.release(state, adapter);
+            return Err(E_POINTER);
+        }
+        S_OK
+    };
+    if status == S_OK {
+        Ok(status)
+    } else {
+        Err(status)
+    }
+}
+
+pub(super) fn release_d3d11_adapter(state: &ServicesState, adapter: u64) {
+    let mut d = state.dxgi.lock().expect("DXGI state");
+    if matches!(
+        d.live(adapter).map(|object| &object.kind),
+        Some(ObjectKind::Adapter)
+    ) {
+        d.release(state, adapter);
+    }
+}
+
+pub(super) fn create_d3d11_swapchain(
+    state: &ServicesState,
+    memory: &mut GuestMemory,
+    queue: crate::graphics::GraphicsHandle,
+    desc_addr: u64,
+    device: u64,
+    adapter: u64,
+) -> Result<u64, u64> {
+    let mut d = state.dxgi.lock().expect("DXGI state");
+    let factory = d
+        .live(adapter)
+        .filter(|obj| matches!(obj.kind, ObjectKind::Adapter))
+        .and_then(|obj| obj.parent)
+        .ok_or(DXGI_ERROR_INVALID_CALL)?;
+    swapchain::create_d3d11_swapchain(&mut d, state, memory, queue, desc_addr, device, factory)
+}
+
+pub(super) fn release_d3d11_surface(state: &ServicesState, surface: u64) {
+    let released = {
+        let mut d = state.dxgi.lock().expect("DXGI state");
+        if matches!(
+            d.live(surface).map(|object| &object.kind),
+            Some(ObjectKind::Surface(_))
+        ) {
+            d.release(state, surface);
+        }
+        std::mem::take(&mut d.released_d3d11_devices)
+    };
+    finish_device_releases(state, released);
+}
+
+pub(super) fn release_d3d11_swapchain(state: &ServicesState, swapchain: u64) {
+    let released = {
+        let mut d = state.dxgi.lock().expect("DXGI state");
+        if matches!(
+            d.live(swapchain).map(|object| &object.kind),
+            Some(ObjectKind::SwapChain(_))
+        ) {
+            d.release(state, swapchain);
+        }
+        std::mem::take(&mut d.released_d3d11_devices)
+    };
+    finish_device_releases(state, released);
 }
 
 pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
@@ -821,7 +1075,7 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
         expose(registry, "GetParent", state, get_parent),
     ];
     let mut factory = common.to_vec();
-    // IDXGIFactory, IDXGIFactory1, IDXGIFactory2, IDXGIFactory3, IDXGIFactory4.
+    // IDXGIFactory through IDXGIFactory5.
     for (name, method) in [
         ("EnumAdapters", enum_adapters as Method),
         ("MakeWindowAssociation", make_window_association),
@@ -831,11 +1085,12 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
         ("EnumAdapters1", enum_adapters),
         ("IsCurrent", is_current),
         ("IsWindowedStereoEnabled", stereo_disabled),
-        (
-            "CreateSwapChainForHwnd",
-            swapchain::create_swapchain_for_hwnd,
-        ),
-        ("CreateSwapChainForCoreWindow", unsupported),
+    ] {
+        factory.push(expose(registry, name, state, method));
+    }
+    factory.push(swapchain::expose_create_swapchain_for_hwnd(registry, state));
+    for (name, method) in [
+        ("CreateSwapChainForCoreWindow", unsupported as Method),
         ("GetSharedResourceAdapterLuid", unsupported),
         ("RegisterStereoStatusWindow", unsupported),
         ("RegisterStereoStatusEvent", unsupported),
@@ -847,6 +1102,7 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
         ("GetCreationFlags", creation_flags),
         ("EnumAdapterByLuid", enum_adapter_by_luid),
         ("EnumWarpAdapter", unsupported),
+        ("CheckFeatureSupport", check_feature_support),
     ] {
         factory.push(expose(registry, name, state, method));
     }
@@ -864,7 +1120,7 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
     output.extend([
         expose(registry, "OutputGetDesc", state, output_desc),
         expose(registry, "GetDisplayModeList", state, display_modes),
-        expose(registry, "FindClosestMatchingMode", state, unsupported),
+        expose_closest_matching_mode(registry, state),
         expose_wait_for_vblank(registry, state),
     ]);
     for (name, method) in [

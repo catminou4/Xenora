@@ -1,0 +1,10 @@
+[package]
+name = "xenora-audio-codecs"
+description = "Original clean-room audio codecs for Xenora: linear PCM, G.711, IMA and Microsoft ADPCM, polyphase resampling and channel mixing"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true

@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Bounded synchronous RFC 6455 client framing over
-//! an upgraded loopback TCP stream. The caller owns the HTTP upgrade request,
+//! an upgraded loopback HTTP or TLS transport. The caller owns the HTTP upgrade request,
 //! fresh client nonce and bounded response-head parsing. This module validates
 //! the handoff and supports unfragmented messages only.
 
 use sha1::{Digest, Sha1};
-use std::fs::File;
 use std::io::{self, BufReader, Read, Write};
-use std::net::{Shutdown, TcpStream};
+use std::net::{Shutdown, SocketAddr};
 use std::time::{Duration, Instant};
 
 pub(super) const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
@@ -57,18 +56,29 @@ pub(super) enum State {
     Closed,
 }
 
+/// Stream controls shared by the secure transport and the independent TCP
+/// loopback fixture. Application bytes always pass through Read and Write.
+pub(super) trait WireTransport: Read + Write {
+    fn peer_addr(&self) -> io::Result<SocketAddr>;
+    fn local_addr(&self) -> io::Result<SocketAddr>;
+    fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()>;
+    fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()>;
+    fn shutdown(&mut self, how: Shutdown) -> io::Result<()>;
+    fn fill_mask(bytes: &mut [u8; 4]) -> io::Result<()>;
+}
+
 #[derive(Debug)]
-pub(super) struct WebSocket {
-    reader: Option<BufReader<TcpStream>>,
+pub(super) struct WebSocket<S> {
+    reader: Option<BufReader<S>>,
     pub(super) timeout: Duration,
     pub(super) send_timeout: Duration,
     pub(super) state: State,
     pub(super) auto_reply_close: bool,
 }
 
-impl WebSocket {
+impl<S: WireTransport> WebSocket<S> {
     pub(super) fn from_upgrade(
-        reader: BufReader<TcpStream>,
+        reader: BufReader<S>,
         status: u16,
         headers: &[(&str, &str)],
         request_key: &str,
@@ -293,7 +303,7 @@ impl WebSocket {
 
     fn write_frame(&mut self, opcode: u8, payload: &[u8], deadline: Instant) -> Result<(), Error> {
         let mut mask = [0; 4];
-        File::open("/dev/urandom")?.read_exact(&mut mask)?;
+        S::fill_mask(&mut mask)?;
         let mut frame = Vec::with_capacity(payload.len() + 14);
         frame.push(0x80 | opcode);
         match payload.len() {
@@ -349,10 +359,10 @@ impl WebSocket {
 
     fn close_transport(&mut self) {
         self.state = State::Closed;
-        if let Some(reader) = self.reader.take() {
+        if let Some(mut reader) = self.reader.take() {
             // Shutdown may fail on an already disconnected socket; taking the
             // reader also releases the owned socket descriptor in every case.
-            let _ = reader.get_ref().shutdown(Shutdown::Both);
+            let _ = reader.get_mut().shutdown(Shutdown::Both);
         }
     }
 

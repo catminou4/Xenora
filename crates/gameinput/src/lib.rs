@@ -26,6 +26,8 @@ pub const MAX_CALLBACKS: usize = 64;
 pub const MAX_EVENTS_PER_CALLBACK: usize = 256;
 /// Maximum bytes in one display name.
 pub const MAX_DEVICE_NAME_BYTES: usize = 128;
+/// Maximum retained haptic output commands across all devices.
+pub const MAX_HAPTIC_COMMANDS: usize = 512;
 
 /// Errors reported by the host input model.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -52,6 +54,10 @@ pub enum InputError {
     SequenceExhausted,
     /// A lock was poisoned by another thread.
     PoisonedLock,
+    /// The device kind or capabilities do not support the requested haptic channel.
+    HapticsUnsupported(&'static str),
+    /// A deadzone configuration is malformed.
+    InvalidDeadzone(&'static str),
 }
 
 impl fmt::Display for InputError {
@@ -70,6 +76,8 @@ impl fmt::Display for InputError {
             Self::CallbackQueueFull => f.write_str("host input callback event queue is full"),
             Self::SequenceExhausted => f.write_str("host input sequence space exhausted"),
             Self::PoisonedLock => f.write_str("host input lock is poisoned"),
+            Self::HapticsUnsupported(reason) => write!(f, "haptic output unsupported: {reason}"),
+            Self::InvalidDeadzone(reason) => write!(f, "invalid deadzone configuration: {reason}"),
         }
     }
 }
@@ -112,18 +120,133 @@ pub struct DeviceDescriptor {
     pub product_id: u16,
     /// Printable ASCII display name.
     pub name: String,
+    /// Immutable haptic output capabilities; none by default.
+    pub haptics: HapticCapabilities,
 }
 
 impl DeviceDescriptor {
-    /// Constructs a bounded descriptor.
+    /// Constructs a bounded descriptor without haptic output capability.
     pub fn new(kind: DeviceKind, vendor_id: u16, product_id: u16, name: impl Into<String>) -> Self {
         Self {
             kind,
             vendor_id,
             product_id,
             name: name.into(),
+            haptics: HapticCapabilities::NONE,
         }
     }
+
+    /// Returns a descriptor with explicit haptic output capabilities.
+    pub fn with_haptics(mut self, haptics: HapticCapabilities) -> Self {
+        self.haptics = haptics;
+        self
+    }
+}
+
+/// Haptic output channels a gamepad device supports. Capabilities are
+/// immutable fixture metadata supplied when the synthetic device connects.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct HapticCapabilities {
+    /// Low-frequency left rumble motor.
+    pub left_motor: bool,
+    /// High-frequency right rumble motor.
+    pub right_motor: bool,
+    /// Left trigger impulse motor.
+    pub left_trigger: bool,
+    /// Right trigger impulse motor.
+    pub right_trigger: bool,
+}
+
+impl HapticCapabilities {
+    /// No haptic output channels.
+    pub const NONE: Self = Self {
+        left_motor: false,
+        right_motor: false,
+        left_trigger: false,
+        right_trigger: false,
+    };
+    /// Both rumble motors without trigger impulse motors.
+    pub const RUMBLE: Self = Self {
+        left_motor: true,
+        right_motor: true,
+        left_trigger: false,
+        right_trigger: false,
+    };
+    /// Both rumble motors and both trigger impulse motors.
+    pub const FULL: Self = Self {
+        left_motor: true,
+        right_motor: true,
+        left_trigger: true,
+        right_trigger: true,
+    };
+
+    /// Returns whether at least one channel exists.
+    pub fn any(self) -> bool {
+        self.left_motor || self.right_motor || self.left_trigger || self.right_trigger
+    }
+}
+
+/// One bounded haptic output command. Each intensity is in the inclusive
+/// range 0..=65535, where zero means the channel is stopped. These are
+/// Xenora host-model units, not a claim about Microsoft ABI numeric layout.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct HapticState {
+    /// Low-frequency left rumble motor intensity.
+    pub left_motor: u16,
+    /// High-frequency right rumble motor intensity.
+    pub right_motor: u16,
+    /// Left trigger impulse motor intensity.
+    pub left_trigger: u16,
+    /// Right trigger impulse motor intensity.
+    pub right_trigger: u16,
+}
+
+impl HapticState {
+    /// All channels stopped.
+    pub const SILENT: Self = Self {
+        left_motor: 0,
+        right_motor: 0,
+        left_trigger: 0,
+        right_trigger: 0,
+    };
+
+    /// Returns whether all channels are stopped.
+    pub fn is_silent(self) -> bool {
+        self == Self::SILENT
+    }
+
+    fn uses_unsupported(self, capabilities: HapticCapabilities) -> Option<&'static str> {
+        if self.left_motor != 0 && !capabilities.left_motor {
+            return Some("left motor not present");
+        }
+        if self.right_motor != 0 && !capabilities.right_motor {
+            return Some("right motor not present");
+        }
+        if self.left_trigger != 0 && !capabilities.left_trigger {
+            return Some("left trigger motor not present");
+        }
+        if self.right_trigger != 0 && !capabilities.right_trigger {
+            return Some("right trigger motor not present");
+        }
+        None
+    }
+}
+
+/// Process-unique retained haptic command sequence.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct HapticSequence(pub u64);
+
+/// Immutable timestamped haptic output command snapshot.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HapticCommand {
+    /// Globally unique publication sequence in this input system.
+    pub sequence: HapticSequence,
+    /// Producer-supplied timestamp in microseconds.
+    pub timestamp_us: u64,
+    /// Device the command targets.
+    pub device: DeviceId,
+    /// Commanded output state.
+    pub state: HapticState,
 }
 
 /// Immutable device metadata.
@@ -141,6 +264,8 @@ pub struct DeviceInfo {
     pub name: String,
     /// Whether the device is currently connected.
     pub connected: bool,
+    /// Immutable haptic output capabilities.
+    pub haptics: HapticCapabilities,
 }
 
 /// Gamepad button bit for the south face button.
@@ -300,6 +425,8 @@ pub struct DeviceEvent {
 struct DeviceRecord {
     info: DeviceInfo,
     last_timestamp: Option<u64>,
+    last_haptic_timestamp: Option<u64>,
+    haptics: HapticState,
 }
 
 type BoxedCallback = Box<dyn FnMut(DeviceEvent) + Send>;
@@ -314,9 +441,11 @@ struct CallbackEntry {
 struct State {
     devices: BTreeMap<DeviceId, DeviceRecord>,
     readings: VecDeque<InputReading>,
+    haptic_commands: VecDeque<HapticCommand>,
     callbacks: BTreeMap<u64, CallbackEntry>,
     next_device: u64,
     next_reading: u64,
+    next_haptic: u64,
     next_callback: u64,
     next_event: u64,
 }
@@ -435,6 +564,7 @@ impl GameInputHost {
             product_id: descriptor.product_id,
             name: descriptor.name,
             connected: true,
+            haptics: descriptor.haptics,
         };
         Self::push_event(&mut state, DeviceEventKind::Connected, info.clone())?;
         state.devices.insert(
@@ -442,6 +572,8 @@ impl GameInputHost {
             DeviceRecord {
                 info,
                 last_timestamp: None,
+                last_haptic_timestamp: None,
+                haptics: HapticState::SILENT,
             },
         );
         state.next_device = raw;
@@ -605,6 +737,109 @@ impl GameInputHost {
             .cloned())
     }
 
+    /// Publishes one haptic output command for a connected gamepad. The
+    /// timestamp must be nonzero and cannot regress for the same connection
+    /// episode. Channels outside the device capabilities must remain zero;
+    /// validation completes before any state changes.
+    pub fn set_haptics(
+        &self,
+        device: DeviceId,
+        timestamp_us: u64,
+        output: HapticState,
+    ) -> Result<HapticSequence> {
+        if timestamp_us == 0 {
+            return Err(InputError::InvalidTimestamp);
+        }
+        let mut state = self.state()?;
+        {
+            let Some(record) = state.devices.get(&device) else {
+                return Err(InputError::DeviceNotFound);
+            };
+            if !record.info.connected {
+                return Err(InputError::DeviceNotFound);
+            }
+            if record.info.kind != DeviceKind::Gamepad {
+                return Err(InputError::HapticsUnsupported(
+                    "only gamepad devices accept haptic output",
+                ));
+            }
+            if !record.info.haptics.any() && !output.is_silent() {
+                return Err(InputError::HapticsUnsupported(
+                    "device has no haptic output channels",
+                ));
+            }
+            if let Some(reason) = output.uses_unsupported(record.info.haptics) {
+                return Err(InputError::HapticsUnsupported(reason));
+            }
+            if record
+                .last_haptic_timestamp
+                .is_some_and(|last| timestamp_us < last)
+            {
+                return Err(InputError::TimestampRegression);
+            }
+        }
+        let raw = Self::allocate(state.next_haptic)?;
+        let sequence = HapticSequence(raw);
+        state.haptic_commands.push_back(HapticCommand {
+            sequence,
+            timestamp_us,
+            device,
+            state: output,
+        });
+        while state.haptic_commands.len() > MAX_HAPTIC_COMMANDS {
+            state.haptic_commands.pop_front();
+        }
+        let record = state
+            .devices
+            .get_mut(&device)
+            .expect("device checked above");
+        record.haptics = output;
+        record.last_haptic_timestamp = Some(timestamp_us);
+        state.next_haptic = raw;
+        Ok(sequence)
+    }
+
+    /// Returns the most recently commanded haptic state for one device. A
+    /// disconnected device reports silence because physical motors stop when
+    /// the connection episode ends.
+    pub fn current_haptics(&self, device: DeviceId) -> Result<HapticState> {
+        let state = self.state()?;
+        let Some(record) = state.devices.get(&device) else {
+            return Err(InputError::DeviceNotFound);
+        };
+        if !record.info.connected {
+            return Ok(HapticState::SILENT);
+        }
+        Ok(record.haptics)
+    }
+
+    /// Returns retained haptic commands after `anchor` in sequence order,
+    /// optionally restricted to one device or kind. This is the deterministic
+    /// output evidence stream used by replay tests.
+    pub fn haptic_commands(
+        &self,
+        anchor: HapticSequence,
+        filter: DeviceFilter,
+    ) -> Result<Vec<HapticCommand>> {
+        let state = self.state()?;
+        Ok(state
+            .haptic_commands
+            .iter()
+            .filter(|command| {
+                command.sequence > anchor
+                    && match filter {
+                        DeviceFilter::Any => true,
+                        DeviceFilter::Device(device) => command.device == device,
+                        DeviceFilter::Kind(kind) => state
+                            .devices
+                            .get(&command.device)
+                            .is_some_and(|record| record.info.kind == kind),
+                    }
+            })
+            .cloned()
+            .collect())
+    }
+
     /// Registers a device lifecycle callback. Callbacks are invoked only by
     /// `dispatch_device_callbacks`, never inline while device state is locked.
     pub fn register_device_callback(
@@ -673,4 +908,93 @@ impl GameInputHost {
             dispatched += 1;
         }
     }
+}
+
+/// Radial deadzone configuration for one stick, normalized against full
+/// deflection. `inner` is the magnitude fraction below which the stick reads
+/// zero and `outer` is the fraction above which it reads maximum. Values
+/// between are rescaled linearly. Both bounds are inclusive finite fractions
+/// in the range 0..=1 with `inner` strictly below `outer`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StickDeadzone {
+    /// Inner normalized radius in the inclusive range 0..1.
+    pub inner: f64,
+    /// Outer normalized radius in the exclusive range (inner, 1].
+    pub outer: f64,
+}
+
+impl StickDeadzone {
+    /// No deadzone processing; input passes through scaled only by clipping.
+    pub const NONE: Self = Self {
+        inner: 0.0,
+        outer: 1.0,
+    };
+
+    /// Validates the configuration.
+    pub fn validate(self) -> Result<()> {
+        if !self.inner.is_finite() || !(0.0..1.0).contains(&self.inner) {
+            return Err(InputError::InvalidDeadzone(
+                "inner radius must be finite and in the range 0..1",
+            ));
+        }
+        if !self.outer.is_finite() || self.outer > 1.0 || self.outer <= self.inner {
+            return Err(InputError::InvalidDeadzone(
+                "outer radius must be finite, at most 1 and greater than inner",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Linear deadzone configuration for one trigger, normalized against the
+/// full trigger range with the same rules as [`StickDeadzone`].
+pub type TriggerDeadzone = StickDeadzone;
+
+/// Applies a radial deadzone to one stick reading with deterministic IEEE
+/// arithmetic. The magnitude is normalized against the maximum axis value,
+/// so diagonal deflection beyond the circular range is clamped rather than
+/// wrapped. Output axes remain signed 16-bit values.
+pub fn apply_stick_deadzone(x: i16, y: i16, deadzone: StickDeadzone) -> Result<(i16, i16)> {
+    deadzone.validate()?;
+    if x == 0 && y == 0 {
+        return Ok((0, 0));
+    }
+    const FULL: f64 = 32768.0;
+    let fx = f64::from(x);
+    let fy = f64::from(y);
+    let magnitude = (fx * fx + fy * fy).sqrt() / FULL;
+    if magnitude <= deadzone.inner {
+        return Ok((0, 0));
+    }
+    let clipped = magnitude.min(1.0);
+    if clipped >= deadzone.outer {
+        let scale = FULL / (fx * fx + fy * fy).sqrt();
+        let sx = (fx * scale).round().clamp(-32768.0, 32767.0);
+        let sy = (fy * scale).round().clamp(-32768.0, 32767.0);
+        return Ok((sx as i16, sy as i16));
+    }
+    let rescaled = (clipped - deadzone.inner) / (deadzone.outer - deadzone.inner);
+    let raw_magnitude = (fx * fx + fy * fy).sqrt();
+    let factor = rescaled * FULL / raw_magnitude;
+    let sx = (fx * factor).round().clamp(-32768.0, 32767.0);
+    let sy = (fy * factor).round().clamp(-32768.0, 32767.0);
+    Ok((sx as i16, sy as i16))
+}
+
+/// Applies a linear deadzone to one trigger reading with deterministic
+/// arithmetic. Values inside the inner threshold read zero, values beyond
+/// the outer threshold read maximum and values between rescale linearly
+/// across the inclusive output range 0..=65535.
+pub fn apply_trigger_deadzone(value: u16, deadzone: TriggerDeadzone) -> Result<u16> {
+    deadzone.validate()?;
+    const FULL: f64 = 65535.0;
+    let normalized = f64::from(value) / FULL;
+    if normalized <= deadzone.inner {
+        return Ok(0);
+    }
+    if normalized >= deadzone.outer {
+        return Ok(65535);
+    }
+    let rescaled = (normalized - deadzone.inner) / (deadzone.outer - deadzone.inner);
+    Ok((rescaled * FULL).round().min(FULL) as u16)
 }

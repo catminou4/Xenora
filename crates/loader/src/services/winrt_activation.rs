@@ -2,13 +2,12 @@
 
 //! WinRT initialization, bounded activation and restricted-error propagation.
 //!
-//! Xenora explicitly registers one implementable runtime class,
-//! `Windows.Storage.Streams.Buffer`. Unknown classes fail rather than
-//! fabricating platform activation. Error objects are Xenora system objects;
+//! Xenora registers a bounded set of system runtime classes. Unknown classes
+//! fail with REGDB_E_CLASSNOTREG rather than fabricating platform activation. Error objects are Xenora system objects;
 //! foreign IRestrictedErrorInfo implementations are rejected.
 
 use super::com_ext::{self, Data, Kind, RestrictedErrorData};
-use super::{ServicesState, winrt};
+use super::{ServicesState, winrt, winrt_system};
 use crate::cpu::ExitReason;
 use crate::memory::{GuestMemory, MemoryError};
 use crate::runtime::ServiceContext;
@@ -106,7 +105,29 @@ fn activation_factory(
         Err(error) => return Ok(error),
     };
     if name != BUFFER_CLASS {
-        return Ok(REGDB_E_CLASSNOTREG);
+        let Some(factory) = winrt_system::factory(context.state, context.memory, &name) else {
+            return Ok(REGDB_E_CLASSNOTREG);
+        };
+        let factory = match factory {
+            Ok(pointer) => pointer,
+            Err(error) => return Ok(error),
+        };
+        let requested = match read_guid(context.memory, iid) {
+            Ok(value) => value,
+            Err(error) => {
+                winrt_system::release(context.state, context.memory, factory)?;
+                return Err(error);
+            }
+        };
+        let pointer = winrt_system::query(context.state, factory, requested);
+        winrt_system::release(context.state, context.memory, factory)?;
+        return match pointer {
+            Some(pointer) => {
+                write_object(context.memory, output, pointer)?;
+                Ok(S_OK)
+            }
+            None => Ok(E_NOINTERFACE),
+        };
     }
     let requested = read_guid(context.memory, iid)?;
     let object = com_ext::create_object(
@@ -117,6 +138,12 @@ fn activation_factory(
     )?;
     if object == 0 {
         return Ok(E_OUTOFMEMORY);
+    }
+    // Explicit public factory activation selects the SDK profile before
+    // publishing any view. The older activation object keeps its static
+    // compatibility aliases and a distinct public factory view.
+    if requested == com_ext::IID_PUBLIC_BUFFER_FACTORY {
+        com_ext::mark_public_winrt(context.state, object);
     }
     let Some(pointer) =
         com_ext::interface_pointer(context.state, context.memory, object, &requested)?
@@ -160,7 +187,14 @@ pub(crate) fn ro_activate_instance(
         Err(error) => return Ok(error),
     };
     if name != BUFFER_CLASS {
-        return Ok(REGDB_E_CLASSNOTREG);
+        return match winrt_system::activate(context.state, context.memory, &name) {
+            Some(Ok(pointer)) => {
+                write_object(context.memory, output, pointer)?;
+                Ok(S_OK)
+            }
+            Some(Err(error)) => Ok(error),
+            None => Ok(REGDB_E_CLASSNOTREG),
+        };
     }
     // Buffer has only the parameterized IBufferFactory::Create(capacity)
     // constructor. Its activation factory deliberately has no default object.

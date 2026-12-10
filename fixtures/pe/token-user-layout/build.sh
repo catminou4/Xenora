@@ -34,6 +34,7 @@ LIBRARY kernel32.dll
 EXPORTS
     GetCurrentProcess
     GetLastError
+    CloseHandle
     ExitProcess
 DEF
 link /lib /def:kernel32.def /machine:x64 /out:kernel32.lib

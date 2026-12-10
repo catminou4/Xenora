@@ -31,6 +31,8 @@ pub(super) const ENOENT: u32 = 2;
 pub(super) const EBADF: u32 = 9;
 /// The CRT's broken pipe error, the value the Windows CRT documents.
 pub(super) const EPIPE: u32 = 32;
+/// Internal outcome for a pipe operation awaiting its peer. It must never reach errno.
+pub(super) const PIPE_WOULD_BLOCK: u32 = u32::MAX;
 /// A wide character the C locale cannot write.
 pub(super) const EILSEQ: u32 = 42;
 pub(super) const ENOMEM: u32 = 12;
@@ -150,9 +152,10 @@ fn orient(stream: &mut FileStream, wide: bool) -> bool {
 /// seek, exactly as a pipe on Windows has none.
 #[derive(Clone)]
 struct PipeBacking {
-    state: std::sync::Arc<std::sync::Mutex<crate::services::files::PipeState>>,
+    state: Option<Arc<std::sync::Mutex<crate::services::files::PipeState>>>,
     handle: u64,
-    write: bool,
+    readable: bool,
+    writable: bool,
 }
 
 #[derive(Clone)]
@@ -281,7 +284,14 @@ impl FileStreams {
                     Descriptor::Socket(_) => return None,
                     Descriptor::Standard(fd) => Descriptor::Standard(*fd),
                     Descriptor::Owned(stream) => Descriptor::Owned(stream.clone()),
-                    Descriptor::Shared(file) => Descriptor::Owned(self.open.get(file)?.clone()),
+                    Descriptor::Shared(file) => {
+                        let stream = self.open.get(file)?;
+                        if let Some(backing) = &stream.pipe {
+                            Descriptor::Handle(backing.handle)
+                        } else {
+                            Descriptor::Owned(stream.clone())
+                        }
+                    }
                 };
                 Some((*fd, inherited))
             })
@@ -546,21 +556,14 @@ impl FileStreams {
     fn write_bytes(&mut self, drive: &mut ObjectState, file: u64, bytes: &[u8]) -> Result<(), u32> {
         let stream = self.open.get_mut(&file).ok_or(EBADF)?;
         if let Some(backing) = &stream.pipe {
-            if !backing.write {
+            let result = handle_write(drive, backing.handle, bytes);
+            if result
+                .as_ref()
+                .is_err_and(|&error| error != PIPE_WOULD_BLOCK)
+            {
                 stream.error = true;
-                return Err(EACCES);
             }
-            let mut pipe = backing.state.lock().expect("pipe state");
-            if !pipe.read_open {
-                stream.error = true;
-                return Err(EPIPE);
-            }
-            if pipe.buffer.len() + bytes.len() > PIPE_CAP {
-                stream.error = true;
-                return Err(ENOSPC);
-            }
-            pipe.buffer.extend(bytes);
-            return Ok(());
+            return result;
         }
         if is_nul_path(&stream.path) {
             // The NUL device discards and reports the write exactly as a file
@@ -757,8 +760,10 @@ impl FileStreams {
         file: u64,
         limit: usize,
     ) -> Result<Vec<u8>, u32> {
-        self.read_bytes(drive, file, limit).inspect_err(|_| {
-            if let Some(stream) = self.open.get_mut(&file) {
+        self.read_bytes(drive, file, limit).inspect_err(|&error| {
+            if error != PIPE_WOULD_BLOCK
+                && let Some(stream) = self.open.get_mut(&file)
+            {
                 stream.error = true;
             }
         })
@@ -779,15 +784,12 @@ impl FileStreams {
             bytes.push(stream.pushback.pop().expect("pushback byte"));
         }
         if let Some(backing) = &stream.pipe {
-            if backing.write {
-                return Err(EACCES);
-            }
-            let mut pipe = backing.state.lock().expect("pipe state");
-            while bytes.len() < limit {
-                let Some(byte) = pipe.buffer.pop_front() else {
-                    break;
-                };
-                bytes.push(byte);
+            if bytes.len() < limit {
+                match handle_read(drive, backing.handle, limit - bytes.len()) {
+                    Ok(read) => bytes.extend(read),
+                    Err(PIPE_WOULD_BLOCK) if !bytes.is_empty() => {}
+                    Err(error) => return Err(error),
+                }
             }
             return Ok(bytes);
         }
@@ -831,7 +833,7 @@ impl FileStreams {
         let backing = &self.open.get(&file)?.pipe;
         backing
             .as_ref()
-            .map(|backing| (std::sync::Arc::clone(&backing.state), backing.write))
+            .and_then(|backing| Some((Arc::clone(backing.state.as_ref()?), backing.writable)))
     }
 
     /// The descriptor a `Shared` entry points at its stream through, for
@@ -948,6 +950,9 @@ impl FileStreams {
                 Descriptor::Alias(next) => at = *next,
                 Descriptor::Handle(handle) => return Some(*handle),
                 Descriptor::FileHandle(handle) => return Some(**handle),
+                Descriptor::Shared(file) => {
+                    return Some(self.open.get(file)?.pipe.as_ref()?.handle);
+                }
                 _ => return None,
             }
         }
@@ -1004,7 +1009,7 @@ impl FileStreams {
             _ => return Err(EBADF),
         };
         match drive.handles.get(&handle) {
-            Some(GuestObject::Pipe { .. }) => Ok((0, FIFO)),
+            Some(GuestObject::Pipe { .. } | GuestObject::NamedPipe(_)) => Ok((0, FIFO)),
             Some(GuestObject::File(file)) => {
                 Ok((drive.drive_file_len(file.path()).unwrap_or(0), REGULAR))
             }
@@ -1117,9 +1122,16 @@ impl FileStreams {
             // the same way, as the lowio layer is handle-based on Windows.
             Some(Descriptor::Handle(handle)) => match drive.handles.get(handle) {
                 Some(GuestObject::Pipe { state, write }) => Some(PipeBacking {
-                    state: std::sync::Arc::clone(state),
+                    state: Some(Arc::clone(state)),
                     handle: *handle,
-                    write: *write,
+                    readable: !*write,
+                    writable: *write,
+                }),
+                Some(GuestObject::NamedPipe(endpoint)) => Some(PipeBacking {
+                    state: None,
+                    handle: *handle,
+                    readable: endpoint.readable(),
+                    writable: endpoint.writable(),
                 }),
                 _ => return Err(EINVAL),
             },
@@ -1145,8 +1157,8 @@ impl FileStreams {
                     FileStream {
                         path: String::new(),
                         position: 0,
-                        readable: !backing.write,
-                        writable: backing.write,
+                        readable: backing.readable,
+                        writable: backing.writable,
                         append: false,
                         text,
                         temporary: false,
@@ -1184,7 +1196,10 @@ impl FileStreams {
                 .get(fd as usize)
                 .is_none_or(|&handle| handle == 0)
                 && let Descriptor::Handle(handle) = descriptor
-                && matches!(drive.handles.get(handle), Some(GuestObject::Pipe { .. }))
+                && matches!(
+                    drive.handles.get(handle),
+                    Some(GuestObject::Pipe { .. } | GuestObject::NamedPipe(_))
+                )
             {
                 drive.pipe_ref_add(*handle);
             }
@@ -1195,11 +1210,19 @@ impl FileStreams {
     /// last reference closes. A wrapped file remains open while any process
     /// holds a descriptor for it.
     pub(super) fn close_pipe_ends_for_exit(&mut self, drive: &mut ObjectState) {
+        for stream in std::mem::take(&mut self.open).into_values() {
+            if let Some(backing) = &stream.pipe {
+                let _ = drive.close_pipe_handle(backing.handle);
+            }
+        }
         let descriptors = std::mem::take(&mut self.descriptors);
         for (_, descriptor) in descriptors {
             match descriptor {
                 Descriptor::Handle(handle)
-                    if matches!(drive.handles.get(&handle), Some(GuestObject::Pipe { .. })) =>
+                    if matches!(
+                        drive.handles.get(&handle),
+                        Some(GuestObject::Pipe { .. } | GuestObject::NamedPipe(_))
+                    ) =>
                 {
                     let _ = drive.close_pipe_handle(handle);
                 }
@@ -1284,7 +1307,11 @@ impl FileStreams {
 
     /// `_dup`: the lowest free descriptor sharing the file position, as the
     /// CRT's duplication shares it.
-    pub(super) fn descriptor_duplicate(&mut self, fd: u32) -> Result<u32, u32> {
+    pub(super) fn descriptor_duplicate(
+        &mut self,
+        drive: &mut ObjectState,
+        fd: u32,
+    ) -> Result<u32, u32> {
         let standard = match self.descriptor_terminal(fd) {
             Ok(_) => None,
             Err(errno) if fd < 3 && errno == EBADF => Some(fd),
@@ -1304,6 +1331,16 @@ impl FileStreams {
                 // are independent, and closing one leaves the others open.
                 if let Some(n) = self.standard_terminal(fd) {
                     return self.insert_descriptor(Descriptor::Standard(n));
+                }
+                if let Some(handle) = self.descriptor_kernel_handle(fd)
+                    && matches!(
+                        drive.handles.get(&handle),
+                        Some(GuestObject::Pipe { .. } | GuestObject::NamedPipe(_))
+                    )
+                {
+                    let duplicate = self.insert_descriptor(Descriptor::Handle(handle))?;
+                    drive.pipe_ref_add(handle);
+                    return Ok(duplicate);
                 }
                 if let Some(Descriptor::FileHandle(handle)) = self.descriptors.get(&fd) {
                     return self.insert_descriptor(Descriptor::FileHandle(Arc::clone(handle)));
@@ -1352,17 +1389,21 @@ impl FileStreams {
             // A copy of a copy is the stream's own entry, independent of
             // the one it was made from.
             self.descriptors.insert(target, Descriptor::Standard(n));
-        } else if let Some(Descriptor::Handle(handle)) = self.descriptors.get(&fd) {
+        } else if let Some(handle) = self.descriptor_kernel_handle(fd)
+            && matches!(
+                drive.handles.get(&handle),
+                Some(GuestObject::Pipe { .. } | GuestObject::NamedPipe(_))
+            )
+        {
             // A wrapped kernel handle carries no position: the copy is the
             // same object, as the CRT's duplication shares it directly.
             // Copying the variant rather than aliasing keeps the object
             // alive when the shell closes the original descriptor, which
             // its pipe redirection always does.
-            let handle = *handle;
-            if matches!(drive.handles.get(&handle), Some(GuestObject::Pipe { .. })) {
-                drive.pipe_ref_add(handle);
-            }
+            drive.pipe_ref_add(handle);
             self.descriptors.insert(target, Descriptor::Handle(handle));
+        } else if let Some(Descriptor::Handle(handle)) = self.descriptors.get(&fd) {
+            self.descriptors.insert(target, Descriptor::Handle(*handle));
         } else if let Some(Descriptor::FileHandle(handle)) = self.descriptors.get(&fd) {
             self.descriptors
                 .insert(target, Descriptor::FileHandle(Arc::clone(handle)));
@@ -1739,7 +1780,11 @@ impl FileStreams {
         handle: u64,
     ) -> Result<u32, u32> {
         let descriptor = match drive.handles.get(&handle) {
-            Some(GuestObject::Pipe { .. }) => Descriptor::Handle(handle),
+            Some(GuestObject::Pipe { .. } | GuestObject::NamedPipe(_))
+                if drive.has_pipe_reference(handle, drive.active_process) =>
+            {
+                Descriptor::Handle(handle)
+            }
             Some(GuestObject::File(_)) => Descriptor::FileHandle(Arc::new(handle)),
             _ => return Err(EBADF),
         };
@@ -1885,7 +1930,10 @@ impl FileStreams {
             Some(Descriptor::Handle(handle)) => {
                 // The descriptor owns the kernel handle. Pipe descriptors
                 // may share its numeric reference with another descriptor.
-                if matches!(drive.handles.get(&handle), Some(GuestObject::Pipe { .. })) {
+                if matches!(
+                    drive.handles.get(&handle),
+                    Some(GuestObject::Pipe { .. } | GuestObject::NamedPipe(_))
+                ) {
                     let _ = drive.close_pipe_handle(handle);
                 } else {
                     let _ = drive.close_file_handle(handle);
@@ -2056,12 +2104,29 @@ fn admit_package_open(
 /// and the end-of-file emptiness is honest only once the write end closes.
 fn handle_read(drive: &super::ObjectState, handle: u64, limit: usize) -> Result<Vec<u8>, u32> {
     let found = drive.handles.get(&handle);
+    if matches!(
+        found,
+        Some(GuestObject::Pipe { .. } | GuestObject::NamedPipe(_))
+    ) && !drive.has_pipe_reference(handle, drive.active_process)
+    {
+        return Err(EBADF);
+    }
     match found {
+        Some(GuestObject::NamedPipe(endpoint)) => match endpoint.read(limit, false) {
+            Ok((bytes, _, _)) => Ok(bytes),
+            Err(109 | 233) => Ok(Vec::new()),
+            Err(231) => Err(PIPE_WOULD_BLOCK),
+            Err(5) => Err(EACCES),
+            Err(_) => Err(EINVAL),
+        },
         Some(GuestObject::Pipe { state, write }) => {
             if *write {
                 return Err(EACCES);
             }
             let mut pipe = state.lock().expect("pipe state");
+            if limit != 0 && pipe.buffer.is_empty() && pipe.write_open {
+                return Err(PIPE_WOULD_BLOCK);
+            }
             let mut bytes = Vec::new();
             while bytes.len() < limit {
                 let Some(byte) = pipe.buffer.pop_front() else {
@@ -2093,7 +2158,21 @@ fn handle_read(drive: &super::ObjectState, handle: u64, limit: usize) -> Result<
 
 /// `_write` of one: the pipe fills, within the same cap the kernel applies.
 fn handle_write(drive: &mut super::ObjectState, handle: u64, bytes: &[u8]) -> Result<(), u32> {
+    if matches!(
+        drive.handles.get(&handle),
+        Some(GuestObject::Pipe { .. } | GuestObject::NamedPipe(_))
+    ) && !drive.has_pipe_reference(handle, drive.active_process)
+    {
+        return Err(EBADF);
+    }
     match drive.handles.get(&handle) {
+        Some(GuestObject::NamedPipe(endpoint)) => match endpoint.write(bytes) {
+            Ok(_) => Ok(()),
+            Err(109 | 233) => Err(EPIPE),
+            Err(231) => Err(PIPE_WOULD_BLOCK),
+            Err(5) => Err(EACCES),
+            Err(_) => Err(ENOSPC),
+        },
         Some(GuestObject::Pipe { state, write }) => {
             if !*write {
                 return Err(EACCES);
@@ -2103,7 +2182,7 @@ fn handle_write(drive: &mut super::ObjectState, handle: u64, bytes: &[u8]) -> Re
                 return Err(EPIPE);
             }
             if pipe.buffer.len() + bytes.len() > PIPE_CAP {
-                return Err(ENOSPC);
+                return Err(PIPE_WOULD_BLOCK);
             }
             pipe.buffer.extend(bytes);
             Ok(())
@@ -2287,9 +2366,9 @@ mod tests {
         // lowest-first.
         streams.closed[1] = true;
         streams.closed[2] = true;
-        let duped = streams.descriptor_duplicate(0).expect("dup");
+        let duped = streams.descriptor_duplicate(&mut drive, 0).expect("dup");
         assert_eq!(duped, 1);
-        let duped = streams.descriptor_duplicate(0).expect("dup");
+        let duped = streams.descriptor_duplicate(&mut drive, 0).expect("dup");
         assert_eq!(duped, 2);
     }
 

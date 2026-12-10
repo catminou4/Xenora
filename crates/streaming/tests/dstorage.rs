@@ -873,3 +873,80 @@ fn ten_thousand_compressed_request_cycles_leave_no_pending_budget() {
     assert_eq!(factory.pending_output_bytes(), 0);
     factory.close_queue(queue).unwrap();
 }
+
+#[test]
+fn zstd_memory_and_file_requests_decode_exact_reference_vector() {
+    let compressed = &include_bytes!("zstd-vectors/small.zst")[..];
+    let expected = &include_bytes!("zstd-vectors/small.plain")[..];
+    let mut factory = StorageFactory::new();
+    let memory_queue = factory
+        .create_queue(queue(Priority::Normal, 4, SourceType::Memory))
+        .unwrap();
+    factory
+        .enqueue_request(
+            memory_queue,
+            StorageRequest::memory(
+                memory(compressed),
+                0,
+                compressed.len(),
+                Compression::Zstd,
+                expected.len(),
+            )
+            .with_cancellation_tag(61),
+        )
+        .unwrap();
+    factory.submit(memory_queue).unwrap();
+    let (tag, result) = take_request(factory.process_next());
+    assert_eq!(tag, 61);
+    assert_eq!(result.unwrap(), expected);
+
+    let (_temp, file) = TempAsset::create(compressed, 64);
+    let file_queue = factory
+        .create_queue(queue(Priority::Normal, 4, SourceType::File))
+        .unwrap();
+    factory
+        .enqueue_request(
+            file_queue,
+            StorageRequest::file(
+                file,
+                64,
+                compressed.len(),
+                Compression::Zstd,
+                expected.len(),
+            ),
+        )
+        .unwrap();
+    factory.submit(file_queue).unwrap();
+    let (_, result) = take_request(factory.process_next());
+    assert_eq!(result.unwrap(), expected);
+}
+
+#[test]
+fn zstd_corruption_and_size_mismatch_are_typed_failures() {
+    let compressed = &include_bytes!("zstd-vectors/small.zst")[..];
+    let expected = &include_bytes!("zstd-vectors/small.plain")[..];
+    let mut corrupt = compressed.to_vec();
+    let last = corrupt.len() - 1;
+    corrupt[last] ^= 1;
+    let mut factory = StorageFactory::new();
+    let queue = factory
+        .create_queue(queue(Priority::Normal, 4, SourceType::Memory))
+        .unwrap();
+    for (bytes, size, tag) in [
+        (corrupt.as_slice(), expected.len(), 71),
+        (compressed, expected.len() + 1, 72),
+    ] {
+        factory
+            .enqueue_request(
+                queue,
+                StorageRequest::memory(memory(bytes), 0, bytes.len(), Compression::Zstd, size)
+                    .with_cancellation_tag(tag),
+            )
+            .unwrap();
+    }
+    factory.submit(queue).unwrap();
+    let (_, first) = take_request(factory.process_next());
+    assert!(matches!(first, Err(StorageFailure::Zstd(_))));
+    let (_, second) = take_request(factory.process_next());
+    assert_eq!(second, Err(StorageFailure::SizeMismatch));
+}

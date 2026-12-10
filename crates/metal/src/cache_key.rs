@@ -136,15 +136,19 @@ impl ShaderIdentity {
     /// Combine a vertex and fragment identity for a render pipeline.
     #[must_use]
     pub fn pair(vertex: Self, fragment: Self) -> u64 {
+        Self::chain(&[vertex, fragment])
+    }
+
+    /// Combine stage identities in exact order for a multi-stage pipeline.
+    #[must_use]
+    pub fn chain(stages: &[Self]) -> u64 {
         let mut hasher = FastHasher::new();
-        hasher.write_u64(vertex.source_hash);
-        hasher.write_u64(vertex.source_len);
-        hasher.write_u64(vertex.entry_hash);
-        hasher.write_u64(vertex.entry_len);
-        hasher.write_u64(fragment.source_hash);
-        hasher.write_u64(fragment.source_len);
-        hasher.write_u64(fragment.entry_hash);
-        hasher.write_u64(fragment.entry_len);
+        for stage in stages {
+            hasher.write_u64(stage.source_hash);
+            hasher.write_u64(stage.source_len);
+            hasher.write_u64(stage.entry_hash);
+            hasher.write_u64(stage.entry_len);
+        }
         hasher.finish()
     }
 }
@@ -335,6 +339,9 @@ pub struct PipelineKey {
     pub bindings: BindingLayout,
     /// Render attachment description; default for compute pipelines.
     pub attachments: AttachmentKey,
+    /// Additional pipeline-state bits supplied by stage-specific constructors.
+    /// Mesh pipelines use this for threadgroup products and payload words.
+    pub auxiliary: u64,
     /// Cached combined hash, recomputed by [`Self::hash`].
     hash: u64,
 }
@@ -353,6 +360,7 @@ impl PipelineKey {
             specialization,
             bindings,
             AttachmentKey::default(),
+            0,
         )
     }
 
@@ -379,6 +387,35 @@ impl PipelineKey {
             specialization,
             bindings,
             attachments,
+            0,
+        )
+    }
+
+    /// Build a mesh-pipeline key from object, mesh and fragment identities.
+    #[must_use]
+    pub fn mesh(
+        object: (ShaderIdentity, BindingLayout),
+        mesh: (ShaderIdentity, BindingLayout),
+        fragment: (ShaderIdentity, BindingLayout),
+        specialization: Specialization,
+        attachments: AttachmentKey,
+        auxiliary: u64,
+    ) -> Self {
+        let bindings = BindingLayout {
+            buffers: object.1.buffers() | mesh.1.buffers() | fragment.1.buffers(),
+            textures: object.1.textures() | mesh.1.textures() | fragment.1.textures(),
+            samplers: object.1.samplers() | mesh.1.samplers() | fragment.1.samplers(),
+        };
+        Self::new(
+            ShaderIdentity::chain(&[object.0, mesh.0, fragment.0]),
+            object.0.source_len
+                ^ object.0.entry_len
+                ^ mesh.0.entry_len.rotate_left(11)
+                ^ fragment.0.entry_len.rotate_left(23),
+            specialization,
+            bindings,
+            attachments,
+            auxiliary,
         )
     }
 
@@ -388,6 +425,7 @@ impl PipelineKey {
         specialization: Specialization,
         bindings: BindingLayout,
         attachments: AttachmentKey,
+        auxiliary: u64,
     ) -> Self {
         let mut hasher = FastHasher::new();
         hasher.write_u64(shader_hash);
@@ -395,12 +433,14 @@ impl PipelineKey {
         specialization.hash_into(&mut hasher);
         bindings.hash_into(&mut hasher);
         attachments.hash_into(&mut hasher);
+        hasher.write_u64(auxiliary);
         Self {
             shader_hash,
             shader_len,
             specialization,
             bindings,
             attachments,
+            auxiliary,
             hash: hasher.finish(),
         }
     }

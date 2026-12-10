@@ -14,6 +14,11 @@ workspace = true
 gpu-tests = []
 
 [dependencies]
+xenora-security = { path = "../security" }
+xenora-winrt = { path = "../winrt" }
+xenora-render2d = { path = "../render2d" }
+xenora-media = { path = "../media" }
+xenora-pdb = { path = "../pdb" }
 libc = "0.2"
 sha2 = "0.10"
 xenora-texture = { path = "../texture" }
@@ -22,13 +27,27 @@ xenora-shader = { path = "../shader" }
 xenora-frame = { path = "../frame" }
 xenora-xaudio2 = { path = "../xaudio2" }
 xenora-gameinput = { path = "../gameinput" }
+xenora-hid = { path = "../hid" }
 xenora-import-gen = { path = "../import-gen" }
 xenora-win-inet-shell = { path = "../win-inet-shell" }
 xenora-audio = { path = "../audio" }
+xenora-audio-codecs = { path = "../audio-codecs" }
+xenora-dsound = { path = "../dsound" }
 xenora-package-vfs = { path = "../package-vfs" }
 xenora-profile = { path = "../profile" }
 xenora-save = { path = "../save" }
 xenora-streaming = { path = "../streaming" }
+xenora-imaging = { path = "../imaging" }
+xenora-dxbc = { path = "../dxbc" }
+xenora-dxil = { path = "../dxil" }
+xenora-hlsl = { path = "../hlsl" }
+xenora-d3d9 = { path = "../d3d9" }
+xenora-tls = { path = "../tls" }
+xenora-cng = { path = "../cng" }
+xenora-compress = { path = "../compress" }
+xenora-cfb = { path = "../cfb" }
+xenora-rpc = { path = "../rpc" }
+xenora-nls = { path = "../nls" }
 sha1 = "0.10.6"
 md-5 = "0.10.6"
 digest = "0.10.7"

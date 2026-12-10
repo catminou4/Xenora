@@ -5,7 +5,10 @@
 use super::GraphicsError;
 use xenora_ref::blend::{RefBlend, RefBlendFactor, RefBlendOperation};
 use xenora_ref::depth::CompareFunction;
-use xenora_ref::graphics::{RefStencilFace, RefStencilOperation};
+use xenora_ref::graphics::{
+    RefCullMode, RefFillMode, RefPrimitiveTopology, RefRasterState, RefStencilFace,
+    RefStencilOperation,
+};
 
 #[derive(Clone, Copy, Debug)]
 pub struct TranslatedColorState {
@@ -28,6 +31,7 @@ pub struct TranslatedPipelineConfig {
     pub depth_write: bool,
     pub stencil: Option<TranslatedStencilState>,
     pub front_counter_clockwise: bool,
+    pub raster: RefRasterState,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -54,10 +58,24 @@ impl TranslatedConstantBinding {
 /// Enumerations use the public D3D12 numeric values within this synthetic ABI.
 impl TranslatedPipelineConfig {
     pub const BYTE_LENGTH: usize = 192;
+    pub const EXTENDED_BYTE_LENGTH: usize = 208;
 
     pub fn decode(bytes: &[u8]) -> Result<Self, GraphicsError> {
+        Self::decode_config(bytes, false)
+    }
+
+    pub fn decode_extended(bytes: &[u8]) -> Result<Self, GraphicsError> {
+        Self::decode_config(bytes, true)
+    }
+
+    fn decode_config(bytes: &[u8], extended: bool) -> Result<Self, GraphicsError> {
+        let length = if extended {
+            Self::EXTENDED_BYTE_LENGTH
+        } else {
+            Self::BYTE_LENGTH
+        };
         let words = bytes.as_chunks::<4>();
-        if !words.1.is_empty() || words.0.len() != Self::BYTE_LENGTH / 4 {
+        if !words.1.is_empty() || words.0.len() != length / 4 {
             return Err(GraphicsError::InvalidDescriptor);
         }
         let words: Vec<u32> = words
@@ -66,7 +84,7 @@ impl TranslatedPipelineConfig {
             .map(|word| u32::from_le_bytes(*word))
             .collect();
         let count = words[0] as usize;
-        if !(1..=4).contains(&count) || words[7] != 0 {
+        if count > 4 || (count == 0 && !extended) || words[7] != 0 {
             return Err(GraphicsError::InvalidDescriptor);
         }
         let mut colors = Vec::with_capacity(count);
@@ -117,12 +135,44 @@ impl TranslatedPipelineConfig {
             }
             None
         };
+        let raster = if extended {
+            let cull = match words[48] {
+                1 => RefCullMode::None,
+                2 => RefCullMode::Front,
+                3 => RefCullMode::Back,
+                _ => return Err(GraphicsError::InvalidDescriptor),
+            };
+            let fill = match words[49] {
+                2 => RefFillMode::Wireframe,
+                3 => RefFillMode::Solid,
+                _ => return Err(GraphicsError::InvalidDescriptor),
+            };
+            let topology = match words[50] {
+                2 => RefPrimitiveTopology::LineList,
+                4 => RefPrimitiveTopology::TriangleList,
+                5 => RefPrimitiveTopology::TriangleStrip,
+                _ => return Err(GraphicsError::InvalidDescriptor),
+            };
+            let primitive_restart = boolean(words[51])?;
+            if primitive_restart && topology != RefPrimitiveTopology::TriangleStrip {
+                return Err(GraphicsError::InvalidDescriptor);
+            }
+            RefRasterState {
+                cull,
+                fill,
+                topology,
+                primitive_restart,
+            }
+        } else {
+            RefRasterState::default()
+        };
         Ok(Self {
             colors,
             depth_compare: compare(words[1])?,
             depth_write: boolean(words[2])?,
             stencil,
             front_counter_clockwise: boolean(words[6])?,
+            raster,
         })
     }
 }

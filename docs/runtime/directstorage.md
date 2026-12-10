@@ -77,13 +77,15 @@ belongs to the queue and is obtained through `IDStorageQueue::GetErrorEvent`.
 
 `DSTORAGE_REQUEST_DESTINATION_MEMORY`, `BUFFER`, `TEXTURE_REGION` and
 `MULTIPLE_SUBRESOURCES` are accepted; `TILES` requests are refused explicitly,
-as is a non-null `ID3D12Device` in the queue descriptor.
-`DSTORAGE_COMPRESSION_FORMAT_GDEFLATE` is decoded by the clean-room tiled
-decoder in `xenora-streaming`; Zstandard is refused on this CPU-only path.
+when it is neither null nor a live COM `ID3D12Device` returned by Xenora's
+`d3d12.dll` implementation. `DSTORAGE_COMPRESSION_FORMAT_GDEFLATE` is decoded
+by the clean-room tiled decoder in `xenora-streaming`; Zstandard is decoded by
+the bounded RFC 8878 CPU decoder in `xenora-compress`.
 
-The GPU destinations write into `xenora_graphics.dll` resources. Because
-Xenora models Direct3D 12 resources as opaque graphics handles rather than
-COM objects, the `Resource` field of `DSTORAGE_DESTINATION_BUFFER`,
+The GPU destinations first recognize live COM `ID3D12Resource` objects and
+write through their registered backing store. The legacy synthetic path writes
+into `xenora_graphics.dll` resources. Because those legacy resources are
+opaque graphics handles rather than COM objects, the `Resource` field of `DSTORAGE_DESTINATION_BUFFER`,
 `DSTORAGE_DESTINATION_TEXTURE_REGION` and
 `DSTORAGE_DESTINATION_MULTIPLE_SUBRESOURCES` carries the opaque
 `xenora_graphics.dll` resource handle value directly in the pointer-sized
@@ -99,6 +101,16 @@ Multiple-subresources destinations fill the mip chain sequentially from
 `FirstSubresource` and require the exact total byte count of the targeted
 subresources. The writes land in the resource backing before the request
 completes, so later draws observe them.
+
+
+When the resource pointer is a live COM object, the registered type is
+authoritative. Buffers accept byte ranges inside their extent; texture regions
+and multiple subresources use the tightly packed Xenora mip/slice backing
+layout documented in `dstorage-zstd.md`. `EnqueueSignal` similarly prefers a
+live COM `ID3D12Fence` and advances that exact object, waking completions
+registered by `SetEventOnCompletion`, before falling back to an opaque legacy
+graphics fence. Released and foreign pointers never fall through to the legacy
+handle interpretation.
 
 The public Windows enum has no ZLIB or LZ4 built-in. Xenora maps zlib, raw LZ4
 block and LZ4 frame to application-defined custom-format slots
@@ -158,7 +170,7 @@ matching the public console-facing compressed-input rule. LZ4 frame support is
 a Xenora host middleware addition, not a claim that it is a built-in Xbox
 DirectStorage compression format.
 
-Zstandard decompression, LZ4-frame GPU decoding, GPU-private
+Zstandard GPU decoding, LZ4-frame GPU decoding, GPU-private
 (not guest-backed) buffer or texture destinations, the `TILES` destination,
 custom decompression callbacks, background
 latency hiding and recall of dispatched Metal commands are not implemented in

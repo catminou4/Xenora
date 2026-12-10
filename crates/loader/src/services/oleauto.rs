@@ -1,7 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! OLE Automation BSTR storage used by COM and WinRT error infrastructure.
-//! Full variant support is layered here in a later batch.
+//! OLE Automation BSTR, SAFEARRAY and VARIANT storage used by COM and WinRT
+//! error infrastructure.
+//!
+//! `BSTR` payloads and `SAFEARRAY` descriptors share one private heap and one
+//! ownership record, so a string or array is only released by the call that
+//! owns it. Variant copying follows the documented ownership rules for scalar
+//! payloads, owned strings, interface pointers and arrays; interface pointers
+//! to objects this runtime did not create and `VT_BYREF` forms are refused with
+//! `DISP_E_BADVARTYPE` instead of guessing at foreign lifetime.
+
+pub(crate) mod safearray;
 
 use super::ServicesState;
 use crate::cpu::ExitReason;
@@ -23,6 +32,7 @@ pub(crate) struct OleAuto {
     heap: Option<u64>,
     strings: BTreeMap<u64, u32>, // character pointer -> byte length without terminator
     pins: BTreeMap<u64, u32>,
+    arrays: BTreeMap<u64, safearray::SafeArrayRecord>, // descriptor address -> ownership
 }
 
 fn ole(state: &ServicesState) -> std::sync::MutexGuard<'_, OleAuto> {
@@ -280,16 +290,32 @@ pub(crate) fn variant_init(context: &mut ServiceContext<'_>, variant: u64) -> Ou
     write_variant_empty(context.memory, variant)
 }
 
-/// VariantClear releases owned BSTR payloads in scalar variants. Interface-pointer
-/// ownership is not interpreted because arbitrary foreign COM implementations cannot
-/// be inspected safely; such variants return DISP_E_BADVARTYPE.
+/// VariantClear releases owned BSTR payloads and owns array descriptors in scalar
+/// variants. Interface-pointer ownership is not interpreted because arbitrary
+/// foreign COM implementations cannot be inspected safely; such variants return
+/// DISP_E_BADVARTYPE, as does an array descriptor this runtime did not create.
 pub(crate) fn variant_clear(context: &mut ServiceContext<'_>, variant: u64) -> Outcome<i32> {
     if variant == 0 {
         return Ok(E_INVALIDARG);
     }
     let vt = context.memory.read_u16(variant).map_err(fault)?;
-    if vt & (VT_BYREF | 0x2000) != 0 {
+    if vt & VT_BYREF != 0 {
         return Ok(DISP_E_BADVARTYPE);
+    }
+    if vt & safearray::VT_ARRAY != 0 {
+        let array = context.memory.read_u64(variant + 8).map_err(fault)?;
+        if array == 0 || !safearray::owns(context.state, array) {
+            return Ok(DISP_E_BADVARTYPE);
+        }
+        let result = safearray::destroy_owned(context, array)?;
+        if result == safearray::DISP_E_ARRAYISLOCKED {
+            return Ok(result);
+        }
+        // The descriptor is gone, so clear the variant even when a foreign
+        // element string was skipped: keeping parray would leave the variant
+        // pointing at freed guest memory.
+        write_variant_empty(context.memory, variant)?;
+        return Ok(result);
     }
     if vt == VT_BSTR {
         let text = context.memory.read_u64(variant + 8).map_err(fault)?;
@@ -309,14 +335,22 @@ pub(crate) fn variant_clear(context: &mut ServiceContext<'_>, variant: u64) -> O
     Ok(S_OK)
 }
 
-fn copy_variant_bytes_impl(
+/// The deep-owned payload a variant copy has to duplicate before the
+/// destination is cleared, because an in-place copy would otherwise release it.
+enum OwnedPayload {
+    None,
+    Bstr(u64),
+    Array(u64),
+}
+
+pub(super) fn copy_variant_bytes_impl(
     context: &mut ServiceContext<'_>,
     output: u64,
     bytes: &mut [u8; 24],
     clear_destination: bool,
 ) -> Outcome<i32> {
     let vt = u16::from_le_bytes(bytes[..2].try_into().expect("variant type"));
-    if vt & (VT_BYREF | 0x2000) != 0 {
+    if vt & VT_BYREF != 0 {
         return Ok(DISP_E_BADVARTYPE);
     }
     if vt == 9 || vt == 13 {
@@ -327,10 +361,10 @@ fn copy_variant_bytes_impl(
     }
     // Copying a variant in place must duplicate any owned payload before the
     // destination clear can release the source payload.
-    let bstr_duplicate = if vt == VT_BSTR {
+    let payload = if vt == VT_BSTR {
         let text = u64::from_le_bytes(bytes[8..16].try_into().expect("variant payload"));
         if text == 0 {
-            Some(0)
+            OwnedPayload::Bstr(0)
         } else {
             let byte_len = match bstr_len(context.state, text) {
                 Some(len) => len as usize,
@@ -340,12 +374,22 @@ fn copy_variant_bytes_impl(
             context.memory.read_bytes(text, &mut raw).map_err(fault)?;
             let duplicated = alloc_bstr_bytes(context.state, context.memory, Some(&raw), byte_len)?;
             if duplicated == 0 && byte_len != 0 {
-                return Ok(0x8007_000eu32 as i32);
+                return Ok(E_OUTOFMEMORY);
             }
-            Some(duplicated)
+            OwnedPayload::Bstr(duplicated)
         }
+    } else if vt & safearray::VT_ARRAY != 0 {
+        let array = u64::from_le_bytes(bytes[8..16].try_into().expect("variant payload"));
+        if array == 0 || !safearray::owns(context.state, array) {
+            return Ok(DISP_E_BADVARTYPE);
+        }
+        let copy = match safearray::clone_owned(context, array)? {
+            Ok(copy) => copy,
+            Err(status) => return Ok(status),
+        };
+        OwnedPayload::Array(copy)
     } else {
-        None
+        OwnedPayload::None
     };
     if clear_destination {
         let result = variant_clear(context, output)?;
@@ -353,8 +397,10 @@ fn copy_variant_bytes_impl(
             return Ok(result);
         }
     }
-    if let Some(duplicate) = bstr_duplicate {
-        bytes[8..16].copy_from_slice(&duplicate.to_le_bytes());
+    match payload {
+        OwnedPayload::None => {}
+        OwnedPayload::Bstr(duplicate) => bytes[8..16].copy_from_slice(&duplicate.to_le_bytes()),
+        OwnedPayload::Array(copy) => bytes[8..16].copy_from_slice(&copy.to_le_bytes()),
     }
     context.memory.write_bytes(output, bytes).map_err(fault)?;
     Ok(S_OK)
@@ -417,18 +463,29 @@ pub(crate) fn variant_copy_ind(
         return copy_variant_bytes(context, output, &mut source);
     }
 
-    // Resolve a bounded chain of by-reference scalar or variant payloads. The
-    // documented recursion is small; the bound prevents cyclic guest memory from
-    // trapping the runtime.
+    // Resolve a bounded chain of by-reference scalar, variant or array payloads.
+    // The documented recursion is small; the bound prevents cyclic guest memory
+    // from trapping the runtime.
     let mut bytes = [0; 24];
     for _ in 0..8 {
         let base = vt & !VT_BYREF;
-        if base == 0 || base & 0x2000 != 0 {
+        if base == 0 {
             return Ok(E_INVALIDARG);
         }
         let indirect = u64::from_le_bytes(source[8..16].try_into().expect("variant payload"));
         if indirect == 0 {
             return Ok(E_INVALIDARG);
+        }
+        if base & safearray::VT_ARRAY != 0 {
+            // VT_BYREF | VT_ARRAY points at the SAFEARRAY pointer itself, and
+            // the copy is the array value, so the pointer is dereferenced once.
+            let array = context.memory.read_u64(indirect).map_err(fault)?;
+            if array == 0 || !safearray::owns(context.state, array) {
+                return Ok(DISP_E_BADVARTYPE);
+            }
+            bytes[..2].copy_from_slice(&base.to_le_bytes());
+            bytes[8..16].copy_from_slice(&array.to_le_bytes());
+            break;
         }
         if base == 12 {
             // VT_VARIANT | VT_BYREF points at another complete VARIANT.
@@ -439,9 +496,6 @@ pub(crate) fn variant_copy_ind(
             vt = u16::from_le_bytes(source[..2].try_into().expect("variant type"));
             if vt & VT_BYREF != 0 {
                 continue;
-            }
-            if vt & 0x2000 != 0 {
-                return Ok(DISP_E_BADVARTYPE);
             }
             bytes = source;
             break;

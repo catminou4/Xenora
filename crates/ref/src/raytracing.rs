@@ -174,6 +174,15 @@ pub struct RayHit {
     pub barycentric: [f32; 2],
 }
 
+/// One triangle intersection with the effective opacity of the instance and
+/// bottom-level geometry combined. Distances are finite because rays and scene
+/// coordinates are validated before traversal.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RayCandidate {
+    pub hit: RayHit,
+    pub opaque: bool,
+}
+
 /// Backend implementations retain resources until explicit destruction.
 pub trait Backend: Send + Sync {
     fn supported(&self) -> bool;
@@ -579,22 +588,9 @@ impl SoftwareBackend {
             bvh: Bvh::new(&bounds),
         })
     }
-}
 
-impl Backend for SoftwareBackend {
-    fn supported(&self) -> bool {
-        true
-    }
-    fn create_blas(&mut self, geometry: &TriangleGeometry<'_>) -> Result<u64, RaytracingError> {
-        if self.bottom.len() >= MAX_BOTTOM_LEVEL_STRUCTURES {
-            return Err(RaytracingError::ResourceLimit(
-                "live bottom-level structures".into(),
-            ));
-        }
+    fn build_bottom(geometry: &TriangleGeometry<'_>) -> Result<Blas, RaytracingError> {
         let count = geometry.validate()?;
-        self.check_budget(
-            size_of::<Blas>() + count * size_of::<Triangle>() + (2 * count - 1) * size_of::<Node>(),
-        )?;
         let triangles: Vec<_> = (0..count)
             .map(|id| {
                 std::array::from_fn(|vertex| {
@@ -610,11 +606,50 @@ impl Backend for SoftwareBackend {
                 })
             })
             .collect();
-        let structure = Blas {
+        Ok(Blas {
             triangles,
             bvh: Bvh::new(&bounds),
             opaque: geometry.opaque,
-        };
+        })
+    }
+
+    /// Replace triangle positions in place while preserving the BLAS handle.
+    /// The bounded update contract keeps triangle count and opacity topology
+    /// unchanged; any TLAS placements continue to reference the same handle.
+    pub fn update_blas(
+        &mut self,
+        handle: u64,
+        geometry: &TriangleGeometry<'_>,
+    ) -> Result<(), RaytracingError> {
+        let old = self
+            .bottom
+            .get(&handle)
+            .ok_or(RaytracingError::InvalidHandle)?;
+        let replacement = Self::build_bottom(geometry)?;
+        if replacement.triangles.len() != old.triangles.len() || replacement.opaque != old.opaque {
+            return Err(RaytracingError::InvalidGeometry(
+                "update changes triangle count or opacity".into(),
+            ));
+        }
+        // Keep the old object live until replacement has succeeded. The
+        // conservative budget check temporarily counts both copies.
+        self.check_budget(replacement.bytes())?;
+        self.bottom.insert(handle, replacement);
+        Ok(())
+    }
+}
+
+impl Backend for SoftwareBackend {
+    fn supported(&self) -> bool {
+        true
+    }
+    fn create_blas(&mut self, geometry: &TriangleGeometry<'_>) -> Result<u64, RaytracingError> {
+        if self.bottom.len() >= MAX_BOTTOM_LEVEL_STRUCTURES {
+            return Err(RaytracingError::ResourceLimit(
+                "live bottom-level structures".into(),
+            ));
+        }
+        let structure = Self::build_bottom(geometry)?;
         self.check_budget(structure.bytes())?;
         let handle = self.allocate_handle()?;
         self.bottom.insert(handle, structure);
@@ -686,6 +721,78 @@ impl Backend for SoftwareBackend {
 }
 
 impl SoftwareBackend {
+    /// Return all triangle intersections in deterministic front-to-back order.
+    /// This is a CPU-reference traversal oracle for bounded inline RayQuery
+    /// candidate execution; it does not claim hardware traversal ordering.
+    pub fn trace_candidates(
+        &self,
+        handle: u64,
+        ray: &Ray,
+    ) -> Result<Vec<RayCandidate>, RaytracingError> {
+        validate_rays(&[*ray])?;
+        let top = self
+            .top
+            .get(&handle)
+            .ok_or(RaytracingError::InvalidHandle)?;
+        let origin = ray.origin.map(f64::from);
+        let direction = ray.direction.map(f64::from);
+        let near = f64::from(ray.t_min);
+        let far = f64::from(ray.t_max).min(f64::from(f32::MAX));
+        let mut hits = Vec::new();
+        top.bvh
+            .visit(0, origin, direction, near, far, &mut |instance_id| {
+                let placement = &top.placements[instance_id];
+                let instance = placement.instance;
+                let bottom = &self.bottom[&placement.handle];
+                if instance.mask & ray.mask == 0 {
+                    return;
+                }
+                let translation = instance.transform.map(|row| f64::from(row[3]));
+                let object_origin = placement
+                    .inverse
+                    .map(|row| dot(row, sub(origin, translation)));
+                let object_direction = placement.inverse.map(|row| dot(row, direction));
+                bottom.bvh.visit(
+                    0,
+                    object_origin,
+                    object_direction,
+                    near,
+                    far,
+                    &mut |primitive_id| {
+                        let Some((t, u, v, front)) = intersect(
+                            bottom.triangles[primitive_id],
+                            object_origin,
+                            object_direction,
+                            near,
+                            far,
+                        ) else {
+                            return;
+                        };
+                        let _front = front ^ placement.reverses_winding;
+                        hits.push((
+                            t,
+                            RayCandidate {
+                                hit: RayHit {
+                                    distance: t as f32,
+                                    instance_id: instance_id as u32,
+                                    primitive_id: primitive_id as u32,
+                                    barycentric: [u as f32, v as f32],
+                                },
+                                opaque: instance.options.opaque || bottom.opaque,
+                            },
+                        ));
+                    },
+                );
+            });
+        hits.sort_by(|(at, a), (bt, b)| {
+            at.partial_cmp(bt)
+                .expect("validated finite hit distance")
+                .then(a.hit.instance_id.cmp(&b.hit.instance_id))
+                .then(a.hit.primitive_id.cmp(&b.hit.primitive_id))
+        });
+        Ok(hits.into_iter().map(|(_, hit)| hit).collect())
+    }
+
     fn trace_one(&self, top: &Tlas, ray: &Ray, options: TraceOptions) -> Option<RayHit> {
         let origin = ray.origin.map(f64::from);
         let direction = ray.direction.map(f64::from);
@@ -836,5 +943,107 @@ mod determinant_tests {
         nonsingular[2][2] += 1.0;
         let expected = 3127531_i64 * 2471825 - 4495856_i64 * 3407625;
         assert_eq!(linear_determinant(&nonsingular), expected as f64);
+    }
+}
+
+#[cfg(test)]
+mod update_tests {
+    use super::*;
+
+    fn vertices(points: &[[f32; 3]]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        for point in points {
+            for value in point {
+                bytes.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+        bytes
+    }
+
+    fn geometry<'a>(
+        vertices: &'a [u8],
+        indices: &'a [u32],
+        vertex_count: usize,
+        opaque: bool,
+    ) -> TriangleGeometry<'a> {
+        TriangleGeometry {
+            vertices,
+            vertex_count,
+            vertex_stride: 12,
+            indices: TriangleIndices::U32(indices),
+            opaque,
+        }
+    }
+
+    #[test]
+    fn blas_update_preserves_handle_and_rejects_invariant_changes_atomically() {
+        let mut backend = SoftwareBackend::default();
+        let initial = vertices(&[[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [0.0, 1.0, 0.0]]);
+        let indices = [0, 1, 2];
+        let first = geometry(&initial, &indices, 3, true);
+        let blas = backend.create_blas(&first).unwrap();
+        let instance = Instance {
+            transform: [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+            ],
+            structure_index: 0,
+            mask: 1,
+            options: InstanceOptions::default(),
+        };
+        let instances = [instance];
+        let tlas = backend.create_tlas(&[blas], &instances).unwrap();
+        let ray = Ray {
+            origin: [0.0, 0.0, 1.0],
+            direction: [0.0, 0.0, -1.0],
+            t_min: 0.0,
+            t_max: 10.0,
+            mask: 1,
+        };
+        assert_eq!(
+            backend
+                .trace(tlas, &[ray], TraceOptions::default())
+                .unwrap()[0]
+                .map(|hit| hit.distance),
+            Some(1.0)
+        );
+
+        // A topology-changing update is rejected before replacement, so the old
+        // acceleration structure remains intact and the BLAS handle stays live.
+        let expanded_indices = [0, 1, 2, 0, 2, 1];
+        let wrong_topology = geometry(&initial, &expanded_indices, 3, true);
+        assert!(backend.update_blas(blas, &wrong_topology).is_err());
+        assert_eq!(
+            backend
+                .trace(tlas, &[ray], TraceOptions::default())
+                .unwrap()[0]
+                .map(|hit| hit.distance),
+            Some(1.0)
+        );
+
+        let wrong_opacity = geometry(&initial, &indices, 3, false);
+        assert!(backend.update_blas(blas, &wrong_opacity).is_err());
+        assert_eq!(
+            backend
+                .trace(tlas, &[ray], TraceOptions::default())
+                .unwrap()[0]
+                .map(|hit| hit.distance),
+            Some(1.0)
+        );
+
+        let moved = vertices(&[[-1.0, -1.0, 0.5], [1.0, -1.0, 0.5], [0.0, 1.0, 0.5]]);
+        let replacement = geometry(&moved, &indices, 3, true);
+        backend.update_blas(blas, &replacement).unwrap();
+        // The public DXR rule makes the TLAS stale after a BLAS update; update
+        // it from the same instance definitions before tracing again.
+        backend.update_tlas(tlas, &[blas], &instances).unwrap();
+        assert_eq!(
+            backend
+                .trace(tlas, &[ray], TraceOptions::default())
+                .unwrap()[0]
+                .map(|hit| hit.distance),
+            Some(0.5)
+        );
     }
 }

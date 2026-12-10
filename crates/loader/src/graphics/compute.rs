@@ -508,6 +508,7 @@ impl GraphicsContext {
                     resource,
                     before,
                     after,
+                    ..
                 } => {
                     let value = self.stage_compute_resource(&mut staged, *resource, device)?;
                     if value.state != *before || !valid_buffer_state(*after) {

@@ -4,19 +4,22 @@
 //!
 //! This module is intentionally not a complete GPU. It executes the verified
 //! scalar/vector operations needed by Xenora's translated vertex/pixel ABI,
-//! rasterizes one indexed triangle-list draw into persistent color, depth and
-//! stencil attachments, and rejects every other instruction or input. Pixel centers exactly
-//! on triangle edges are rejected rather than resolved by a fill rule.
+//! rasterizes indexed draws into persistent color, depth and stencil
+//! attachments with top-left triangle coverage and deterministic line coverage.
 
 use std::fmt;
 
 use crate::blend::{RefBlend, blend_float_channel};
 use crate::depth::CompareFunction;
-use crate::indexed::RefIndices;
-use crate::texture_sampling::{Rgba8TextureDesc, sample_rgba8_2d};
+pub use crate::indexed::RefPrimitiveTopology;
+use crate::indexed::{RefIndices, fetch_primitives};
+use crate::texture_sampling::GraphicsTexture;
+pub use crate::texture_sampling::{
+    RefGraphicsSampler, RefGraphicsTexture, RefGraphicsTextureFormat, RefTextureDimension,
+};
 use crate::{
     CompareSource, DecodedInstruction, GraphicsExportTarget, GraphicsInterpolationPhase, Op,
-    Source, decode,
+    Source, VectorUnary, decode,
 };
 
 /// Largest width of one reference translated target.
@@ -27,6 +30,7 @@ pub const MAX_TRANSLATED_HEIGHT: usize = 1080;
 pub const MAX_CONSTANT_BUFFER_BYTES: usize = 4096;
 const MAX_VERTICES: usize = 1024;
 const MAX_INDICES: usize = 4096;
+const MAX_INSTANCES: usize = 1024;
 
 /// One logical constant buffer binding.
 #[derive(Clone, Copy, Debug)]
@@ -85,8 +89,15 @@ impl<T: Copy> RefAttachment<'_, T> {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RefColorFormat {
+    Rgba8Unorm,
+    R32Float,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct RefColorTarget<'a> {
+    pub format: RefColorFormat,
     pub initial: RefAttachment<'a, [u8; 4]>,
     pub blend: Option<RefBlend>,
     pub mask: [bool; 4],
@@ -155,6 +166,29 @@ pub struct RefScissor {
     pub bottom: usize,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum RefCullMode {
+    #[default]
+    None,
+    Front,
+    Back,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum RefFillMode {
+    #[default]
+    Solid,
+    Wireframe,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct RefRasterState {
+    pub cull: RefCullMode,
+    pub fill: RefFillMode,
+    pub topology: RefPrimitiveTopology,
+    pub primitive_restart: bool,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct RefTranslatedDraw<'a> {
     pub vertex_shader: &'a [u8],
@@ -166,7 +200,13 @@ pub struct RefTranslatedDraw<'a> {
     pub start_index: usize,
     pub index_count: usize,
     pub base_vertex: i32,
+    pub instance_count: usize,
+    pub start_instance_location: usize,
+    pub instances: Option<&'a [[f32; 4]]>,
     pub texture: Option<(&'a [u8], usize, usize)>,
+    pub sampled_textures: &'a [RefGraphicsTexture<'a>],
+    pub vertex_sampled_textures: &'a [RefGraphicsTexture<'a>],
+    pub raster: RefRasterState,
     pub vertex_constant_buffers: &'a [RefConstantBuffer<'a>],
     pub pixel_constant_buffers: &'a [RefConstantBuffer<'a>],
     pub colors: &'a [RefColorTarget<'a>],
@@ -284,9 +324,9 @@ impl<'a> StageRegisters<'a> {
         }
     }
 
-    fn scalar_source(&self, source: Source) -> Result<u32, GraphicsRefError> {
+    fn vector_source(&self, source: Source) -> Result<u32, GraphicsRefError> {
         match source {
-            Source::Register(register) => self.scalar(register),
+            Source::Register(register) => self.vector(register),
             Source::Immediate(bits) => Ok(bits),
         }
     }
@@ -327,12 +367,21 @@ fn execute_vertex(
     program: &[DecodedInstruction],
     position: [f32; 4],
     attributes: [f32; 4],
+    instance: Option<[f32; 4]>,
+    instance_id: u32,
     constants: &[RefConstantBuffer<'_>],
+    textures: &[Option<GraphicsTexture<'_>>; 4],
 ) -> Result<VertexOutput, GraphicsRefError> {
     let mut registers = StageRegisters::new(constants);
     for (index, value) in position.iter().chain(&attributes).enumerate() {
         registers.vector[index] = Some(value.to_bits());
     }
+    if let Some(instance) = instance {
+        for (index, value) in instance.into_iter().enumerate() {
+            registers.vector[8 + index] = Some(value.to_bits());
+        }
+    }
+    registers.vector[12] = Some(instance_id);
     let mut output = VertexOutput::default();
     for instruction in program {
         match instruction.op {
@@ -364,10 +413,14 @@ fn execute_vertex(
                 }
             }
             Op::Move(dst, source) => {
-                registers.vector[usize::from(dst)] = Some(registers.scalar_source(source)?);
+                registers.vector[usize::from(dst)] = Some(registers.vector_source(source)?);
             }
             Op::MoveScalar(dst, source) => {
                 registers.vector[usize::from(dst)] = Some(registers.scalar(source)?);
+            }
+            Op::VectorUnary(VectorUnary::ConvertU32ToF32, dst, src) => {
+                registers.vector[usize::from(dst)] =
+                    Some((registers.source(src)? as f32).to_bits());
             }
             Op::VectorFloat(kind, dst, src0, src1) => {
                 let value = kind
@@ -377,6 +430,55 @@ fn execute_vertex(
                     ))?;
                 registers.vector[usize::from(dst)] = Some(value);
             }
+            Op::ImageSample {
+                dst,
+                coord,
+                resource,
+                sampler,
+                dmask,
+                explicit_lod,
+                biased: false,
+            } => {
+                let texture = textures[resource_slot(resource, Some(sampler))?]
+                    .as_ref()
+                    .ok_or(GraphicsRefError::Texture)?;
+                let lod = if explicit_lod {
+                    read_float(&registers, coord + 2)?
+                } else {
+                    0.0
+                };
+                let texel = texture
+                    .sample(
+                        read_float(&registers, coord)?,
+                        read_float(&registers, coord + 1)?,
+                        lod,
+                    )
+                    .map_err(|_| GraphicsRefError::Texture)?;
+                store_masked(&mut registers, dst, dmask, texel.map(f32::to_bits));
+            }
+            Op::ImageSampleGraphics {
+                dst,
+                coord,
+                resource,
+                sampler,
+                dmask,
+                dimension,
+                opcode: opcode @ (36 | 39),
+            } => {
+                let texture = textures[resource_slot(resource, Some(sampler))?]
+                    .as_ref()
+                    .ok_or(GraphicsRefError::Texture)?;
+                extended_sample(
+                    &mut registers,
+                    texture,
+                    dst,
+                    coord,
+                    dmask,
+                    dimension,
+                    opcode,
+                )?;
+            }
+            Op::WaitRead => {}
             Op::GraphicsExport { target, sources } => {
                 let mut values = [0.0; 4];
                 for (slot, source) in sources.iter().enumerate() {
@@ -409,10 +511,107 @@ fn execute_vertex(
 
 struct PixelContext<'a> {
     attributes: &'a [[f32; 4]; 8],
-    texture: Option<(&'a [u8], usize, usize)>,
+    textures: &'a [Option<GraphicsTexture<'a>>; 4],
+}
+
+fn resource_slot(resource: u8, sampler: Option<u8>) -> Result<usize, GraphicsRefError> {
+    if resource > 36
+        || !resource.is_multiple_of(12)
+        || sampler.is_some_and(|sampler| sampler != resource + 8)
+    {
+        return unsupported("image binding outside synthetic graphics ABI");
+    }
+    Ok(usize::from(resource / 12))
+}
+
+fn pixel_texture<'a>(
+    context: &'a PixelContext<'a>,
+    resource: u8,
+    sampler: Option<u8>,
+) -> Result<&'a GraphicsTexture<'a>, GraphicsRefError> {
+    context.textures[resource_slot(resource, sampler)?]
+        .as_ref()
+        .ok_or(GraphicsRefError::Texture)
+}
+
+fn read_float(registers: &StageRegisters<'_>, register: u8) -> Result<f32, GraphicsRefError> {
+    Ok(f32::from_bits(registers.vector(register)?))
+}
+
+fn store_masked(registers: &mut StageRegisters<'_>, dst: u8, dmask: u8, values: [u32; 4]) {
+    for (slot, value) in values
+        .into_iter()
+        .enumerate()
+        .filter_map(|(component, value)| (dmask & (1 << component) != 0).then_some(value))
+        .enumerate()
+    {
+        registers.vector[usize::from(dst) + slot] = Some(value);
+    }
+}
+
+fn validate_dimension(
+    texture: &GraphicsTexture<'_>,
+    dimension: u8,
+) -> Result<RefTextureDimension, GraphicsRefError> {
+    let view = texture.dimension();
+    match (dimension, view) {
+        (1, RefTextureDimension::D2)
+        | (3, RefTextureDimension::Cube)
+        | (5, RefTextureDimension::Array { .. }) => Ok(view),
+        _ => Err(GraphicsRefError::Texture),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn extended_sample(
+    registers: &mut StageRegisters<'_>,
+    texture: &GraphicsTexture<'_>,
+    dst: u8,
+    coord: u8,
+    dmask: u8,
+    dimension: u8,
+    opcode: u8,
+) -> Result<(), GraphicsRefError> {
+    let view = validate_dimension(texture, dimension)?;
+    let comparison = matches!(opcode, 40 | 44 | 47);
+    let reference = if comparison {
+        Some(read_float(registers, coord)?)
+    } else {
+        None
+    };
+    let coord = coord + u8::from(comparison);
+    let third = if dimension != 1 {
+        read_float(registers, coord + 2)?
+    } else {
+        0.0
+    };
+    let coordinates = [
+        read_float(registers, coord)?,
+        read_float(registers, coord + 1)?,
+        third,
+    ];
+    let lod = if matches!(opcode, 36 | 44) {
+        read_float(registers, coord + if dimension == 1 { 2 } else { 3 })?
+    } else {
+        0.0
+    };
+    let values = if opcode == 64 {
+        texture.gather_coordinates(view, coordinates, dmask.trailing_zeros() as usize)
+    } else {
+        texture.sample_coordinates(view, coordinates, lod, reference)
+    }
+    .map_err(|_| GraphicsRefError::Texture)?;
+    store_masked(
+        registers,
+        dst,
+        if opcode == 64 { 15 } else { dmask },
+        values.map(f32::to_bits),
+    );
+    Ok(())
 }
 
 struct PixelOutput {
+    discarded: bool,
     colors: [Option<[f32; 4]>; 4],
     depth: Option<f32>,
 }
@@ -433,6 +632,19 @@ fn execute_pixel(
         pc += 1;
         match instruction.op {
             Op::End => break,
+            Op::GraphicsCompareExec(comparison, width, first, second) => {
+                if !comparison.holds_at(
+                    width,
+                    u64::from(registers.source(first)?),
+                    u64::from(registers.vector(second)?),
+                ) {
+                    return Ok(PixelOutput {
+                        discarded: true,
+                        colors: [None; 4],
+                        depth: None,
+                    });
+                }
+            }
             Op::ScalarLoad {
                 data,
                 resource,
@@ -460,10 +672,14 @@ fn execute_pixel(
                 }
             }
             Op::Move(dst, source) => {
-                registers.vector[usize::from(dst)] = Some(registers.scalar_source(source)?);
+                registers.vector[usize::from(dst)] = Some(registers.vector_source(source)?);
             }
             Op::MoveScalar(dst, source) => {
                 registers.vector[usize::from(dst)] = Some(registers.scalar(source)?);
+            }
+            Op::VectorUnary(VectorUnary::ConvertU32ToF32, dst, src) => {
+                registers.vector[usize::from(dst)] =
+                    Some((registers.source(src)? as f32).to_bits());
             }
             Op::VectorFloat(kind, dst, src0, src1) => {
                 if dst < 2 {
@@ -522,29 +738,117 @@ fn execute_pixel(
                 explicit_lod,
                 biased,
             } => {
-                if resource != 0 || sampler != 8 || explicit_lod || biased || dmask != 0xf {
-                    return unsupported(
-                        "image sample outside texture/sampler zero full-mask LZ subset",
-                    );
+                if biased {
+                    return unsupported("instruction bias outside translated graphics ABI");
                 }
-                let Some((bytes, width, height)) = context.texture else {
-                    return Err(GraphicsRefError::Texture);
+                let texture = pixel_texture(context, resource, Some(sampler))?;
+                let lod = if explicit_lod {
+                    read_float(&registers, coord + 2)?
+                } else {
+                    0.0
                 };
-                let desc = Rgba8TextureDesc::new_packed(width, height, 1)
-                    .map_err(|_| GraphicsRefError::Texture)?;
-                let texel = sample_rgba8_2d(
-                    bytes,
-                    &desc,
-                    0,
-                    f32::from_bits(registers.vector(coord)?),
-                    f32::from_bits(registers.vector(coord + 1)?),
-                )
-                .map_err(|_| GraphicsRefError::Texture)?;
-                sampled = true;
-                for component in 0..4 {
-                    registers.vector[usize::from(dst) + component] =
-                        Some((f32::from(texel[component]) / 255.0).to_bits());
+                if !lod.is_finite() {
+                    return Err(GraphicsRefError::Texture);
                 }
+                let texel = texture
+                    .sample(
+                        read_float(&registers, coord)?,
+                        read_float(&registers, coord + 1)?,
+                        lod,
+                    )
+                    .map_err(|_| GraphicsRefError::Texture)?;
+                store_masked(&mut registers, dst, dmask, texel.map(f32::to_bits));
+                sampled = true;
+            }
+            Op::ImageSampleGraphics {
+                dst,
+                coord,
+                resource,
+                sampler,
+                dmask,
+                dimension,
+                opcode,
+            } => {
+                let texture = pixel_texture(context, resource, Some(sampler))?;
+                extended_sample(
+                    &mut registers,
+                    texture,
+                    dst,
+                    coord,
+                    dmask,
+                    dimension,
+                    opcode,
+                )?;
+                sampled = true;
+            }
+            Op::ImageGetResInfoGraphics {
+                dst,
+                coord,
+                resource,
+                dmask,
+                dimension,
+            } => {
+                let texture = pixel_texture(context, resource, None)?;
+                validate_dimension(texture, dimension)?;
+                let values = texture.resinfo(registers.vector(coord)?);
+                store_masked(&mut registers, dst, dmask, values);
+                sampled = true;
+            }
+            Op::ImageSampleD {
+                dst,
+                coord,
+                resource,
+                sampler,
+                dmask,
+            } => {
+                let texture = pixel_texture(context, resource, Some(sampler))?;
+                let gradients = [
+                    read_float(&registers, coord)?,
+                    read_float(&registers, coord + 1)?,
+                    read_float(&registers, coord + 2)?,
+                    read_float(&registers, coord + 3)?,
+                ];
+                let lod = texture
+                    .derivative_lod(gradients)
+                    .map_err(|_| GraphicsRefError::Texture)?;
+                let texel = texture
+                    .sample(
+                        read_float(&registers, coord + 4)?,
+                        read_float(&registers, coord + 5)?,
+                        lod,
+                    )
+                    .map_err(|_| GraphicsRefError::Texture)?;
+                store_masked(&mut registers, dst, dmask, texel.map(f32::to_bits));
+                sampled = true;
+            }
+            Op::ImageGather4 {
+                dst,
+                coord,
+                resource,
+                sampler,
+                dmask,
+            } => {
+                let texture = pixel_texture(context, resource, Some(sampler))?;
+                let gathered = texture
+                    .gather(
+                        read_float(&registers, coord)?,
+                        read_float(&registers, coord + 1)?,
+                        dmask.trailing_zeros() as usize,
+                    )
+                    .map_err(|_| GraphicsRefError::Texture)?;
+                store_masked(&mut registers, dst, 15, gathered.map(f32::to_bits));
+                sampled = true;
+            }
+            Op::ImageGetResInfo {
+                dst,
+                coord,
+                resource,
+                dmask,
+            } => {
+                let texture = pixel_texture(context, resource, None)?;
+                let dimensions = texture.resinfo(registers.vector(coord)?);
+                store_masked(&mut registers, dst, dmask, dimensions);
+                sampled = true;
             }
             Op::WaitRead if sampled && !exported => {
                 sampled = false;
@@ -563,6 +867,7 @@ fn execute_pixel(
                         colors[usize::from(index)] = Some(read()?)
                     }
                     GraphicsExportTarget::Depth { .. } => depth = Some(read()?[0]),
+                    GraphicsExportTarget::Null => {}
                     _ => return unsupported("pixel export other than MRT0-3 and MRTZ depth"),
                 }
             }
@@ -573,11 +878,78 @@ fn execute_pixel(
             }
         }
     }
-    Ok(PixelOutput { colors, depth })
+    Ok(PixelOutput {
+        discarded: false,
+        colors,
+        depth,
+    })
 }
 
 fn edge(a: [f64; 3], b: [f64; 3], p: [f64; 3]) -> f64 {
     (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
+}
+
+// For positive signed area in a framebuffer with increasing y downwards,
+// coverage includes edges directed upwards or horizontal edges directed right.
+fn top_left(a: [f64; 3], b: [f64; 3]) -> bool {
+    b[1] < a[1] || (b[1] == a[1] && b[0] > a[0])
+}
+
+// Deterministic half-open diamond coverage for one-pixel-wide lines.
+fn line_coverage(a: [f64; 3], b: [f64; 3], p: [f64; 3]) -> Option<f64> {
+    let [dx, dy] = [b[0] - a[0], b[1] - a[1]];
+    let [ox, oy] = [a[0] - p[0], a[1] - p[1]];
+    let mut enter = 0.0_f64;
+    let mut exit = 1.0_f64;
+    let mut boundary = false;
+    for (origin, delta) in [(ox + oy, dx + dy), (ox - oy, dx - dy)] {
+        if delta == 0.0 {
+            if origin.abs() > 0.5 {
+                return None;
+            }
+            boundary |= origin.abs() == 0.5;
+        } else {
+            let t0 = (-0.5 - origin) / delta;
+            let t1 = (0.5 - origin) / delta;
+            enter = enter.max(t0.min(t1));
+            exit = exit.min(t0.max(t1));
+        }
+    }
+    if enter > exit || exit == 1.0 {
+        return None;
+    }
+    if boundary || enter == exit {
+        // A line tangent to two adjacent diamonds selects the upper one for
+        // x-major lines and the left one for y-major lines. This deterministic
+        // tie convention prevents dropping both adjacent rows or columns.
+        let middle = (enter + exit) * 0.5;
+        let selected = if dx.abs() >= dy.abs() {
+            oy + middle * dy > 0.0
+        } else {
+            ox + middle * dx > 0.0
+        };
+        if !selected {
+            return None;
+        }
+    }
+    let length = dx * dx + dy * dy;
+    Some((-(ox * dx + oy * dy) / length).clamp(0.0, 1.0))
+}
+
+fn primitives(
+    scene: &RefTranslatedDraw<'_>,
+    end: usize,
+    vertex_count: usize,
+) -> Result<Vec<[usize; 3]>, GraphicsRefError> {
+    fetch_primitives(
+        scene.indices,
+        scene.start_index..end,
+        scene.base_vertex,
+        vertex_count,
+        scene.raster.topology,
+        scene.raster.primitive_restart,
+    )
+    .map_err(|_| GraphicsRefError::Geometry)
 }
 
 fn byte_color(value: f32) -> u8 {
@@ -587,8 +959,7 @@ fn byte_color(value: f32) -> u8 {
 /// Execute one translated indexed scene on the deterministic CPU reference.
 ///
 /// The reference requires clip-space `w == 1` and completely unclipped
-/// triangles. Inputs that cross clip planes or exactly hit pixel centers are
-/// rejected rather than approximated.
+/// triangles with top-left edge coverage.
 pub fn render_translated(
     scene: &RefTranslatedScene<'_>,
 ) -> Result<RefTranslatedOutput, GraphicsRefError> {
@@ -603,10 +974,17 @@ pub fn render_translated(
             start_index: scene.start_index,
             index_count: scene.index_count,
             base_vertex: scene.base_vertex,
+            instance_count: 1,
+            start_instance_location: 0,
+            instances: None,
             texture: scene.texture,
+            sampled_textures: &[],
+            vertex_sampled_textures: &[],
+            raster: RefRasterState::default(),
             vertex_constant_buffers: scene.constant_buffers,
             pixel_constant_buffers: scene.constant_buffers,
             colors: &[RefColorTarget {
+                format: RefColorFormat::Rgba8Unorm,
                 initial: RefAttachment::Clear(scene.clear_color),
                 blend: None,
                 mask: [true; 4],
@@ -714,6 +1092,7 @@ fn validate_pixel_exports(
                     seen_depth = true;
                     done = final_export;
                 }
+                GraphicsExportTarget::Null => done = true,
                 _ => return unsupported("pixel export other than MRT0-3 and MRTZ depth"),
             }
         }
@@ -723,6 +1102,57 @@ fn validate_pixel_exports(
     }
     if !done {
         return Err(GraphicsRefError::MissingExport("final DONE pixel export"));
+    }
+    Ok(())
+}
+
+fn validate_texture_bindings(
+    program: &[DecodedInstruction],
+    textures: &[Option<GraphicsTexture<'_>>; 4],
+) -> Result<(), GraphicsRefError> {
+    for instruction in program {
+        let (resource, sampler, dimension, comparison) = match instruction.op {
+            Op::ImageSample {
+                resource, sampler, ..
+            }
+            | Op::ImageSampleD {
+                resource, sampler, ..
+            }
+            | Op::ImageGather4 {
+                resource, sampler, ..
+            } => (resource, Some(sampler), 1, Some(false)),
+            Op::ImageSampleGraphics {
+                resource,
+                sampler,
+                dimension,
+                opcode,
+                ..
+            } => (
+                resource,
+                Some(sampler),
+                dimension,
+                Some(matches!(opcode, 40 | 44 | 47)),
+            ),
+            Op::ImageGetResInfo { resource, .. } => (resource, None, 1, None),
+            Op::ImageGetResInfoGraphics {
+                resource,
+                dimension,
+                ..
+            } => (resource, None, dimension, None),
+            _ => continue,
+        };
+        let texture = textures[resource_slot(resource, sampler)?]
+            .as_ref()
+            .ok_or(GraphicsRefError::Texture)?;
+        validate_dimension(texture, dimension)?;
+        if matches!(instruction.op, Op::ImageSampleGraphics { opcode: 40, .. })
+            && !texture.supports_implicit_comparison()
+        {
+            return Err(GraphicsRefError::Texture);
+        }
+        if comparison.is_some_and(|expected| expected != texture.is_comparison()) {
+            return Err(GraphicsRefError::Texture);
+        }
     }
     Ok(())
 }
@@ -749,22 +1179,72 @@ fn render_draw(
         || scene.positions.len() > MAX_VERTICES
         || scene.indices.len() > MAX_INDICES
         || scene.index_count == 0
-        || !scene.index_count.is_multiple_of(3)
     {
         return Err(GraphicsRefError::Geometry);
     }
-    if !(1..=4).contains(&scene.colors.len()) {
+    if scene.colors.len() > 4
+        || (scene.colors.is_empty() && scene.depth.is_none() && scene.stencil.is_none())
+        || scene
+            .colors
+            .iter()
+            .any(|target| target.format == RefColorFormat::R32Float && target.blend.is_some())
+    {
         return Err(GraphicsRefError::Attachment);
     }
-    if let Some((bytes, tex_width, tex_height)) = scene.texture
-        && (tex_width == 0
-            || tex_height == 0
-            || tex_width
-                .checked_mul(tex_height)
-                .and_then(|n| n.checked_mul(4))
-                .is_none_or(|n| n > bytes.len()))
+    let mut textures: [Option<GraphicsTexture<'_>>; 4] = std::array::from_fn(|_| None);
+    let legacy = if let Some((bytes, width, height)) = scene.texture {
+        let required = width
+            .checked_mul(height)
+            .and_then(|size| size.checked_mul(4))
+            .ok_or(GraphicsRefError::Texture)?;
+        Some(RefGraphicsTexture {
+            slot: 0,
+            dimension: RefTextureDimension::D2,
+            format: RefGraphicsTextureFormat::Rgba8Unorm,
+            width,
+            height,
+            mips: 1,
+            bytes: bytes.get(..required).ok_or(GraphicsRefError::Texture)?,
+            sampler: RefGraphicsSampler::point_clamp(),
+        })
+    } else {
+        None
+    };
+    for view in scene.sampled_textures.iter().copied().chain(legacy) {
+        let slot = textures
+            .get_mut(usize::from(view.slot))
+            .ok_or(GraphicsRefError::Texture)?;
+        if slot.is_some() {
+            return Err(GraphicsRefError::Texture);
+        }
+        *slot = Some(GraphicsTexture::new(view).map_err(|_| GraphicsRefError::Texture)?);
+    }
+    let mut vertex_textures: [Option<GraphicsTexture<'_>>; 4] = std::array::from_fn(|_| None);
+    for &view in scene.vertex_sampled_textures {
+        let slot = vertex_textures
+            .get_mut(view.slot as usize)
+            .ok_or(GraphicsRefError::Texture)?;
+        if slot.is_some() {
+            return Err(GraphicsRefError::Texture);
+        }
+        *slot = Some(GraphicsTexture::new(view).map_err(|_| GraphicsRefError::Texture)?);
+    }
+    let instance_end = scene
+        .start_instance_location
+        .checked_add(scene.instance_count)
+        .filter(|&end| u32::try_from(end).is_ok())
+        .ok_or(GraphicsRefError::Geometry)?;
+    if scene.instance_count > MAX_INSTANCES
+        || scene
+            .index_count
+            .checked_mul(scene.instance_count)
+            .is_none_or(|work| work > 65536)
+        || scene.instances.is_some_and(|stream| {
+            (scene.instance_count != 0 && instance_end > stream.len())
+                || stream.iter().flatten().any(|value| !value.is_finite())
+        })
     {
-        return Err(GraphicsRefError::Texture);
+        return Err(GraphicsRefError::Geometry);
     }
     let scissor = scene.scissor.unwrap_or(RefScissor {
         left: 0,
@@ -792,36 +1272,14 @@ fn render_draw(
         exact_constant_lengths,
     )?;
     validate_pixel_exports(&pixel_program, scene.colors.len(), scene.depth.is_some())?;
-    if scene.texture.is_none()
-        && pixel_program
-            .iter()
-            .any(|inst| matches!(inst.op, Op::ImageSample { .. }))
-    {
-        return Err(GraphicsRefError::Texture);
-    }
+    validate_texture_bindings(&pixel_program, &textures)?;
+    validate_texture_bindings(&vertex_program, &vertex_textures)?;
     let vertex_count = scene.positions.len();
     let end = scene
         .start_index
         .checked_add(scene.index_count)
         .filter(|&end| end <= scene.indices.len())
         .ok_or(GraphicsRefError::Geometry)?;
-    let mut vertices = Vec::with_capacity(vertex_count);
-    for index in 0..vertex_count {
-        let output = execute_vertex(
-            &vertex_program,
-            scene.positions[index],
-            scene.attributes[index],
-            scene.vertex_constant_buffers,
-        )?;
-        if output.position[3] != 1.0
-            || output.position.iter().any(|value| !value.is_finite())
-            || !(0.0..=1.0).contains(&output.position[2])
-        {
-            return Err(GraphicsRefError::Geometry);
-        }
-        vertices.push(output);
-    }
-
     let pixels = width * height;
     let mut colors = scene
         .colors
@@ -851,149 +1309,182 @@ fn render_draw(
                 }
                 _ => mask,
             });
-    if vertices
-        .iter()
-        .any(|vertex| vertex.parameters_mask & interpolation_mask != interpolation_mask)
-    {
-        return Err(GraphicsRefError::MissingExport(
-            "interpolated vertex parameter",
-        ));
-    }
-    for first_index in (scene.start_index..end).step_by(3) {
-        let mut triangle = Vec::with_capacity(3);
-        for position in first_index..first_index + 3 {
-            let raw = scene
-                .indices
-                .get(position)
-                .ok_or(GraphicsRefError::Geometry)?;
-            if raw == scene.indices.restart() {
+    let primitives = primitives(scene, end, vertex_count)?;
+    for instance_id in scene.start_instance_location..instance_end {
+        let mut vertices = Vec::with_capacity(vertex_count);
+        for index in 0..vertex_count {
+            let output = execute_vertex(
+                &vertex_program,
+                scene.positions[index],
+                scene.attributes[index],
+                scene.instances.map(|stream| stream[instance_id]),
+                instance_id as u32,
+                scene.vertex_constant_buffers,
+                &vertex_textures,
+            )?;
+            if output.position[3] != 1.0
+                || output.position.iter().any(|value| !value.is_finite())
+                || !(0.0..=1.0).contains(&output.position[2])
+            {
                 return Err(GraphicsRefError::Geometry);
             }
-            let vertex = i64::from(raw) + i64::from(scene.base_vertex);
-            if !(0..vertex_count as i64).contains(&vertex) {
-                return Err(GraphicsRefError::Geometry);
-            }
-            triangle.push(vertices[vertex as usize]);
+            vertices.push(output);
         }
-        let triangle: [VertexOutput; 3] = triangle
-            .try_into()
-            .expect("three indices make one triangle");
-        let screen = triangle.map(|vertex| {
-            let [x, y, z, _] = vertex.position;
-            [
-                (f64::from(x) + 1.0) * 0.5 * width as f64,
-                (1.0 - f64::from(y)) * 0.5 * height as f64,
-                f64::from(z),
-            ]
-        });
-        let area = edge(screen[0], screen[1], screen[2]);
-        if area == 0.0 {
-            continue;
+
+        if vertices
+            .iter()
+            .any(|vertex| vertex.parameters_mask & interpolation_mask != interpolation_mask)
+        {
+            return Err(GraphicsRefError::MissingExport(
+                "interpolated vertex parameter",
+            ));
         }
-        let stencil_face = scene.stencil.map(|stencil| {
-            if (area > 0.0) != scene.front_counter_clockwise {
-                stencil.front
-            } else {
-                stencil.back
+        for primitive in primitives.iter().copied() {
+            let triangle = primitive.map(|vertex| vertices[vertex]);
+            let screen = triangle.map(|vertex| {
+                let [x, y, z, _] = vertex.position;
+                [
+                    (f64::from(x) + 1.0) * 0.5 * width as f64,
+                    (1.0 - f64::from(y)) * 0.5 * height as f64,
+                    f64::from(z),
+                ]
+            });
+            let area = edge(screen[0], screen[1], screen[2]);
+            let line = scene.raster.topology == RefPrimitiveTopology::LineList;
+            if !line && area == 0.0 {
+                continue;
             }
-        });
-        for y in scissor.top..scissor.bottom {
-            for x in scissor.left..scissor.right {
-                let centre = [x as f64 + 0.5, y as f64 + 0.5, 0.0];
-                let weights = [
-                    edge(screen[1], screen[2], centre),
-                    edge(screen[2], screen[0], centre),
-                    edge(screen[0], screen[1], centre),
-                ];
-                if weights.contains(&0.0) {
-                    let others_inside = weights
-                        .iter()
-                        .filter(|&&weight| weight != 0.0)
-                        .all(|&weight| (weight > 0.0) == (area > 0.0));
-                    if others_inside {
-                        return Err(GraphicsRefError::EdgeTie(x, y));
-                    }
-                    continue;
-                }
-                if !weights.iter().all(|&weight| (weight > 0.0) == (area > 0.0)) {
-                    continue;
-                }
-                let barycentric = [weights[0] / area, weights[1] / area, weights[2] / area];
-                let depth_value = (barycentric[0] * screen[0][2]
-                    + barycentric[1] * screen[1][2]
-                    + barycentric[2] * screen[2][2]) as f32;
-                let mut attributes = [[0.0; 4]; 8];
-                for attribute in 0..8 {
-                    for component in 0..4 {
-                        attributes[attribute][component] = (barycentric[0]
-                            * f64::from(triangle[0].parameters[attribute][component])
-                            + barycentric[1]
-                                * f64::from(triangle[1].parameters[attribute][component])
-                            + barycentric[2]
-                                * f64::from(triangle[2].parameters[attribute][component]))
-                            as f32;
-                    }
-                }
-                let slot = y * width + x;
-                let fragment = execute_pixel(
-                    &pixel_program,
-                    &PixelContext {
-                        attributes: &attributes,
-                        texture: scene.texture,
-                    },
-                    scene.pixel_constant_buffers,
-                )?;
-                let depth_value = fragment.depth.unwrap_or(depth_value);
-                if !(0.0..=1.0).contains(&depth_value) {
-                    return Err(GraphicsRefError::Depth);
-                }
-                let depth_passes = match (scene.depth, stored_depth.as_ref()) {
-                    (Some(depth), Some(values)) => depth.compare.passes(depth_value, values[slot]),
-                    _ => true,
-                };
-                if let (Some(stencil), Some(face), Some(values)) =
-                    (scene.stencil, stencil_face, stored_stencil.as_mut())
-                {
-                    let stencil_passes = face.compare.passes(
-                        f32::from(stencil.reference & stencil.read_mask),
-                        f32::from(values[slot] & stencil.read_mask),
-                    );
-                    let operation = if !stencil_passes {
-                        face.fail
-                    } else if !depth_passes {
-                        face.depth_fail
+            let front = line || ((area > 0.0) != scene.front_counter_clockwise);
+            if !line
+                && matches!(
+                    (scene.raster.cull, front),
+                    (RefCullMode::Front, true) | (RefCullMode::Back, false)
+                )
+            {
+                continue;
+            }
+            let stencil_face = scene
+                .stencil
+                .map(|stencil| if front { stencil.front } else { stencil.back });
+            for y in scissor.top..scissor.bottom {
+                for x in scissor.left..scissor.right {
+                    let centre = [x as f64 + 0.5, y as f64 + 0.5, 0.0];
+                    let barycentric = if line {
+                        let Some(t) = line_coverage(screen[0], screen[1], centre) else {
+                            continue;
+                        };
+                        [1.0 - t, t, 0.0]
+                    } else if scene.raster.fill == RefFillMode::Wireframe {
+                        if let Some(t) = line_coverage(screen[0], screen[1], centre) {
+                            [1.0 - t, t, 0.0]
+                        } else if let Some(t) = line_coverage(screen[1], screen[2], centre) {
+                            [0.0, 1.0 - t, t]
+                        } else if let Some(t) = line_coverage(screen[2], screen[0], centre) {
+                            [t, 0.0, 1.0 - t]
+                        } else {
+                            continue;
+                        }
                     } else {
-                        face.pass
+                        let edges = [(1, 2), (2, 0), (0, 1)];
+                        let weights = edges.map(|(a, b)| edge(screen[a], screen[b], centre));
+                        if !weights.iter().zip(edges).all(|(&weight, (a, b))| {
+                            let (a, b) = if area > 0.0 { (a, b) } else { (b, a) };
+                            weight / area > 0.0 || (weight == 0.0 && top_left(screen[a], screen[b]))
+                        }) {
+                            continue;
+                        }
+                        weights.map(|weight| weight / area)
                     };
-                    values[slot] =
-                        operation.apply(values[slot], stencil.reference, stencil.write_mask);
-                    if !stencil_passes {
+                    let depth_value = (barycentric[0] * screen[0][2]
+                        + barycentric[1] * screen[1][2]
+                        + barycentric[2] * screen[2][2])
+                        as f32;
+                    let mut attributes = [[0.0; 4]; 8];
+                    for attribute in 0..8 {
+                        for component in 0..4 {
+                            attributes[attribute][component] = (barycentric[0]
+                                * f64::from(triangle[0].parameters[attribute][component])
+                                + barycentric[1]
+                                    * f64::from(triangle[1].parameters[attribute][component])
+                                + barycentric[2]
+                                    * f64::from(triangle[2].parameters[attribute][component]))
+                                as f32;
+                        }
+                    }
+                    let slot = y * width + x;
+                    let fragment = execute_pixel(
+                        &pixel_program,
+                        &PixelContext {
+                            attributes: &attributes,
+                            textures: &textures,
+                        },
+                        scene.pixel_constant_buffers,
+                    )?;
+                    if fragment.discarded {
                         continue;
                     }
-                }
-                if !depth_passes {
-                    continue;
-                }
-                if let (Some(depth), Some(values)) = (scene.depth, stored_depth.as_mut())
-                    && depth.write
-                {
-                    values[slot] = depth_value;
-                }
-                for (index, (target, pixels)) in scene.colors.iter().zip(&mut colors).enumerate() {
-                    let source = fragment.colors[index]
-                        .ok_or(GraphicsRefError::MissingExport("bound MRT"))?;
-                    if source.iter().any(|value| !value.is_finite()) {
-                        return unsupported("non-finite fragment color");
+                    let depth_value = fragment.depth.unwrap_or(depth_value);
+                    if !(0.0..=1.0).contains(&depth_value) {
+                        return Err(GraphicsRefError::Depth);
                     }
-                    let destination = pixels[slot];
-                    for (channel, write) in target.mask.iter().enumerate() {
-                        if *write {
-                            pixels[slot][channel] = match target.blend {
-                                Some(blend) => {
-                                    blend_float_channel(blend, source, destination, channel)
-                                }
-                                None => byte_color(source[channel]),
-                            };
+                    let depth_passes = match (scene.depth, stored_depth.as_ref()) {
+                        (Some(depth), Some(values)) => {
+                            depth.compare.passes(depth_value, values[slot])
+                        }
+                        _ => true,
+                    };
+                    if let (Some(stencil), Some(face), Some(values)) =
+                        (scene.stencil, stencil_face, stored_stencil.as_mut())
+                    {
+                        let stencil_passes = face.compare.passes(
+                            f32::from(stencil.reference & stencil.read_mask),
+                            f32::from(values[slot] & stencil.read_mask),
+                        );
+                        let operation = if !stencil_passes {
+                            face.fail
+                        } else if !depth_passes {
+                            face.depth_fail
+                        } else {
+                            face.pass
+                        };
+                        values[slot] =
+                            operation.apply(values[slot], stencil.reference, stencil.write_mask);
+                        if !stencil_passes {
+                            continue;
+                        }
+                    }
+                    if !depth_passes {
+                        continue;
+                    }
+                    if let (Some(depth), Some(values)) = (scene.depth, stored_depth.as_mut())
+                        && depth.write
+                    {
+                        values[slot] = depth_value;
+                    }
+                    for (index, (target, pixels)) in
+                        scene.colors.iter().zip(&mut colors).enumerate()
+                    {
+                        let source = fragment.colors[index]
+                            .ok_or(GraphicsRefError::MissingExport("bound MRT"))?;
+                        if source.iter().any(|value| !value.is_finite()) {
+                            return unsupported("non-finite fragment color");
+                        }
+                        if target.format == RefColorFormat::R32Float {
+                            if target.mask[0] {
+                                pixels[slot] = source[0].to_le_bytes();
+                            }
+                            continue;
+                        }
+                        let destination = pixels[slot];
+                        for (channel, write) in target.mask.iter().enumerate() {
+                            if *write {
+                                pixels[slot][channel] = match target.blend {
+                                    Some(blend) => {
+                                        blend_float_channel(blend, source, destination, channel)
+                                    }
+                                    None => byte_color(source[channel]),
+                                };
+                            }
                         }
                     }
                 }
@@ -1005,38 +1496,6 @@ fn render_draw(
         depth: stored_depth,
         stencil: stored_stencil,
     })
-}
-
-// `RefIndices` methods are private to the indexed module; expose minimal local
-// access through these trait-like helpers implemented here because both types
-// are in the same crate and the index API is part of the bounded reference.
-trait IndexAccess {
-    fn len(self) -> usize;
-    fn restart(self) -> u32;
-    fn get(self, position: usize) -> Option<u32>;
-}
-
-impl IndexAccess for RefIndices<'_> {
-    fn len(self) -> usize {
-        match self {
-            Self::U16(indices) => indices.len(),
-            Self::U32(indices) => indices.len(),
-        }
-    }
-
-    fn restart(self) -> u32 {
-        match self {
-            Self::U16(_) => u32::from(u16::MAX),
-            Self::U32(_) => u32::MAX,
-        }
-    }
-
-    fn get(self, position: usize) -> Option<u32> {
-        match self {
-            Self::U16(indices) => indices.get(position).map(|&index| u32::from(index)),
-            Self::U32(indices) => indices.get(position).copied(),
-        }
-    }
 }
 
 #[cfg(test)]
@@ -1056,6 +1515,376 @@ mod tests {
             *word = value.to_le_bytes();
         }
         bytes
+    }
+
+    #[test]
+    fn line_diamond_endpoints_and_boundary_ties() {
+        let a = [0.25, 1.5, 0.0];
+        let b = [6.75, 1.5, 0.0];
+        for x in 0..8 {
+            assert_eq!(
+                line_coverage(a, b, [x as f64 + 0.5, 1.5, 0.0]).is_some(),
+                x < 6
+            );
+        }
+        // A horizontal line on a row boundary chooses the upper diamond.
+        assert!(line_coverage([0.0, 1.0, 0.0], [4.0, 1.0, 0.0], [1.5, 0.5, 0.0]).is_some());
+        assert!(line_coverage([0.0, 1.0, 0.0], [4.0, 1.0, 0.0], [1.5, 1.5, 0.0]).is_none());
+    }
+
+    #[test]
+    fn depth_only_then_shadow_sample_and_vertex_heightmap() {
+        // Fixture triangle covers all four target pixel centers.
+        let positions = [
+            [-2.0, 3.0, 0.625, 1.0],
+            [-2.0, -3.0, 0.625, 1.0],
+            [6.0, 3.0, 0.625, 1.0],
+        ];
+        let attributes = [[0.75, 0.5, 0.5, 1.0]; 3];
+        let mut scene = RefTranslatedDraw {
+            vertex_shader: include_bytes!("../../../fixtures/rdna2/x9-varying-vs.bin"),
+            pixel_shader: include_bytes!("../../../fixtures/rdna2/x9-shadow-depth-ps.bin"),
+            extent: [2, 2],
+            positions: &positions,
+            attributes: &attributes,
+            indices: RefIndices::U16(&[0, 1, 2]),
+            start_index: 0,
+            index_count: 3,
+            base_vertex: 0,
+            instance_count: 1,
+            start_instance_location: 0,
+            instances: None,
+            texture: None,
+            sampled_textures: &[],
+            vertex_sampled_textures: &[],
+            raster: Default::default(),
+            vertex_constant_buffers: &[],
+            pixel_constant_buffers: &[],
+            colors: &[],
+            depth: Some(RefDepthTarget {
+                initial: RefAttachment::Clear(1.0),
+                compare: CompareFunction::Less,
+                write: true,
+            }),
+            stencil: None,
+            scissor: None,
+            front_counter_clockwise: false,
+        };
+        let output = render_translated_draw(&scene).unwrap();
+        assert!(output.colors.is_empty());
+        let depth = output.depth.unwrap();
+        assert_eq!(depth, [0.625; 4]);
+        let depth_bytes = depth
+            .into_iter()
+            .flat_map(f32::to_le_bytes)
+            .collect::<Vec<_>>();
+        let shadow = RefGraphicsTexture {
+            slot: 0,
+            dimension: RefTextureDimension::D2,
+            format: RefGraphicsTextureFormat::D32Float,
+            width: 2,
+            height: 2,
+            mips: 1,
+            bytes: &depth_bytes,
+            sampler: RefGraphicsSampler {
+                comparison: Some(CompareFunction::Less),
+                ..RefGraphicsSampler::point_clamp()
+            },
+        };
+        let colors = [RefColorTarget {
+            format: RefColorFormat::Rgba8Unorm,
+            initial: RefAttachment::Clear([0; 4]),
+            blend: None,
+            mask: [true; 4],
+        }];
+        let height_bytes = 0.25_f32.to_le_bytes();
+        let heightmap = RefGraphicsTexture {
+            slot: 0,
+            dimension: RefTextureDimension::D2,
+            format: RefGraphicsTextureFormat::R32Float,
+            width: 1,
+            height: 1,
+            mips: 1,
+            bytes: &height_bytes,
+            sampler: RefGraphicsSampler::point_clamp(),
+        };
+        let samples = [shadow];
+        let heights = [heightmap];
+        scene.vertex_shader = include_bytes!("../../../fixtures/rdna2/x9-shadow-sampled-vs.bin");
+        scene.pixel_shader = include_bytes!("../../../fixtures/rdna2/x9-shadow-ps.bin");
+        scene.vertex_sampled_textures = &heights;
+        scene.sampled_textures = &samples;
+        scene.colors = &colors;
+        let passes = [[0.5, 0.5, 0.0, 1.0]; 3];
+        scene.attributes = &passes;
+        let output = render_translated_draw(&scene).unwrap();
+        assert_eq!(output.colors[0], [[255; 4]; 4]);
+        assert_eq!(output.depth.unwrap(), [0.25; 4]);
+        scene.attributes = &attributes;
+        assert_eq!(
+            render_translated_draw(&scene).unwrap().colors[0],
+            [[0, 0, 0, 255]; 4]
+        );
+    }
+
+    #[test]
+    fn shadow_main_uses_bc7_cube_array_and_float_attachment() {
+        let positions = [
+            [-2.0, 3.0, 0.25, 1.0],
+            [-2.0, -3.0, 0.25, 1.0],
+            [6.0, 3.0, 0.25, 1.0],
+        ];
+        let attributes = [[0.5, 0.5, 0.0, 1.0]; 3];
+        let depth = 0.75_f32.to_le_bytes();
+        // BC7 mode 6 endpoints both R=128,G=B=0,A=254, p-bits 0,
+        // all selectors 0 (one subset). Packed from the public mode layout.
+        let bc7 = [64, 32, 16, 0, 0, 0, 254, 127, 0, 0, 0, 0, 0, 0, 0, 0];
+        // BC3 face +X solid RGB565 green, all alpha selectors zero.
+        let green = [
+            255, 255, 0, 0, 0, 0, 0, 0, 0xe0, 0x07, 0xe0, 0x07, 0, 0, 0, 0,
+        ];
+        let mut cube = [0; 96];
+        cube[..16].copy_from_slice(&green);
+        let array = [255, 0, 0, 255, 0, 0, 128, 255];
+        let sampler = RefGraphicsSampler::point_clamp();
+        let textures = [
+            RefGraphicsTexture {
+                slot: 0,
+                dimension: RefTextureDimension::D2,
+                format: RefGraphicsTextureFormat::D32Float,
+                width: 1,
+                height: 1,
+                mips: 1,
+                bytes: &depth,
+                sampler: RefGraphicsSampler {
+                    comparison: Some(CompareFunction::Less),
+                    ..sampler
+                },
+            },
+            RefGraphicsTexture {
+                slot: 1,
+                dimension: RefTextureDimension::D2,
+                format: RefGraphicsTextureFormat::Bc7Unorm,
+                width: 4,
+                height: 4,
+                mips: 1,
+                bytes: &bc7,
+                sampler,
+            },
+            RefGraphicsTexture {
+                slot: 2,
+                dimension: RefTextureDimension::Cube,
+                format: RefGraphicsTextureFormat::Bc3Unorm,
+                width: 4,
+                height: 4,
+                mips: 1,
+                bytes: &cube,
+                sampler,
+            },
+            RefGraphicsTexture {
+                slot: 3,
+                dimension: RefTextureDimension::Array { layers: 2 },
+                format: RefGraphicsTextureFormat::Rgba8Unorm,
+                width: 1,
+                height: 1,
+                mips: 1,
+                bytes: &array,
+                sampler,
+            },
+        ];
+        let target = RefColorTarget {
+            format: RefColorFormat::Rgba8Unorm,
+            initial: RefAttachment::Clear([9; 4]),
+            blend: None,
+            mask: [true; 4],
+        };
+        let targets = [
+            target,
+            RefColorTarget {
+                format: RefColorFormat::R32Float,
+                initial: RefAttachment::Clear(0.0_f32.to_le_bytes()),
+                ..target
+            },
+        ];
+        let scene = RefTranslatedDraw {
+            vertex_shader: include_bytes!("../../../fixtures/rdna2/x9-varying-vs.bin"),
+            pixel_shader: include_bytes!("../../../fixtures/rdna2/x9-shadow-main-ps.bin"),
+            extent: [2, 2],
+            positions: &positions,
+            attributes: &attributes,
+            indices: RefIndices::U16(&[0, 1, 2]),
+            start_index: 0,
+            index_count: 3,
+            base_vertex: 0,
+            instance_count: 1,
+            start_instance_location: 0,
+            instances: None,
+            texture: None,
+            sampled_textures: &textures,
+            vertex_sampled_textures: &[],
+            raster: Default::default(),
+            vertex_constant_buffers: &[],
+            pixel_constant_buffers: &[],
+            colors: &targets,
+            depth: None,
+            stencil: None,
+            scissor: None,
+            front_counter_clockwise: false,
+        };
+        let output = render_translated_draw(&scene).unwrap();
+        assert_eq!(output.colors[0], [[255, 128, 255, 255]; 4]);
+        assert_eq!(output.colors[1], [(128.0_f32 / 255.0).to_le_bytes(); 4]);
+        let rejected = [[0.125, 0.5, 0.0, 1.0]; 3];
+        let output = render_translated_draw(&RefTranslatedDraw {
+            attributes: &rejected,
+            ..scene
+        })
+        .unwrap();
+        assert_eq!(output.colors[0], [[9; 4]; 4]);
+        assert_eq!(output.colors[1], [[0; 4]; 4]);
+    }
+
+    #[test]
+    fn strip_restart_winding_and_top_left_coverage() {
+        let positions = [
+            [-1.0, 1.0, 0.5, 1.0],
+            [-1.0, -1.0, 0.5, 1.0],
+            [1.0, 1.0, 0.5, 1.0],
+            [1.0, -1.0, 0.5, 1.0],
+        ];
+        let attributes = [[1.0, 0.0, 0.0, 1.0]; 4];
+        let target = RefColorTarget {
+            format: RefColorFormat::Rgba8Unorm,
+            initial: RefAttachment::Clear([0; 4]),
+            blend: None,
+            mask: [true; 4],
+        };
+        // Two triangles tile a square with a diagonal through pixel centers.
+        // The second strip triangle reverses its first two indices.
+        let indices = [0u16, 1, 2, 3, u16::MAX, 0, 1, 2, 3];
+        let mut scene = RefTranslatedDraw {
+            vertex_shader: include_bytes!("../../../fixtures/rdna2/x9-varying-vs.bin"),
+            pixel_shader: include_bytes!("../../../fixtures/rdna2/x9-varying-ps.bin"),
+            extent: [2, 2],
+            positions: &positions,
+            attributes: &attributes,
+            indices: RefIndices::U16(&indices),
+            start_index: 0,
+            index_count: indices.len(),
+            base_vertex: 0,
+            instance_count: 1,
+            start_instance_location: 0,
+            instances: None,
+            texture: None,
+            sampled_textures: &[],
+            vertex_sampled_textures: &[],
+            raster: RefRasterState {
+                topology: RefPrimitiveTopology::TriangleStrip,
+                cull: RefCullMode::Back,
+                primitive_restart: true,
+                ..Default::default()
+            },
+            vertex_constant_buffers: &[],
+            pixel_constant_buffers: &[],
+            colors: &[target],
+            depth: None,
+            stencil: None,
+            scissor: None,
+            front_counter_clockwise: true,
+        };
+        assert_eq!(
+            primitives(&scene, indices.len(), positions.len()).unwrap(),
+            [[0, 1, 2], [2, 1, 3], [0, 1, 2], [2, 1, 3]]
+        );
+        assert_eq!(
+            render_translated_draw(&scene).unwrap().colors[0],
+            [[255, 0, 0, 255]; 4]
+        );
+        scene.front_counter_clockwise = false;
+        assert_eq!(
+            render_translated_draw(&scene).unwrap().colors[0],
+            [[0; 4]; 4]
+        );
+        scene.raster.cull = RefCullMode::Front;
+        assert_eq!(
+            render_translated_draw(&scene).unwrap().colors[0],
+            [[255, 0, 0, 255]; 4]
+        );
+        scene.raster.primitive_restart = false;
+        assert!(render_translated_draw(&scene).is_err());
+    }
+
+    #[test]
+    fn cmpx_discard_precedes_attachment_operations() {
+        let positions = [
+            [-1.0, 1.0, 0.5, 1.0],
+            [-1.0, -1.0, 0.5, 1.0],
+            [1.0, 1.0, 0.5, 1.0],
+        ];
+        let attributes = [[1.0, 0.0, 0.0, 1.0]; 3];
+        let mut shader = include_bytes!("../../../fixtures/rdna2/x9-varying-ps.bin").to_vec();
+        // Native LLVM assembler: v_cmpx_lt_f32_e32 v8, v9. Every
+        // interpolated pair is (1,0) so all covered lanes leave EXEC.
+        let export_offset = shader.len() - 12;
+        shader.splice(export_offset..export_offset, [0x08, 0x13, 0x22, 0x7c]);
+        let face = RefStencilFace {
+            compare: CompareFunction::Never,
+            fail: RefStencilOperation::Replace,
+            depth_fail: RefStencilOperation::Replace,
+            pass: RefStencilOperation::Replace,
+        };
+        let scene = RefTranslatedDraw {
+            vertex_shader: include_bytes!("../../../fixtures/rdna2/x9-varying-vs.bin"),
+            pixel_shader: &shader,
+            extent: [2, 2],
+            positions: &positions,
+            attributes: &attributes,
+            indices: RefIndices::U16(&[0, 1, 2]),
+            start_index: 0,
+            index_count: 3,
+            base_vertex: 0,
+            instance_count: 1,
+            start_instance_location: 0,
+            instances: None,
+            texture: None,
+            sampled_textures: &[],
+            vertex_sampled_textures: &[],
+            raster: Default::default(),
+            vertex_constant_buffers: &[],
+            pixel_constant_buffers: &[],
+            colors: &[RefColorTarget {
+                format: RefColorFormat::Rgba8Unorm,
+                initial: RefAttachment::Clear([19; 4]),
+                blend: None,
+                mask: [true; 4],
+            }],
+            depth: Some(RefDepthTarget {
+                initial: RefAttachment::Clear(1.0),
+                compare: CompareFunction::Always,
+                write: true,
+            }),
+            stencil: Some(RefStencilTarget {
+                initial: RefAttachment::Clear(0),
+                reference: 7,
+                read_mask: 255,
+                write_mask: 255,
+                front: face,
+                back: face,
+            }),
+            scissor: None,
+            front_counter_clockwise: false,
+        };
+        let output = render_translated_draw(&scene).unwrap();
+        assert_eq!(output.colors[0], [[19; 4]; 4]);
+        assert_eq!(output.depth.unwrap(), [1.0; 4]);
+        assert_eq!(output.stencil.unwrap(), [0; 4]);
+        // With no CMPX, covered fragments trigger the configured stencil fail.
+        let output = render_translated_draw(&RefTranslatedDraw {
+            pixel_shader: include_bytes!("../../../fixtures/rdna2/x9-varying-ps.bin"),
+            ..scene
+        })
+        .unwrap();
+        assert!(output.stencil.unwrap().contains(&7));
     }
 
     #[test]
@@ -1114,6 +1943,7 @@ mod tests {
         });
         let colors = [
             RefColorTarget {
+                format: RefColorFormat::Rgba8Unorm,
                 initial: RefAttachment::Clear([17; 4]),
                 blend: Some(RefBlend {
                     source_rgb: SourceAlpha,
@@ -1126,11 +1956,13 @@ mod tests {
                 mask: [true, true, false, true],
             },
             RefColorTarget {
+                format: RefColorFormat::Rgba8Unorm,
                 initial: RefAttachment::Clear([31; 4]),
                 blend: None,
                 mask: [true, false, true, false],
             },
             RefColorTarget {
+                format: RefColorFormat::Rgba8Unorm,
                 initial: RefAttachment::Clear([32; 4]),
                 blend: Some(RefBlend {
                     source_rgb: One,
@@ -1143,6 +1975,7 @@ mod tests {
                 mask: [true; 4],
             },
             RefColorTarget {
+                format: RefColorFormat::Rgba8Unorm,
                 initial: RefAttachment::Clear([47; 4]),
                 blend: None,
                 mask: [true; 4],
@@ -1181,7 +2014,13 @@ mod tests {
             start_index: 0,
             index_count: 3,
             base_vertex: 0,
+            instance_count: 1,
+            start_instance_location: 0,
+            instances: None,
             texture: None,
+            sampled_textures: &[],
+            vertex_sampled_textures: &[],
+            raster: RefRasterState::default(),
             vertex_constant_buffers: &vertex_constant_buffers,
             pixel_constant_buffers: &pixel_constant_buffers,
             colors: &colors,
@@ -1195,6 +2034,32 @@ mod tests {
             }),
             front_counter_clockwise: false,
         };
+        assert_eq!(
+            render_translated_draw(&RefTranslatedDraw {
+                instance_count: 0,
+                start_instance_location: 100,
+                instances: Some(&[]),
+                ..scene
+            })
+            .unwrap()
+            .colors,
+            vec![
+                vec![[17; 4]; 8],
+                vec![[31; 4]; 8],
+                vec![[32; 4]; 8],
+                vec![[47; 4]; 8]
+            ],
+        );
+        assert_eq!(
+            render_translated_draw(&RefTranslatedDraw {
+                instance_count: 2,
+                start_instance_location: 1,
+                instances: Some(&[[0.0; 4]; 2]),
+                ..scene
+            }),
+            Err(GraphicsRefError::Geometry),
+        );
+
         let output = render_translated_draw(&scene).expect("four independent MRTs");
         // Raster z=.75 would fail against .625, but MRTZ=.5 must pass.
         // MRT0 R=(1/256)*.5 * 255 = .498..., rounds to 0, whereas
@@ -1294,6 +2159,7 @@ mod tests {
         }
 
         let loaded_colors = std::array::from_fn::<_, 4, _>(|index| RefColorTarget {
+            format: RefColorFormat::Rgba8Unorm,
             initial: RefAttachment::Load(&output.colors[index]),
             ..colors[index]
         });
@@ -1432,6 +2298,7 @@ mod tests {
             render_translated_draw(&RefTranslatedDraw {
                 colors: &[
                     RefColorTarget {
+                        format: RefColorFormat::Rgba8Unorm,
                         initial: RefAttachment::Load(&[]),
                         ..colors[0]
                     },
@@ -1454,6 +2321,178 @@ mod tests {
                 ..scene
             }),
             Err(GraphicsRefError::Scissor)
+        );
+    }
+
+    #[test]
+    fn instanced_translated_mips_use_absolute_stream_indices() {
+        // Each triangle covers the center of one pixel, with its X position
+        // changed by the per-instance stream. Start at stream element one to
+        // distinguish absolute indexing from indexing within the draw.
+        let positions = [
+            [-1.0, 0.25, 0.25, 1.0],
+            [-0.5, 0.25, 0.25, 1.0],
+            [-0.75, 0.875, 0.25, 1.0],
+        ];
+        let attributes = [[0.25, 0.25, 0.0, 1.0]; 3];
+        let instances = [[0.0; 4], [0.5, 0.0, 0.0, 0.0], [1.0, 0.0, 1.0, 0.0]];
+        let bytes = [
+            255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 0, 255, 0, 255,
+        ];
+        let bc1 = [0x1f, 0, 0, 0, 0, 0, 0, 0];
+        let textures = [
+            RefGraphicsTexture {
+                slot: 0,
+                dimension: RefTextureDimension::D2,
+                format: RefGraphicsTextureFormat::Rgba8Unorm,
+                width: 2,
+                height: 2,
+                mips: 2,
+                bytes: &bytes,
+                sampler: RefGraphicsSampler::point_clamp(),
+            },
+            RefGraphicsTexture {
+                slot: 1,
+                dimension: RefTextureDimension::D2,
+                format: RefGraphicsTextureFormat::Bc1Unorm,
+                width: 4,
+                height: 4,
+                mips: 1,
+                bytes: &bc1,
+                sampler: RefGraphicsSampler::point_clamp(),
+            },
+        ];
+        let colors = [RefColorTarget {
+            format: RefColorFormat::Rgba8Unorm,
+            initial: RefAttachment::Clear([19; 4]),
+            blend: None,
+            mask: [true; 4],
+        }; 2];
+        let matrix = constant_bytes(0, [1.0, 0.0, 0.0, 1.0]);
+        let offset = constant_bytes(0, [0.0; 4]);
+        let constants = [
+            RefConstantBuffer {
+                slot: 0,
+                bytes: &matrix,
+            },
+            RefConstantBuffer {
+                slot: 1,
+                bytes: &offset,
+            },
+        ];
+        let scene = RefTranslatedDraw {
+            vertex_shader: include_bytes!("../../../fixtures/rdna2/x9-instanced-vs.bin"),
+            pixel_shader: include_bytes!("../../../fixtures/rdna2/x9-multi-sample-ps.bin"),
+            extent: [4, 2],
+            positions: &positions,
+            attributes: &attributes,
+            indices: RefIndices::U16(&[0, 1, 2]),
+            start_index: 0,
+            index_count: 3,
+            base_vertex: 0,
+            instance_count: 2,
+            start_instance_location: 1,
+            instances: Some(&instances),
+            texture: None,
+            sampled_textures: &textures,
+            vertex_sampled_textures: &[],
+            raster: RefRasterState::default(),
+            vertex_constant_buffers: &constants,
+            pixel_constant_buffers: &[],
+            colors: &colors,
+            depth: Some(RefDepthTarget {
+                initial: RefAttachment::Clear(1.0),
+                compare: CompareFunction::Less,
+                write: true,
+            }),
+            stencil: None,
+            scissor: None,
+            front_counter_clockwise: false,
+        };
+        let output = render_translated_draw(&scene).unwrap();
+        let mut expected0 = vec![[19; 4]; 8];
+        expected0[1] = [255, 0, 0, 255];
+        expected0[2] = [0, 255, 0, 255];
+        assert_eq!(output.colors[0], expected0);
+        let mut expected1 = vec![[19; 4]; 8];
+        expected1[1] = [0, 0, 255, 255];
+        expected1[2] = [0, 0, 255, 255];
+        assert_eq!(output.colors[1], expected1);
+        assert_eq!(
+            output.depth.unwrap(),
+            [1.0, 0.5, 0.5, 1.0, 1.0, 1.0, 1.0, 1.0]
+        );
+        let id_output = render_translated_draw(&RefTranslatedDraw {
+            pixel_shader: include_bytes!("../../../fixtures/rdna2/x9-instance-id-ps.bin"),
+            sampled_textures: &[],
+            colors: &colors[..1],
+            depth: None,
+            ..scene
+        })
+        .unwrap();
+        let mut expected_ids = vec![[19; 4]; 8];
+        expected_ids[1] = [32, 0, 0, 255];
+        expected_ids[2] = [64, 0, 0, 255];
+        assert_eq!(id_output.colors[0], expected_ids);
+        let derivative_texture = [[255, 0, 0, 255]; 64]
+            .into_iter()
+            .chain([[0, 255, 0, 255]; 16])
+            .flatten()
+            .collect::<Vec<_>>();
+        let gather_texture = [32, 0, 0, 255, 64, 0, 0, 255, 128, 0, 0, 255, 255, 0, 0, 255];
+        let query_texture = [0; 40];
+        let sampled = [
+            RefGraphicsTexture {
+                width: 8,
+                height: 8,
+                mips: 2,
+                bytes: &derivative_texture,
+                ..textures[0]
+            },
+            RefGraphicsTexture {
+                slot: 1,
+                width: 2,
+                height: 2,
+                mips: 1,
+                bytes: &gather_texture,
+                ..textures[0]
+            },
+            RefGraphicsTexture {
+                slot: 2,
+                width: 4,
+                height: 2,
+                mips: 2,
+                bytes: &query_texture,
+                ..textures[0]
+            },
+        ];
+        let output = render_translated_draw(&RefTranslatedDraw {
+            pixel_shader: include_bytes!(
+                "../../../fixtures/rdna2/x9-sample-d-gather-resinfo-ps.bin"
+            ),
+            attributes: &[[0.5, 0.5, 0.0, 1.0]; 3],
+            sampled_textures: &sampled,
+            colors: &[colors[0]; 3],
+            depth: None,
+            ..scene
+        })
+        .unwrap();
+        for (slot, expected) in [[0, 255, 0, 255], [128, 255, 64, 32], [128, 64, 255, 64]]
+            .into_iter()
+            .enumerate()
+        {
+            let mut pixels = vec![[19; 4]; 8];
+            pixels[1] = expected;
+            pixels[2] = expected;
+            assert_eq!(output.colors[slot], pixels);
+        }
+
+        assert!(
+            render_translated_draw(&RefTranslatedDraw {
+                instances: None,
+                ..scene
+            })
+            .is_err()
         );
     }
 

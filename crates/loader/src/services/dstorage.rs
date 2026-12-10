@@ -12,9 +12,11 @@
 //! Only memory destinations fed by memory or synthetic-VFS file sources are
 //! accepted. Completion is deterministic at `Submit`: the caller-driven host
 //! model in `xenora-streaming` decodes each request on the CPU, and this
-//! module copies the result into guest memory, completes status entries and
-//! signals guest event objects. Destinations backed by Direct3D resources,
-//! GDeflate and Zstandard are refused explicitly. No Xbox `IDStorage*X`
+//! module copies the result into guest memory or a live resource, completes
+//! status entries and signals guest event objects. Destinations may be live
+//! COM `ID3D12Resource` objects or legacy `xenora_graphics.dll` handles; a
+//! value known to the D3D12 COM registry is never reinterpreted as an opaque
+//! graphics handle. No Xbox `IDStorage*X`
 //! interface or vtable is invented; `xcrdapi.dll!DStorageGetFactory` remains a
 //! bounded `E_NOTIMPL` stub.
 //!
@@ -448,8 +450,7 @@ fn compression_for(format: u8) -> Result<Compression, u64> {
     match format {
         COMPRESSION_NONE => Ok(Compression::None),
         COMPRESSION_GDEFLATE => Ok(Compression::GDeflate),
-        // Zstandard remains a public built-in this guest path does not decode.
-        COMPRESSION_ZSTD => Err(E_NOTIMPL),
+        COMPRESSION_ZSTD => Ok(Compression::Zstd),
         XENORA_COMPRESSION_ZLIB => Ok(Compression::Zlib),
         XENORA_COMPRESSION_LZ4_BLOCK => Ok(Compression::Lz4Block),
         XENORA_COMPRESSION_LZ4_FRAME => Ok(Compression::Lz4Frame),
@@ -503,6 +504,7 @@ fn storage_failure(error: &StorageFailure) -> u64 {
         | StorageFailure::Lz4Block
         | StorageFailure::Lz4Frame(_)
         | StorageFailure::GDeflate(_)
+        | StorageFailure::Zstd(_)
         | StorageFailure::SizeMismatch => E_DSTORAGE_DECOMPRESSION_ERROR,
         StorageFailure::Allocation => E_OUTOFMEMORY,
     }
@@ -710,6 +712,14 @@ fn complete_status(d: &mut DStorage, address: u64, index: usize, hresult: u64) {
     }
 }
 
+fn d3d12_knows_object(state: &ServicesState, address: u64) -> bool {
+    state
+        .d3d12
+        .lock()
+        .map(|d3d12| d3d12.has_live_object(address))
+        .unwrap_or(false)
+}
+
 fn process_markers(d: &mut DStorage, state: &ServicesState, queue_address: u64) {
     loop {
         let command = {
@@ -735,18 +745,26 @@ fn process_markers(d: &mut DStorage, state: &ServicesState, queue_address: u64) 
                 event.signal(&state.hooks);
             }
             Some(GuestCommand::Signal { fence, value }) => {
-                let signaled = state
-                    .graphics
-                    .lock()
-                    .map_err(|_| ())
-                    .and_then(|mut graphics| {
-                        graphics
-                            .signal_fence_direct(
-                                crate::graphics::GraphicsHandle::from_u64(fence),
-                                value,
-                            )
+                let signaled = if d3d12_knows_object(state, fence) {
+                    state.d3d12.lock().map_err(|_| ()).and_then(|mut d3d12| {
+                        d3d12
+                            .signal_fence_object(state, fence, value)
                             .map_err(|_| ())
-                    });
+                    })
+                } else {
+                    state
+                        .graphics
+                        .lock()
+                        .map_err(|_| ())
+                        .and_then(|mut graphics| {
+                            graphics
+                                .signal_fence_direct(
+                                    crate::graphics::GraphicsHandle::from_u64(fence),
+                                    value,
+                                )
+                                .map_err(|_| ())
+                        })
+                };
                 if signaled.is_err() {
                     record_failure(
                         d,
@@ -826,40 +844,87 @@ fn complete_request(
                     }
                     GuestDestination::Buffer {
                         resource, offset, ..
-                    } => write_gpu_destination(state, memory, |graphics, memory| {
-                        graphics.write_buffer_data(
-                            crate::graphics::GraphicsHandle::from_u64(*resource),
-                            *offset,
-                            &bytes,
-                            memory,
-                        )
-                    }),
+                    } => {
+                        if d3d12_knows_object(state, *resource) {
+                            match state.d3d12.lock() {
+                                Ok(mut d3d12) => {
+                                    match d3d12.write_resource_buffer(*resource, *offset, &bytes) {
+                                        Ok(()) => S_OK,
+                                        Err(_) => E_INVALIDARG,
+                                    }
+                                }
+                                Err(_) => E_FAIL,
+                            }
+                        } else {
+                            write_gpu_destination(state, memory, |graphics, memory| {
+                                graphics.write_buffer_data(
+                                    crate::graphics::GraphicsHandle::from_u64(*resource),
+                                    *offset,
+                                    &bytes,
+                                    memory,
+                                )
+                            })
+                        }
+                    }
                     GuestDestination::TextureRegion {
                         resource,
                         subresource,
                         region,
                         ..
-                    } => write_gpu_destination(state, memory, |graphics, memory| {
-                        graphics.write_texture_region(
-                            crate::graphics::GraphicsHandle::from_u64(*resource),
-                            *subresource,
-                            *region,
-                            &bytes,
-                            memory,
-                        )
-                    }),
+                    } => {
+                        if d3d12_knows_object(state, *resource) {
+                            match state.d3d12.lock() {
+                                Ok(mut d3d12) => match d3d12.write_texture_region(
+                                    *resource,
+                                    *subresource,
+                                    *region,
+                                    &bytes,
+                                ) {
+                                    Ok(()) => S_OK,
+                                    Err(_) => E_INVALIDARG,
+                                },
+                                Err(_) => E_FAIL,
+                            }
+                        } else {
+                            write_gpu_destination(state, memory, |graphics, memory| {
+                                graphics.write_texture_region(
+                                    crate::graphics::GraphicsHandle::from_u64(*resource),
+                                    *subresource,
+                                    *region,
+                                    &bytes,
+                                    memory,
+                                )
+                            })
+                        }
+                    }
                     GuestDestination::MultipleSubresources {
                         resource,
                         first_subresource,
                         ..
-                    } => write_gpu_destination(state, memory, |graphics, memory| {
-                        graphics.write_texture_subresources(
-                            crate::graphics::GraphicsHandle::from_u64(*resource),
-                            *first_subresource,
-                            &bytes,
-                            memory,
-                        )
-                    }),
+                    } => {
+                        if d3d12_knows_object(state, *resource) {
+                            match state.d3d12.lock() {
+                                Ok(mut d3d12) => match d3d12.write_texture_subresources(
+                                    *resource,
+                                    *first_subresource,
+                                    &bytes,
+                                ) {
+                                    Ok(()) => S_OK,
+                                    Err(_) => E_INVALIDARG,
+                                },
+                                Err(_) => E_FAIL,
+                            }
+                        } else {
+                            write_gpu_destination(state, memory, |graphics, memory| {
+                                graphics.write_texture_subresources(
+                                    crate::graphics::GraphicsHandle::from_u64(*resource),
+                                    *first_subresource,
+                                    &bytes,
+                                    memory,
+                                )
+                            })
+                        }
+                    }
                 }
             }
         }
@@ -1045,17 +1110,25 @@ fn parse_request(
             if resource == 0 || size == 0 {
                 return Err(fail(E_INVALIDARG));
             }
-            let graphics = state.graphics.lock().map_err(|_| fail(E_FAIL))?;
-            let len = graphics
-                .buffer_len(crate::graphics::GraphicsHandle::from_u64(resource))
-                .map_err(|_| fail(E_INVALIDARG))?;
-            if offset
-                .checked_add(size as u64)
-                .is_none_or(|end| end > len as u64)
-            {
-                return Err(fail(E_INVALIDARG));
+            if d3d12_knows_object(state, resource) {
+                let d3d12 = state.d3d12.lock().map_err(|_| fail(E_FAIL))?;
+                d3d12
+                    .validate_resource_buffer_write(resource, offset, size)
+                    .map_err(|_| fail(E_INVALIDARG))?;
+                drop(d3d12);
+            } else {
+                let graphics = state.graphics.lock().map_err(|_| fail(E_FAIL))?;
+                let len = graphics
+                    .buffer_len(crate::graphics::GraphicsHandle::from_u64(resource))
+                    .map_err(|_| fail(E_INVALIDARG))?;
+                if offset
+                    .checked_add(size as u64)
+                    .is_none_or(|end| end > len as u64)
+                {
+                    return Err(fail(E_INVALIDARG));
+                }
+                drop(graphics);
             }
-            drop(graphics);
             GuestDestination::Buffer {
                 resource,
                 offset,
@@ -1074,15 +1147,25 @@ fn parse_request(
             if resource == 0 {
                 return Err(fail(E_INVALIDARG));
             }
-            let graphics = state.graphics.lock().map_err(|_| fail(E_FAIL))?;
-            let size = graphics
-                .texture_region_byte_count(
-                    crate::graphics::GraphicsHandle::from_u64(resource),
-                    subresource,
-                    region,
-                )
-                .map_err(|_| fail(E_INVALIDARG))?;
-            drop(graphics);
+            let size = if d3d12_knows_object(state, resource) {
+                let d3d12 = state.d3d12.lock().map_err(|_| fail(E_FAIL))?;
+                let size = d3d12
+                    .texture_region_byte_count(resource, subresource, region)
+                    .map_err(|_| fail(E_INVALIDARG))?;
+                drop(d3d12);
+                size
+            } else {
+                let graphics = state.graphics.lock().map_err(|_| fail(E_FAIL))?;
+                let size = graphics
+                    .texture_region_byte_count(
+                        crate::graphics::GraphicsHandle::from_u64(resource),
+                        subresource,
+                        region,
+                    )
+                    .map_err(|_| fail(E_INVALIDARG))?;
+                drop(graphics);
+                size
+            };
             if size == 0 {
                 return Err(fail(E_INVALIDARG));
             }
@@ -1100,14 +1183,24 @@ fn parse_request(
             if resource == 0 {
                 return Err(fail(E_INVALIDARG));
             }
-            let graphics = state.graphics.lock().map_err(|_| fail(E_FAIL))?;
-            let size = graphics
-                .texture_subresources_byte_count(
-                    crate::graphics::GraphicsHandle::from_u64(resource),
-                    first_subresource,
-                )
-                .map_err(|_| fail(E_INVALIDARG))?;
-            drop(graphics);
+            let size = if d3d12_knows_object(state, resource) {
+                let d3d12 = state.d3d12.lock().map_err(|_| fail(E_FAIL))?;
+                let size = d3d12
+                    .texture_subresources_byte_count(resource, first_subresource)
+                    .map_err(|_| fail(E_INVALIDARG))?;
+                drop(d3d12);
+                size
+            } else {
+                let graphics = state.graphics.lock().map_err(|_| fail(E_FAIL))?;
+                let size = graphics
+                    .texture_subresources_byte_count(
+                        crate::graphics::GraphicsHandle::from_u64(resource),
+                        first_subresource,
+                    )
+                    .map_err(|_| fail(E_INVALIDARG))?;
+                drop(graphics);
+                size
+            };
             if size == 0 {
                 return Err(fail(E_INVALIDARG));
             }
@@ -1544,9 +1637,18 @@ fn create_queue(
     let name_pointer = u64::from_le_bytes(desc[16..24].try_into().expect("name"));
     let device = u64::from_le_bytes(desc[24..32].try_into().expect("device"));
     if device != 0 {
-        // A non-null D3D12 device selects the GPU destination/decompression
-        // path, which this CPU-only memory destination surface does not own.
-        return E_NOTIMPL;
+        // The device field is typed as `ID3D12Device *` by the public header.
+        // Accept exactly a live COM device; arbitrary foreign pointers remain
+        // invalid rather than being treated as a feature selection hint.
+        let valid = d3d12_knows_object(state, device)
+            && state
+                .d3d12
+                .lock()
+                .map(|d3d12| d3d12.is_live_device(device))
+                .unwrap_or(false);
+        if !valid {
+            return E_INVALIDARG;
+        }
     }
     if !(MIN_QUEUE_CAPACITY..=MAX_STORAGE_QUEUE_CAPACITY as u16).contains(&capacity) {
         return E_DSTORAGE_INVALID_QUEUE_CAPACITY;
@@ -2220,15 +2322,25 @@ fn queue_enqueue_signal(
     }
     let fence = args.rdx;
     let value = args.r8;
-    // Xenora models no `ID3D12Fence` COM objects: the fence argument carries
-    // the opaque `xenora_graphics.dll` fence handle value, exactly as the
-    // resource fields of the destination structs carry resource handles.
+    // A live COM object has precedence: it must be exactly an
+    // `ID3D12Fence`. Values unknown to the COM registry retain the legacy
+    // `xenora_graphics.dll` opaque-handle interpretation.
     let valid = value != u64::MAX
-        && state
-            .graphics
-            .lock()
-            .map(|graphics| graphics.fence_exists(crate::graphics::GraphicsHandle::from_u64(fence)))
-            .unwrap_or(false);
+        && if d3d12_knows_object(state, fence) {
+            state
+                .d3d12
+                .lock()
+                .map(|d3d12| d3d12.is_live_fence(fence))
+                .unwrap_or(false)
+        } else {
+            state
+                .graphics
+                .lock()
+                .map(|graphics| {
+                    graphics.fence_exists(crate::graphics::GraphicsHandle::from_u64(fence))
+                })
+                .unwrap_or(false)
+        };
     if !valid {
         record_failure(
             d,

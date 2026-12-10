@@ -18,9 +18,61 @@ use crate::memory::GuestMemory;
 use crate::services::ServicesState;
 use xenora_xaudio2::hresult::{E_OUTOFMEMORY, E_POINTER, S_OK, XAUDIO2_E_INVALID_CALL};
 use xenora_xaudio2::{
-    EffectDescriptor, EffectId, EffectKind, EffectReadout, Error, MAX_EFFECTS_PER_VOICE,
-    ReverbParameters, VoiceId,
+    EchoParameters, EffectDescriptor, EffectId, EffectKind, EffectReadout, EqParameters, Error,
+    LimiterParameters, MAX_EFFECTS_PER_VOICE, ReverbParameters, VoiceId,
 };
+
+/// REGDB_E_CLASSNOTREG: the effect class identifier is not registered.
+const REGDB_E_CLASSNOTREG: u32 = 0x8004_0154;
+
+/// CLSID_FXEQ of the public xapofx.h documentation, in memory order.
+const CLSID_FXEQ: [u8; 16] = [
+    0x17, 0x11, 0xe0, 0xf5, 0xc4, 0xd6, 0x5a, 0x48, 0xa3, 0xf5, 0x69, 0x51, 0x96, 0xf3, 0xdb, 0xfa,
+];
+/// CLSID_FXEcho in memory order.
+const CLSID_FXECHO: [u8; 16] = [
+    0x40, 0xd7, 0x39, 0x50, 0x36, 0xf7, 0x9a, 0x44, 0x84, 0xd3, 0xa5, 0x62, 0x02, 0x55, 0x7b, 0x87,
+];
+/// CLSID_FXMasteringLimiter in memory order.
+const CLSID_FXMASTERINGLIMITER: [u8; 16] = [
+    0x16, 0x79, 0x13, 0xc4, 0xe1, 0x2b, 0xfd, 0x46, 0x85, 0x99, 0x44, 0x15, 0x36, 0xf4, 0x98, 0x56,
+];
+/// CLSID_FXReverb in memory order.
+const CLSID_FXREVERB: [u8; 16] = [
+    0x56, 0xca, 0x9a, 0x7d, 0x68, 0xcb, 0x07, 0x48, 0xb6, 0x32, 0xb1, 0x37, 0x35, 0x2e, 0x85, 0x96,
+];
+
+/// The XAudio 2.7 class identifiers of the public documentation, sharing one
+/// base and differing in the final byte: equalizer, limiter, reverb, echo.
+const CLSID_27_BASE: [u8; 15] = [
+    0x01, 0xbc, 0x0c, 0xa9, 0x97, 0xe8, 0x97, 0xe8, 0x74, 0x39, 0x43, 0x55, 0x00, 0x00, 0x00,
+];
+
+/// The effect kind one registered class identifier creates.
+fn effect_of_class(class: &[u8; 16]) -> Option<EffectKind> {
+    if *class == CLSID_FXEQ {
+        return Some(EffectKind::FxEq);
+    }
+    if *class == CLSID_FXECHO {
+        return Some(EffectKind::FxEcho);
+    }
+    if *class == CLSID_FXMASTERINGLIMITER {
+        return Some(EffectKind::FxMasteringLimiter);
+    }
+    if *class == CLSID_FXREVERB {
+        return Some(EffectKind::Reverb);
+    }
+    if class[..15] == CLSID_27_BASE {
+        return match class[15] {
+            0x00 => Some(EffectKind::FxEq),
+            0x01 => Some(EffectKind::FxMasteringLimiter),
+            0x02 => Some(EffectKind::Reverb),
+            0x03 => Some(EffectKind::FxEcho),
+            _ => None,
+        };
+    }
+    None
+}
 
 /// The IUnknown methods of an effect object.
 pub(crate) const EFFECT_METHODS: [(&str, Method); 3] = [
@@ -33,6 +85,76 @@ pub(crate) const EFFECT_METHODS: [(&str, Method); 3] = [
 const LEVELS_SIZE: usize = 20;
 /// The size of one packed XAUDIO2_EFFECT_DESCRIPTOR.
 const DESCRIPTOR_SIZE: usize = 16;
+
+/// CreateFX of xapofx1_5.dll: creates one XAPOFX effect by class identifier.
+/// The initialization data, when given, must be exactly the structure the
+/// effect documents; FXECHO_INITDATA carries the maximum delay.
+pub(crate) fn create_fx(
+    state: &ServicesState,
+    memory: &mut GuestMemory,
+    clsid: u64,
+    out: u64,
+    init_data: u64,
+    init_size: u32,
+) -> u64 {
+    enum Failure {
+        Pointer,
+        Invalid,
+    }
+    // Validate everything under one short-lived lock, then create the
+    // effect through the shared helper; create_effect takes the lock
+    // itself, so the guard must not live across the call.
+    let validated = {
+        let mut audio = state.xaudio2();
+        (|| -> Result<EffectKind, Failure> {
+            if out == 0 || !write_pointer(memory, out, 0) {
+                audio.diagnostics.pointer += 1;
+                return Err(Failure::Pointer);
+            }
+            let Some(class) = read_guid(memory, clsid) else {
+                audio.diagnostics.pointer += 1;
+                return Err(Failure::Pointer);
+            };
+            let Some(kind) = effect_of_class(&class) else {
+                audio.diagnostics.invalid_call += 1;
+                return Err(Failure::Invalid);
+            };
+            if init_data != 0 {
+                // Only the echo documents initialization data: one float
+                // maximum delay inside the documented range.
+                if kind != EffectKind::FxEcho || init_size != 4 {
+                    audio.diagnostics.invalid_call += 1;
+                    return Err(Failure::Invalid);
+                }
+                let mut bytes = [0u8; 4];
+                if memory.read_bytes(init_data, &mut bytes).is_err() {
+                    audio.diagnostics.pointer += 1;
+                    return Err(Failure::Pointer);
+                }
+                let max_delay = f32::from_le_bytes(bytes);
+                if !max_delay.is_finite() || !(1.0..=2_000.0).contains(&max_delay) {
+                    audio.diagnostics.invalid_call += 1;
+                    return Err(Failure::Invalid);
+                }
+            } else if init_size != 0 {
+                audio.diagnostics.invalid_call += 1;
+                return Err(Failure::Invalid);
+            }
+            Ok(kind)
+        })()
+    };
+    match validated {
+        Ok(kind) => create_effect(state, memory, out, kind),
+        Err(Failure::Pointer) => E_POINTER as u64,
+        Err(Failure::Invalid) => {
+            if read_guid(memory, clsid).is_some_and(|class| effect_of_class(&class).is_none()) {
+                REGDB_E_CLASSNOTREG as u64
+            } else {
+                xenora_xaudio2::hresult::E_INVALIDARG as u64
+            }
+        }
+    }
+}
 
 /// Creates a built-in effect object and hands the guest its pointer.
 pub(crate) fn create_effect(
@@ -149,18 +271,55 @@ impl XAudio2 {
         voice: VoiceId,
         (index, address, size, operation_set): (usize, u64, u32, u32),
     ) -> Result<(), Error> {
-        if self.runtime.chain_effect_kind(voice, index)? != EffectKind::Reverb {
-            return Err(Error::NotImplemented("the volume meter has no settings"));
+        match self.runtime.chain_effect_kind(voice, index)? {
+            EffectKind::Reverb => {
+                if size as usize != ReverbParameters::SIZE {
+                    return Err(Error::InvalidArg("unexpected reverb parameter size"));
+                }
+                let bytes = read_struct::<{ ReverbParameters::SIZE }>(memory, address)
+                    .ok_or(Error::Pointer("invalid reverb parameters"))?;
+                let parameters = ReverbParameters::parse(&bytes);
+                self.operation_context(teb, |runtime| {
+                    runtime.set_reverb_parameters(voice, index, &parameters, operation_set)
+                })
+            }
+            EffectKind::FxEq => {
+                if size as usize != EqParameters::SIZE {
+                    return Err(Error::InvalidArg("unexpected equalizer parameter size"));
+                }
+                let bytes = read_struct::<{ EqParameters::SIZE }>(memory, address)
+                    .ok_or(Error::Pointer("invalid equalizer parameters"))?;
+                let parameters = EqParameters::parse(&bytes);
+                self.operation_context(teb, |runtime| {
+                    runtime.set_eq_parameters(voice, index, &parameters, operation_set)
+                })
+            }
+            EffectKind::FxEcho => {
+                if size as usize != EchoParameters::SIZE {
+                    return Err(Error::InvalidArg("unexpected echo parameter size"));
+                }
+                let bytes = read_struct::<{ EchoParameters::SIZE }>(memory, address)
+                    .ok_or(Error::Pointer("invalid echo parameters"))?;
+                let parameters = EchoParameters::parse(&bytes);
+                self.operation_context(teb, |runtime| {
+                    runtime.set_echo_parameters(voice, index, &parameters, operation_set)
+                })
+            }
+            EffectKind::FxMasteringLimiter => {
+                if size as usize != LimiterParameters::SIZE {
+                    return Err(Error::InvalidArg("unexpected limiter parameter size"));
+                }
+                let bytes = read_struct::<{ LimiterParameters::SIZE }>(memory, address)
+                    .ok_or(Error::Pointer("invalid limiter parameters"))?;
+                let parameters = LimiterParameters::parse(&bytes);
+                self.operation_context(teb, |runtime| {
+                    runtime.set_limiter_parameters(voice, index, &parameters, operation_set)
+                })
+            }
+            EffectKind::VolumeMeter => {
+                Err(Error::NotImplemented("the volume meter has no settings"))
+            }
         }
-        if size as usize != ReverbParameters::SIZE {
-            return Err(Error::InvalidArg("unexpected reverb parameter size"));
-        }
-        let bytes = read_struct::<{ ReverbParameters::SIZE }>(memory, address)
-            .ok_or(Error::Pointer("invalid reverb parameters"))?;
-        let parameters = ReverbParameters::parse(&bytes);
-        self.operation_context(teb, |runtime| {
-            runtime.set_reverb_parameters(voice, index, &parameters, operation_set)
-        })
     }
 
     /// Writes what an effect reports into guest memory. Nothing is written
@@ -178,6 +337,39 @@ impl XAudio2 {
             EffectReadout::Reverb(parameters) => {
                 if size as usize != ReverbParameters::SIZE {
                     return Err(Error::InvalidArg("unexpected reverb parameter size"));
+                }
+                if address == 0 {
+                    return Err(unwritable);
+                }
+                memory
+                    .write_bytes(address, &parameters.encode())
+                    .map_err(|_| unwritable)
+            }
+            EffectReadout::FxEq(parameters) => {
+                if size as usize != EqParameters::SIZE {
+                    return Err(Error::InvalidArg("unexpected equalizer parameter size"));
+                }
+                if address == 0 {
+                    return Err(unwritable);
+                }
+                memory
+                    .write_bytes(address, &parameters.encode())
+                    .map_err(|_| unwritable)
+            }
+            EffectReadout::FxEcho(parameters) => {
+                if size as usize != EchoParameters::SIZE {
+                    return Err(Error::InvalidArg("unexpected echo parameter size"));
+                }
+                if address == 0 {
+                    return Err(unwritable);
+                }
+                memory
+                    .write_bytes(address, &parameters.encode())
+                    .map_err(|_| unwritable)
+            }
+            EffectReadout::FxMasteringLimiter(parameters) => {
+                if size as usize != LimiterParameters::SIZE {
+                    return Err(Error::InvalidArg("unexpected limiter parameter size"));
                 }
                 if address == 0 {
                     return Err(unwritable);

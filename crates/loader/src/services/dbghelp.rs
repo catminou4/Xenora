@@ -2,7 +2,9 @@
 
 //! Guest-only DbgHelp services. Layouts follow Microsoft's public dbghelp.h
 //! documentation (SYMBOL_INFO, SYMBOL_INFOW, IMAGEHLP_MODULE64 and
-//! IMAGEHLP_MODULEW64). The module catalog is the only source of symbols.
+//! IMAGEHLP_MODULEW64). Symbols resolve from the authenticated MSF 7.0 PDB
+//! of a module when its CodeView `RSDS` entry names one the synthetic drives
+//! carry; the module catalog's export tables stay the fallback source.
 use super::modules::ModuleCatalog;
 use super::{
     CURRENT_PROCESS, ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_ADDRESS, ERROR_INVALID_HANDLE,
@@ -19,6 +21,8 @@ use xenora_import_gen::demangle::demangle_with_flags;
 
 #[path = "dbghelp/minidump.rs"]
 mod minidump;
+#[path = "dbghelp/pdb.rs"]
+mod pdb;
 #[path = "dbghelp/stackwalk.rs"]
 mod stackwalk;
 
@@ -33,10 +37,30 @@ const SYMBOL_INFO_SIZE: u32 = 88;
 const SYMBOL_NAME_OFFSET: usize = 84;
 const SYM_FLAG_EXPORT: u32 = 0x200;
 
+/// One initialized process session: whether the module list was invaded
+/// and the semicolon-separated symbol search path.
+pub(super) struct Session {
+    invaded: bool,
+    search_path: String,
+}
+
 #[derive(Default)]
 pub(super) struct DebugHelpState {
-    sessions: BTreeMap<u64, bool>,
+    sessions: BTreeMap<u64, Session>,
     options: u32,
+    /// Parsed databases per module base, keyed with the search path they
+    /// resolved under: a changed path re-probes the drives. `None` caches a
+    /// failed resolution.
+    pdb_cache: BTreeMap<(u64, String), Option<Arc<pdb::PdbSymbols>>>,
+}
+
+impl DebugHelpState {
+    fn search_path(&self, handle: u64) -> String {
+        self.sessions
+            .get(&handle)
+            .map(|session| session.search_path.clone())
+            .unwrap_or_default()
+    }
 }
 
 fn local_process(objects: &ObjectState, handle: u64) -> bool {
@@ -67,7 +91,7 @@ fn invaded(state: &ServicesState, handle: u64) -> Result<bool, u32> {
         .expect("debug help state")
         .sessions
         .get(&handle)
-        .copied()
+        .map(|session| session.invaded)
         .ok_or(ERROR_INVALID_PARAMETER)
 }
 
@@ -240,6 +264,7 @@ fn write_module_info(
     memory: &mut GuestMemory,
     address: u64,
     module: &DebugModule,
+    database: Option<&pdb::PdbSymbols>,
     wide: bool,
 ) -> Result<u64, u32> {
     let width = if wide { 2 } else { 1 };
@@ -267,11 +292,19 @@ fn write_module_info(
         put32(&mut bytes, if wide { 3236 } else { 1656 }, 1); // GlobalSymbols
         put32(&mut bytes, if wide { 3248 } else { 1668 }, 1); // Publics
     }
+    let empty = String::new();
+    let pdb_name = database.map_or(&empty, |database| &database.loaded_name);
+    if database.is_some() {
+        put32(&mut bytes, 32, 3); // SymPdb
+        put32(&mut bytes, if wide { 3236 } else { 1656 }, 1); // GlobalSymbols
+        put32(&mut bytes, if wide { 3248 } else { 1668 }, 1); // Publics
+    }
     let mut cursor = 36;
     for (text, capacity) in [
         (&module.name, 32),
         (&module.image_name, 256),
         (&module.image_name, 256),
+        (pdb_name, 256),
     ] {
         let mut count = 0;
         let mut end = 0;
@@ -328,6 +361,30 @@ fn write_symbol(
     memory
         .write_bytes(output, &bytes)
         .map_err(|_| ERROR_NOACCESS)
+}
+
+/// Every symbol one module resolves, as owned `(address, name)` pairs: the
+/// authenticated database first - it knows internal procedures and data the
+/// export table never carries - then the exports, which stay the only source
+/// for modules without a database.
+fn merged_symbols(
+    state: &ServicesState,
+    memory: &GuestMemory,
+    module: &DebugModule,
+    search_path: &str,
+) -> Vec<(u64, String)> {
+    let mut out = Vec::new();
+    if let Some(database) = pdb::pdb_of(state, memory, module, search_path) {
+        for owner in database.pdb.modules() {
+            for symbol in &owner.symbols {
+                if let Some(rva) = database.pdb.rva_of(symbol.section, symbol.offset) {
+                    out.push((module.base + u64::from(rva), symbol.name.clone()));
+                }
+            }
+        }
+    }
+    out.extend(symbols(module).map(|(address, name)| (address, name.to_owned())));
+    out
 }
 
 fn symbols(module: &DebugModule) -> impl Iterator<Item = (u64, &str)> {
@@ -414,7 +471,13 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
                 if debug.sessions.contains_key(&args.rcx) {
                     return state.fail(cpu.gs_base, ERROR_INVALID_PARAMETER, 0);
                 }
-                debug.sessions.insert(args.rcx, args.r8 as u32 != 0);
+                debug.sessions.insert(
+                    args.rcx,
+                    Session {
+                        invaded: args.r8 as u32 != 0,
+                        search_path: String::new(),
+                    },
+                );
                 Ok(1)
             },
         );
@@ -464,7 +527,8 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
                     .lock()
                     .expect("debug help state")
                     .sessions
-                    .insert(args.rcx, true);
+                    .entry(args.rcx)
+                    .and_modify(|session| session.invaded = true);
                 Ok(1)
             },
         );
@@ -490,7 +554,13 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
                     if base_only {
                         Ok(module.base)
                     } else {
-                        write_module_info(memory, args.r8, module, wide)
+                        let search = state
+                            .dbghelp
+                            .lock()
+                            .expect("debug help state")
+                            .search_path(args.rcx);
+                        let database = pdb::pdb_of(&state, memory, module, &search);
+                        write_module_info(memory, args.r8, module, database.as_deref(), wide)
                     }
                 })();
                 match result {
@@ -517,7 +587,13 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
                     memory
                         .read_u8(args.rdx)
                         .map_err(|_| ERROR_INVALID_ADDRESS)?;
-                    let (start, name) = symbols(module)
+                    let search = state
+                        .dbghelp
+                        .lock()
+                        .expect("debug help state")
+                        .search_path(args.rcx);
+                    let (start, name) = merged_symbols(&state, memory, module, &search)
+                        .into_iter()
                         .filter(|(start, _)| *start <= args.rdx && memory.read_u8(*start).is_ok())
                         .max_by_key(|(start, _)| *start)
                         .ok_or(ERROR_INVALID_ADDRESS)?;
@@ -529,7 +605,7 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
                         args.r9,
                         module,
                         start,
-                        &symbol_name(&state, name),
+                        &symbol_name(&state, &name),
                         wide,
                     )?;
                     if args.r8 != 0 {
@@ -572,11 +648,16 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
                         }) {
                             continue;
                         }
-                        for (address, name) in symbols(module) {
+                        let search = state
+                            .dbghelp
+                            .lock()
+                            .expect("debug help state")
+                            .search_path(args.rcx);
+                        for (address, name) in merged_symbols(&state, memory, module, &search) {
                             if memory.read_u8(address).is_err() {
                                 continue;
                             }
-                            let displayed = symbol_name(&state, name);
+                            let displayed = symbol_name(&state, &name);
                             if name == query
                                 || displayed == query
                                 || (case_insensitive
@@ -677,6 +758,403 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
                     Ok(result) => Ok(result),
                     Err(error) => state.fail(cpu.gs_base, error, 0),
                 }
+            },
+        );
+    }
+
+    // The search path services scope the path to the calling process
+    // session, exactly as the documented per-process symbol handler does.
+    for (symbol, wide) in [("SymSetSearchPath", false), ("SymSetSearchPathW", true)] {
+        let state = Arc::clone(state);
+        registry.register_with_status(
+            DLL,
+            symbol,
+            ServiceStatus::Partial,
+            move |args, cpu, memory| {
+                let result = (|| {
+                    if !initialized(&state, args.rcx) {
+                        return Err(ERROR_INVALID_HANDLE);
+                    }
+                    let path = if args.rdx == 0 {
+                        String::new()
+                    } else {
+                        read_string(memory, args.rdx, wide)?
+                    };
+                    state
+                        .dbghelp
+                        .lock()
+                        .expect("debug help state")
+                        .sessions
+                        .get_mut(&args.rcx)
+                        .ok_or(ERROR_INVALID_HANDLE)?
+                        .search_path = path;
+                    Ok(1)
+                })();
+                match result {
+                    Ok(result) => Ok(result),
+                    Err(error) => state.fail(cpu.gs_base, error, 0),
+                }
+            },
+        );
+    }
+    for (symbol, wide) in [("SymGetSearchPath", false), ("SymGetSearchPathW", true)] {
+        let state = Arc::clone(state);
+        registry.register_with_status(
+            DLL,
+            symbol,
+            ServiceStatus::Partial,
+            move |args, cpu, memory| {
+                let result = (|| {
+                    if !initialized(&state, args.rcx) {
+                        return Err(ERROR_INVALID_HANDLE);
+                    }
+                    let path = state
+                        .dbghelp
+                        .lock()
+                        .expect("debug help state")
+                        .search_path(args.rcx);
+                    let (bytes, count) = encoded(&path, wide);
+                    if count + 1 > args.r8 as usize {
+                        return Err(ERROR_INSUFFICIENT_BUFFER);
+                    }
+                    memory
+                        .write_bytes(args.rdx, &bytes)
+                        .map_err(|_| ERROR_NOACCESS)?;
+                    Ok(1)
+                })();
+                match result {
+                    Ok(result) => Ok(result),
+                    Err(error) => state.fail(cpu.gs_base, error, 0),
+                }
+            },
+        );
+    }
+    // IMAGEHLP_LINE64/W64: size at 0, key at 8, line number at 16, the file
+    // name pointer at 24 and the address at 32. The file name is written
+    // into the line buffer itself, right after the forty byte structure.
+    const LINE_STRUCT: u64 = 40;
+    for (symbol, wide) in [
+        ("SymGetLineFromAddr64", false),
+        ("SymGetLineFromAddrW64", true),
+    ] {
+        let state = Arc::clone(state);
+        let catalog = catalog.clone();
+        registry.register_with_status(
+            DLL,
+            symbol,
+            ServiceStatus::Partial,
+            move |args, cpu, memory| {
+                let result = (|| {
+                    let modules = session_modules(&catalog, &state, memory, args.rcx)?;
+                    let module = modules
+                        .iter()
+                        .find(|module| module.contains(args.rdx))
+                        .ok_or(ERROR_MOD_NOT_FOUND)?;
+                    let search = state
+                        .dbghelp
+                        .lock()
+                        .expect("debug help state")
+                        .search_path(args.rcx);
+                    let database = pdb::pdb_of(&state, memory, module, &search)
+                        .ok_or(ERROR_INVALID_ADDRESS)?;
+                    let rva = (args.rdx - module.base) as u32;
+                    let (file, line, _column) =
+                        database.pdb.lookup_line(rva).ok_or(ERROR_INVALID_ADDRESS)?;
+                    if memory.read_u32(args.r9).map_err(|_| ERROR_NOACCESS)? != LINE_STRUCT as u32 {
+                        return Err(ERROR_INVALID_PARAMETER);
+                    }
+                    let width = if wide { 2u64 } else { 1 };
+                    let file_start = args.r9.checked_add(LINE_STRUCT).ok_or(ERROR_NOACCESS)?;
+                    let capacity = memory.read_u32(args.r9).map_err(|_| ERROR_NOACCESS)?;
+                    let _ = capacity;
+                    let (name_bytes, _) = encoded(file, wide);
+                    memory
+                        .write_bytes(file_start, &name_bytes)
+                        .map_err(|_| ERROR_NOACCESS)?;
+                    let mut out = vec![0u8; LINE_STRUCT as usize];
+                    put32(&mut out, 0, LINE_STRUCT as u32);
+                    put32(&mut out, 16, line);
+                    put64(&mut out, 24, file_start);
+                    put64(&mut out, 32, args.rdx);
+                    memory
+                        .write_bytes(args.r9, &out)
+                        .map_err(|_| ERROR_NOACCESS)?;
+                    if args.r8 != 0 {
+                        // The displacement is the byte distance from the line's
+                        // first address: it is exact here because line extents
+                        // are contiguous.
+                        memory.write_u32(args.r8, 0).map_err(|_| ERROR_NOACCESS)?;
+                    }
+                    let _ = width;
+                    Ok(1)
+                })();
+                match result {
+                    Ok(result) => Ok(result),
+                    Err(error) => state.fail(cpu.gs_base, error, 0),
+                }
+            },
+        );
+    }
+    {
+        // ImageNtHeader: the NT headers of a mapped image, validated.
+        registry.register_with_status(
+            DLL,
+            "ImageNtHeader",
+            ServiceStatus::Partial,
+            move |args, _, memory| {
+                let base = args.rcx;
+                let valid = (|| {
+                    if memory.read_u16(base).ok()? != 0x5a4d {
+                        return None;
+                    }
+                    let pe = memory.read_u32(base + 0x3c).ok()?;
+                    let header = base.checked_add(u64::from(pe))?;
+                    (memory.read_u32(header).ok()? == 0x4550).then_some(header)
+                })();
+                Ok(valid.unwrap_or(0))
+            },
+        );
+    }
+    {
+        // ImageRvaToVa: sections of a mapped image already sit at their
+        // RVA, so the translation is the base addition after validation.
+        registry.register_with_status(
+            DLL,
+            "ImageRvaToVa",
+            ServiceStatus::Partial,
+            move |args, _, memory| {
+                let base = args.rdx;
+                let rva = args.r8;
+                let valid = memory.read_u16(base).ok() == Some(0x5a4d)
+                    && memory
+                        .read_u32(base + u64::from(memory.read_u32(base + 0x3c).unwrap_or(0)))
+                        .ok()
+                        == Some(0x4550);
+                if valid {
+                    Ok(base.saturating_add(rva))
+                } else {
+                    Ok(0)
+                }
+            },
+        );
+    }
+    for (symbol, wide) in [
+        ("SymLoadModule64", false),
+        ("SymLoadModuleExW", true),
+        ("SymLoadModuleEx", false),
+    ] {
+        let state = Arc::clone(state);
+        registry.register_with_status(
+            DLL,
+            symbol,
+            ServiceStatus::Partial,
+            move |args, cpu, memory| {
+                let result = (|| {
+                    if !initialized(&state, args.rcx) {
+                        return Err(ERROR_INVALID_HANDLE);
+                    }
+                    // BaseOfDll is the fifth argument, first on the stack.
+                    let base = memory
+                        .read_u64(args.rsp.checked_add(0x28).ok_or(ERROR_NOACCESS)?)
+                        .map_err(|_| ERROR_NOACCESS)?;
+                    if base == 0 {
+                        return Err(ERROR_INVALID_PARAMETER);
+                    }
+                    let _ = wide;
+                    if memory.read_u16(base).map_err(|_| ERROR_INVALID_ADDRESS)? != 0x5a4d {
+                        return Err(ERROR_INVALID_ADDRESS);
+                    }
+                    // The module is part of the image already; loading validates
+                    // it and drops the cached database resolution so a database
+                    // placed afterwards still resolves.
+                    state
+                        .dbghelp
+                        .lock()
+                        .expect("debug help state")
+                        .pdb_cache
+                        .retain(|(cached, _), _| *cached != base);
+                    Ok(base)
+                })();
+                match result {
+                    Ok(result) => Ok(result),
+                    Err(error) => state.fail(cpu.gs_base, error, 0),
+                }
+            },
+        );
+    }
+    for (symbol, wide) in [
+        ("SymGetLineFromName64", false),
+        ("SymGetLineFromNameW64", true),
+    ] {
+        // SymGetLineFromName64: resolve the symbol by name, then its line.
+        let state = Arc::clone(state);
+        let catalog = catalog.clone();
+        registry.register_with_status(
+            DLL,
+            symbol,
+            ServiceStatus::Partial,
+            move |args, cpu, memory| {
+                let result = (|| {
+                    if !initialized(&state, args.rcx) {
+                        return Err(ERROR_INVALID_HANDLE);
+                    }
+                    let modules = session_modules(&catalog, &state, memory, args.rcx)?;
+                    let query = read_string(memory, args.rdx, wide)?;
+                    let search = state
+                        .dbghelp
+                        .lock()
+                        .expect("debug help state")
+                        .search_path(args.rcx);
+                    for module in &modules {
+                        let Some(database) = pdb::pdb_of(&state, memory, module, &search) else {
+                            continue;
+                        };
+                        for owner in database.pdb.modules() {
+                            for symbol in &owner.symbols {
+                                if symbol.name != query {
+                                    continue;
+                                }
+                                let Some(rva) = database.pdb.rva_of(symbol.section, symbol.offset)
+                                else {
+                                    continue;
+                                };
+                                if let Some((file, line, _)) = database.pdb.lookup_line(rva) {
+                                    if memory.read_u32(args.r9).map_err(|_| ERROR_NOACCESS)? != 40 {
+                                        return Err(ERROR_INVALID_PARAMETER);
+                                    }
+                                    let file_start =
+                                        args.r9.checked_add(40).ok_or(ERROR_NOACCESS)?;
+                                    let (name_bytes, _) = encoded(file, wide);
+                                    memory
+                                        .write_bytes(file_start, &name_bytes)
+                                        .map_err(|_| ERROR_NOACCESS)?;
+                                    let mut out = vec![0u8; 40];
+                                    put32(&mut out, 0, 40);
+                                    put32(&mut out, 16, line);
+                                    put64(&mut out, 24, file_start);
+                                    put64(&mut out, 32, module.base + u64::from(rva));
+                                    memory
+                                        .write_bytes(args.r9, &out)
+                                        .map_err(|_| ERROR_NOACCESS)?;
+                                    if args.r8 != 0 {
+                                        memory.write_u32(args.r8, 0).map_err(|_| ERROR_NOACCESS)?;
+                                    }
+                                    return Ok(1);
+                                }
+                            }
+                        }
+                    }
+                    Err(ERROR_PROC_NOT_FOUND)
+                })();
+                match result {
+                    Ok(result) => Ok(result),
+                    Err(error) => state.fail(cpu.gs_base, error, 0),
+                }
+            },
+        );
+    }
+    for (symbol, wide) in [("SymEnumSymbols", false), ("SymEnumSymbolsW", true)] {
+        let state = Arc::clone(state);
+        let catalog = catalog.clone();
+        registry.register_callback_task(
+            DLL,
+            symbol,
+            ServiceStatus::Partial,
+            move |args, teb, memory, _| {
+                let fail = |error| state.fail(teb, error, CallbackStart::Return(0));
+                // callback is r9, the context is the first stack argument.
+                if args.r9 == 0 || memory.fetch_instruction_byte(args.r9).is_err() {
+                    return fail(ERROR_INVALID_PARAMETER);
+                }
+                let context = match memory.read_u64(args.rsp + 0x28) {
+                    Ok(context) => context,
+                    Err(_) => return fail(ERROR_NOACCESS),
+                };
+                let mask = if args.r8 == 0 {
+                    String::new()
+                } else {
+                    match read_string(memory, args.r8, wide) {
+                        Ok(mask) => mask,
+                        Err(error) => return fail(error),
+                    }
+                };
+                let modules = match session_modules(&catalog, &state, memory, args.rcx) {
+                    Ok(modules) => modules,
+                    Err(error) => return fail(error),
+                };
+                let search = state
+                    .dbghelp
+                    .lock()
+                    .expect("debug help state")
+                    .search_path(args.rcx);
+                // Collect matching (address, name, module base) triples.
+                let mut matched: Vec<(u64, String, u64)> = Vec::new();
+                for module in &modules {
+                    if args.rdx != 0 && module.base != args.rdx {
+                        continue;
+                    }
+                    for (address, name) in merged_symbols(&state, memory, module, &search) {
+                        let matches = mask.is_empty()
+                            || mask == "*"
+                            || mask
+                                .strip_suffix('*')
+                                .is_some_and(|prefix| name.starts_with(prefix))
+                            || name == mask;
+                        if matches {
+                            matched.push((address, name, module.base));
+                        }
+                    }
+                }
+                if matched.len() > 4096 {
+                    return fail(ERROR_INVALID_PARAMETER);
+                }
+                // Serialize every symbol record into one module-data mapping:
+                // fixed 88-byte SYMBOL_INFO plus the aligned encoded name.
+                let width = if wide { 2usize } else { 1 };
+                let mut blob = Vec::new();
+                let mut offsets = Vec::new();
+                for (address, name, base) in matched {
+                    let slot = blob.len() as u64;
+                    let (name_bytes, _) = encoded(&name, wide);
+                    let mut record = vec![0u8; 84];
+                    put32(&mut record, 0, SYMBOL_INFO_SIZE);
+                    put64(&mut record, 32, base);
+                    put32(&mut record, 40, SYM_FLAG_EXPORT);
+                    put64(&mut record, 56, address);
+                    put32(&mut record, 76, (name_bytes.len() / width) as u32 - 1);
+                    record.extend_from_slice(&name_bytes);
+                    blob.extend_from_slice(&record);
+                    while blob.len() % 8 != 0 {
+                        blob.push(0);
+                    }
+                    offsets.push((slot, 0, 0));
+                }
+                let Ok(address) = memory.map_module_data(&blob) else {
+                    return fail(ERROR_NOT_ENOUGH_MEMORY);
+                };
+                let offsets: Vec<(u64, u64)> = offsets
+                    .iter()
+                    .map(|(slot, _, _)| (address + slot, u64::from(SYMBOL_INFO_SIZE)))
+                    .collect();
+                let mut task = Enumeration {
+                    names: address,
+                    offsets,
+                    next: 0,
+                    callback: args.r9,
+                    context,
+                };
+                if task.offsets.is_empty() {
+                    memory.release_module_data(address);
+                    return Ok(CallbackStart::Return(1));
+                }
+                let CallbackStep::Call { entry, args } = task.step(memory, true) else {
+                    unreachable!("nonempty snapshot")
+                };
+                Ok(CallbackStart::Call {
+                    task: Box::new(task),
+                    entry,
+                    args,
+                })
             },
         );
     }

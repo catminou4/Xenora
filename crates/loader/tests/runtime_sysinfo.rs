@@ -329,7 +329,7 @@ fn version_directories_name_and_processors_describe_the_simulated_machine() {
     guest.memory.write_u32(SCRATCH, 148).unwrap();
     assert_eq!(guest.call("GetVersionExA", &[SCRATCH]), 1);
     assert_eq!(guest.u32_at(SCRATCH + 4), 10);
-    assert_eq!(guest.u32_at(SCRATCH + 12), 19041);
+    assert_eq!(guest.u32_at(SCRATCH + 12), 19045);
     assert_eq!(guest.u32_at(SCRATCH + 16), 2);
     // A wrong declared size fails with the invalid-parameter error.
     guest.memory.write_u32(SCRATCH, 10).unwrap();

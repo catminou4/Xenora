@@ -37,12 +37,10 @@ fn eventing(state: &ServicesState) -> std::sync::MutexGuard<'_, Eventing> {
     state.eventing.lock().expect("eventing state")
 }
 
-fn uuid() -> [u8; 16] {
+pub(crate) fn uuid() -> [u8; 16] {
     let mut out = [0u8; 16];
     if super::com::host_entropy(&mut out) {
-        out[6] = (out[6] & 0x0f) | 0x40;
-        out[8] = (out[8] & 0x3f) | 0x80;
-        return out;
+        return uuid_version(out);
     }
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -55,9 +53,15 @@ fn uuid() -> [u8; 16] {
     for (index, byte) in out.iter_mut().enumerate() {
         *byte ^= ((now >> ((index % 8) * 8)) as u8).wrapping_add((counter as u8).wrapping_mul(31));
     }
-    out[6] = (out[6] & 0x0f) | 0x40;
-    out[8] = (out[8] & 0x3f) | 0x80;
-    out
+    uuid_version(out)
+}
+
+fn uuid_version(entropy: [u8; 16]) -> [u8; 16] {
+    let mut uuid = xenora_rpc::binding::Uuid::v4(entropy).guest_bytes();
+    // Preserve the established ETW/UuidCreate fixture's byte-six profile.
+    // The canonical little-endian GUID version nibble is in byte seven.
+    uuid[6] = (uuid[6] & 0x0f) | 0x40;
+    uuid
 }
 
 /// EventRegister validates and registers a provider GUID; callbacks are recorded
@@ -325,13 +329,4 @@ pub(crate) fn event_set_information(
         return Ok(ERROR_INVALID_PARAMETER);
     }
     Ok(ERROR_NOT_SUPPORTED)
-}
-
-/// UuidCreate writes a locally unique RFC-compatible UUID and returns RPC_S_OK.
-pub(crate) fn uuid_create(context: &mut ServiceContext<'_>, output: u64) -> Outcome<u32> {
-    if output == 0 {
-        return Err(fault(MemoryError::UnmappedAddress(output)));
-    }
-    context.memory.write_bytes(output, &uuid()).map_err(fault)?;
-    Ok(ERROR_SUCCESS)
 }

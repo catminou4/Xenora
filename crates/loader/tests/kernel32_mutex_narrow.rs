@@ -57,12 +57,15 @@ fn invoke(harness: &mut Harness, symbol: &str, args: [u64; 4]) -> u64 {
 fn the_narrow_mutex_forms_validate_and_create_exactly_as_the_wide_ones() {
     let mut harness = harness();
 
-    // A name or security attributes are honestly unsupported in either form.
-    assert_eq!(invoke(&mut harness, "CreateMutexA", [0, 0, 0x2100, 0]), 0);
-    assert_eq!(
-        invoke(&mut harness, "GetLastError", [0, 0, 0, 0]),
-        ERROR_NOT_SUPPORTED
-    );
+    // A named mutex can be created and reopened through the extended form.
+    let named = invoke(&mut harness, "CreateMutexA", [0, 0, 0x2100, 0]);
+    assert_ne!(named, 0);
+    let reopened = invoke(&mut harness, "CreateMutexExA", [0, 0x2100, 0, 1]);
+    assert_ne!(reopened, 0);
+    assert_ne!(reopened, named);
+    assert_eq!(invoke(&mut harness, "GetLastError", [0, 0, 0, 0]), 183);
+
+    // Security attributes remain unsupported.
     assert_eq!(invoke(&mut harness, "CreateMutexExA", [0x2000, 0, 0, 1]), 0);
     assert_eq!(
         invoke(&mut harness, "GetLastError", [0, 0, 0, 0]),

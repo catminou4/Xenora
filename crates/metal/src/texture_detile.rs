@@ -15,7 +15,10 @@ use objc2_metal::{
     MTLResourceOptions, MTLSize, MTLStorageMode, MTLTexture, MTLTextureDescriptor, MTLTextureType,
     MTLTextureUsage,
 };
-use xenora_texture::{BcFormat, TiledBcTextureDesc, TiledBcUpload};
+use xenora_texture::{
+    BcCopyAlignment, BcFormat, BcTextureDesc, BcTextureLayout, PackedBcUpload, SwizzleMode,
+    TiledBcTextureDesc, TiledBcUpload,
+};
 
 use crate::compute::{MetalError, NativeCompute, check_command_status, compile_options};
 
@@ -130,6 +133,98 @@ pub struct MetalBcTexture {
 }
 
 impl MetalBcTexture {
+    /// Upload a tightly packed, single-layer BC1 mip chain into native Metal storage.
+    pub fn upload_bc1(
+        device: &ProtocolObject<dyn MTLDevice>,
+        width: usize,
+        height: usize,
+        mips: u32,
+        bytes: &[u8],
+    ) -> Result<Self, MetalError> {
+        if !device.supportsBCTextureCompression() {
+            return Err(MetalError::new(
+                MetalError::BC_UNAVAILABLE,
+                "block-compressed textures are unavailable",
+            ));
+        }
+        if !(1..=8).contains(&mips) || width > MAX_DETILE_DIMENSION || height > MAX_DETILE_DIMENSION
+        {
+            return Err(MetalError::new(
+                "BC1 upload",
+                "dimensions or mip count out of bounds",
+            ));
+        }
+        let layout = BcTextureLayout::new(
+            BcTextureDesc {
+                width,
+                height,
+                mips,
+                layers: 1,
+                format: BcFormat::Bc1,
+            },
+            BcCopyAlignment::TIGHT,
+        )
+        .map_err(|error| MetalError::new("BC1 layout", format!("{error:?}")))?;
+        let upload = PackedBcUpload::new(&layout, bytes)
+            .map_err(|error| MetalError::new("BC1 upload", format!("{error:?}")))?;
+        autoreleasepool(|_| {
+            // SAFETY: dimensions and mip count were validated by the layout.
+            let descriptor = unsafe {
+                let descriptor =
+                    MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
+                        MTLPixelFormat::BC1_RGBA,
+                        width,
+                        height,
+                        mips > 1,
+                    );
+                descriptor.setMipmapLevelCount(mips as usize);
+                descriptor
+            };
+            descriptor.setStorageMode(MTLStorageMode::Shared);
+            descriptor.setUsage(MTLTextureUsage::ShaderRead);
+            let texture = device
+                .newTextureWithDescriptor(&descriptor)
+                .ok_or_else(|| MetalError::new("BC1 upload", "texture allocation failed"))?;
+            for level in 0..mips {
+                let mip = upload
+                    .subresource(0, level)
+                    .map_err(|error| MetalError::new("BC1 upload", format!("{error:?}")))?;
+                let region = MTLRegion {
+                    origin: MTLOrigin { x: 0, y: 0, z: 0 },
+                    size: MTLSize {
+                        width: mip.width,
+                        height: mip.height,
+                        depth: 1,
+                    },
+                };
+                let row_pitch = if mip.height <= 4 { 0 } else { mip.row_pitch };
+                // SAFETY: the packed upload verifies the complete block span for each mip.
+                unsafe {
+                    texture.replaceRegion_mipmapLevel_slice_withBytes_bytesPerRow_bytesPerImage(
+                        region,
+                        level as usize,
+                        0,
+                        NonNull::from(mip.bytes).cast::<c_void>(),
+                        row_pitch,
+                        0,
+                    );
+                }
+            }
+            Ok(Self {
+                texture,
+                desc: TiledBcTextureDesc {
+                    width,
+                    height,
+                    mips,
+                    layers: 1,
+                    format: BcFormat::Bc1,
+                    swizzle: SwizzleMode::Linear,
+                    pipe_bank_xor: 0,
+                },
+            })
+        })
+    }
+
     pub fn raw(&self) -> &ProtocolObject<dyn MTLTexture> {
         &self.texture
     }

@@ -5,9 +5,9 @@
 //! https://learn.microsoft.com/windows/win32/api/namedpipeapi/nf-namedpipeapi-createpipe
 //! https://learn.microsoft.com/windows/win32/api/namedpipeapi/nf-namedpipeapi-peeknamedpipe
 //!
-//! A read of an empty pipe whose write end is still open fails with
-//! ERROR_NOT_SUPPORTED: blocking would deadlock the only executor, which is a
-//! Xenora subset policy, not Windows behavior.
+//! Direct calls without an attached scheduler report ERROR_NOT_SUPPORTED
+//! when a blocking operation would need a peer to run. Scheduled guest calls
+//! retry when the peer progresses.
 
 mod support;
 
@@ -30,6 +30,8 @@ const IMPORTS: &[(&str, &str)] = &[
     (UCRTBASE, "_read"),
     (UCRTBASE, "_write"),
     (UCRTBASE, "_close"),
+    (UCRTBASE, "_dup"),
+    (UCRTBASE, "_dup2"),
     (UCRTBASE, "_errno"),
 ];
 
@@ -85,10 +87,11 @@ fn closing_the_write_end_is_the_end_of_the_stream() {
     let (read_end, write_end) = pipe(&mut guest);
     assert_eq!(write(&mut guest, write_end, b"xy"), 1);
     assert_eq!(guest.call("CloseHandle", &[write_end]), 1);
-    // What remains still drains, then reads answer zero bytes: the end.
+    // What remains still drains, then the Win32 read reports the broken pipe.
     assert_eq!(read(&mut guest, read_end, 8), 1);
     assert_eq!(guest.u32_at(COUNT), 2);
-    assert_eq!(read(&mut guest, read_end, 8), 1);
+    assert_eq!(read(&mut guest, read_end, 8), 0);
+    assert_eq!(guest.error(), 109);
     assert_eq!(guest.u32_at(COUNT), 0);
     assert_eq!(guest.call("CloseHandle", &[read_end]), 1);
 }
@@ -164,11 +167,12 @@ fn closing_a_crt_writer_keeps_the_duplicated_writer_connected_until_its_close() 
     assert_eq!(write(&mut guest, writer, b"Z"), 1);
     assert_eq!(guest.call("CloseHandle", &[writer]), 1);
 
-    // The last close permits the buffered byte to drain, then reports EOF.
+    // The last close permits the buffered byte to drain, then reports the broken pipe.
     assert_eq!(read(&mut guest, read_end, 1), 1);
     assert_eq!(guest.u32_at(COUNT), 1);
     assert_eq!(guest.memory.read_u8(BUFFER).unwrap(), b'Z');
-    assert_eq!(read(&mut guest, read_end, 1), 1);
+    assert_eq!(read(&mut guest, read_end, 1), 0);
+    assert_eq!(guest.error(), 109);
     assert_eq!(guest.u32_at(COUNT), 0);
     assert_eq!(guest.call("CloseHandle", &[read_end]), 1);
 }
@@ -263,6 +267,13 @@ fn osfhandle_wraps_a_kernel_file() {
 const PIPE_API: &[(&str, &str)] = &[
     (KERNEL32, "GetLastError"),
     (KERNEL32, "CreateNamedPipeA"),
+    (KERNEL32, "CreateNamedPipeW"),
+    (KERNEL32, "CreateFileA"),
+    (KERNEL32, "CreateFileW"),
+    (KERNEL32, "ConnectNamedPipe"),
+    (KERNEL32, "DisconnectNamedPipe"),
+    (KERNEL32, "PeekNamedPipe"),
+    (KERNEL32, "WaitNamedPipeA"),
     (KERNEL32, "WaitNamedPipeW"),
     (KERNEL32, "SetNamedPipeHandleState"),
     (KERNEL32, "ReadFile"),
@@ -304,7 +315,7 @@ fn named_pipe_server_instance_and_modes() {
     wide(&mut guest, unknown_w, r"\\.\pipe\xenora-absent");
 
     // An inbound server instance is created and becomes visible to
-    // WaitNamedPipeW. Duplex is refused rather than half-modeled.
+    // WaitNamedPipeW.
     let server = guest.call("CreateNamedPipeA", &[name_a, 1, 0, 1, 0, 0, 0, 0]);
     assert_ne!(server, INVALID_HANDLE_VALUE);
     assert_eq!(guest.call("WaitNamedPipeW", &[name_w, 0]), 1);
@@ -316,7 +327,7 @@ fn named_pipe_server_instance_and_modes() {
     );
     assert_eq!(
         guest.call("GetLastError", &[]),
-        50 // ERROR_NOT_SUPPORTED: one instance is the subset
+        231 // ERROR_PIPE_BUSY: the declared instance limit is one
     );
     assert_eq!(
         guest.call(
@@ -326,12 +337,12 @@ fn named_pipe_server_instance_and_modes() {
         INVALID_HANDLE_VALUE
     );
     assert_eq!(guest.call("GetLastError", &[]), ERROR_ACCESS_DENIED);
-    // Duplex access needs a connected client; the subset refuses it.
+    // Another instance of the same name must use compatible access.
     assert_eq!(
         guest.call("CreateNamedPipeA", &[name_a, 3, 0, 1, 0, 0, 0, 0]),
         INVALID_HANDLE_VALUE
     );
-    assert_eq!(guest.call("GetLastError", &[]), 50);
+    assert_eq!(guest.call("GetLastError", &[]), ERROR_ACCESS_DENIED);
     // A name outside the local pipe namespace is not a pipe at all.
     let foreign = SCRATCH + 0xE00;
     narrow(&mut guest, foreign, r"\\server\pipe\xenora");
@@ -351,7 +362,7 @@ fn named_pipe_server_instance_and_modes() {
         guest.call("SetNamedPipeHandleState", &[server, mode, 0, 0]),
         0
     );
-    assert_eq!(guest.call("GetLastError", &[]), 50);
+    assert_eq!(guest.call("GetLastError", &[]), ERROR_INVALID_PARAMETER);
 
     guest.memory.write_u32(mode, 0).unwrap();
     assert_eq!(
@@ -369,19 +380,144 @@ fn named_pipe_server_instance_and_modes() {
     assert_eq!(guest.call("SetNamedPipeHandleState", &[0x1234, 0, 0, 0]), 0);
     assert_eq!(guest.call("GetLastError", &[]), ERROR_INVALID_HANDLE);
 
-    // An outbound server writes into a pipe with no reader and sees the
-    // documented broken-pipe error instead of a silent success.
+    // An outbound server cannot write until a client has connected.
     let out_name = SCRATCH + 0xD00;
     narrow(&mut guest, out_name, r"\\.\pipe\xenora-outbound");
     let outbound = guest.call("CreateNamedPipeA", &[out_name, 2, 0, 1, 0, 0, 0, 0]);
     assert_ne!(outbound, INVALID_HANDLE_VALUE);
     guest.memory.write_bytes(BUFFER, b"payload").unwrap();
     assert_eq!(guest.call("WriteFile", &[outbound, BUFFER, 7, COUNT, 0]), 0);
-    assert_eq!(guest.call("GetLastError", &[]), ERROR_BROKEN_PIPE);
+    assert_eq!(guest.call("GetLastError", &[]), 233); // ERROR_PIPE_NOT_CONNECTED
     assert_eq!(guest.call("CloseHandle", &[outbound]), 1);
 
     // Closing the last server handle removes the name.
     assert_eq!(guest.call("CloseHandle", &[server]), 1);
     assert_eq!(guest.call("WaitNamedPipeW", &[name_w, 0]), 0);
     assert_eq!(guest.call("GetLastError", &[]), ERROR_FILE_NOT_FOUND);
+}
+
+#[test]
+fn named_duplex_message_pipe_reconnect_and_peer_close() {
+    let mut guest = Guest::new(PIPE_API, &[]);
+    let name_a = SCRATCH + 0x500;
+    let name_w = SCRATCH + 0x700;
+    let mode = SCRATCH + 0xb00;
+    narrow(&mut guest, name_a, r"\\.\pipe\XENORA-MESSAGE");
+    wide(&mut guest, name_w, r"\\.\pipe\xenora-message");
+    // PIPE_ACCESS_DUPLEX, PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE.
+    let server = guest.call("CreateNamedPipeW", &[name_w, 3, 6, 2, 32, 32, 10, 0]);
+    assert_ne!(server, INVALID_HANDLE_VALUE);
+    let second = guest.call("CreateNamedPipeA", &[name_a, 3, 6, 2, 32, 32, 10, 0]);
+    assert_ne!(second, INVALID_HANDLE_VALUE);
+    assert_eq!(
+        guest.call("CreateNamedPipeA", &[name_a, 3, 6, 2, 32, 32, 0, 0]),
+        INVALID_HANDLE_VALUE
+    );
+    assert_eq!(guest.error(), 231);
+    assert_eq!(guest.call("CloseHandle", &[second]), 1);
+    let client = guest.call("CreateFileA", &[name_a, 0xc000_0000, 0, 0, 3, 0, 0]);
+    assert_ne!(client, INVALID_HANDLE_VALUE);
+    assert_eq!(guest.call("ConnectNamedPipe", &[server, 0]), 0);
+    assert_eq!(guest.error(), 535); // ERROR_PIPE_CONNECTED
+    assert_eq!(guest.call("WaitNamedPipeA", &[name_a, 1]), 0);
+    assert_eq!(guest.error(), 121); // ERROR_SEM_TIMEOUT
+    guest.memory.write_u32(mode, 2).unwrap();
+    assert_eq!(
+        guest.call("SetNamedPipeHandleState", &[client, mode, 0, 0]),
+        1
+    );
+    assert_eq!(write(&mut guest, client, b"hello"), 1);
+    assert_eq!(write(&mut guest, client, b"world"), 1);
+    let total = COUNT + 8;
+    let left = total + 8;
+    assert_eq!(
+        guest.call("PeekNamedPipe", &[server, BUFFER, 2, COUNT, total, left]),
+        1
+    );
+    assert_eq!(guest.u32_at(COUNT), 2);
+    assert_eq!(guest.u32_at(total), 10);
+    assert_eq!(guest.u32_at(left), 3);
+    assert_eq!(read(&mut guest, server, 2), 0);
+    assert_eq!(guest.error(), 234); // ERROR_MORE_DATA
+    assert_eq!(guest.u32_at(COUNT), 2);
+    assert_eq!(read(&mut guest, server, 16), 1);
+    assert_eq!(guest.u32_at(COUNT), 3);
+    let mut bytes = [0; 3];
+    guest.memory.read_bytes(BUFFER, &mut bytes).unwrap();
+    assert_eq!(&bytes, b"llo");
+    assert_eq!(read(&mut guest, server, 16), 1);
+    assert_eq!(guest.u32_at(COUNT), 5);
+    assert_eq!(write(&mut guest, server, b"reply"), 1);
+    assert_eq!(read(&mut guest, client, 16), 1);
+    assert_eq!(guest.u32_at(COUNT), 5);
+    assert_eq!(guest.call("CloseHandle", &[client]), 1);
+    assert_eq!(write(&mut guest, server, b"lost"), 0);
+    assert_eq!(guest.error(), ERROR_BROKEN_PIPE);
+    assert_eq!(guest.call("DisconnectNamedPipe", &[server]), 1);
+    assert_eq!(guest.call("WaitNamedPipeA", &[name_a, 0]), 1);
+    let second_client = guest.call("CreateFileA", &[name_a, 0xc000_0000, 0, 0, 3, 0, 0]);
+    assert_ne!(second_client, INVALID_HANDLE_VALUE);
+    assert_eq!(guest.call("CloseHandle", &[server]), 1);
+    assert_eq!(write(&mut guest, second_client, b"lost"), 0);
+    assert_eq!(guest.error(), ERROR_BROKEN_PIPE);
+    assert_eq!(guest.call("CloseHandle", &[second_client]), 1);
+}
+
+#[test]
+fn crt_dup_and_dup2_keep_reader_alive_until_each_reference_closes() {
+    let mut guest = Guest::new(IMPORTS, &[]);
+    let (read_end, write_end) = pipe(&mut guest);
+    let fd = guest.call("_open_osfhandle", &[read_end, 0]) & 0xffff_ffff;
+    let duplicate = guest.call("_dup", &[fd]) & 0xffff_ffff;
+    assert_ne!(duplicate, u32::MAX as u64);
+    assert_eq!(guest.call("_dup2", &[duplicate, 20]) & 0xffff_ffff, 20);
+    assert_eq!(guest.call("_close", &[fd]), 0);
+    assert_eq!(write(&mut guest, write_end, b"a"), 1);
+    assert_eq!(guest.call("_close", &[duplicate]), 0);
+    assert_eq!(write(&mut guest, write_end, b"b"), 1);
+    assert_eq!(guest.call("_close", &[20]), 0);
+    assert_eq!(write(&mut guest, write_end, b"c"), 0);
+    assert_eq!(guest.error(), ERROR_BROKEN_PIPE);
+    assert_eq!(guest.call("CloseHandle", &[write_end]), 1);
+}
+
+#[test]
+fn named_pipe_nonblocking_reconnect_reports_availability_once() {
+    let mut guest = Guest::new(PIPE_API, &[]);
+    let server_name = SCRATCH + 0x500;
+    let client_name = SCRATCH + 0x700;
+    wide(&mut guest, server_name, r"\\.\PIPE\Xenora-Nowait");
+    wide(&mut guest, client_name, r"\\.\PiPe\xenora-NOWAIT");
+    // PIPE_ACCESS_DUPLEX | PIPE_NOWAIT, with byte-type queues.
+    let server = guest.call("CreateNamedPipeW", &[server_name, 3, 1, 1, 32, 32, 0, 0]);
+    assert_ne!(server, INVALID_HANDLE_VALUE);
+    assert_eq!(guest.call("ConnectNamedPipe", &[server, 0]), 0);
+    assert_eq!(guest.error(), 536); // ERROR_PIPE_LISTENING
+    let client = guest.call("CreateFileW", &[client_name, 0xc000_0000, 0, 0, 3, 0, 0]);
+    assert_ne!(client, INVALID_HANDLE_VALUE);
+    assert_eq!(guest.call("ConnectNamedPipe", &[server, 0]), 0);
+    assert_eq!(guest.error(), 535); // ERROR_PIPE_CONNECTED
+    assert_eq!(guest.call("CloseHandle", &[client]), 1);
+    assert_eq!(guest.call("ConnectNamedPipe", &[server, 0]), 0);
+    assert_eq!(guest.error(), 232); // ERROR_NO_DATA
+    assert_eq!(guest.call("DisconnectNamedPipe", &[server]), 1);
+    // The first nonblocking call after disconnect succeeds even without a
+    // client; another attempt waits in the documented listening state.
+    assert_eq!(guest.call("ConnectNamedPipe", &[server, 0]), 1);
+    assert_eq!(guest.call("ConnectNamedPipe", &[server, 0]), 0);
+    assert_eq!(guest.error(), 536);
+    let client = guest.call("CreateFileW", &[client_name, 0xc000_0000, 0, 0, 3, 0, 0]);
+    assert_ne!(client, INVALID_HANDLE_VALUE);
+    assert_eq!(guest.call("ConnectNamedPipe", &[server, 0]), 0);
+    assert_eq!(guest.error(), 535);
+    assert_eq!(guest.call("DisconnectNamedPipe", &[server]), 1);
+    // If a client opens just after disconnect, the server sees that client
+    // instead of reporting its previous disconnected state.
+    let next_client = guest.call("CreateFileW", &[client_name, 0xc000_0000, 0, 0, 3, 0, 0]);
+    assert_ne!(next_client, INVALID_HANDLE_VALUE);
+    assert_eq!(guest.call("ConnectNamedPipe", &[server, 0]), 0);
+    assert_eq!(guest.error(), 535);
+    assert_eq!(guest.call("CloseHandle", &[client]), 1);
+    assert_eq!(guest.call("CloseHandle", &[next_client]), 1);
+    assert_eq!(guest.call("CloseHandle", &[server]), 1);
 }

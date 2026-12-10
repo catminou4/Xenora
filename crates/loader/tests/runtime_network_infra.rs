@@ -893,3 +893,15 @@ fn get_if_entry_faults_when_the_index_field_wraps() {
         "expected a memory fault, got {exit:?}"
     );
 }
+
+/// A hint pointer whose family field would wrap the host address space must
+/// fault, not panic. `GetAddrInfoW` reads the family at byte 4 of the hints.
+#[test]
+fn get_addr_info_w_faults_when_a_hint_field_wraps() {
+    let mut g = Guest::new(IMPORTS, &[]);
+    let exit = g.fails("GetAddrInfoW", &[OUT, 0, u64::MAX - 3, OUT + 0x10]);
+    assert!(
+        matches!(exit, ExitReason::MemoryFault(MemoryError::Overflow)),
+        "expected a memory fault, got {exit:?}"
+    );
+}

@@ -3,7 +3,7 @@
 //! Deferred, engine-local operation sets.
 
 use crate::consts::{XAUDIO2_MAX_VOLUME_LEVEL, XAUDIO2_MIN_FREQ_RATIO};
-use crate::effects::{EffectKind, ReverbParameters};
+use crate::effects::ChainParameters;
 use crate::engine::EngineId;
 use crate::filter::{Filter, FilterParameters};
 use crate::hresult::Error;
@@ -24,7 +24,7 @@ pub(crate) enum Operation {
     Filter(VoiceId, FilterParameters),
     OutputFilter(VoiceId, VoiceId, FilterParameters),
     EffectEnable(VoiceId, usize, bool),
-    Reverb(VoiceId, usize, Box<ReverbParameters>),
+    EffectParameters(VoiceId, usize, Box<ChainParameters>),
 }
 
 impl Operation {
@@ -40,7 +40,7 @@ impl Operation {
             | Self::Filter(voice, _)
             | Self::OutputFilter(voice, _, _)
             | Self::EffectEnable(voice, _, _)
-            | Self::Reverb(voice, _, _) => *voice,
+            | Self::EffectParameters(voice, _, _) => *voice,
         }
     }
 
@@ -62,7 +62,7 @@ impl Operation {
     pub(crate) fn is_effect_for(&self, voice: VoiceId) -> bool {
         matches!(
             self,
-            Self::EffectEnable(from, _, _) | Self::Reverb(from, _, _) if *from == voice
+            Self::EffectEnable(from, _, _) | Self::EffectParameters(from, _, _) if *from == voice
         )
     }
 
@@ -78,7 +78,7 @@ impl Operation {
                 | Self::Channels(..)
                 | Self::Matrix(..)
                 | Self::EffectEnable(..)
-                | Self::Reverb(..)
+                | Self::EffectParameters(..)
         )
     }
 
@@ -156,13 +156,15 @@ impl Operation {
                 }
                 Ok(())
             }
-            Self::Reverb(_, index, parameters) => {
-                if !state
+            Self::EffectParameters(_, index, parameters) => {
+                let slot = state
                     .effects
                     .get(*index)
-                    .is_some_and(|slot| slot.kind == EffectKind::Reverb)
-                {
-                    return Err(Error::InvalidCall("no reverb at this effect index"));
+                    .ok_or(Error::InvalidCall("the effect index is out of range"))?;
+                if slot.kind != parameters.kind() {
+                    return Err(Error::InvalidCall(
+                        "the effect settings do not match the effect at this index",
+                    ));
                 }
                 parameters.validate()
             }
@@ -249,7 +251,9 @@ impl Operation {
                     slot.reset();
                 }
             }
-            Self::Reverb(_, index, parameters) => state.effects[*index].parameters = **parameters,
+            Self::EffectParameters(_, index, parameters) => {
+                state.effects[*index].parameters = Some(**parameters);
+            }
         }
     }
 }
