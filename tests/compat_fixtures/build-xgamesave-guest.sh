@@ -64,7 +64,6 @@ cat > kernel32.def <<'DEF'
 LIBRARY kernel32.dll
 EXPORTS
     ExitProcess
-DEF
     GetEnvironmentVariableA
     GetStdHandle
     WriteConsoleA
@@ -93,13 +92,6 @@ link /lib /def:xgameruntime.def /machine:x64 /out:xgameruntime.lib
 link /lib /def:kernel32.def /machine:x64 /out:kernel32.lib
 "$clang" --target=x86_64-pc-windows-msvc -O1 -Wall -Wextra -Werror \
   -ffreestanding -fno-builtin -fno-stack-protector -fno-vectorize -fno-slp-vectorize \
-  -c "$here/xgamesave_guest.c" -o guest.obj
-link /entry:write_entry /subsystem:console /nodefaultlib /timestamp:0 /machine:x64 \
-  /out:"$out/xgamesave-write.exe" guest.obj xgameruntime.lib kernel32.lib
-link /entry:read_entry /subsystem:console /nodefaultlib /timestamp:0 /machine:x64 \
-  /out:"$out/xgamesave-read.exe" guest.obj xgameruntime.lib kernel32.lib
-link /entry:async_entry /subsystem:console /nodefaultlib /timestamp:0 /machine:x64 \
-  /out:"$out/xgamesave-async.exe" guest.obj xgameruntime.lib kernel32.lib
   -DXENORA_SAVE_HANDLE_WITNESS="$check_handles" -c "$here/xgamesave_guest.c" -o guest.obj
 link /entry:write_entry /subsystem:console /nodefaultlib /timestamp:0 /machine:x64 \
   /out:"$out/xgamesave-write.exe" guest.obj xgameruntime.lib kernel32.lib "$@"

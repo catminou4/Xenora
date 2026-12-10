@@ -173,7 +173,6 @@ static u64 open_provider(u64 user) {
 }
 
 void write_entry(void) {
-    u64 user = open_user();
     // Use a manual queue for user sign-in so this handle-count witness does
     // not initialize the runtime-owned process queue.
     u64 queue = 0;
