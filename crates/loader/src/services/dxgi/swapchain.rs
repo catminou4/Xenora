@@ -202,10 +202,21 @@ impl Description {
     }
 }
 
+/// D3D12 presentation bridge state: the desktop-slice queue/device pair that
+/// owns the swapchain plus one byte-backed present resource per back buffer.
+/// The xenora-graphics world owns back-buffer accounting and presentation;
+/// the D3D12 world owns the render targets the guest draws into. At `Present`
+/// the completed pixels are copied into the graphics back buffer.
+pub(super) struct Device12Chain {
+    pub(super) device: u64,
+    pub(super) resources: Vec<u64>,
+}
+
 pub(super) struct SwapChain {
     pub(super) hwnd: u64,
     queue: GraphicsHandle,
     device11: Option<u64>,
+    pub(super) device12: Option<Box<Device12Chain>>,
     desc: Description,
     fullscreen: [u8; 20],
     buffers: Vec<GraphicsHandle>,
@@ -239,7 +250,12 @@ pub(super) fn supported(kind: &ObjectKind, iid: &[u8; 16]) -> bool {
     }
 }
 
-pub(super) fn release(state: &ServicesState, address: u64, kind: ObjectKind) -> Option<u64> {
+pub(super) fn release(
+    state: &ServicesState,
+    memory: Option<&mut GuestMemory>,
+    address: u64,
+    kind: ObjectKind,
+) -> Option<u64> {
     match kind {
         ObjectKind::SwapChain(chain) => {
             if let Some(latency) = chain.latency {
@@ -250,6 +266,18 @@ pub(super) fn release(state: &ServicesState, address: u64, kind: ObjectKind) -> 
                 &chain.buffers,
                 (!chain.buffers.is_empty()).then_some(address),
             );
+            // D3D12 present resources are COM objects in the desktop slice;
+            // their destruction needs guest memory for identity heap
+            // deallocation. The only memoryless release paths are the D3D11
+            // internal bridges, which never own D3D12 chains, so a missing
+            // memory argument here would be a programming error rather than a
+            // supported case.
+            if let Some(device12) = &chain.device12 {
+                let memory = memory.expect("D3D12 swapchain release requires guest memory");
+                for resource in &device12.resources {
+                    crate::services::d3d12::release_present_resource(state, memory, *resource);
+                }
+            }
             return chain.device11;
         }
         ObjectKind::Surface(_) => state
@@ -350,9 +378,21 @@ pub(super) fn expose_create_swapchain_for_hwnd(
                 Err(super::E_INVALIDARG) => None,
                 Err(error) => return Ok(error),
             };
+            // A live D3D12 command queue binds the swapchain to the desktop
+            // slice through the shadow xenora-graphics queue. Anything else
+            // keeps the legacy raw synthetic-queue interpretation.
+            let device12 = if retained.is_none() {
+                crate::services::d3d12::presentation_shadow_queue(&shared, args.rdx).map(|shadow| {
+                    let device =
+                        crate::services::d3d12::queue_device(&shared, args.rdx).unwrap_or(0);
+                    (args.rdx, device, shadow)
+                })
+            } else {
+                None
+            };
             let result = {
                 let mut d = shared.dxgi.lock().expect("DXGI state");
-                create_swapchain_for_hwnd(&mut d, &shared, args, cpu, memory, retained)
+                create_swapchain_for_hwnd(&mut d, &shared, args, cpu, memory, retained, device12)
             };
             if result != S_OK
                 && let Some((device, _, _)) = retained
@@ -375,6 +415,7 @@ fn create_swapchain_for_hwnd(
     cpu: &mut CpuState,
     memory: &mut GuestMemory,
     device: Option<(u64, GraphicsHandle, u64)>,
+    device12: Option<(u64, u64, GraphicsHandle)>,
 ) -> u64 {
     let Ok(output) = args.get(6, memory) else {
         return E_POINTER;
@@ -411,7 +452,11 @@ fn create_swapchain_for_hwnd(
         Ok(fullscreen) => fullscreen,
         Err(error) => return error,
     };
-    let queue = device.map_or_else(|| GraphicsHandle::from_u64(args.rdx), |(_, queue, _)| queue);
+    let queue = match (device, device12) {
+        (Some((_, queue, _)), _) => queue,
+        (None, Some((_, _, shadow))) => shadow,
+        (None, None) => GraphicsHandle::from_u64(args.rdx),
+    };
     if let Err(error) = state.graphics.lock().unwrap().dxgi_validate_queue(queue) {
         return graphics_error(error);
     }
@@ -421,6 +466,7 @@ fn create_swapchain_for_hwnd(
             hwnd: args.r8,
             queue,
             device11: None,
+            device12: None,
             desc,
             fullscreen,
             buffers: Vec::new(),
@@ -462,12 +508,34 @@ fn create_swapchain_for_hwnd(
             return Err(E_POINTER);
         }
         chain_mut(d, address).unwrap().device11 = device.map(|(device, _, _)| device);
+        if let Some((_queue12, device12_address, _)) = device12 {
+            // One byte-backed render-target resource per physical back buffer.
+            // Creation happens while the swapchain reference is owned by this
+            // call; on failure the rollback release destroys every resource
+            // created so far through the chain.
+            let mut resources = Vec::new();
+            for _ in 0..desc.count {
+                let resource = crate::services::d3d12::create_present_resource(
+                    state,
+                    memory,
+                    device12_address,
+                    desc.width,
+                    desc.height,
+                    desc.format,
+                )?;
+                resources.push(resource);
+            }
+            chain_mut(d, address).unwrap().device12 = Some(Box::new(Device12Chain {
+                device: device12_address,
+                resources,
+            }));
+        }
         Ok(S_OK)
     })();
     match result {
         Ok(status) => status,
         Err(error) => {
-            d.release(state, address);
+            d.release(state, Some(&mut *memory), address);
             error
         }
     }
@@ -533,6 +601,7 @@ pub(super) fn create_d3d11_swapchain(
             hwnd,
             queue,
             device11: None,
+            device12: None,
             desc,
             fullscreen,
             buffers: Vec::new(),
@@ -564,7 +633,7 @@ pub(super) fn create_d3d11_swapchain(
             Ok(address)
         }
         Err(error) => {
-            d.release(state, address);
+            d.release(state, Some(&mut *memory), address);
             Err(graphics_error(error))
         }
     }
@@ -583,6 +652,32 @@ fn get_buffer(
     let Some(iid) = read_guid(memory, args.r8) else {
         return E_POINTER;
     };
+    // D3D12 chains hand out physical byte-backed render-target resources
+    // rather than DXGI surface aliases; the guest renders into their bytes
+    // and Present copies them into the graphics-owned back buffer.
+    if let Some(chain) = chain(d, args.rcx)
+        && let Some(device12) = &chain.device12
+    {
+        if !matches!(
+            iid,
+            IID_UNKNOWN | IID_OBJECT | IID_DEVICE_SUBOBJECT | IID_SURFACE
+        ) && iid != crate::services::d3d12::IID_RESOURCE
+        {
+            return E_NOINTERFACE;
+        }
+        let index = args.rdx as u32 as usize;
+        let Some(&resource) = device12.resources.get(index) else {
+            return DXGI_ERROR_INVALID_CALL;
+        };
+        if crate::services::d3d12::retain_present_resource(state, resource) == 0 {
+            return DXGI_ERROR_INVALID_CALL;
+        }
+        if !write_output(memory, args.r9, resource) {
+            crate::services::d3d12::release_present_resource(state, memory, resource);
+            return E_POINTER;
+        }
+        return S_OK;
+    }
     if !matches!(
         iid,
         IID_UNKNOWN | IID_OBJECT | IID_DEVICE_SUBOBJECT | IID_SURFACE
@@ -594,7 +689,7 @@ fn get_buffer(
         Err(error) => return error,
     };
     if !write_output(memory, args.r9, address) {
-        d.release(state, address);
+        d.release(state, Some(&mut *memory), address);
         return E_POINTER;
     }
     S_OK
@@ -640,7 +735,7 @@ fn acquire_surface(
         .unwrap()
         .dxgi_bind_surface_alias(address, buffer);
     if let Err(error) = result {
-        d.release(state, address);
+        d.release(state, Some(&mut *memory), address);
         return Err(graphics_error(error));
     }
     chain_mut(d, chain_address).unwrap().surfaces[index] = address;
@@ -805,6 +900,25 @@ fn present_frame(
     } else {
         DxgiPresentUpdate::Full
     };
+    // D3D12 presentation copies the completed guest render-target bytes into
+    // the graphics-owned back buffer before validation and accounting. The
+    // copy is exact — size mismatches are errors, never silent truncation.
+    if let Some(device12) = &chain.device12 {
+        let index = chain.index;
+        let Some(&resource) = device12.resources.get(index) else {
+            return DXGI_ERROR_INVALID_CALL;
+        };
+        let Some(pixels) = crate::services::d3d12::present_resource_pixels(state, resource) else {
+            return DXGI_ERROR_INVALID_CALL;
+        };
+        if let Err(error) = state.graphics.lock().unwrap().dxgi_write_back_buffer(
+            chain.buffers[index],
+            &pixels,
+            chain.desc.format,
+        ) {
+            return graphics_error(error);
+        }
+    }
     let result = state.graphics.lock().unwrap().dxgi_present_with_rotation(
         chain.queue,
         chain.buffers[chain.index],
@@ -984,6 +1098,46 @@ fn resize_buffers(
         Ok(buffers) => buffers,
         Err(error) => return graphics_error(error),
     };
+    // D3D12 chains replace their physical render targets at the new extent.
+    // As on Windows, the guest must have released every buffer reference
+    // first — the swapchain's own reference is the only one admitted.
+    if let Some(device12) = &chain(d, args.rcx).unwrap().device12 {
+        if device12
+            .resources
+            .iter()
+            .any(|&resource| crate::services::d3d12::present_resource_refs(state, resource) != 1)
+        {
+            return DXGI_ERROR_INVALID_CALL;
+        }
+        let mut resources = Vec::new();
+        for _ in 0..desc.count {
+            match crate::services::d3d12::create_present_resource(
+                state,
+                memory,
+                device12.device,
+                desc.width,
+                desc.height,
+                desc.format,
+            ) {
+                Ok(resource) => resources.push(resource),
+                Err(error) => {
+                    for resource in resources {
+                        crate::services::d3d12::release_present_resource(state, memory, resource);
+                    }
+                    return error;
+                }
+            }
+        }
+        for &resource in &device12.resources {
+            crate::services::d3d12::release_present_resource(state, memory, resource);
+        }
+        chain_mut(d, args.rcx)
+            .unwrap()
+            .device12
+            .as_mut()
+            .unwrap()
+            .resources = resources;
+    }
     let chain = chain_mut(d, args.rcx).unwrap();
     chain.buffers = buffers;
     chain.desc = desc;

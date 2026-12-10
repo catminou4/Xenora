@@ -78,7 +78,7 @@ pub(crate) const IID_DEVICE: [u8; 16] = [
 const IID_DEBUG: [u8; 16] = [
     0x35, 0x45, 0x44, 0x34, 0x97, 0x82, 0x47, 0x4f, 0xba, 0x63, 0xc5, 0x8a, 0xa5, 0xb1, 0x32, 0x3a,
 ];
-const IID_RESOURCE: [u8; 16] = [
+pub(crate) const IID_RESOURCE: [u8; 16] = [
     0xcd, 0x23, 0x64, 0x69, 0x4c, 0x7c, 0xc1, 0x4e, 0x8c, 0x53, 0xbe, 0xeb, 0x01, 0x48, 0x59, 0x20,
 ];
 const IID_FENCE: [u8; 16] = [
@@ -536,6 +536,9 @@ pub(crate) struct Resource {
 struct Device {
     debug: bool,
     next_gpuva: u64,
+    /// Shadow xenora-graphics device backing DXGI presentation, created lazily
+    /// when a swapchain first binds a queue of this device.
+    graphics_device: Option<crate::graphics::GraphicsHandle>,
 }
 
 struct Fence {
@@ -667,7 +670,13 @@ enum Command {
 /// placed-footprint tuple (offset, width, height, row pitch).
 type CopyLocation = (u64, bool, (u64, u32, u32, u32));
 
-struct Queue {}
+struct Queue {
+    /// Owning device COM address, used to pair the shadow graphics queue with
+    /// the device's shadow graphics device.
+    device: u64,
+    /// Shadow xenora-graphics queue backing DXGI presentation, created lazily.
+    graphics_queue: Option<crate::graphics::GraphicsHandle>,
+}
 
 struct DescHeap {
     heap_type: u32,
@@ -987,6 +996,10 @@ pub(crate) struct D3d12 {
     software_tlas: BTreeMap<u64, u64>,
     vtables: BTreeMap<Iface, Vec<u64>>,
     evidence: ExecutionEvidence,
+    /// Shadow xenora-graphics handles whose owning D3D12 object reached zero
+    /// references. They are destroyed after the state lock is dropped because
+    /// the lock order is graphics-before-d3d12, never the reverse.
+    pending_shadows: Vec<(crate::graphics::GraphicsHandle, bool)>,
 }
 
 impl D3d12 {
@@ -1109,7 +1122,20 @@ impl D3d12 {
         object.refs = object.refs.saturating_sub(1);
         let refs = object.refs;
         if refs == 0 {
-            self.objects.remove(&address);
+            let object = self.objects.remove(&address).expect("live object");
+            match object.kind {
+                Kind::Device(device) => {
+                    if let Some(handle) = device.graphics_device {
+                        self.pending_shadows.push((handle, false));
+                    }
+                }
+                Kind::Queue(queue) => {
+                    if let Some(handle) = queue.graphics_queue {
+                        self.pending_shadows.push((handle, true));
+                    }
+                }
+                _ => {}
+            }
             if let Some(heap) = self.heap {
                 memory.release_heap_allocation(heap, address);
             }
@@ -1431,7 +1457,14 @@ impl D3d12 {
                 if arg(args, memory, 1)? == 0 {
                     return Err(E_POINTER);
                 }
-                let queue = self.create(memory, Iface::Queue, Kind::Queue(Queue {}))?;
+                let queue = self.create(
+                    memory,
+                    Iface::Queue,
+                    Kind::Queue(Queue {
+                        device: this,
+                        graphics_queue: None,
+                    }),
+                )?;
                 put64(memory, out, queue)?;
                 Ok(S_OK)
             }
@@ -2072,7 +2105,7 @@ impl D3d12 {
                     }
                 }
                 let heap_address = dest & !0xffff;
-                let index = ((dest & 0xffff) / 32) as u32;
+                let index = Self::view_index(HEAP_RTV, dest);
                 match self.live_mut(heap_address).map(|object| &mut object.kind) {
                     Some(Kind::Heap(heap)) if heap.heap_type == HEAP_RTV && index < heap.count => {
                         heap.entries.insert(
@@ -2993,13 +3026,26 @@ impl D3d12 {
     }
 
     /// Resolve a descriptor handle to its view, validating heap and type.
+    /// Decode a synthetic CPU/GPU descriptor handle. The low 16 bits carry
+    /// the byte offset from the heap start, so the descriptor index depends
+    /// on the heap-type stride exactly as `increment` advertises it: RTV and
+    /// DSV descriptors are 8 bytes, samplers 16 and CBV/SRV/UAV 32.
+    fn view_index(heap_type: u32, handle: u64) -> u32 {
+        let stride = match heap_type {
+            HEAP_CBV_SRV_UAV => 32,
+            HEAP_SAMPLER => 16,
+            _ => 8,
+        };
+        ((handle & 0xffff) / stride) as u32
+    }
+
     fn view_at(&self, handle: u64) -> Result<(u64, u32), u64> {
         let heap_address = handle & !0xffff;
-        let index = ((handle & 0xffff) / 32) as u32;
         let heap = self.kind(heap_address, |k| match k {
             Kind::Heap(h) => Some(h),
             _ => None,
         })?;
+        let index = Self::view_index(heap.heap_type, handle);
         heap.entries
             .get(&index)
             .map(|view| (view.resource, view.kind))
@@ -5516,6 +5562,29 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+/// Destroy shadow xenora-graphics handles whose D3D12 owners reached zero
+/// references. Queues are destroyed before devices, mirroring the canonical
+/// teardown order. Strict lifetime validation in the graphics world means a
+/// queue still owned by a live swapchain — teardown out of order — keeps its
+/// handle instead of forcing destruction; that bounded retention ends when
+/// the process exits.
+fn drain_pending_shadows(state: &Arc<ServicesState>) {
+    let pending = {
+        let mut d = state.d3d12.lock().expect("D3D12 state");
+        std::mem::take(&mut d.pending_shadows)
+    };
+    if pending.is_empty() {
+        return;
+    }
+    let mut graphics = state.graphics.lock().expect("graphics state");
+    for (handle, _) in pending.iter().filter(|(_, is_queue)| *is_queue) {
+        let _ = graphics.destroy_command_queue(*handle);
+    }
+    for (handle, _) in pending.iter().filter(|(_, is_queue)| !*is_queue) {
+        let _ = graphics.destroy_device(*handle);
+    }
+}
+
 fn register_method(
     registry: &mut ImportRegistry,
     state: &Arc<ServicesState>,
@@ -5536,6 +5605,7 @@ fn register_method(
                 .lock()
                 .expect("D3D12 state")
                 .invoke(&shared, interface, method, args, memory);
+            drain_pending_shadows(&shared);
             match result {
                 Ok(value) => Ok(value),
                 Err(error)
@@ -5597,6 +5667,160 @@ pub fn execution_evidence(state: &ServicesState) -> ExecutionEvidence {
     state.d3d12.lock().expect("D3D12 state").evidence
 }
 
+/// Whether `address` is a live D3D12 command queue; returns the owning
+/// device's COM address.
+pub fn queue_device(state: &ServicesState, address: u64) -> Option<u64> {
+    let d = state.d3d12.lock().expect("D3D12 state");
+    match &d.live(address)?.kind {
+        Kind::Queue(queue) => Some(queue.device),
+        _ => None,
+    }
+}
+
+/// Get or lazily create the shadow xenora-graphics queue backing DXGI
+/// presentation for one live D3D12 command queue. The shadow device/queue
+/// pair mirrors the D3D11 bridge: the xenora-graphics world owns swapchain
+/// back buffers and presentation accounting while the D3D12 desktop slice
+/// owns the byte-backed render targets the guest draws into. Locks are
+/// acquired inside in graphics-then-d3d12 order; callers must not hold either.
+pub fn presentation_shadow_queue(
+    state: &ServicesState,
+    queue_address: u64,
+) -> Option<crate::graphics::GraphicsHandle> {
+    let mut graphics = state.graphics.lock().expect("graphics state");
+    let mut d = state.d3d12.lock().expect("D3D12 state");
+    let device_address = match &d.live(queue_address)?.kind {
+        Kind::Queue(queue) => {
+            if let Some(handle) = queue.graphics_queue {
+                return Some(handle);
+            }
+            queue.device
+        }
+        _ => return None,
+    };
+    let graphics_device = match &d.live(device_address)?.kind {
+        Kind::Device(device) => device.graphics_device,
+        _ => return None,
+    };
+    let graphics_device = match graphics_device {
+        Some(handle) => handle,
+        None => {
+            let handle = graphics.create_device().ok()?;
+            match &mut d.live_mut(device_address)?.kind {
+                Kind::Device(device) => device.graphics_device = Some(handle),
+                _ => return None,
+            }
+            handle
+        }
+    };
+    let shadow = graphics
+        .create_command_queue(graphics_device, crate::graphics::CommandListType::Direct)
+        .ok()?;
+    match &mut d.live_mut(queue_address)?.kind {
+        Kind::Queue(queue) => queue.graphics_queue = Some(shadow),
+        _ => return None,
+    }
+    Some(shadow)
+}
+
+/// Create one byte-backed present render-target resource for a swapchain
+/// buffer. The resource is a tightly packed RGBA8-or-BGRA8 texture in the
+/// COMMON state with a synthetic GPU virtual address, owned by the swapchain
+/// through the reference the creation returns. `format` carries the DXGI
+/// format value; only the bounded 28 (RGBA8) and 87 (BGRA8) profiles are
+/// accepted.
+pub fn create_present_resource(
+    state: &ServicesState,
+    memory: &mut GuestMemory,
+    device_address: u64,
+    width: u32,
+    height: u32,
+    format: u32,
+) -> Result<u64, u64> {
+    if !matches!(format, 28 | 87) || width == 0 || height == 0 {
+        return Err(E_INVALIDARG);
+    }
+    let pixels = u64::from(width)
+        .checked_mul(u64::from(height))
+        .and_then(|area| area.checked_mul(4))
+        .ok_or(E_INVALIDARG)?;
+    if pixels > 64 * 1024 * 1024 {
+        return Err(E_INVALIDARG);
+    }
+    let mut d = state.d3d12.lock().expect("D3D12 state");
+    let gpuva = {
+        let device = match &mut d.live_mut(device_address).ok_or(E_INVALIDARG)?.kind {
+            Kind::Device(device) => device,
+            _ => return Err(E_INVALIDARG),
+        };
+        let gpuva = device.next_gpuva;
+        device.next_gpuva = device
+            .next_gpuva
+            .checked_add(pixels.div_ceil(256).max(1) * 256)
+            .ok_or(E_OUTOFMEMORY)?;
+        gpuva
+    };
+    d.create(
+        memory,
+        Iface::Resource,
+        Kind::Resource(Resource {
+            heap_type: HEAP_DEFAULT,
+            dimension_buffer: false,
+            width: u64::from(width),
+            height,
+            depth_or_array_size: 1,
+            mip_levels: 1,
+            format,
+            bytes: vec![0; pixels as usize],
+            state: 0,
+            gpuva,
+            mapping: None,
+        }),
+    )
+}
+
+/// Copy the tightly packed pixel bytes of one live present resource. Missing
+/// or non-resource addresses yield nothing rather than fabricated data.
+pub fn present_resource_pixels(state: &ServicesState, resource: u64) -> Option<Vec<u8>> {
+    let d = state.d3d12.lock().expect("D3D12 state");
+    match &d.live(resource)?.kind {
+        Kind::Resource(resource) if !resource.dimension_buffer => Some(resource.bytes.clone()),
+        _ => None,
+    }
+}
+
+/// Current reference count of a live swapchain present resource, or zero
+/// when the address is not a live resource.
+pub fn present_resource_refs(state: &ServicesState, resource: u64) -> u64 {
+    let d = state.d3d12.lock().expect("D3D12 state");
+    match d.live(resource) {
+        Some(object) if matches!(object.kind, Kind::Resource(_)) => object.refs as u64,
+        _ => 0,
+    }
+}
+
+/// Add one reference to a live swapchain present resource. Returns the new
+/// reference count, or zero when the address is not a live resource.
+pub fn retain_present_resource(state: &ServicesState, resource: u64) -> u64 {
+    let mut d = state.d3d12.lock().expect("D3D12 state");
+    if !matches!(
+        d.live(resource).map(|object| &object.kind),
+        Some(Kind::Resource(_))
+    ) {
+        return 0;
+    }
+    d.add_ref(resource)
+}
+
+/// Release one reference of a swapchain-owned present resource.
+pub fn release_present_resource(state: &ServicesState, memory: &mut GuestMemory, resource: u64) {
+    state
+        .d3d12
+        .lock()
+        .expect("D3D12 state")
+        .release(memory, resource);
+}
+
 use crate::runtime::ServiceContext;
 
 /// Typed `services.txt` handler for `d3d12.dll!D3D12CreateDevice`.
@@ -5627,6 +5851,7 @@ pub(crate) fn d3d12_create_device(
             Kind::Device(Device {
                 debug: false,
                 next_gpuva: 0x1_0000_0000,
+                graphics_device: None,
             }),
         )?;
         put64(context.memory, device, created)?;
@@ -5843,6 +6068,7 @@ mod tests {
                     Kind::Device(Device {
                         debug: false,
                         next_gpuva: 0x1_0000_0000,
+                        graphics_device: None,
                     }),
                 )
                 .expect("device")

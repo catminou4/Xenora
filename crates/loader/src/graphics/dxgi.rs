@@ -315,6 +315,45 @@ impl GraphicsContext {
         Ok(())
     }
 
+    /// Write the canonical logical-RGBA8 contents of one swapchain back
+    /// buffer. The D3D12 presentation bridge uses this at `Present` time:
+    /// the guest renders into its byte-backed desktop-slice resource, and the
+    /// completed pixels are copied here — converting BGRA8 guest output into
+    /// the canonical RGBA8 store — before the existing presentation path
+    /// validates, accounts and forwards the frame. Sizes must match the
+    /// buffer exactly; mismatches are explicit errors, never truncation.
+    pub(crate) fn dxgi_write_back_buffer(
+        &mut self,
+        buffer: GraphicsHandle,
+        guest_pixels: &[u8],
+        format: u32,
+    ) -> Result<(), GraphicsError> {
+        if !self.dxgi.owns_resource(buffer) {
+            return Err(GraphicsError::InvalidDescriptor);
+        }
+        let resource = self
+            .resources
+            .get_mut(&buffer)
+            .ok_or(GraphicsError::InvalidDescriptor)?;
+        if resource.data.len() != guest_pixels.len() {
+            return Err(GraphicsError::InvalidDescriptor);
+        }
+        if format == DXGI_FORMAT_B8G8R8A8_UNORM {
+            for (dst, src) in resource
+                .data
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(guest_pixels.as_chunks::<4>().0.iter())
+            {
+                *dst = [src[2], src[1], src[0], src[3]];
+            }
+        } else {
+            resource.data.copy_from_slice(guest_pixels);
+        }
+        Ok(())
+    }
+
     pub(crate) fn dxgi_unbind_surface_alias(&mut self, address: u64) {
         self.dxgi.aliases.remove(&address);
     }

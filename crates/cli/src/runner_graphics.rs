@@ -430,14 +430,26 @@ pub fn trace(state: &ServicesState) {
             GraphicsBackendId::SoftwareReference => Backend::Reference.name(),
             GraphicsBackendId::MetalNative => Backend::Metal.name(),
         };
+        // FNV-1a over the exact presented pixels: the host-side evidence
+        // record lets an independent checker verify frame contents without
+        // trusting the guest's own readback.
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for &byte in &frame.pixels {
+            hash = (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        let first = frame.pixels.get(..4).unwrap_or(&[]);
         eprintln!(
-            "trace dxgi backend={backend} frames={} last_sequence={} swapchain={} width={} height={} format={}",
+            "trace dxgi backend={backend} frames={} last_sequence={} swapchain={} width={} height={} format={} pixel_fnv1a={hash:016x} first_pixel={:02x}{:02x}{:02x}{:02x}",
             graphics.dxgi_total_presented_frames(),
             frame.sequence,
             frame.swapchain,
             frame.width,
             frame.height,
             frame.format,
+            first.first().copied().unwrap_or(0),
+            first.get(1).copied().unwrap_or(0),
+            first.get(2).copied().unwrap_or(0),
+            first.get(3).copied().unwrap_or(0),
         );
     }
     let presentation = Arc::clone(&graphics.last_presentation);

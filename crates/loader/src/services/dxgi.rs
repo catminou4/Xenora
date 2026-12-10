@@ -162,18 +162,24 @@ impl DxgiState {
         Some(object.refs)
     }
 
-    fn release(&mut self, state: &ServicesState, address: u64) -> Option<u32> {
+    fn release(
+        &mut self,
+        state: &ServicesState,
+        mut memory: Option<&mut GuestMemory>,
+        address: u64,
+    ) -> Option<u32> {
         let object = self.live_mut(address)?;
         object.refs -= 1;
         if object.refs != 0 {
             return Some(object.refs);
         }
         let object = self.objects.get_mut(&address)?.take()?;
-        if let Some(device) = swapchain::release(state, address, object.kind) {
+        if let Some(device) = swapchain::release(state, memory.as_deref_mut(), address, object.kind)
+        {
             self.released_d3d11_devices.push(device);
         }
         if let Some(parent) = object.parent {
-            self.release(state, parent);
+            self.release(state, memory, parent);
         }
         Some(0)
     }
@@ -350,9 +356,11 @@ fn release(
     state: &ServicesState,
     args: &Win64Args,
     _: &mut CpuState,
-    _: &mut GuestMemory,
+    memory: &mut GuestMemory,
 ) -> u64 {
-    d.release(state, args.rcx).map(u64::from).unwrap_or(0)
+    d.release(state, Some(memory), args.rcx)
+        .map(u64::from)
+        .unwrap_or(0)
 }
 
 fn get_parent(
@@ -425,7 +433,7 @@ fn new_interface(
         Err(error) => return error,
     };
     if !write_output(memory, output, address) {
-        d.release(state, address);
+        d.release(state, Some(&mut *memory), address);
         return E_POINTER;
     }
     S_OK
@@ -470,7 +478,7 @@ fn enumerate(
             return E_OUTOFMEMORY;
         }
         if !write_output(memory, output, address) {
-            d.release(state, address);
+            d.release(state, Some(&mut *memory), address);
             return E_POINTER;
         }
         return S_OK;
@@ -944,7 +952,7 @@ pub(super) fn create_d3d11_adapter(
     let mut d = state.dxgi.lock().expect("DXGI state");
     let factory = d.create(memory, ObjectKind::Factory { flags: 0, hwnd: 0 }, None)?;
     let adapter = d.create(memory, ObjectKind::Adapter, Some(factory));
-    d.release(state, factory);
+    d.release(state, Some(&mut *memory), factory);
     adapter
 }
 
@@ -976,7 +984,7 @@ pub(super) fn return_d3d11_adapter(
         }
         d.add_ref(adapter).ok_or(E_OUTOFMEMORY)?;
         if !write_output(memory, output, adapter) {
-            d.release(state, adapter);
+            d.release(state, Some(&mut *memory), adapter);
             return Err(E_POINTER);
         }
         S_OK
@@ -994,7 +1002,7 @@ pub(super) fn release_d3d11_adapter(state: &ServicesState, adapter: u64) {
         d.live(adapter).map(|object| &object.kind),
         Some(ObjectKind::Adapter)
     ) {
-        d.release(state, adapter);
+        d.release(state, None, adapter);
     }
 }
 
@@ -1022,7 +1030,7 @@ pub(super) fn release_d3d11_surface(state: &ServicesState, surface: u64) {
             d.live(surface).map(|object| &object.kind),
             Some(ObjectKind::Surface(_))
         ) {
-            d.release(state, surface);
+            d.release(state, None, surface);
         }
         std::mem::take(&mut d.released_d3d11_devices)
     };
@@ -1036,7 +1044,7 @@ pub(super) fn release_d3d11_swapchain(state: &ServicesState, swapchain: u64) {
             d.live(swapchain).map(|object| &object.kind),
             Some(ObjectKind::SwapChain(_))
         ) {
-            d.release(state, swapchain);
+            d.release(state, None, swapchain);
         }
         std::mem::take(&mut d.released_d3d11_devices)
     };
