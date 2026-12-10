@@ -1166,6 +1166,8 @@ fn load_error_code(error: &crate::module_runtime::RuntimeLoadError) -> u32 {
     use crate::module_runtime::RuntimeLoadError;
     match error {
         RuntimeLoadError::UnknownModule { .. } => MODULE_NOT_FOUND,
+        RuntimeLoadError::MissingImageExport { .. } => PROCEDURE_NOT_FOUND,
+        RuntimeLoadError::BindingFailures { code, .. } => *code,
         RuntimeLoadError::UnsupportedDataImport { .. }
         | RuntimeLoadError::StubService { .. }
         | RuntimeLoadError::SharedCycle { .. }

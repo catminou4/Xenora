@@ -12971,6 +12971,7 @@ service kernel32.dll CheckRemoteDebuggerPresent(process: handle, output: ptr) ->
 module_service kernel32.dll DisableThreadLibraryCalls(module: handle) -> bool32
     handler disable_thread_library_calls
     status partial
+    alias api-ms-win-core-libraryloader-l1-2-0.dll
     fails false for invalid or static-TLS module; local PE thread notifications only
     ref libloaderapi.h DisableThreadLibraryCalls
     test guest_peb_ntdll_abi::original_package_exercises_peb_ntdll_and_thread_lifetime

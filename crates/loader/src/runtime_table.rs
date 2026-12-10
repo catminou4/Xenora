@@ -17376,7 +17376,7 @@ pub static SERVICES: [ServiceMetadata; 2048] = [
         parameters: &[Parameter { name: "module", kind: "handle" }],
         result: "bool32",
         status: ServiceStatus::Partial,
-        aliases: &[],
+        aliases: &["api-ms-win-core-libraryloader-l1-2-0.dll"],
         failure: "false for invalid or static-TLS module; local PE thread notifications only",
         reference: "libloaderapi.h DisableThreadLibraryCalls",
         tests: &["guest_peb_ntdll_abi::original_package_exercises_peb_ntdll_and_thread_lifetime"],
