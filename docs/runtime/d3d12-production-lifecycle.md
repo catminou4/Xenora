@@ -194,11 +194,25 @@ initial-image upload.
 
 ### 20. Swapchain presentation
 
-The DXGI slice in `crates/loader/src/graphics/dxgi.rs` owns bounded BGRA8
-swapchains; the CLI's `install_metal` presenter converts and presents frames
-through `MetalGuestPresenter`, with per-backend frame accounting in the
-trace evidence. A presentation event is not treated as rendering evidence:
-the witnesses verify pixels in readback memory before any present.
+D3D12 command queues are now first-class swapchain devices:
+`CreateSwapChainForHwnd` recognizes a live D3D12 queue, lazily mirrors the
+device and queue into shadow xenora-graphics handles, allocates physical
+back buffers in the graphics subsystem and creates one byte-backed
+render-target COM resource per buffer in the desktop slice. `GetBuffer`
+returns independently reference-counted resource objects for the physical
+index, `Present` copies completed resource bytes into the graphics back
+buffer with exact BGRA8 conversion (size mismatch is an error, never a
+truncation), and `ResizeBuffers` requires all guest buffer references
+released, creating replacement resources before retiring the old ones.
+Shadow graphics handles are destroyed exactly once through a deferred drain
+that preserves the graphics-before-d3d12 lock order. The audit exposed and
+fixed a latent descriptor defect: RTV/DSV handles advertise an 8-byte
+increment but decoding hardcoded the 32-byte CBV/SRV/UAV stride, collapsing
+every RTV above index zero onto index zero; decoding now uses the heap-type
+stride. A presentation event is still not treated as rendering evidence:
+the witnesses verify pixels in readback memory before any present, and the
+CLI trace independently prints the presented frame's FNV-1a hash and first
+pixel.
 
 ## Cross-cutting unsupported surface
 
@@ -213,7 +227,34 @@ unimplemented and produce explicit errors rather than fabricated behavior.
 - `fixtures/pe/d3d12-mesh-indirect/witness.exe`: the complete compute-generated
   indirect mesh chain through public COM calls — production exit-66 with
   native execution evidence through the ordinary CLI.
+- `fixtures/pe/d3d12-first-frame/witness.exe`: first-frame production
+  acceptance — swapchain on a D3D12 queue, clear, fence-verified completion,
+  guest readback verification of all 12,288 pixels, present, exact teardown;
+  exit 66 with byte-identical presented frames on Metal and reference.
+- `fixtures/pe/d3d12-multiframe/witness.exe`: 120-frame sustained acceptance —
+  frame-indexed animated clears verified pixel-exact every frame, alternating
+  physical buffers, per-frame fence synchronization, mid-stream resize at
+  frame 60 with re-acquisition, exact present accounting and zero-reference
+  teardown; exit 66 on both backends with byte-identical content.
+- `fixtures/pe/d3d12-mesh-present/witness.exe`: native mesh rasterization
+  directly into a swapchain back buffer — `DispatchMesh` through the pipeline
+  state stream, guest verification of all 64 pixels against an exact-integer
+  barycentric oracle, presented frame byte-identical across native Metal and
+  reference execution (FNV-1a `a5efcf0516148e8c`).
 - `fixtures/pe/d3d12-runtime/witness.exe`: the DXBC compute/graphics slice.
 - gpu-tests service witnesses: exact backend call counts through the same
   production engine, Metal shader validation enabled.
 - Service unit tests: strict negative validation across every stage.
+
+## Performance baseline
+
+Measured on Apple M1 Max through the production CLI in debug builds, three
+repetitions: the 120-frame multiframe workload (22.8 million guest x86
+instructions) completes in 7.07-7.47 seconds wall clock with a peak resident
+set of 61.9-62.4 MB on the Metal backend, reproducible within one percent;
+the reference backend completes the same workload in 6.79 seconds at 47.7 MB
+peak. Execution cost is dominated by guest instruction interpretation (about
+four seconds of user time either way); the native backend carries roughly
+14 MB of additional device and pipeline state. The single-frame fixture
+completes in about 0.21 seconds. These are baseline measurements before any
+performance engineering, not optimized results.
