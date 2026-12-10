@@ -303,7 +303,7 @@ fn decode_gfx1030(bytes: &[u8], offset: usize) -> Result<(Instruction, u8), Deco
         if soffset<=105 {
             let dst=((first>>6)&127) as u8;let base=((first&63)*2) as u8;
             let dwords=1u8<<((first>>18)&7);let offset=second&0x001f_ffff;
-            if first&0x0003_e000!=0 || second&0x01e0_0000!=0 || offset&0x0010_0000!=0 || offset%4!=0 || base>104 || u16::from(dst)+u16::from(dwords)>106 {
+            if first&0x0003_e000!=0 || second&0x01e0_0000!=0 || offset&0x0010_0000!=0 || offset%4!=0 || !dst.is_multiple_of(dwords.min(4)) || base>104 || u16::from(dst)+u16::from(dwords)>106 {
                 return Err(unsupported("s_load_dword","dynamic address flags or register span"));
             }
             return Ok((Instruction::NativeScalarPointerLoadReg{dst,base,offset,soffset,dwords},8));
@@ -1707,7 +1707,9 @@ fn decode_gfx1030(bytes: &[u8], offset: usize) -> Result<(Instruction, u8), Deco
         let base=((first&63)*2) as u8;
         let dwords=1u8<<((first>>18)&7);
         let offset=second&0x000f_ffff;
-        if first&0x0003_e000!=0 || second&0xfff0_0000!=0xfa00_0000 || offset%4!=0 || u16::from(dst)+u16::from(dwords)>106 || base>104 {
+        // Guide table 27: two words need an even destination, four or more a
+        // multiple of four — in both cache-line widths and the raw forms.
+        if first&0x0003_e000!=0 || second&0xfff0_0000!=0xfa00_0000 || offset%4!=0 || !dst.is_multiple_of(dwords.min(4)) || u16::from(dst)+u16::from(dwords)>106 || base>104 {
             return Err(unsupported("s_load_dword","unsupported SMEM address, offset or modifiers"));
         }
         return Ok((Instruction::ScalarPointerLoad{dst,base,offset,dwords},8));

@@ -2073,7 +2073,12 @@ impl fmt::Display for Instruction {
             Self::NativeCmpxEqU32 { src } => write!(formatter," 0, v{src}"),
             Self::NativeCmpxEqU32Mixed { src0,src1 } => write!(formatter," {src0}, v{src1}"),
             Self::NativeImageSample2d { dst,coords,resource,sampler,dmask } => write!(formatter," v{dst}, {coords:?}, s{resource}, s{sampler} dmask:{dmask:#x}"),
-            Self::NativeScalarPointerLoadReg { dst,base,offset,soffset,dwords } => write!(formatter," s[{dst}:{}], s[{base}:{}], s{soffset} offset:{offset:#x}",u16::from(dst)+u16::from(dwords)-1,u16::from(base)+1),
+            Self::NativeScalarPointerLoadReg { dst,base,offset,soffset,dwords } => {
+                if dwords==1 {write!(formatter," s{dst}")?} else {write!(formatter," s[{dst}:{}]",u16::from(dst)+u16::from(dwords)-1)?}
+                write!(formatter,", s[{base}:{}], s{soffset}",u16::from(base)+1)?;
+                if offset!=0 {write!(formatter," offset:{offset:#x}")?}
+                fmt::Result::Ok(())
+            }
             Self::NativeNullMove => write!(formatter," null, 0"),
             Self::NativeFmacF32 { dst,src0,src1 } => write!(formatter," v{dst}, {src0}, v{src1}"),
             Self::NativeFmaF32 { dst,sources,abs,neg } => write!(formatter," v{dst}, {}, {}, {} abs:{abs:#x} neg:{neg:#x}",sources[0],sources[1],sources[2]),
@@ -2090,7 +2095,14 @@ impl fmt::Display for Instruction {
             Self::NativeBufferLoad3 { dst,address,resource } => write!(formatter," v{dst}, v{address}, s{resource} offen"),
             Self::NativeCompressedExport { target,sources,done,valid_mask } => write!(formatter," mrt{target}, v{}, v{} compr done:{done} vm:{valid_mask}",sources[0],sources[1]),
             Self::NativeLogF32 { dst,src } | Self::NativeRcpF32 { dst,src } => write!(formatter," v{dst}, {src}"),
-            Self::ScalarPointerLoad { dst,base,offset,dwords } => write!(formatter," s[{dst}:{}], s[{base}:{}], {offset:#x}",u16::from(dst)+u16::from(dwords)-1,u16::from(base)+1),
+            Self::ScalarPointerLoad { dst,base,offset,dwords } => {
+                // LLVM-canonical scalar-load form: a one-word destination is
+                // `s8`, not `s[8:8]`; a null selector with a zero immediate
+                // prints `null` (guide 7.1: SOFFSET null disables the register).
+                if dwords==1 {write!(formatter," s{dst}")?} else {write!(formatter," s[{dst}:{}]",u16::from(dst)+u16::from(dwords)-1)?}
+                write!(formatter,", s[{base}:{}], ",u16::from(base)+1)?;
+                if offset==0 {formatter.write_str("null")} else {write!(formatter,"{offset:#x}")}
+            }
             Self::VectorBinaryMixedVop3 { dst,src0,src1,.. } => write!(formatter," v{dst}, {src0}, {src1}"),
             Self::InterpolateMove { dst,parameter,attribute,component } => {
                 let param=["p10","p20","p0"].get(usize::from(parameter)).ok_or(fmt::Error)?;
