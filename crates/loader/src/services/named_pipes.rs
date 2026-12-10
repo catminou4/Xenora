@@ -609,6 +609,7 @@ pub fn connect_named_pipe(
                 instance: endpoint.instance.id,
             },
         );
+    ctx.state.hooks.signal();
     Err(ExitReason::GuestBlocked)
 }
 
@@ -920,6 +921,7 @@ fn call_named_pipe(
                         write_len: in_count as usize,
                     },
                 );
+            state.hooks.signal();
             return Err(ExitReason::GuestBlocked);
         }
         handle = opened;
@@ -963,6 +965,7 @@ fn call_named_pipe(
                             write_len: in_count as usize,
                         },
                     );
+                state.hooks.signal();
                 return Err(ExitReason::GuestBlocked);
             }
             Err(ERROR_PIPE_BUSY | ERROR_NO_DATA) => {
@@ -1008,6 +1011,7 @@ fn call_named_pipe(
                         write_len: in_count as usize,
                     },
                 );
+            state.hooks.signal();
             Err(ExitReason::GuestBlocked)
         }
         Err(ERROR_PIPE_BUSY | ERROR_NO_DATA) => {
@@ -1083,6 +1087,61 @@ pub(super) fn call_ready(
         && (!endpoint.instance.message
             || write_len == 0
             || connection.inbound.messages.len() < MAX_MESSAGES)
+}
+
+/// Whether a synchronous pipe transfer can transfer, fail or observe a closed
+/// peer rather than remain blocked if retried now. Connection/lifetime errors
+/// count as progress because the service returns them instead of parking again.
+pub(super) fn transfer_ready(
+    state: &ServicesState,
+    instance_id: u64,
+    server: bool,
+    epoch: u64,
+    writing: bool,
+    write_len: usize,
+) -> bool {
+    state
+        .session
+        .pipes
+        .lock()
+        .expect("named pipe namespace")
+        .instances
+        .iter()
+        .filter_map(Weak::upgrade)
+        .any(|instance| {
+            if instance.id != instance_id {
+                return false;
+            }
+            let connection = instance.connection.lock().expect("named pipe connection");
+            if !connection.connected || (!server && epoch != connection.epoch) {
+                return true;
+            }
+            let peer = if server {
+                connection.client_open
+                    && if writing {
+                        connection.client_read
+                    } else {
+                        connection.client_write
+                    }
+            } else {
+                connection.server_open
+            };
+            let (queue, capacity) = if server == writing {
+                (&connection.outbound, instance.out_capacity)
+            } else {
+                (&connection.inbound, instance.in_capacity)
+            };
+            if writing {
+                !peer
+                    || write_len > capacity
+                    || (queue.bytes.len() + write_len <= capacity
+                        && (!instance.message
+                            || write_len == 0
+                            || queue.messages.len() < MAX_MESSAGES))
+            } else {
+                !queue.bytes.is_empty() || !peer
+            }
+        })
 }
 
 /// Whether a synchronous transaction waiter can finish, fail, write or read
@@ -1248,6 +1307,7 @@ pub fn transact_named_pipe(
                             write_len: in_count as usize,
                         },
                     );
+                state.hooks.signal();
             }
             Err(ERROR_PIPE_BUSY | ERROR_NO_DATA) if state.hooks.is_attached() => {
                 super::async_io::note_sync_io_wait(state, teb);
@@ -1266,6 +1326,7 @@ pub fn transact_named_pipe(
                             write_len: in_count as usize,
                         },
                     );
+                state.hooks.signal();
                 return Err(ExitReason::GuestBlocked);
             }
             Err(ERROR_PIPE_BUSY | ERROR_NO_DATA) => {
@@ -1361,7 +1422,14 @@ pub(super) fn transfer(
             Err(error) => state.fail(teb, error, 0),
         };
     }
+    state
+        .threads
+        .lock()
+        .expect("guest thread table")
+        .waits
+        .remove(&teb);
     if super::async_io::take_sync_io_cancellation(state, teb) {
+        super::async_io::clear_sync_io_wait(state, teb);
         return state.fail(teb, super::async_io::ERROR_OPERATION_ABORTED, 0);
     }
     if transferred_out == 0 || memory.check_write(transferred_out, 4).is_err() {
@@ -1407,6 +1475,22 @@ pub(super) fn transfer(
         }
         Err(ERROR_PIPE_BUSY) if state.hooks.is_attached() => {
             super::async_io::note_sync_io_wait(state, teb);
+            state
+                .threads
+                .lock()
+                .expect("guest thread table")
+                .waits
+                .insert(
+                    teb,
+                    Pending::PipeTransfer {
+                        instance: end.instance.id,
+                        server: end.server,
+                        epoch: end.epoch,
+                        writing,
+                        write_len: if writing { count } else { 0 },
+                    },
+                );
+            state.hooks.signal();
             Err(ExitReason::GuestBlocked)
         }
         result => {
@@ -1533,6 +1617,32 @@ mod tests {
             .push_back(9);
         assert!(transaction_ready(&state, instance.id, true, 0, true, 1));
         assert!(!transaction_ready(&state, u64::MAX, true, 0, true, 1));
+    }
+
+    #[test]
+    fn transfer_ready_tracks_direction_capacity_and_data() {
+        let state = ServicesState::new(Arc::new(super::super::MockClock::new(0)));
+        let instance = test_instance(&state);
+        assert!(transfer_ready(&state, instance.id, true, 0, true, 4));
+        instance
+            .connection
+            .lock()
+            .unwrap()
+            .outbound
+            .bytes
+            .extend([1, 2, 3]);
+        assert!(!transfer_ready(&state, instance.id, true, 0, true, 4));
+        assert!(transfer_ready(&state, instance.id, true, 0, true, 1));
+        assert!(!transfer_ready(&state, instance.id, true, 0, false, 0));
+        instance
+            .connection
+            .lock()
+            .unwrap()
+            .inbound
+            .bytes
+            .push_back(9);
+        assert!(transfer_ready(&state, instance.id, true, 0, false, 0));
+        assert!(!transfer_ready(&state, u64::MAX, true, 0, false, 0));
     }
 
     #[test]

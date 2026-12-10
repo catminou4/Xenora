@@ -20,6 +20,7 @@ IMPORT void *CreateMailslotA(const char *, u32, u32, void *);
 IMPORT void *CreateFileA(const char *, u32, u32, void *, u32, u32, void *);
 IMPORT void *CreateNamedPipeA(const char *, u32, u32, u32, u32, u32, u32, void *);
 IMPORT u32 ConnectNamedPipe(void *, void *);
+IMPORT u32 GetLastError(void);
 IMPORT u32 CallNamedPipeA(const char *, const void *, u32, void *, u32, u32 *, u32);
 IMPORT u32 ReadFile(void *, void *, u32, u32 *, void *);
 IMPORT u32 WriteFile(void *, const void *, u32, u32 *, void *);
@@ -83,7 +84,7 @@ static u32 mailslot_writer(void *opaque) {
 static u32 pipe_server(void *opaque) {
     PIPE_SERVER *pipe = (PIPE_SERVER *)opaque;
     u32 count = 0;
-    if (ConnectNamedPipe(pipe->server, 0) != 1) {
+    if (ConnectNamedPipe(pipe->server, 0) != 1 && GetLastError() != 535u) {
         return 0x3f;
     }
     if (ReadFile(pipe->server, pipe->request, 4, &count, 0) != 1 || count != 4 ||

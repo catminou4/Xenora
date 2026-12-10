@@ -35,6 +35,7 @@ EXPORTS
     CreateFileA
     CreateNamedPipeA
     ConnectNamedPipe
+    GetLastError
     CallNamedPipeA
     ReadFile
     WriteFile

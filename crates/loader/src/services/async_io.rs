@@ -566,6 +566,14 @@ pub(super) fn clear_sync_io_wait(state: &ServicesState, teb: u64) {
     state.async_io().sync_io.remove(&teb);
 }
 
+pub(super) fn sync_io_cancelled(state: &ServicesState, teb: u64) -> bool {
+    state
+        .async_io()
+        .sync_io
+        .get(&teb)
+        .is_some_and(|wait| wait.cancelled)
+}
+
 /// Consume a cancellation already aimed at this thread's active synchronous
 /// transfer. A non-cancelled marker remains in place for the next retry.
 pub(super) fn take_sync_io_cancellation(state: &ServicesState, teb: u64) -> bool {

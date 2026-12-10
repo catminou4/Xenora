@@ -351,6 +351,14 @@ pub(super) enum Pending {
         deadline: Option<u64>,
         target: Option<(u8, u64)>,
     },
+    /// A blocking synchronous named-pipe read or write transfer.
+    PipeTransfer {
+        instance: u64,
+        server: bool,
+        epoch: u64,
+        writing: bool,
+        write_len: usize,
+    },
     /// A synchronous named-pipe transaction whose request write may already
     /// be visible while the response read is still waiting.
     PipeTransaction {
@@ -403,6 +411,7 @@ impl Pending {
             Self::Srw { deadline, .. } => *deadline,
             Self::Condition(_)
             | Self::Address(_)
+            | Self::PipeTransfer { .. }
             | Self::PipeTransaction { .. }
             | Self::PipeConnect { .. }
             | Self::WinsockOverlapped { .. }
@@ -1513,6 +1522,13 @@ impl ServicesState {
             Mailslot(u64),
             NamedPipe(String),
             PipeConnect(u64),
+            PipeTransfer {
+                instance: u64,
+                server: bool,
+                epoch: u64,
+                writing: bool,
+                write_len: usize,
+            },
             PipeTransaction {
                 instance: u64,
                 server: bool,
@@ -1571,6 +1587,19 @@ impl ServicesState {
                         Pending::Mailslot { slot, .. } => WaitSnapshot::Mailslot(*slot),
                         Pending::NamedPipe { key, .. } => WaitSnapshot::NamedPipe(key.clone()),
                         Pending::PipeConnect { instance } => WaitSnapshot::PipeConnect(*instance),
+                        Pending::PipeTransfer {
+                            instance,
+                            server,
+                            epoch,
+                            writing,
+                            write_len,
+                        } => WaitSnapshot::PipeTransfer {
+                            instance: *instance,
+                            server: *server,
+                            epoch: *epoch,
+                            writing: *writing,
+                            write_len: *write_len,
+                        },
                         Pending::PipeTransaction {
                             instance,
                             server,
@@ -1645,6 +1674,18 @@ impl ServicesState {
                         WaitSnapshot::NamedPipe(key) => super::named_pipes::wait_ready(self, &key),
                         WaitSnapshot::PipeConnect(instance) => {
                             super::named_pipes::connect_ready(self, instance)
+                        }
+                        WaitSnapshot::PipeTransfer {
+                            instance,
+                            server,
+                            epoch,
+                            writing,
+                            write_len,
+                        } => {
+                            super::async_io::sync_io_cancelled(self, teb)
+                                || super::named_pipes::transfer_ready(
+                                    self, instance, server, epoch, writing, write_len,
+                                )
                         }
                         WaitSnapshot::PipeTransaction {
                             instance,
