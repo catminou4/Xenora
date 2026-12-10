@@ -1036,10 +1036,9 @@ fn wide_memory_forms_run_as_native_arm64_not_interpreter_fallbacks() {
 }
 
 #[test]
-fn narrow_memory_forms_use_the_shared_semantics_fallback() {
-    // 8- and 16-bit forms are not lowered yet; each run must account for
-    // exactly one fallback instruction (the compare itself) rather than
-    // silently dropping coverage or natively lowering them wrong.
+fn narrow_memory_forms_use_native_lowering() {
+    // 8- and 16-bit forms are lowered natively; each run must account for
+    // no shared-semantics fallback while the matrix checks exact semantics.
     for bits in [8u32, 16] {
         let forms: &[Form] = if bits == 8 {
             &[
@@ -1071,8 +1070,8 @@ fn narrow_memory_forms_use_the_shared_semantics_fallback() {
             let result = engine.run(&mut translated_cpu, &mut memory, 16);
             assert_eq!(result.exit_reason, ExitReason::Halt, "{bits}-bit cmp");
             assert_eq!(
-                engine.metrics.interpreter_fallbacks, 1,
-                "{bits}-bit {form:?} memory form should use exactly one fallback instruction"
+                engine.metrics.interpreter_fallbacks, 0,
+                "{bits}-bit {form:?} memory form should use native lowering"
             );
         }
     }
