@@ -314,9 +314,7 @@ pub const MAX_DESCRIPTORS_PER_HEAP: u32 = 64;
 /// Bound COM heap storage independently of the smaller root-table parser limit.
 pub(crate) const MAX_COM_DESCRIPTORS_PER_HEAP: u32 = 2_097_152;
 /// Largest width and height of a texture that a shader resource view reads.
-/// The translated guest path renders real scenes at 512; the software
-/// reference rejects viewports strictly above that bound.
-pub const MAX_TEXTURE_DIMENSION: u32 = 512;
+pub const MAX_TEXTURE_DIMENSION: u32 = 64;
 pub const MAX_STANDARD_TILED_DIMENSION: u32 = 256;
 /// Most mip levels a committed 2D texture may have.
 pub const MAX_TEXTURE_MIP_LEVELS: u32 = 8;
@@ -6364,6 +6362,7 @@ impl GraphicsContext {
         if !cmd_list.is_recording {
             return Err(GraphicsError::CommandListNotRecording);
         }
+        compute::check_shared_record_capacity(cmd_list)?;
         if let Some(r) = self.phoenix_v16_msaa.get(&resource) {
             if r.device != cmd_list.device
                 || before == after
@@ -6449,6 +6448,7 @@ impl GraphicsContext {
         if !cmd_list.is_recording {
             return Err(GraphicsError::CommandListNotRecording);
         }
+        compute::check_graphics_recording(cmd_list)?;
         if let Some(target) = color_target {
             let res = self
                 .resources
@@ -6501,6 +6501,7 @@ impl GraphicsContext {
         if !cmd_list.is_recording {
             return Err(GraphicsError::CommandListNotRecording);
         }
+        compute::check_graphics_recording(cmd_list)?;
         let resource = self
             .resources
             .get(&target)
@@ -6547,6 +6548,7 @@ impl GraphicsContext {
         if !cmd_list.is_recording {
             return Err(GraphicsError::CommandListNotRecording);
         }
+        compute::check_graphics_recording(cmd_list)?;
         if width == 0 || height == 0 || width > 4096 || height > 4096 {
             return Err(GraphicsError::InvalidViewport);
         }
@@ -6577,6 +6579,7 @@ impl GraphicsContext {
         if !cmd_list.is_recording {
             return Err(GraphicsError::CommandListNotRecording);
         }
+        compute::check_graphics_recording(cmd_list)?;
         if right < left || bottom < top {
             return Err(GraphicsError::InvalidScissorRect);
         }
@@ -6604,6 +6607,7 @@ impl GraphicsContext {
         if !cmd_list.is_recording {
             return Err(GraphicsError::CommandListNotRecording);
         }
+        compute::check_graphics_recording(cmd_list)?;
         let res = self
             .resources
             .get(&resource)
@@ -6675,6 +6679,7 @@ impl GraphicsContext {
         if !cmd_list.is_recording {
             return Err(GraphicsError::CommandListNotRecording);
         }
+        compute::check_shared_record_capacity(cmd_list)?;
         let dst_res = self
             .resources
             .get(&dst)
@@ -6734,6 +6739,13 @@ impl GraphicsContext {
         dst: GraphicsHandle,
         src: GraphicsHandle,
     ) -> Result<(), GraphicsError> {
+        {
+            let cmd_list = self
+                .command_lists
+                .get(&list)
+                .ok_or(GraphicsError::InvalidCommandListHandle)?;
+            compute::check_graphics_recording(cmd_list)?;
+        }
         self.phoenix_v27_record_resource_copy(list, dst, src, false)
     }
     pub(crate) fn phoenix_v27_cmd_copy_resource(
@@ -6761,6 +6773,7 @@ impl GraphicsContext {
         if !cmd_list.is_recording {
             return Err(GraphicsError::CommandListNotRecording);
         }
+        compute::check_shared_record_capacity(cmd_list)?;
         let dst_res = self
             .resources
             .get(&dst)
@@ -6852,6 +6865,7 @@ impl GraphicsContext {
         if !cmd_list.is_recording {
             return Err(GraphicsError::CommandListNotRecording);
         }
+        compute::check_graphics_recording(cmd_list)?;
         cmd_list.commands.push(GraphicsCommand::DrawInstanced {
             vertex_count_per_instance,
             instance_count,
@@ -6878,6 +6892,7 @@ impl GraphicsContext {
         if !cmd_list.is_recording {
             return Err(GraphicsError::CommandListNotRecording);
         }
+        compute::check_graphics_recording(cmd_list)?;
         let format =
             IndexFormat::from_dxgi(format).ok_or(GraphicsError::InvalidIndexFormat(format))?;
         let res = self
@@ -6929,6 +6944,7 @@ impl GraphicsContext {
         if !cmd_list.is_recording {
             return Err(GraphicsError::CommandListNotRecording);
         }
+        compute::check_graphics_recording(cmd_list)?;
         cmd_list
             .commands
             .push(GraphicsCommand::DrawIndexedInstanced {
@@ -8795,11 +8811,11 @@ impl GraphicsContext {
             }
             types.push(heap_type);
         }
-        self.recording_list(list)?
-            .commands
-            .push(GraphicsCommand::SetDescriptorHeaps {
-                heaps: heaps.to_vec(),
-            });
+        let cmd_list = self.recording_list(list)?;
+        compute::check_shared_record_capacity(cmd_list)?;
+        cmd_list.commands.push(GraphicsCommand::SetDescriptorHeaps {
+            heaps: heaps.to_vec(),
+        });
         Ok(())
     }
 
@@ -8824,8 +8840,9 @@ impl GraphicsContext {
                 "root signature belongs to another device",
             ));
         }
-        self.recording_list(list)?
-            .commands
+        let cl = self.recording_list(list)?;
+        compute::check_graphics_recording(cl)?;
+        cl.commands
             .push(GraphicsCommand::SetGraphicsRootSignature { root_signature });
         Ok(())
     }
@@ -8837,12 +8854,13 @@ impl GraphicsContext {
         root_parameter_index: u32,
         buffer_location: u64,
     ) -> Result<(), GraphicsError> {
-        self.recording_list(list)?.commands.push(
-            GraphicsCommand::SetGraphicsRootConstantBufferView {
+        let cl = self.recording_list(list)?;
+        compute::check_graphics_recording(cl)?;
+        cl.commands
+            .push(GraphicsCommand::SetGraphicsRootConstantBufferView {
                 root_parameter_index,
                 buffer_location,
-            },
-        );
+            });
         Ok(())
     }
 
@@ -8871,8 +8889,9 @@ impl GraphicsContext {
         root_parameter_index: u32,
         base: GpuDescriptorHandle,
     ) -> Result<(), GraphicsError> {
-        self.recording_list(list)?
-            .commands
+        let cl = self.recording_list(list)?;
+        compute::check_graphics_recording(cl)?;
+        cl.commands
             .push(GraphicsCommand::SetGraphicsRootDescriptorTable {
                 root_parameter_index,
                 base,
@@ -9275,9 +9294,15 @@ impl GraphicsContext {
             .command_lists
             .values()
             .filter(|list| {
-                list.commands
-                    .iter()
-                    .any(|command| Self::command_references_resource(command, resource))
+                list.commands.iter().any(|command| {
+                    Self::command_references_resource(command, resource)
+                        // A compute table reference is a recording-time
+                        // discipline: closing the list hands any lifetime
+                        // duty to the execution path, matching the compute
+                        // wave's contract.
+                        || (list.is_recording
+                            && self.compute_table_references(command, resource))
+                })
             })
             .count();
         let descriptors = self

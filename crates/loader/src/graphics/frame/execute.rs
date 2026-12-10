@@ -1082,11 +1082,16 @@ impl GraphicsContext {
         memory: &GuestMemory,
     ) -> Result<Plan, FrameError> {
         self.check_frame_backend()?;
-        let device = self
+        let queue_entry = self
             .queues
             .get(&queue)
-            .ok_or(FrameError::InvalidHandle("command queue"))?
-            .device;
+            .ok_or(FrameError::InvalidHandle("command queue"))?;
+        // Frame execution renders and copies through the general-purpose
+        // path; compute and copy queues cannot carry it.
+        if queue_entry.list_type != crate::graphics::CommandListType::Direct {
+            return Err(FrameError::Invalid("command queue type"));
+        }
+        let device = queue_entry.device;
         let entry = self
             .frame
             .lists
