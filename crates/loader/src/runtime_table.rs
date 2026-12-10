@@ -8,7 +8,7 @@ use crate::runtime::{Call, Parameter, Return, ServiceContext, ServiceMetadata};
 use crate::services::{ServicesState, handlers};
 use std::sync::Arc;
 
-pub static SERVICES: [ServiceMetadata; 2298] = [
+pub static SERVICES: [ServiceMetadata; 2330] = [
     ServiceMetadata {
         library: "kernel32.dll",
         symbol: "SetProcessPriorityBoost",
@@ -4019,6 +4019,127 @@ pub static SERVICES: [ServiceMetadata; 2298] = [
     },
     ServiceMetadata {
         library: "kernel32.dll",
+        symbol: "CreateThreadpoolIo",
+        parameters: &[Parameter { name: "file", kind: "handle" }, Parameter { name: "callback", kind: "ptr" }, Parameter { name: "context", kind: "ptr" }, Parameter { name: "environment", kind: "ptr" }],
+        result: "ptr",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-core-threadpool-l1-1-0.dll", "api-ms-win-core-threadpool-l1-2-0.dll"],
+        failure: "null with ERROR_INVALID_PARAMETER for a null callback, malformed environment or a handle other than an overlapped named pipe/socket and ERROR_NOT_ENOUGH_MEMORY at the bounded object capacity",
+        reference: "threadpoolapiset.h CreateThreadpoolIo",
+        tests: &["runtime_threadpool_io::pipe_completion_invokes_the_six_argument_io_callback"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "StartThreadpoolIo",
+        parameters: &[Parameter { name: "io", kind: "ptr" }],
+        result: "void",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-core-threadpool-l1-1-0.dll", "api-ms-win-core-threadpool-l1-2-0.dll"],
+        failure: "sets ERROR_INVALID_PARAMETER for a null or unknown I/O object",
+        reference: "threadpoolapiset.h StartThreadpoolIo",
+        tests: &["runtime_threadpool_io::pipe_completion_invokes_the_six_argument_io_callback"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "CancelThreadpoolIo",
+        parameters: &[Parameter { name: "io", kind: "ptr" }],
+        result: "void",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-core-threadpool-l1-1-0.dll", "api-ms-win-core-threadpool-l1-2-0.dll"],
+        failure: "sets ERROR_INVALID_PARAMETER for a null or unknown I/O object",
+        reference: "threadpoolapiset.h CancelThreadpoolIo",
+        tests: &["runtime_threadpool_io::canceling_a_start_notification_suppresses_the_completion_callback"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "WaitForThreadpoolIoCallbacks",
+        parameters: &[Parameter { name: "io", kind: "ptr" }, Parameter { name: "cancel", kind: "bool32" }],
+        result: "void",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-core-threadpool-l1-1-0.dll", "api-ms-win-core-threadpool-l1-2-0.dll"],
+        failure: "never of its own: a null or unknown object has no callbacks to drain",
+        reference: "threadpoolapiset.h WaitForThreadpoolIoCallbacks",
+        tests: &["runtime_threadpool_io::pipe_completion_invokes_the_six_argument_io_callback"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "CloseThreadpoolIo",
+        parameters: &[Parameter { name: "io", kind: "ptr" }],
+        result: "void",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-core-threadpool-l1-1-0.dll", "api-ms-win-core-threadpool-l1-2-0.dll"],
+        failure: "sets ERROR_INVALID_PARAMETER for a null or unknown I/O object",
+        reference: "threadpoolapiset.h CloseThreadpoolIo",
+        tests: &["runtime_threadpool_io::invalid_io_objects_are_rejected"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "CreateTimerQueue",
+        parameters: &[],
+        result: "ptr",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "null with ERROR_NOT_ENOUGH_MEMORY at the bounded queue capacity",
+        reference: "threadpoollegacyapiset.h CreateTimerQueue",
+        tests: &["runtime_timer_queues::one_shot_timer_uses_the_legacy_callback_abi"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "CreateTimerQueueTimer",
+        parameters: &[Parameter { name: "out_timer", kind: "ptr" }, Parameter { name: "queue", kind: "handle" }, Parameter { name: "callback", kind: "ptr" }, Parameter { name: "parameter", kind: "ptr" }, Parameter { name: "due_ms", kind: "u32" }, Parameter { name: "period_ms", kind: "u32" }, Parameter { name: "flags", kind: "u32" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "FALSE with ERROR_NOACCESS for an invalid output pointer, ERROR_INVALID_PARAMETER for a null callback or unsupported flag combination, ERROR_INVALID_HANDLE for an unknown queue and ERROR_NOT_ENOUGH_MEMORY at the bounded object capacity",
+        reference: "threadpoollegacyapiset.h CreateTimerQueueTimer",
+        tests: &["runtime_timer_queues::one_shot_timer_uses_the_legacy_callback_abi", "runtime_timer_queues::invalid_arguments_and_unsupported_flag_combinations_are_rejected"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "ChangeTimerQueueTimer",
+        parameters: &[Parameter { name: "queue", kind: "handle" }, Parameter { name: "timer", kind: "handle" }, Parameter { name: "due_ms", kind: "u32" }, Parameter { name: "period_ms", kind: "u32" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "FALSE with ERROR_INVALID_HANDLE for a null or unknown timer or a mismatched queue; an already expired one-shot is the documented successful no-op",
+        reference: "threadpoollegacyapiset.h ChangeTimerQueueTimer",
+        tests: &["runtime_timer_queues::change_timer_rearms_live_timers_but_not_expired_one_shots"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "DeleteTimerQueue",
+        parameters: &[Parameter { name: "queue", kind: "handle" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "FALSE with ERROR_INVALID_HANDLE for a null or unknown queue",
+        reference: "threadpoollegacyapiset.h DeleteTimerQueue",
+        tests: &["runtime_timer_queues::queue_deletion_cancels_timers_and_signals_immediate_completion_events"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "DeleteTimerQueueEx",
+        parameters: &[Parameter { name: "queue", kind: "handle" }, Parameter { name: "completion_event", kind: "handle" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "FALSE with ERROR_INVALID_HANDLE for a null or unknown queue or completion event and ERROR_ACCESS_DENIED when the event cannot be modified",
+        reference: "threadpoollegacyapiset.h DeleteTimerQueueEx",
+        tests: &["runtime_timer_queues::queue_deletion_cancels_timers_and_signals_immediate_completion_events", "runtime_timer_queues::queue_deletion_retains_a_matured_callback_until_it_finishes"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "DeleteTimerQueueTimer",
+        parameters: &[Parameter { name: "queue", kind: "handle" }, Parameter { name: "timer", kind: "handle" }, Parameter { name: "completion_event", kind: "handle" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "FALSE with ERROR_INVALID_HANDLE for a null or unknown timer or completion event, ERROR_ACCESS_DENIED when the event cannot be modified and ERROR_IO_PENDING when notification-less deletion leaves an outstanding callback",
+        reference: "threadpoollegacyapiset.h DeleteTimerQueueTimer",
+        tests: &["runtime_timer_queues::periodic_timers_rearm_and_delete_cancels_pending_callbacks", "runtime_timer_queues::deleting_a_matured_timer_reports_io_pending_but_still_runs_its_callback", "runtime_timer_queues::queue_deletion_cancels_timers_and_signals_immediate_completion_events"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
         symbol: "SetEventWhenCallbackReturns",
         parameters: &[Parameter { name: "instance", kind: "ptr" }, Parameter { name: "event", kind: "handle" }],
         result: "void",
@@ -5913,6 +6034,39 @@ pub static SERVICES: [ServiceMetadata; 2298] = [
     },
     ServiceMetadata {
         library: "kernel32.dll",
+        symbol: "InitializeSynchronizationBarrier",
+        parameters: &[Parameter { name: "barrier", kind: "ptr" }, Parameter { name: "total", kind: "i32" }, Parameter { name: "spin", kind: "i32" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "zero for a nonpositive or oversized thread count, unwritable opaque barrier storage or exhaustion of the bounded barrier table",
+        reference: "synchapi.h InitializeSynchronizationBarrier",
+        tests: &["runtime_synch::synchronization_barrier_validates_and_releases_a_single_arrival_as_last"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "EnterSynchronizationBarrier",
+        parameters: &[Parameter { name: "barrier", kind: "ptr" }, Parameter { name: "flags", kind: "u32" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "zero for invalid flags or unwritable barrier storage; an uninitialized barrier is an explicit unsupported boundary, while valid entrants block through the guest scheduler and exactly the last arrival returns TRUE",
+        reference: "synchapi.h EnterSynchronizationBarrier",
+        tests: &["runtime_synch::synchronization_barrier_validates_and_releases_a_single_arrival_as_last", "runtime_synch::synchronization_barrier_releases_two_threads_with_exactly_one_last"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "DeleteSynchronizationBarrier",
+        parameters: &[Parameter { name: "barrier", kind: "ptr" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "never of its own for an initialized writable barrier; deleting an uninitialized barrier is an explicit unsupported boundary",
+        reference: "synchapi.h DeleteSynchronizationBarrier",
+        tests: &["runtime_synch::synchronization_barrier_validates_and_releases_a_single_arrival_as_last"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
         symbol: "WaitOnAddress",
         parameters: &[Parameter { name: "address", kind: "ptr" }, Parameter { name: "compare", kind: "ptr" }, Parameter { name: "size", kind: "u64" }, Parameter { name: "timeout", kind: "u32" }],
         result: "bool32",
@@ -7183,9 +7337,31 @@ pub static SERVICES: [ServiceMetadata; 2298] = [
         result: "u64",
         status: ServiceStatus::Partial,
         aliases: &[],
-        failure: "never of its own: the answer is zero, the one virtual processor of the simulated machine",
+        failure: "never of its own: the answer is the caller's current logical processor in the simulated machine topology",
         reference: "sysinfoapi.h GetCurrentProcessorNumber",
         tests: &["kernel32_processor_number::the_current_processor_number_is_always_zero_on_the_simulated_machine"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "GetCurrentProcessorNumberEx",
+        parameters: &[Parameter { name: "output", kind: "ptr" }],
+        result: "void",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "never of its own: it writes group zero and the caller's current logical processor number in the one supported processor group",
+        reference: "processthreadsapi.h GetCurrentProcessorNumberEx",
+        tests: &["runtime_smp_affinity::affinity_metadata_and_processor_queries_follow_parallel_topology"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "SetThreadIdealProcessor",
+        parameters: &[Parameter { name: "thread", kind: "ptr" }, Parameter { name: "ideal", kind: "u32" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "(DWORD)-1 with ERROR_INVALID_PARAMETER for a processor outside the active topology, or with the documented handle/rights errors",
+        reference: "processthreadsapi.h SetThreadIdealProcessor",
+        tests: &["runtime_smp_affinity::affinity_metadata_and_processor_queries_follow_parallel_topology"],
     },
     ServiceMetadata {
         library: "kernel32.dll",
@@ -7194,7 +7370,7 @@ pub static SERVICES: [ServiceMetadata; 2298] = [
         result: "u64",
         status: ServiceStatus::Partial,
         aliases: &["api-ms-win-core-sysinfo-l1-1-0.dll"],
-        failure: "never of its own: the answer is one for the one group and the all-groups selector, zero otherwise, exactly as documented",
+        failure: "never of its own: the answer is the active processor count for the one group and the all-groups selector, zero otherwise, exactly as documented",
         reference: "sysinfoapi.h GetActiveProcessorCount",
         tests: &["runtime_sysinfo::version_directories_name_and_processors_describe_the_simulated_machine"],
     },
@@ -7211,12 +7387,23 @@ pub static SERVICES: [ServiceMetadata; 2298] = [
     },
     ServiceMetadata {
         library: "kernel32.dll",
+        symbol: "SetProcessAffinityMask",
+        parameters: &[Parameter { name: "process", kind: "ptr" }, Parameter { name: "mask", kind: "u64" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-core-processthreads-l1-1-1.dll"],
+        failure: "0 with ERROR_INVALID_HANDLE for any process but the current one and ERROR_INVALID_PARAMETER for zero or non-system bits exactly as documented",
+        reference: "processthreadsapi.h SetProcessAffinityMask",
+        tests: &["runtime_smp_affinity::affinity_metadata_and_processor_queries_follow_parallel_topology"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
         symbol: "SetThreadAffinityMask",
         parameters: &[Parameter { name: "thread", kind: "ptr" }, Parameter { name: "mask", kind: "u64" }],
         result: "u64",
         status: ServiceStatus::Partial,
         aliases: &["api-ms-win-core-sysinfo-l1-1-0.dll"],
-        failure: "0 with ERROR_INVALID_PARAMETER for a zero mask or bits outside the one processor exactly as documented",
+        failure: "0 with ERROR_INVALID_PARAMETER for a zero mask or bits outside the process affinity exactly as documented",
         reference: "sysinfoapi.h SetThreadAffinityMask",
         tests: &["runtime_sysinfo::version_directories_name_and_processors_describe_the_simulated_machine"],
     },
@@ -10612,6 +10799,50 @@ pub static SERVICES: [ServiceMetadata; 2298] = [
     },
     ServiceMetadata {
         library: "kernel32.dll",
+        symbol: "QueueUserAPC",
+        parameters: &[Parameter { name: "callback", kind: "ptr" }, Parameter { name: "thread", kind: "handle" }, Parameter { name: "data", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-core-processthreads-l1-1-0.dll", "api-ms-win-core-processthreads-l1-1-1.dll", "api-ms-win-core-processthreads-l1-1-2.dll"],
+        failure: "0 with ERROR_INVALID_PARAMETER for a null routine, ERROR_INVALID_HANDLE for an unknown thread or ERROR_NOT_ENOUGH_MEMORY when the bounded per-thread APC queue is full",
+        reference: "processthreadsapi.h QueueUserAPC",
+        tests: &["runtime_apc::apc_services_reject_invalid_arguments_through_the_import_table"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "QueueUserAPC2",
+        parameters: &[Parameter { name: "callback", kind: "ptr" }, Parameter { name: "thread", kind: "handle" }, Parameter { name: "data", kind: "ptr" }, Parameter { name: "flags", kind: "u64" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &["api-ms-win-core-processthreads-l1-1-2.dll", "api-ms-win-core-processthreads-l1-1-3.dll", "api-ms-win-core-processthreads-l1-1-4.dll"],
+        failure: "0 with ERROR_INVALID_PARAMETER for a null routine or unknown flag bits, ERROR_INVALID_HANDLE for an unknown thread or ERROR_NOT_ENOUGH_MEMORY when the bounded per-thread APC queue is full",
+        reference: "processthreadsapi.h QueueUserAPC2",
+        tests: &["runtime_apc::apc_services_reject_invalid_arguments_through_the_import_table"],
+    },
+    ServiceMetadata {
+        library: "ntdll.dll",
+        symbol: "NtQueueApcThread",
+        parameters: &[Parameter { name: "thread", kind: "handle" }, Parameter { name: "callback", kind: "ptr" }, Parameter { name: "arg1", kind: "ptr" }, Parameter { name: "arg2", kind: "ptr" }, Parameter { name: "arg3", kind: "ptr" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "a nonzero NTSTATUS when the target cannot be resolved or the bounded per-thread APC queue is full",
+        reference: "ntddk.h NtQueueApcThread",
+        tests: &["runtime_apc::apc_services_reject_invalid_arguments_through_the_import_table"],
+    },
+    ServiceMetadata {
+        library: "ntdll.dll",
+        symbol: "NtTestAlert",
+        parameters: &[],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "never of its own: queued APCs execute before the service returns",
+        reference: "ntddk.h NtTestAlert",
+        tests: &["runtime_apc::apc_services_reject_invalid_arguments_through_the_import_table"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
         symbol: "FlushProcessWriteBuffers",
         parameters: &[],
         result: "u64",
@@ -11056,6 +11287,50 @@ pub static SERVICES: [ServiceMetadata; 2298] = [
     },
     ServiceMetadata {
         library: "kernel32.dll",
+        symbol: "CreateMailslotA",
+        parameters: &[Parameter { name: "name", kind: "ptr" }, Parameter { name: "max_message", kind: "u32" }, Parameter { name: "timeout", kind: "u32" }, Parameter { name: "security", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "INVALID_HANDLE_VALUE with ERROR_INVALID_NAME for an invalid local mailslot name, ERROR_INVALID_PARAMETER for an excessive message bound, ERROR_ALREADY_EXISTS for a live duplicate local server, ERROR_NOT_SUPPORTED for security attributes or ERROR_NOT_ENOUGH_MEMORY at the bounded quota",
+        reference: "winbase.h CreateMailslotA",
+        tests: &["runtime_mailslots::mailslot_datagrams_info_and_validation", "runtime_mailslots::a_writer_releases_a_blocked_mailslot_read", "runtime_mailslots::finite_mailslot_read_timeout_expires_under_the_scheduler"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "CreateMailslotW",
+        parameters: &[Parameter { name: "name", kind: "ptr" }, Parameter { name: "max_message", kind: "u32" }, Parameter { name: "timeout", kind: "u32" }, Parameter { name: "security", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "INVALID_HANDLE_VALUE with ERROR_INVALID_NAME for an invalid local mailslot name, ERROR_INVALID_PARAMETER for an excessive message bound, ERROR_ALREADY_EXISTS for a live duplicate local server, ERROR_NOT_SUPPORTED for security attributes or ERROR_NOT_ENOUGH_MEMORY at the bounded quota",
+        reference: "winbase.h CreateMailslotW",
+        tests: &["runtime_mailslots::wide_mailslot_round_trip"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "GetMailslotInfo",
+        parameters: &[Parameter { name: "handle", kind: "handle" }, Parameter { name: "max_out", kind: "ptr" }, Parameter { name: "next_out", kind: "ptr" }, Parameter { name: "count_out", kind: "ptr" }, Parameter { name: "timeout_out", kind: "ptr" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "zero with ERROR_INVALID_HANDLE for a handle that is not a live server mailslot or ERROR_NOACCESS for an unwritable output",
+        reference: "winbase.h GetMailslotInfo",
+        tests: &["runtime_mailslots::mailslot_datagrams_info_and_validation"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "SetMailslotInfo",
+        parameters: &[Parameter { name: "handle", kind: "handle" }, Parameter { name: "timeout", kind: "u32" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "zero with ERROR_INVALID_HANDLE for a handle that is not a live server mailslot",
+        reference: "winbase.h SetMailslotInfo",
+        tests: &["runtime_mailslots::mailslot_datagrams_info_and_validation", "runtime_mailslots::a_writer_releases_a_blocked_mailslot_read", "runtime_mailslots::finite_mailslot_read_timeout_expires_under_the_scheduler"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
         symbol: "WaitNamedPipeW",
         parameters: &[Parameter { name: "name", kind: "ptr" }, Parameter { name: "timeout", kind: "u32" }],
         result: "bool32",
@@ -11409,6 +11684,50 @@ pub static SERVICES: [ServiceMetadata; 2298] = [
         failure: "zero for unsupported transfer sizes or overlapped/pipe shapes, invalid handles, insufficient access, missing OVERLAPPED on an overlapped file, unreadable input or unwritable count, disk or pipe budget exhaustion, a closed pipe reader or full completion queues; synchronous transfers and bounded immediate IOCP transfers at explicit offsets are modeled",
         reference: "fileapi.h WriteFile",
         tests: &["runtime_file_types::the_nul_device_discards_writes_and_reads_end_of_file", "crt_files::a_file_written_through_win32_is_read_through_a_c_stream", "runtime_overlapped_io::overlapped_file_transfers_use_offsets_and_complete_through_iocp", "runtime_overlapped_io::overlapped_file_boundaries_are_explicit_errors", "guest_hid_dinput8::hid_dinput8_dbt_quantum_sixty_four"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "ReadFileEx",
+        parameters: &[Parameter { name: "file", kind: "handle" }, Parameter { name: "buffer", kind: "ptr" }, Parameter { name: "count", kind: "u32" }, Parameter { name: "overlapped", kind: "u64" }, Parameter { name: "completion_routine", kind: "u64" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "zero for an invalid or non-overlapped handle, insufficient access, unreadable output storage, a duplicate overlapped pipe operation, an IOCP-associated handle or exhaustion of the bounded pending-operation table; named-pipe completion routines are delivered when pending operations finish, while regular synthetic files transfer immediately at the explicit offset and then queue the completion APC",
+        reference: "fileapi.h ReadFileEx",
+        tests: &["runtime_async_io::file_ex_completion_routines_complete_pipe_operations_at_alertable_waits", "runtime_async_io::regular_file_ex_transfers_at_explicit_offsets_and_delivers_completion_routines"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "WriteFileEx",
+        parameters: &[Parameter { name: "file", kind: "handle" }, Parameter { name: "buffer", kind: "ptr" }, Parameter { name: "count", kind: "u32" }, Parameter { name: "overlapped", kind: "u64" }, Parameter { name: "completion_routine", kind: "u64" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "zero for an invalid or non-overlapped handle, insufficient access, unreadable input storage, a duplicate overlapped pipe operation, an IOCP-associated handle or exhaustion of the bounded pending-operation table; named-pipe completion routines are delivered when pending operations finish, while regular synthetic files transfer immediately at the explicit offset and then queue the completion APC",
+        reference: "fileapi.h WriteFileEx",
+        tests: &["runtime_async_io::file_ex_completion_routines_complete_pipe_operations_at_alertable_waits", "runtime_async_io::regular_file_ex_transfers_at_explicit_offsets_and_delivers_completion_routines"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "GetOverlappedResult",
+        parameters: &[Parameter { name: "file", kind: "handle" }, Parameter { name: "overlapped", kind: "u64" }, Parameter { name: "transferred", kind: "ptr" }, Parameter { name: "wait", kind: "bool32" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "zero with ERROR_IO_INCOMPLETE for a still-pending nonwaiting query, ERROR_INVALID_HANDLE for a mismatched file, ERROR_INVALID_PARAMETER for an unknown overlapped token or invalid output, and the completed operation error after cancellation or transport failure; named-pipe pending operations are modeled, while regular-file transfers still complete inside their initiating call",
+        reference: "fileapi.h GetOverlappedResult",
+        tests: &["runtime_async_io::overlapped_pipe_write_pends_then_get_overlapped_result_reports_completion", "runtime_async_io::cancel_io_ex_completes_a_pending_pipe_read_as_aborted"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "GetOverlappedResultEx",
+        parameters: &[Parameter { name: "file", kind: "handle" }, Parameter { name: "overlapped", kind: "u64" }, Parameter { name: "transferred", kind: "ptr" }, Parameter { name: "timeout", kind: "u32" }, Parameter { name: "alertable", kind: "bool32" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "zero with ERROR_IO_INCOMPLETE for a zero timeout while pending, WAIT_TIMEOUT after the timeout deadline, WAIT_IO_COMPLETION when an APC interrupts an alertable wait, and the completed operation error after cancellation or transport failure; named-pipe pending operations are modeled, while regular-file transfers still complete inside their initiating call",
+        reference: "fileapi.h GetOverlappedResultEx",
+        tests: &["runtime_async_io::cancel_io_ex_completes_a_pending_pipe_read_as_aborted"],
     },
     ServiceMetadata {
         library: "kernel32.dll",
@@ -15005,6 +15324,39 @@ pub static SERVICES: [ServiceMetadata; 2298] = [
     },
     ServiceMetadata {
         library: "kernel32.dll",
+        symbol: "CallNamedPipeA",
+        parameters: &[Parameter { name: "name", kind: "ptr" }, Parameter { name: "in_buffer", kind: "ptr" }, Parameter { name: "in_count", kind: "u32" }, Parameter { name: "out_buffer", kind: "ptr" }, Parameter { name: "out_count", kind: "u32" }, Parameter { name: "bytes_read", kind: "ptr" }, Parameter { name: "timeout", kind: "u32" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "zero with ERROR_INVALID_NAME for an invalid local pipe name, ERROR_FILE_NOT_FOUND when no server exists, ERROR_PIPE_BUSY for NMPWAIT_NOWAIT when every instance is busy, ERROR_SEM_TIMEOUT when no instance becomes available before the timeout, ERROR_INVALID_PARAMETER for a byte pipe or invalid output shape, or ERROR_NOACCESS for invalid transfer memory",
+        reference: "namedpipeapi.h CallNamedPipeA",
+        tests: &["runtime_pipes::call_named_pipe_writes_one_request_and_closes_its_client", "runtime_pipes::call_named_pipe_round_trip_across_guest_threads", "runtime_pipes::call_named_pipe_rejects_byte_pipes_and_busy_detached_waits"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "CallNamedPipeW",
+        parameters: &[Parameter { name: "name", kind: "ptr" }, Parameter { name: "in_buffer", kind: "ptr" }, Parameter { name: "in_count", kind: "u32" }, Parameter { name: "out_buffer", kind: "ptr" }, Parameter { name: "out_count", kind: "u32" }, Parameter { name: "bytes_read", kind: "ptr" }, Parameter { name: "timeout", kind: "u32" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "zero with ERROR_INVALID_NAME for an invalid local pipe name, ERROR_FILE_NOT_FOUND when no server exists, ERROR_PIPE_BUSY for NMPWAIT_NOWAIT when every instance is busy, ERROR_SEM_TIMEOUT when no instance becomes available before the timeout, ERROR_INVALID_PARAMETER for a byte pipe or invalid output shape, or ERROR_NOACCESS for invalid transfer memory",
+        reference: "namedpipeapi.h CallNamedPipeW",
+        tests: &["runtime_pipes::call_named_pipe_writes_one_request_and_closes_its_client", "runtime_pipes::call_named_pipe_round_trip_across_guest_threads", "runtime_pipes::call_named_pipe_rejects_byte_pipes_and_busy_detached_waits"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "TransactNamedPipe",
+        parameters: &[Parameter { name: "handle", kind: "handle" }, Parameter { name: "in_buffer", kind: "ptr" }, Parameter { name: "in_count", kind: "u32" }, Parameter { name: "out_buffer", kind: "ptr" }, Parameter { name: "out_count", kind: "u32" }, Parameter { name: "bytes_read", kind: "ptr" }, Parameter { name: "overlapped", kind: "ptr" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "zero with ERROR_INVALID_HANDLE for a handle outside the live named-pipe set, ERROR_INVALID_PARAMETER for a non-message pipe/read mode or invalid overlapped shape, ERROR_NOACCESS for invalid transfer memory, ERROR_IO_PENDING after an overlapped transaction is accepted, or ERROR_NOT_SUPPORTED when a detached synchronous transaction would have to wait",
+        reference: "namedpipeapi.h TransactNamedPipe",
+        tests: &["runtime_pipes::transact_named_pipe_round_trip_and_more_data", "runtime_async_io::overlapped_transact_named_pipe_writes_then_completes_the_response"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
         symbol: "DisconnectNamedPipe",
         parameters: &[Parameter { name: "handle", kind: "handle" }],
         result: "bool32",
@@ -17397,7 +17749,7 @@ pub static SERVICES: [ServiceMetadata; 2298] = [
         result: "u32",
         status: ServiceStatus::Partial,
         aliases: &[],
-        failure: "WSA_WAIT_FAILED with a Winsock error for an invalid count, event array or unsupported alertable wait",
+        failure: "WSA_WAIT_FAILED with a Winsock error for an invalid count, event array or unsupported detached nonzero timeout; alertable waits participate in the APC queue",
         reference: "winsock2.h WSAWaitForMultipleEvents",
         tests: &["guest_winhttp_https_winsock::winsock_readiness_on_guest_engines"],
     },
@@ -28508,6 +28860,106 @@ pub fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
         Ok(result.place(cpu))
     });
     let s = state.clone();
+    registry.register_with_status("kernel32.dll", "CreateThreadpoolIo", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::create_threadpool_io(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "StartThreadpoolIo", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let () = handlers::start_threadpool_io(&mut context, a0)?;
+        Ok(0)
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "CancelThreadpoolIo", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let () = handlers::cancel_threadpool_io(&mut context, a0)?;
+        Ok(0)
+    });
+    let s = state.clone();
+    registry.register_callback_task("kernel32.dll", "WaitForThreadpoolIoCallbacks", ServiceStatus::Partial, move |args, teb, memory, scratch| {
+        let a0 = args.get(0, memory).map_err(crate::cpu::ExitReason::MemoryFault)?;
+        let a1 = (args.get(1, memory).map_err(crate::cpu::ExitReason::MemoryFault)?) != 0;
+        handlers::wait_for_threadpool_io_callbacks(&s, memory, teb, scratch, a0, a1)
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "CloseThreadpoolIo", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let () = handlers::close_threadpool_io(&mut context, a0)?;
+        Ok(0)
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "CreateTimerQueue", ServiceStatus::Partial, move |args, cpu, memory| {
+        let _ = args;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::create_timer_queue(&mut context)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "CreateTimerQueueTimer", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let a4 = call.u32(4)?;
+        let a5 = call.u32(5)?;
+        let a6 = call.u32(6)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::create_timer_queue_timer(&mut context, a0, a1, a2, a3, a4, a5, a6)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "ChangeTimerQueueTimer", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let a3 = call.u32(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::change_timer_queue_timer(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "DeleteTimerQueue", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::delete_timer_queue(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "DeleteTimerQueueEx", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::delete_timer_queue_ex(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "DeleteTimerQueueTimer", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::delete_timer_queue_timer(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
     registry.register_with_status("kernel32.dll", "SetEventWhenCallbackReturns", ServiceStatus::Partial, move |args, cpu, memory| {
         let call = Call::new(args, cpu, memory);
         let a0 = call.u64(0)?;
@@ -29997,6 +30449,33 @@ pub fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
         Ok(result.place(cpu))
     });
     let s = state.clone();
+    registry.register_with_status("kernel32.dll", "InitializeSynchronizationBarrier", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.i32(1)?;
+        let a2 = call.i32(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::initialize_synchronization_barrier(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "EnterSynchronizationBarrier", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u32(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::enter_synchronization_barrier(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "DeleteSynchronizationBarrier", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::delete_synchronization_barrier(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
     registry.register_with_status("kernel32.dll", "WaitOnAddress", ServiceStatus::Partial, move |args, cpu, memory| {
         let call = Call::new(args, cpu, memory);
         let a0 = call.u64(0)?;
@@ -31110,6 +31589,23 @@ pub fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
         Ok(result.place(cpu))
     });
     let s = state.clone();
+    registry.register_with_status("kernel32.dll", "GetCurrentProcessorNumberEx", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let () = handlers::get_current_processor_number_ex(&mut context, a0)?;
+        Ok(0)
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "SetThreadIdealProcessor", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u32(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::set_thread_ideal_processor(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
     registry.register_with_status("kernel32.dll", "GetActiveProcessorCount", ServiceStatus::Partial, move |args, cpu, memory| {
         let call = Call::new(args, cpu, memory);
         let a0 = call.u32(0)?;
@@ -31125,6 +31621,15 @@ pub fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
         let a2 = call.u64(2)?;
         let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
         let result: u64 = handlers::get_process_affinity_mask(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "SetProcessAffinityMask", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::set_process_affinity_mask(&mut context, a0, a1)?;
         Ok(result.place(cpu))
     });
     let s = state.clone();
@@ -33832,6 +34337,46 @@ pub fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
         Ok(result.place(cpu))
     });
     let s = state.clone();
+    registry.register_with_status("kernel32.dll", "QueueUserAPC", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::queue_user_apc(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "QueueUserAPC2", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::queue_user_apc2(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("ntdll.dll", "NtQueueApcThread", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let a4 = call.u64(4)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::nt_queue_apc_thread(&mut context, a0, a1, a2, a3, a4)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("ntdll.dll", "NtTestAlert", ServiceStatus::Partial, move |args, cpu, memory| {
+        let _ = args;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::nt_test_alert(&mut context)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
     registry.register_with_status("kernel32.dll", "FlushProcessWriteBuffers", ServiceStatus::Partial, move |args, cpu, memory| {
         let _ = args;
         let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
@@ -34249,6 +34794,49 @@ pub fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
         Ok(result.place(cpu))
     });
     let s = state.clone();
+    registry.register_with_status("kernel32.dll", "CreateMailslotA", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u32(1)?;
+        let a2 = call.u32(2)?;
+        let a3 = call.u64(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::create_mailslot_a(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "CreateMailslotW", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u32(1)?;
+        let a2 = call.u32(2)?;
+        let a3 = call.u64(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::create_mailslot_w(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "GetMailslotInfo", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let a4 = call.u64(4)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::get_mailslot_info(&mut context, a0, a1, a2, a3, a4)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "SetMailslotInfo", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u32(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::set_mailslot_info(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
     registry.register_with_status("kernel32.dll", "WaitNamedPipeW", ServiceStatus::Partial, move |args, cpu, memory| {
         let call = Call::new(args, cpu, memory);
         let a0 = call.u64(0)?;
@@ -34579,6 +35167,53 @@ pub fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
         let a4 = call.u64(4)?;
         let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
         let result: u64 = handlers::write_file(&mut context, a0, a1, a2, a3, a4)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "ReadFileEx", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let a3 = call.u64(3)?;
+        let a4 = call.u64(4)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::read_file_ex(&mut context, a0, a1, a2, a3, a4)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "WriteFileEx", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let a3 = call.u64(3)?;
+        let a4 = call.u64(4)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::write_file_ex(&mut context, a0, a1, a2, a3, a4)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "GetOverlappedResult", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.bool32(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::get_overlapped_result(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "GetOverlappedResultEx", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u32(3)?;
+        let a4 = call.bool32(4)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::get_overlapped_result_ex(&mut context, a0, a1, a2, a3, a4)?;
         Ok(result.place(cpu))
     });
     let s = state.clone();
@@ -37909,6 +38544,48 @@ pub fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
         let a1 = call.u64(1)?;
         let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
         let result: bool = handlers::connect_named_pipe(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "CallNamedPipeA", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let a3 = call.u64(3)?;
+        let a4 = call.u32(4)?;
+        let a5 = call.u64(5)?;
+        let a6 = call.u32(6)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::call_named_pipe_a(&mut context, a0, a1, a2, a3, a4, a5, a6)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "CallNamedPipeW", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let a3 = call.u64(3)?;
+        let a4 = call.u32(4)?;
+        let a5 = call.u64(5)?;
+        let a6 = call.u32(6)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::call_named_pipe_w(&mut context, a0, a1, a2, a3, a4, a5, a6)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "TransactNamedPipe", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let a3 = call.u64(3)?;
+        let a4 = call.u32(4)?;
+        let a5 = call.u64(5)?;
+        let a6 = call.u64(6)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::transact_named_pipe(&mut context, a0, a1, a2, a3, a4, a5, a6)?;
         Ok(result.place(cpu))
     });
     let s = state.clone();

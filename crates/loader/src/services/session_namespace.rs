@@ -6,6 +6,7 @@ use super::{
     events::Waitable,
     file_mapping::{BackingReservations, NamedMapping},
     jobs::Job,
+    mailslots::MailslotNamespace,
     named_pipes::PipeNamespace,
 };
 use crate::memory::GuestMemory;
@@ -24,6 +25,7 @@ pub(super) struct SessionNamespace {
     pub(super) named: Mutex<NamedObjects>,
     pub(super) backings: Mutex<BackingReservations>,
     pub(super) pipes: Mutex<PipeNamespace>,
+    pub(super) mailslots: Mutex<MailslotNamespace>,
 }
 
 #[derive(Clone)]

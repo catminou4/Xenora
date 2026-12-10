@@ -53,6 +53,7 @@ retired prototype's fixture and coverage record is in
 
 - [X1 prototype retirement](testing/x1-retirement.md) — Historical coverage map and byte-built fixtures from the retired standalone experiment workspace.
 - [x86-64 instruction registry](cpu/instruction-registry.md) — Shared decoder, generated tables, semantics, native lowering and how to add a verified instruction form.
+- [Hyperion tier-2 DBT campaign](cpu/hyperion-tier2.md) — Extended native x86-64-to-ARM64 lowering, inline fast-memory translations, the persistent JIT cache and their validation evidence.
 - [Static CPU-coverage triage](diagnostics/import-audit/cpu-coverage.md) — Reproduce the frozen PE-byte blocker summary, distinguish first-in-traversal from lowest RVA, and hand observed groups to the right owners.
 - [Runtime service registry](runtime/registry.md), [typed service coverage](runtime/services.md) and the [live inventory](runtime/inventory.md) — Import resolution, typed Win64 adapters, manual registrations, aliases and status metadata.
 - [Toolhelp32 snapshots and PSAPI process inspection](runtime/psapi-toolhelp32.md) — Frozen process, thread, module and heap snapshots, the PSAPI module, memory, working-set and device-driver queries, their `K32` mirrors and the exact x64 structure contracts.

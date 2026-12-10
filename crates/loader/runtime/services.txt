@@ -3249,6 +3249,102 @@ service kernel32.dll SetThreadpoolWaitEx(wait: ptr, handle: handle, timeout: ptr
     ref threadpoolapiset.h SetThreadpoolWaitEx
     test guest_threadpool_full::threadpool_environment_finalizers_and_cleanup_run_in_the_dbt_quantum_64
 
+# Threadpool I/O completion objects. They are coupled to Xenora's bounded
+# pending overlapped registry and share the documented cooperative callback
+# pump rather than a host worker pool.
+service kernel32.dll CreateThreadpoolIo(file: handle, callback: ptr, context: ptr, environment: ptr) -> ptr
+    handler create_threadpool_io
+    status partial
+    alias api-ms-win-core-threadpool-l1-1-0.dll
+    alias api-ms-win-core-threadpool-l1-2-0.dll
+    fails null with ERROR_INVALID_PARAMETER for a null callback, malformed environment or a handle other than an overlapped named pipe/socket and ERROR_NOT_ENOUGH_MEMORY at the bounded object capacity
+    ref threadpoolapiset.h CreateThreadpoolIo
+    test runtime_threadpool_io::pipe_completion_invokes_the_six_argument_io_callback
+
+service kernel32.dll StartThreadpoolIo(io: ptr) -> void
+    handler start_threadpool_io
+    status partial
+    alias api-ms-win-core-threadpool-l1-1-0.dll
+    alias api-ms-win-core-threadpool-l1-2-0.dll
+    fails sets ERROR_INVALID_PARAMETER for a null or unknown I/O object
+    ref threadpoolapiset.h StartThreadpoolIo
+    test runtime_threadpool_io::pipe_completion_invokes_the_six_argument_io_callback
+
+service kernel32.dll CancelThreadpoolIo(io: ptr) -> void
+    handler cancel_threadpool_io
+    status partial
+    alias api-ms-win-core-threadpool-l1-1-0.dll
+    alias api-ms-win-core-threadpool-l1-2-0.dll
+    fails sets ERROR_INVALID_PARAMETER for a null or unknown I/O object
+    ref threadpoolapiset.h CancelThreadpoolIo
+    test runtime_threadpool_io::canceling_a_start_notification_suppresses_the_completion_callback
+
+callback kernel32.dll WaitForThreadpoolIoCallbacks(io: ptr, cancel: bool32) -> void
+    handler wait_for_threadpool_io_callbacks
+    status partial
+    alias api-ms-win-core-threadpool-l1-1-0.dll
+    alias api-ms-win-core-threadpool-l1-2-0.dll
+    fails never of its own: a null or unknown object has no callbacks to drain
+    ref threadpoolapiset.h WaitForThreadpoolIoCallbacks
+    test runtime_threadpool_io::pipe_completion_invokes_the_six_argument_io_callback
+
+service kernel32.dll CloseThreadpoolIo(io: ptr) -> void
+    handler close_threadpool_io
+    status partial
+    alias api-ms-win-core-threadpool-l1-1-0.dll
+    alias api-ms-win-core-threadpool-l1-2-0.dll
+    fails sets ERROR_INVALID_PARAMETER for a null or unknown I/O object
+    ref threadpoolapiset.h CloseThreadpoolIo
+    test runtime_threadpool_io::invalid_io_objects_are_rejected
+
+# Legacy timer queues. These retain the pre-Vista queue and timer handle
+# model while sharing Xenora's documented cooperative callback pump.
+service kernel32.dll CreateTimerQueue() -> ptr
+    handler create_timer_queue
+    status partial
+    fails null with ERROR_NOT_ENOUGH_MEMORY at the bounded queue capacity
+    ref threadpoollegacyapiset.h CreateTimerQueue
+    test runtime_timer_queues::one_shot_timer_uses_the_legacy_callback_abi
+
+service kernel32.dll CreateTimerQueueTimer(out_timer: ptr, queue: handle, callback: ptr, parameter: ptr, due_ms: u32, period_ms: u32, flags: u32) -> bool32
+    handler create_timer_queue_timer
+    status partial
+    fails FALSE with ERROR_NOACCESS for an invalid output pointer, ERROR_INVALID_PARAMETER for a null callback or unsupported flag combination, ERROR_INVALID_HANDLE for an unknown queue and ERROR_NOT_ENOUGH_MEMORY at the bounded object capacity
+    ref threadpoollegacyapiset.h CreateTimerQueueTimer
+    test runtime_timer_queues::one_shot_timer_uses_the_legacy_callback_abi
+    test runtime_timer_queues::invalid_arguments_and_unsupported_flag_combinations_are_rejected
+
+service kernel32.dll ChangeTimerQueueTimer(queue: handle, timer: handle, due_ms: u32, period_ms: u32) -> bool32
+    handler change_timer_queue_timer
+    status partial
+    fails FALSE with ERROR_INVALID_HANDLE for a null or unknown timer or a mismatched queue; an already expired one-shot is the documented successful no-op
+    ref threadpoollegacyapiset.h ChangeTimerQueueTimer
+    test runtime_timer_queues::change_timer_rearms_live_timers_but_not_expired_one_shots
+
+service kernel32.dll DeleteTimerQueue(queue: handle) -> bool32
+    handler delete_timer_queue
+    status partial
+    fails FALSE with ERROR_INVALID_HANDLE for a null or unknown queue
+    ref threadpoollegacyapiset.h DeleteTimerQueue
+    test runtime_timer_queues::queue_deletion_cancels_timers_and_signals_immediate_completion_events
+
+service kernel32.dll DeleteTimerQueueEx(queue: handle, completion_event: handle) -> bool32
+    handler delete_timer_queue_ex
+    status partial
+    fails FALSE with ERROR_INVALID_HANDLE for a null or unknown queue or completion event and ERROR_ACCESS_DENIED when the event cannot be modified
+    ref threadpoollegacyapiset.h DeleteTimerQueueEx
+    test runtime_timer_queues::queue_deletion_cancels_timers_and_signals_immediate_completion_events
+    test runtime_timer_queues::queue_deletion_retains_a_matured_callback_until_it_finishes
+
+service kernel32.dll DeleteTimerQueueTimer(queue: handle, timer: handle, completion_event: handle) -> bool32
+    handler delete_timer_queue_timer
+    status partial
+    fails FALSE with ERROR_INVALID_HANDLE for a null or unknown timer or completion event, ERROR_ACCESS_DENIED when the event cannot be modified and ERROR_IO_PENDING when notification-less deletion leaves an outstanding callback
+    ref threadpoollegacyapiset.h DeleteTimerQueueTimer
+    test runtime_timer_queues::periodic_timers_rearm_and_delete_cancels_pending_callbacks
+    test runtime_timer_queues::deleting_a_matured_timer_reports_io_pending_but_still_runs_its_callback
+    test runtime_timer_queues::queue_deletion_cancels_timers_and_signals_immediate_completion_events
+
 service kernel32.dll SetEventWhenCallbackReturns(instance: ptr, event: handle) -> void
     handler set_event_when_callback_returns
     status partial
@@ -4629,6 +4725,31 @@ service ucrtbase.dll nexttowardf(from: f32, toward: f64) -> f32
     ref https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/nextafter-functions
     test guest_crt_nexttowardf::original_guest_steps_toward_an_exact_binary64_direction
 
+service kernel32.dll InitializeSynchronizationBarrier(barrier: ptr, total: i32, spin: i32) -> bool32
+    handler initialize_synchronization_barrier
+    status partial
+    fails zero for a nonpositive or oversized thread count, unwritable opaque barrier storage or exhaustion of the bounded barrier table
+    ref synchapi.h InitializeSynchronizationBarrier
+
+    test runtime_synch::synchronization_barrier_validates_and_releases_a_single_arrival_as_last
+
+service kernel32.dll EnterSynchronizationBarrier(barrier: ptr, flags: u32) -> bool32
+    handler enter_synchronization_barrier
+    status partial
+    fails zero for invalid flags or unwritable barrier storage; an uninitialized barrier is an explicit unsupported boundary, while valid entrants block through the guest scheduler and exactly the last arrival returns TRUE
+    ref synchapi.h EnterSynchronizationBarrier
+
+    test runtime_synch::synchronization_barrier_validates_and_releases_a_single_arrival_as_last
+    test runtime_synch::synchronization_barrier_releases_two_threads_with_exactly_one_last
+
+service kernel32.dll DeleteSynchronizationBarrier(barrier: ptr) -> bool32
+    handler delete_synchronization_barrier
+    status partial
+    fails never of its own for an initialized writable barrier; deleting an uninitialized barrier is an explicit unsupported boundary
+    ref synchapi.h DeleteSynchronizationBarrier
+
+    test runtime_synch::synchronization_barrier_validates_and_releases_a_single_arrival_as_last
+
 service kernel32.dll WaitOnAddress(address: ptr, compare: ptr, size: u64, timeout: u32) -> bool32
     handler wait_on_address
     status partial
@@ -5565,14 +5686,28 @@ service kernel32.dll GetComputerNameA(buffer: ptr, size: ptr) -> u64
 service kernel32.dll GetCurrentProcessorNumber() -> u64
     handler get_current_processor_number
     status partial
-    fails never of its own: the answer is zero, the one virtual processor of the simulated machine
+    fails never of its own: the answer is the caller's current logical processor in the simulated machine topology
     ref sysinfoapi.h GetCurrentProcessorNumber
     test kernel32_processor_number::the_current_processor_number_is_always_zero_on_the_simulated_machine
+
+service kernel32.dll GetCurrentProcessorNumberEx(output: ptr) -> void
+    handler get_current_processor_number_ex
+    status partial
+    fails never of its own: it writes group zero and the caller's current logical processor number in the one supported processor group
+    ref processthreadsapi.h GetCurrentProcessorNumberEx
+    test runtime_smp_affinity::affinity_metadata_and_processor_queries_follow_parallel_topology
+
+service kernel32.dll SetThreadIdealProcessor(thread: ptr, ideal: u32) -> u64
+    handler set_thread_ideal_processor
+    status partial
+    fails (DWORD)-1 with ERROR_INVALID_PARAMETER for a processor outside the active topology, or with the documented handle/rights errors
+    ref processthreadsapi.h SetThreadIdealProcessor
+    test runtime_smp_affinity::affinity_metadata_and_processor_queries_follow_parallel_topology
 
 service kernel32.dll GetActiveProcessorCount(group: u32) -> u64
     handler get_active_processor_count
     status partial
-    fails never of its own: the answer is one for the one group and the all-groups selector, zero otherwise, exactly as documented
+    fails never of its own: the answer is the active processor count for the one group and the all-groups selector, zero otherwise, exactly as documented
     alias api-ms-win-core-sysinfo-l1-1-0.dll
     ref sysinfoapi.h GetActiveProcessorCount
     test runtime_sysinfo::version_directories_name_and_processors_describe_the_simulated_machine
@@ -5585,10 +5720,18 @@ service kernel32.dll GetProcessAffinityMask(process: ptr, process_mask: ptr, sys
     ref sysinfoapi.h GetProcessAffinityMask
     test runtime_sysinfo::version_directories_name_and_processors_describe_the_simulated_machine
 
+service kernel32.dll SetProcessAffinityMask(process: ptr, mask: u64) -> u64
+    handler set_process_affinity_mask
+    status partial
+    fails 0 with ERROR_INVALID_HANDLE for any process but the current one and ERROR_INVALID_PARAMETER for zero or non-system bits exactly as documented
+    alias api-ms-win-core-processthreads-l1-1-1.dll
+    ref processthreadsapi.h SetProcessAffinityMask
+    test runtime_smp_affinity::affinity_metadata_and_processor_queries_follow_parallel_topology
+
 service kernel32.dll SetThreadAffinityMask(thread: ptr, mask: u64) -> u64
     handler set_thread_affinity_mask
     status partial
-    fails 0 with ERROR_INVALID_PARAMETER for a zero mask or bits outside the one processor exactly as documented
+    fails 0 with ERROR_INVALID_PARAMETER for a zero mask or bits outside the process affinity exactly as documented
     alias api-ms-win-core-sysinfo-l1-1-0.dll
     ref sysinfoapi.h SetThreadAffinityMask
     test runtime_sysinfo::version_directories_name_and_processors_describe_the_simulated_machine
@@ -8033,9 +8176,9 @@ service ucrtbase.dll asinf(x: f32) -> f32
     ref math.h asinf
     test crt_math_special_values_follow_annex_f
 
-# The sleeping surface of kernel32. No APCs can be queued, so an alertable
-# SleepEx always runs to completion; a thread attached to the scheduler
-# yields through it while a detached one advances the injected clock.
+# The sleeping surface of kernel32. Alertable SleepEx participates in the
+# guest APC queue; a thread attached to the scheduler yields through sleeps
+# while a detached one advances the injected clock.
 
 service kernel32.dll Sleep(millis: u32) -> u64
     handler sleep
@@ -8052,6 +8195,44 @@ service kernel32.dll SleepEx(millis: u32, alertable: u64) -> u64
     ref synchapi.h SleepEx
     alias api-ms-win-core-synch-l1-1-0.dll
     test runtime_sysinfo::sleeping_advances_the_injected_clock
+
+# FIFO asynchronous procedure calls. Ordinary user APCs execute only at
+# alertable service boundaries; QueueUserAPC2's documented special-user form
+# may preempt at the next scheduler-owned instruction boundary.
+
+service kernel32.dll QueueUserAPC(callback: ptr, thread: handle, data: ptr) -> u64
+    handler queue_user_apc
+    status partial
+    fails 0 with ERROR_INVALID_PARAMETER for a null routine, ERROR_INVALID_HANDLE for an unknown thread or ERROR_NOT_ENOUGH_MEMORY when the bounded per-thread APC queue is full
+    ref processthreadsapi.h QueueUserAPC
+    test runtime_apc::apc_services_reject_invalid_arguments_through_the_import_table
+    alias api-ms-win-core-processthreads-l1-1-0.dll
+    alias api-ms-win-core-processthreads-l1-1-1.dll
+    alias api-ms-win-core-processthreads-l1-1-2.dll
+
+service kernel32.dll QueueUserAPC2(callback: ptr, thread: handle, data: ptr, flags: u64) -> u64
+    handler queue_user_apc2
+    status partial
+    fails 0 with ERROR_INVALID_PARAMETER for a null routine or unknown flag bits, ERROR_INVALID_HANDLE for an unknown thread or ERROR_NOT_ENOUGH_MEMORY when the bounded per-thread APC queue is full
+    ref processthreadsapi.h QueueUserAPC2
+    test runtime_apc::apc_services_reject_invalid_arguments_through_the_import_table
+    alias api-ms-win-core-processthreads-l1-1-2.dll
+    alias api-ms-win-core-processthreads-l1-1-3.dll
+    alias api-ms-win-core-processthreads-l1-1-4.dll
+
+service ntdll.dll NtQueueApcThread(thread: handle, callback: ptr, arg1: ptr, arg2: ptr, arg3: ptr) -> u32
+    handler nt_queue_apc_thread
+    status partial
+    fails a nonzero NTSTATUS when the target cannot be resolved or the bounded per-thread APC queue is full
+    ref ntddk.h NtQueueApcThread
+    test runtime_apc::apc_services_reject_invalid_arguments_through_the_import_table
+
+service ntdll.dll NtTestAlert() -> u32
+    handler nt_test_alert
+    status partial
+    fails never of its own: queued APCs execute before the service returns
+    ref ntddk.h NtTestAlert
+    test runtime_apc::apc_services_reject_invalid_arguments_through_the_import_table
 
 service kernel32.dll FlushProcessWriteBuffers() -> u64
     handler flush_process_write_buffers
@@ -8393,6 +8574,38 @@ service kernel32.dll CreateNamedPipeA(name: ptr, open_mode: u32, pipe_mode: u32,
     alias api-ms-win-core-namedpipe-l1-1-0.dll
     test runtime_pipes::named_pipe_server_instance_and_modes
 
+service kernel32.dll CreateMailslotA(name: ptr, max_message: u32, timeout: u32, security: ptr) -> u64
+    handler create_mailslot_a
+    status partial
+    fails INVALID_HANDLE_VALUE with ERROR_INVALID_NAME for an invalid local mailslot name, ERROR_INVALID_PARAMETER for an excessive message bound, ERROR_ALREADY_EXISTS for a live duplicate local server, ERROR_NOT_SUPPORTED for security attributes or ERROR_NOT_ENOUGH_MEMORY at the bounded quota
+    ref winbase.h CreateMailslotA
+    test runtime_mailslots::mailslot_datagrams_info_and_validation
+    test runtime_mailslots::a_writer_releases_a_blocked_mailslot_read
+    test runtime_mailslots::finite_mailslot_read_timeout_expires_under_the_scheduler
+
+service kernel32.dll CreateMailslotW(name: ptr, max_message: u32, timeout: u32, security: ptr) -> u64
+    handler create_mailslot_w
+    status partial
+    fails INVALID_HANDLE_VALUE with ERROR_INVALID_NAME for an invalid local mailslot name, ERROR_INVALID_PARAMETER for an excessive message bound, ERROR_ALREADY_EXISTS for a live duplicate local server, ERROR_NOT_SUPPORTED for security attributes or ERROR_NOT_ENOUGH_MEMORY at the bounded quota
+    ref winbase.h CreateMailslotW
+    test runtime_mailslots::wide_mailslot_round_trip
+
+service kernel32.dll GetMailslotInfo(handle: handle, max_out: ptr, next_out: ptr, count_out: ptr, timeout_out: ptr) -> bool32
+    handler get_mailslot_info
+    status partial
+    fails zero with ERROR_INVALID_HANDLE for a handle that is not a live server mailslot or ERROR_NOACCESS for an unwritable output
+    ref winbase.h GetMailslotInfo
+    test runtime_mailslots::mailslot_datagrams_info_and_validation
+
+service kernel32.dll SetMailslotInfo(handle: handle, timeout: u32) -> bool32
+    handler set_mailslot_info
+    status partial
+    fails zero with ERROR_INVALID_HANDLE for a handle that is not a live server mailslot
+    ref winbase.h SetMailslotInfo
+    test runtime_mailslots::mailslot_datagrams_info_and_validation
+    test runtime_mailslots::a_writer_releases_a_blocked_mailslot_read
+    test runtime_mailslots::finite_mailslot_read_timeout_expires_under_the_scheduler
+
 service kernel32.dll WaitNamedPipeW(name: ptr, timeout: u32) -> bool32
     handler wait_named_pipe_w
     status partial
@@ -8673,6 +8886,37 @@ service kernel32.dll WriteFile(file: handle, buffer: ptr, count: u32, transferre
     test runtime_overlapped_io::overlapped_file_boundaries_are_explicit_errors
     note Owned HID handles transfer one report at a time, with checked counts, access, report ID and immediate OVERLAPPED completion. A synchronous scheduled HID read may cooperatively wait for a new reading.
     test guest_hid_dinput8::hid_dinput8_dbt_quantum_sixty_four
+
+service kernel32.dll ReadFileEx(file: handle, buffer: ptr, count: u32, overlapped: u64, completion_routine: u64) -> bool32
+    handler read_file_ex
+    status partial
+    fails zero for an invalid or non-overlapped handle, insufficient access, unreadable output storage, a duplicate overlapped pipe operation, an IOCP-associated handle or exhaustion of the bounded pending-operation table; named-pipe completion routines are delivered when pending operations finish, while regular synthetic files transfer immediately at the explicit offset and then queue the completion APC
+    ref fileapi.h ReadFileEx
+    test runtime_async_io::file_ex_completion_routines_complete_pipe_operations_at_alertable_waits
+    test runtime_async_io::regular_file_ex_transfers_at_explicit_offsets_and_delivers_completion_routines
+
+service kernel32.dll WriteFileEx(file: handle, buffer: ptr, count: u32, overlapped: u64, completion_routine: u64) -> bool32
+    handler write_file_ex
+    status partial
+    fails zero for an invalid or non-overlapped handle, insufficient access, unreadable input storage, a duplicate overlapped pipe operation, an IOCP-associated handle or exhaustion of the bounded pending-operation table; named-pipe completion routines are delivered when pending operations finish, while regular synthetic files transfer immediately at the explicit offset and then queue the completion APC
+    ref fileapi.h WriteFileEx
+    test runtime_async_io::file_ex_completion_routines_complete_pipe_operations_at_alertable_waits
+    test runtime_async_io::regular_file_ex_transfers_at_explicit_offsets_and_delivers_completion_routines
+
+service kernel32.dll GetOverlappedResult(file: handle, overlapped: u64, transferred: ptr, wait: bool32) -> bool32
+    handler get_overlapped_result
+    status partial
+    fails zero with ERROR_IO_INCOMPLETE for a still-pending nonwaiting query, ERROR_INVALID_HANDLE for a mismatched file, ERROR_INVALID_PARAMETER for an unknown overlapped token or invalid output, and the completed operation error after cancellation or transport failure; named-pipe pending operations are modeled, while regular-file transfers still complete inside their initiating call
+    ref fileapi.h GetOverlappedResult
+    test runtime_async_io::overlapped_pipe_write_pends_then_get_overlapped_result_reports_completion
+    test runtime_async_io::cancel_io_ex_completes_a_pending_pipe_read_as_aborted
+
+service kernel32.dll GetOverlappedResultEx(file: handle, overlapped: u64, transferred: ptr, timeout: u32, alertable: bool32) -> bool32
+    handler get_overlapped_result_ex
+    status partial
+    fails zero with ERROR_IO_INCOMPLETE for a zero timeout while pending, WAIT_TIMEOUT after the timeout deadline, WAIT_IO_COMPLETION when an APC interrupts an alertable wait, and the completed operation error after cancellation or transport failure; named-pipe pending operations are modeled, while regular-file transfers still complete inside their initiating call
+    ref fileapi.h GetOverlappedResultEx
+    test runtime_async_io::cancel_io_ex_completes_a_pending_pipe_read_as_aborted
 
 service kernel32.dll WriteConsoleOutputW(console: handle, buffer: ptr, dimensions: u64, origin: u64, region: ptr) -> u64
     handler write_console_output_w
@@ -11342,6 +11586,32 @@ service kernel32.dll ConnectNamedPipe(handle: handle, overlapped: ptr) -> bool32
     ref namedpipeapi.h ConnectNamedPipe
     test guest_multiprocess_ipc::parent_child_ipc_and_job_lifetime_on_both_engines
 
+service kernel32.dll CallNamedPipeA(name: ptr, in_buffer: ptr, in_count: u32, out_buffer: ptr, out_count: u32, bytes_read: ptr, timeout: u32) -> bool32
+    handler call_named_pipe_a
+    status partial
+    fails zero with ERROR_INVALID_NAME for an invalid local pipe name, ERROR_FILE_NOT_FOUND when no server exists, ERROR_PIPE_BUSY for NMPWAIT_NOWAIT when every instance is busy, ERROR_SEM_TIMEOUT when no instance becomes available before the timeout, ERROR_INVALID_PARAMETER for a byte pipe or invalid output shape, or ERROR_NOACCESS for invalid transfer memory
+    ref namedpipeapi.h CallNamedPipeA
+    test runtime_pipes::call_named_pipe_writes_one_request_and_closes_its_client
+    test runtime_pipes::call_named_pipe_round_trip_across_guest_threads
+    test runtime_pipes::call_named_pipe_rejects_byte_pipes_and_busy_detached_waits
+
+service kernel32.dll CallNamedPipeW(name: ptr, in_buffer: ptr, in_count: u32, out_buffer: ptr, out_count: u32, bytes_read: ptr, timeout: u32) -> bool32
+    handler call_named_pipe_w
+    status partial
+    fails zero with ERROR_INVALID_NAME for an invalid local pipe name, ERROR_FILE_NOT_FOUND when no server exists, ERROR_PIPE_BUSY for NMPWAIT_NOWAIT when every instance is busy, ERROR_SEM_TIMEOUT when no instance becomes available before the timeout, ERROR_INVALID_PARAMETER for a byte pipe or invalid output shape, or ERROR_NOACCESS for invalid transfer memory
+    ref namedpipeapi.h CallNamedPipeW
+    test runtime_pipes::call_named_pipe_writes_one_request_and_closes_its_client
+    test runtime_pipes::call_named_pipe_round_trip_across_guest_threads
+    test runtime_pipes::call_named_pipe_rejects_byte_pipes_and_busy_detached_waits
+
+service kernel32.dll TransactNamedPipe(handle: handle, in_buffer: ptr, in_count: u32, out_buffer: ptr, out_count: u32, bytes_read: ptr, overlapped: ptr) -> bool32
+    handler transact_named_pipe
+    status partial
+    fails zero with ERROR_INVALID_HANDLE for a handle outside the live named-pipe set, ERROR_INVALID_PARAMETER for a non-message pipe/read mode or invalid overlapped shape, ERROR_NOACCESS for invalid transfer memory, ERROR_IO_PENDING after an overlapped transaction is accepted, or ERROR_NOT_SUPPORTED when a detached synchronous transaction would have to wait
+    ref namedpipeapi.h TransactNamedPipe
+    test runtime_pipes::transact_named_pipe_round_trip_and_more_data
+    test runtime_async_io::overlapped_transact_named_pipe_writes_then_completes_the_response
+
 service kernel32.dll DisconnectNamedPipe(handle: handle) -> bool32
     handler disconnect_named_pipe
     status partial
@@ -12967,7 +13237,7 @@ service ws2_32.dll WSAEnumNetworkEvents(socket: handle, event: handle, network_e
 service ws2_32.dll WSAWaitForMultipleEvents(count: u32, events: ptr, wait_all: u32, timeout: u32, alertable: u32) -> u32
     handler wsa_wait_for_multiple_events
     status partial
-    fails WSA_WAIT_FAILED with a Winsock error for an invalid count, event array or unsupported alertable wait
+    fails WSA_WAIT_FAILED with a Winsock error for an invalid count, event array or unsupported detached nonzero timeout; alertable waits participate in the APC queue
     ref winsock2.h WSAWaitForMultipleEvents
     test guest_winhttp_https_winsock::winsock_readiness_on_guest_engines
 

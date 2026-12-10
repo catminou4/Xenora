@@ -63,7 +63,7 @@ pub(super) enum Waitable {
 }
 
 impl Waitable {
-    fn is_ready(&self, teb: (u32, u64)) -> bool {
+    pub(super) fn is_ready(&self, teb: (u32, u64)) -> bool {
         match self {
             Self::Event { signaled, .. } => *signaled,
             Self::Semaphore { count, .. } => *count > 0,
@@ -272,14 +272,28 @@ pub(super) fn wait_for_single(
     alertable: u32,
     extended: bool,
 ) -> Result<u32, ExitReason> {
+    let alertable_wait = extended && alertable != 0;
+    if alertable_wait && super::apc::finish_alertable(state, teb) {
+        return Ok(super::apc::WAIT_IO_COMPLETION as u32);
+    }
     if let Some(result) = resume_wait(state, teb) {
+        if alertable_wait && !matches!(result, Err(ExitReason::GuestBlocked)) {
+            super::apc::set_alertable(state, teb, false);
+        }
         return result.map(|value| value as u32);
     }
-    if extended && alertable != 0 {
-        return state.fail(teb, ERROR_NOT_SUPPORTED, WAIT_FAILED as u32);
+    if alertable_wait {
+        super::apc::set_alertable(state, teb, true);
+        if super::apc::has_pending(state, teb) {
+            return arm_objects_wait(state, teb, &[handle], false, timeout).map(|_| 0);
+        }
     }
     run_pending_children_for_wait(state, &[handle], memory);
-    wait_for_objects(state, teb, &[handle], false, timeout).map(|value| value as u32)
+    let result = wait_for_objects(state, teb, &[handle], false, timeout);
+    if alertable_wait && !matches!(result, Err(ExitReason::GuestBlocked)) {
+        super::apc::set_alertable(state, teb, false);
+    }
+    result.map(|value| value as u32)
 }
 
 /// `SignalObjectAndWait`: signal one object and park on another atomically.
@@ -293,13 +307,37 @@ pub(super) fn signal_object_and_wait(
     timeout: u32,
     alertable: u32,
 ) -> Result<u32, ExitReason> {
+    let alertable_wait = alertable != 0;
+    if alertable_wait && super::apc::finish_alertable(state, teb) {
+        return Ok(super::apc::WAIT_IO_COMPLETION as u32);
+    }
     if let Some(result) = resume_wait(state, teb) {
+        if alertable_wait && !matches!(result, Err(ExitReason::GuestBlocked)) {
+            super::apc::set_alertable(state, teb, false);
+        }
         return result.map(|value| value as u32);
     }
-    if alertable != 0 {
-        return state.fail(teb, ERROR_NOT_SUPPORTED, WAIT_FAILED as u32);
+    if alertable_wait {
+        super::apc::set_alertable(state, teb, true);
+        if super::apc::has_pending(state, teb) {
+            // The signal half is not restartable: perform it exactly once,
+            // then use the object wait solely as the scheduler boundary that
+            // lets the queued APC run before this import returns.
+            let (_object, wake) = match signal_and_wait_object(state, teb, signal, wait) {
+                Ok(signaled) => signaled,
+                Err(error) => return state.fail(teb, error, WAIT_FAILED as u32),
+            };
+            if wake {
+                state.hooks.signal();
+            }
+            return arm_objects_wait(state, teb, &[wait], false, timeout).map(|_| 0);
+        }
     }
-    signal_and_wait(state, teb, signal, wait, timeout).map(|value| value as u32)
+    let result = signal_and_wait(state, teb, signal, wait, timeout);
+    if alertable_wait && !matches!(result, Err(ExitReason::GuestBlocked)) {
+        super::apc::set_alertable(state, teb, false);
+    }
+    result.map(|value| value as u32)
 }
 
 /// `WaitForMultipleObjects`/`WaitForMultipleObjectsEx`: park on up to 64
@@ -317,11 +355,15 @@ pub(super) fn wait_for_multiple(
     alertable: u32,
     extended: bool,
 ) -> Result<u32, ExitReason> {
-    if let Some(result) = resume_wait(state, teb) {
-        return result.map(|value| value as u32);
+    let alertable_wait = extended && alertable != 0;
+    if alertable_wait && super::apc::finish_alertable(state, teb) {
+        return Ok(super::apc::WAIT_IO_COMPLETION as u32);
     }
-    if extended && alertable != 0 {
-        return state.fail(teb, ERROR_NOT_SUPPORTED, WAIT_FAILED as u32);
+    if let Some(result) = resume_wait(state, teb) {
+        if alertable_wait && !matches!(result, Err(ExitReason::GuestBlocked)) {
+            super::apc::set_alertable(state, teb, false);
+        }
+        return result.map(|value| value as u32);
     }
     if !(1..=64).contains(&count) || address == 0 {
         return state.fail(teb, ERROR_INVALID_PARAMETER, WAIT_FAILED as u32);
@@ -334,8 +376,18 @@ pub(super) fn wait_for_multiple(
             .ok_or(ExitReason::MemoryFault(MemoryError::Overflow))?;
         *handle = memory.read_u64(slot).map_err(ExitReason::MemoryFault)?;
     }
+    if alertable_wait {
+        super::apc::set_alertable(state, teb, true);
+        if super::apc::has_pending(state, teb) {
+            return arm_objects_wait(state, teb, handles, all != 0, timeout).map(|_| 0);
+        }
+    }
     run_pending_children_for_wait(state, handles, memory);
-    wait_for_objects(state, teb, handles, all != 0, timeout).map(|value| value as u32)
+    let result = wait_for_objects(state, teb, handles, all != 0, timeout);
+    if alertable_wait && !matches!(result, Err(ExitReason::GuestBlocked)) {
+        super::apc::set_alertable(state, teb, false);
+    }
+    result.map(|value| value as u32)
 }
 
 fn waitable_for_handle(
@@ -358,13 +410,12 @@ fn waitable_for_handle(
     }
 }
 
-fn signal_and_wait(
+fn signal_and_wait_object(
     state: &ServicesState,
     teb: u64,
     signal_handle: u64,
     wait_handle: u64,
-    timeout: u32,
-) -> Result<u64, ExitReason> {
+) -> Result<(Arc<Mutex<Waitable>>, bool), u32> {
     let (signal, access, wait) = {
         let objects = state.objects.lock().expect("guest object state");
         let Some(GuestObject::Waitable {
@@ -372,23 +423,31 @@ fn signal_and_wait(
             access,
         }) = objects.owned_handle(signal_handle, state.process_id)
         else {
-            return state.fail(teb, ERROR_INVALID_HANDLE, WAIT_FAILED);
+            return Err(ERROR_INVALID_HANDLE);
         };
-        let wait = match waitable_for_handle(
+        let wait = waitable_for_handle(
             objects.owned_handle(wait_handle, state.process_id),
             wait_handle,
-        ) {
-            Ok(wait) => wait,
-            Err(error) => return state.fail(teb, error, WAIT_FAILED),
-        };
+        )?;
         (Arc::clone(signal), *access, Arc::clone(wait))
     };
-    let wake = match signal_waitable(
+    let wake = signal_waitable(
         &mut signal.lock().expect("guest waitable state"),
         access,
         owner_key(state, teb),
-    ) {
-        Ok(wake) => wake,
+    )?;
+    Ok((wait, wake))
+}
+
+fn signal_and_wait(
+    state: &ServicesState,
+    teb: u64,
+    signal_handle: u64,
+    wait_handle: u64,
+    timeout: u32,
+) -> Result<u64, ExitReason> {
+    let (wait, wake) = match signal_and_wait_object(state, teb, signal_handle, wait_handle) {
+        Ok(signaled) => signaled,
         Err(error) => return state.fail(teb, error, WAIT_FAILED),
     };
     if wake {
@@ -488,6 +547,56 @@ pub(super) fn wait_for_objects(
         waitables.push(event);
     }
     wait_for_resolved_objects(state, teb, &waitables, all, timeout)
+}
+
+/// Register an object wait even when the object is already signaled. This is
+/// used only after validation when an alertable call first has to drain APCs;
+/// the retry consumes the APC delivery marker before resolving the object.
+pub(super) fn arm_objects_wait(
+    state: &ServicesState,
+    teb: u64,
+    handles: &[u64],
+    all: bool,
+    timeout: u32,
+) -> Result<(), ExitReason> {
+    let objects = state.objects.lock().expect("guest object state");
+    let mut waitables: Vec<Arc<Mutex<Waitable>>> = Vec::with_capacity(handles.len());
+    for (index, handle) in handles.iter().enumerate() {
+        if handles[..index].contains(handle) {
+            return state.fail(teb, ERROR_INVALID_PARAMETER, ()).map(|_| ());
+        }
+        let event =
+            match waitable_for_handle(objects.owned_handle(*handle, state.process_id), *handle) {
+                Ok(event) => event,
+                Err(error) => return state.fail(teb, error, ()).map(|_| ()),
+            };
+        if all
+            && waitables
+                .iter()
+                .any(|existing| Arc::ptr_eq(existing, event))
+        {
+            return state.fail(teb, ERROR_INVALID_PARAMETER, ()).map(|_| ());
+        }
+        waitables.push(Arc::clone(event));
+    }
+    if !state.hooks.is_attached() {
+        return state.fail(teb, ERROR_NOT_SUPPORTED, ()).map(|_| ());
+    }
+    drop(objects);
+    state
+        .threads
+        .lock()
+        .expect("guest thread table")
+        .waits
+        .insert(
+            teb,
+            Pending::Objects(PendingWait {
+                objects: waitables,
+                all,
+                deadline: state.deadline(timeout),
+            }),
+        );
+    Err(ExitReason::GuestBlocked)
 }
 
 fn wait_for_resolved_objects(

@@ -145,11 +145,13 @@ impl Arm64Assembler {
         self.emit(0xb5000000 | imm19 | (xt as u32 & 0x1f));
     }
 
-    /// Patch a previously emitted `CBZ`/`CBNZ` at `index`.
-    pub fn patch_cbz_64(&mut self, index: usize, xt: u8, offset_insns: i32) {
+    /// Patch a previously emitted `CBZ`/`CBNZ` at `index`. The register was
+    /// chosen when the branch was emitted and is preserved here; only the
+    /// displacement is rewritten.
+    pub fn patch_cbz_64(&mut self, index: usize, offset_insns: i32) {
         let imm19 = ((offset_insns as u32) & 0x0007_ffff) << 5;
-        let template = self.code[index] & 0xff00_0000;
-        self.code[index] = template | imm19 | (xt as u32 & 0x1f);
+        let template = self.code[index] & 0xff00_001f;
+        self.code[index] = template | imm19;
     }
 
     /// ADD (extended/shifted register, 64-bit): ADD Xd, Xn, Xm
@@ -302,6 +304,18 @@ impl Arm64Assembler {
         );
     }
 
+    /// UBFX Xd, Xn, #bit, #1
+    pub fn ubfx_bit_64(&mut self, xd: u8, xn: u8, bit: u8) {
+        assert!(bit < 64, "UBFX bit is outside the width");
+        self.emit(
+            0xd340_0000
+                | ((u32::from(bit) & 0x3f) << 16)
+                | ((u32::from(bit) & 0x3f) << 10)
+                | ((u32::from(xn) & 0x1f) << 5)
+                | (u32::from(xd) & 0x1f),
+        );
+    }
+
     /// REV16 Wd, Wn: reverse the bytes in each 16-bit halfword.
     pub fn rev16_32(&mut self, d: u8, n: u8) {
         self.emit(0x5ac0_0400 | ((u32::from(n) & 0x1f) << 5) | (u32::from(d) & 0x1f));
@@ -354,6 +368,65 @@ impl Arm64Assembler {
         );
         self.emit(
             0x9bc0_7c00
+                | ((u32::from(xm) & 0x1f) << 16)
+                | ((u32::from(xn) & 0x1f) << 5)
+                | (u32::from(xd) & 0x1f),
+        );
+    }
+
+    /// SMULH Xd, Xn, Xm: the high 64 bits of a signed 64-bit product.
+    /// Panics if a register number exceeds 31.
+    pub fn smulh_64(&mut self, xd: u8, xn: u8, xm: u8) {
+        assert!(
+            xd <= XZR && xn <= XZR && xm <= XZR,
+            "SMULH register must be in 0..=31"
+        );
+        self.emit(
+            0x9b40_7c00
+                | ((u32::from(xm) & 0x1f) << 16)
+                | ((u32::from(xn) & 0x1f) << 5)
+                | (u32::from(xd) & 0x1f),
+        );
+    }
+
+    /// LSL Xd, Xn, #shift (an alias of UBFM). The shift must be below 64.
+    pub fn lsl_imm_64(&mut self, xd: u8, xn: u8, shift: u8) {
+        assert!(xd <= XZR && xn <= XZR, "LSL register must be in 0..=31");
+        assert!(shift < 64, "LSL shift is outside the width");
+        let immr = (64 - shift) & 63;
+        let imms = 63 - shift;
+        self.emit(
+            0xd340_0000
+                | (u32::from(immr) << 16)
+                | (u32::from(imms) << 10)
+                | ((u32::from(xn) & 0x1f) << 5)
+                | (u32::from(xd) & 0x1f),
+        );
+    }
+
+    /// UDIV Xd, Xn, Xm: unsigned 64-bit quotient. A zero divisor yields zero
+    /// on ARM64, so callers must guard x86 division explicitly.
+    pub fn udiv_64(&mut self, xd: u8, xn: u8, xm: u8) {
+        assert!(
+            xd <= XZR && xn <= XZR && xm <= XZR,
+            "UDIV register must be in 0..=31"
+        );
+        self.emit(
+            0x9ac0_0800
+                | ((u32::from(xm) & 0x1f) << 16)
+                | ((u32::from(xn) & 0x1f) << 5)
+                | (u32::from(xd) & 0x1f),
+        );
+    }
+
+    /// SDIV Xd, Xn, Xm: signed 64-bit quotient, truncating toward zero.
+    pub fn sdiv_64(&mut self, xd: u8, xn: u8, xm: u8) {
+        assert!(
+            xd <= XZR && xn <= XZR && xm <= XZR,
+            "SDIV register must be in 0..=31"
+        );
+        self.emit(
+            0x9ac0_0c00
                 | ((u32::from(xm) & 0x1f) << 16)
                 | ((u32::from(xn) & 0x1f) << 5)
                 | (u32::from(xd) & 0x1f),
@@ -419,6 +492,84 @@ impl Arm64Assembler {
         self.variable_shift(wide, 2, xd, xn, xm);
     }
 
+    /// LSE atomic memory operation base encoding for a width in bytes.
+    fn lse_size_base(size: u8) -> u32 {
+        match size {
+            1 => 0x38e0_0000,
+            2 => 0x78e0_0000,
+            4 => 0xb8e0_0000,
+            8 => 0xf8e0_0000,
+            _ => unreachable!("LSE width"),
+        }
+    }
+
+    fn lse_atomic(&mut self, size: u8, op: u32, rs: u8, rt: u8, rn: u8) {
+        self.emit(
+            Self::lse_size_base(size)
+                | op
+                | ((u32::from(rs) & 0x1f) << 16)
+                | ((u32::from(rn) & 0x1f) << 5)
+                | (u32::from(rt) & 0x1f),
+        );
+    }
+
+    /// LDADDAL: atomically add Rs to memory and return the old value in Rt.
+    pub fn ldaddal(&mut self, size: u8, rs: u8, rt: u8, rn: u8) {
+        self.lse_atomic(size, 0, rs, rt, rn);
+    }
+
+    /// LDCLRAL: atomically clear the bits in Rs and return the old value.
+    pub fn ldclral(&mut self, size: u8, rs: u8, rt: u8, rn: u8) {
+        self.lse_atomic(size, 0x1000, rs, rt, rn);
+    }
+
+    /// LDEORAL: atomically xor the bits in Rs and return the old value.
+    pub fn ldeoral(&mut self, size: u8, rs: u8, rt: u8, rn: u8) {
+        self.lse_atomic(size, 0x2000, rs, rt, rn);
+    }
+
+    /// LDSETAL: atomically set the bits in Rs and return the old value.
+    pub fn ldsetal(&mut self, size: u8, rs: u8, rt: u8, rn: u8) {
+        self.lse_atomic(size, 0x3000, rs, rt, rn);
+    }
+
+    /// SWPAL: atomically store Rs and return the old memory value in Rt.
+    pub fn swpal(&mut self, size: u8, rs: u8, rt: u8, rn: u8) {
+        self.lse_atomic(size, 0x8000, rs, rt, rn);
+    }
+
+    /// CASAL: compare Rs with memory, store Rt on equality, and return the
+    /// old memory value in Rs. Unlike the LD* forms, the CAS base includes
+    /// fixed bits in the operation field.
+    pub fn casal(&mut self, size: u8, rs: u8, rt: u8, rn: u8) {
+        let base = match size {
+            1 => 0x08e0_fc00,
+            2 => 0x48e0_fc00,
+            4 => 0x88e0_fc00,
+            8 => 0xc8e0_fc00,
+            _ => unreachable!("CAS width"),
+        };
+        self.emit(
+            base | ((u32::from(rs) & 0x1f) << 16)
+                | ((u32::from(rn) & 0x1f) << 5)
+                | (u32::from(rt) & 0x1f),
+        );
+    }
+
+    /// RORV or RORV Wd/Wn/Wm when not `wide`: variable rotate right.
+    pub fn rorv(&mut self, xd: u8, xn: u8, xm: u8, wide: bool) {
+        assert!(
+            xd <= XZR && xn <= XZR && xm <= XZR,
+            "RORV register must be in 0..=31"
+        );
+        self.emit(
+            (if wide { 0x9ac0_2c00 } else { 0x1ac0_2c00 })
+                | ((u32::from(xm) & 0x1f) << 16)
+                | ((u32::from(xn) & 0x1f) << 5)
+                | (u32::from(xd) & 0x1f),
+        );
+    }
+
     /// ROR (immediate), an EXTR alias. The shift must be nonzero and below the
     /// register width; a zero rotate is a move.
     pub fn ror_imm(&mut self, xd: u8, xn: u8, shift: u8, wide: bool) {
@@ -460,6 +611,18 @@ impl Arm64Assembler {
     }
 
     /// MOV Vd.D[1], Xn
+    /// EXT Vd.16B, Vn.16B, Vm.16B, #index: extract sixteen bytes starting at
+    /// a byte index in the concatenation of the two source vectors.
+    pub fn ext_vector(&mut self, vd: u8, vn: u8, vm: u8, index: u8) {
+        self.emit(
+            0x6e00_0000
+                | ((u32::from(index) & 0xf) << 11)
+                | ((u32::from(vm) & 0x1f) << 16)
+                | ((u32::from(vn) & 0x1f) << 5)
+                | (u32::from(vd) & 0x1f),
+        );
+    }
+
     pub fn ins_d1_from_x(&mut self, vd: u8, xn: u8) {
         self.emit(0x4e18_1c00 | ((u32::from(xn) & 0x1f) << 5) | (u32::from(vd) & 0x1f));
     }
@@ -469,11 +632,53 @@ impl Arm64Assembler {
         self.neon3(if double { 0x4e08_0c00 } else { 0x4e04_0c00 }, vd, xn, 0);
     }
 
+    /// DUP Vd lanes from the low bits of a general register. Lane widths are
+    /// 8, 16, 32 or 64 bits.
+    pub fn dup_vector_gpr(&mut self, vd: u8, xn: u8, lane: u32) {
+        let selector = match lane {
+            8 => 1,
+            16 => 2,
+            32 => 4,
+            64 => 8,
+            _ => unreachable!("duplicate lane width"),
+        };
+        self.neon3(0x4e00_0c00 | selector << 16, vd, xn, 0);
+    }
+
     /// UMOV Wd, Vn.S[0] or UMOV Xd, Vn.D[lane].
     pub fn umov_fp_bits(&mut self, xd: u8, vn: u8, double: bool, lane: u8) {
-        assert!(lane <= u8::from(double));
+        assert!(lane < if double { 2 } else { 4 });
         let base = if double { 0x4e08_3c00 } else { 0x0e04_3c00 };
-        self.neon3(base | (u32::from(lane) << 20), xd, vn, 0);
+        let step = if double { 16 } else { 8 };
+        self.neon3(base | (u32::from(lane * step) << 16), xd, vn, 0);
+    }
+
+    /// UMOV Wd, Vn.B[lane].
+    pub fn umov_vector_byte(&mut self, wd: u8, vn: u8, lane: u8) {
+        assert!(lane < 16);
+        self.neon3(0x0e00_3c00 | (u32::from(2 * lane + 1) << 16), wd, vn, 0);
+    }
+
+    /// UMOV Wd, Vn.H[lane].
+    pub fn umov_vector_half(&mut self, wd: u8, vn: u8, lane: u8) {
+        assert!(lane < 8);
+        self.neon3(0x0e00_3c00 | (u32::from(4 * lane + 2) << 16), wd, vn, 0);
+    }
+
+    /// DUP Vd.8B, Vn.B[index]: replicate one source byte in the low eight lanes.
+    pub fn dup_vector_byte_lane(&mut self, vd: u8, vn: u8, lane: u8) {
+        assert!(lane < 16);
+        self.neon3(0x0e00_0400 | (u32::from(2 * lane + 1) << 16), vd, vn, 0);
+    }
+
+    /// INS Vd lane, Wn/Xn: copy the low bits of a general register into one
+    /// byte, halfword, word or doubleword vector lane.
+    pub fn ins_vector_gpr(&mut self, vd: u8, xn: u8, width: u8, lane: u8) {
+        let lanes = 16 / width;
+        assert!(lane < lanes);
+        let unit = 16 / lanes;
+        let selector = 2 * lane * unit + unit;
+        self.neon3(0x4e00_1c00 | (u32::from(selector) << 16), vd, xn, 0);
     }
 
     /// STR St or Dt, [Xn, #offset], preserving the other bytes in memory.
@@ -497,6 +702,11 @@ impl Arm64Assembler {
     /// MSR FPSR, Xt.
     pub fn msr_fpsr(&mut self, xt: u8) {
         self.emit(0xd51b_4420 | u32::from(xt));
+    }
+
+    /// MSR FPCR, Xt.
+    pub fn msr_fpcr(&mut self, xt: u8) {
+        self.emit(0xd51b_4400 | u32::from(xt));
     }
 
     /// FMADD Sd, Sn, Sm, Sa or FMADD Dd, Dn, Dm, Da.
@@ -569,6 +779,60 @@ impl Arm64Assembler {
                 | ((u32::from(vn) & 0x1f) << 5)
                 | (u32::from(vd) & 0x1f),
         );
+    }
+
+    /// USHL Vd, Vn, Vm for 32- or 64-bit lanes: unsigned left shifts by the
+    /// signed lane counts, becoming logical right shifts for negative counts.
+    pub fn ushl_vector_reg(&mut self, vd: u8, vn: u8, vm: u8, lane: u32) {
+        let size = match lane {
+            8 => 0,
+            16 => 1,
+            32 => 2,
+            64 => 3,
+            _ => unreachable!("variable-shift lane width"),
+        };
+        let base = 0x6e20_4400 | size << 22;
+        self.neon3(base, vd, vn, vm);
+    }
+
+    /// SSHL Vd, Vn, Vm for 32- or 64-bit lanes: signed left shifts by the
+    /// signed lane counts, becoming arithmetic right shifts for negative counts.
+    pub fn sshl_vector_reg(&mut self, vd: u8, vn: u8, vm: u8, lane: u32) {
+        let size = match lane {
+            8 => 0,
+            16 => 1,
+            32 => 2,
+            64 => 3,
+            _ => unreachable!("variable-shift lane width"),
+        };
+        let base = 0x4e20_4400 | size << 22;
+        self.neon3(base, vd, vn, vm);
+    }
+
+    /// NEG Vd, Vn for 32- or 64-bit lanes.
+    pub fn neg_vector(&mut self, vd: u8, vn: u8, lane: u32) {
+        let size = match lane {
+            8 => 0,
+            16 => 1,
+            32 => 2,
+            64 => 3,
+            _ => unreachable!("variable-shift lane width"),
+        };
+        let base = 0x6e20_b800 | size << 22;
+        self.neon3(base, vd, vn, 0);
+    }
+
+    /// CMHS Vd, Vn, Vm for 32- or 64-bit lanes: unsigned greater-or-equal mask.
+    pub fn cmhs_vector_reg(&mut self, vd: u8, vn: u8, vm: u8, lane: u32) {
+        let size = match lane {
+            8 => 0,
+            16 => 1,
+            32 => 2,
+            64 => 3,
+            _ => unreachable!("variable-shift lane width"),
+        };
+        let base = 0x6e20_3c00 | size << 22;
+        self.neon3(base, vd, vn, vm);
     }
 
     /// SXTW (64-bit/sign-extended): SXTW Xd, Wn (SBFM Xd, Xn, #0, #31)
@@ -902,6 +1166,106 @@ impl Arm64Assembler {
         );
     }
 
+    /// Width-sized plain loads with register offset, for the inline
+    /// fast-memory path. Byte and word loads zero-extend exactly like the
+    /// checked helpers' results.
+    pub fn ldr_reg_width(&mut self, xt: u8, xn: u8, xm: u8, size: u8) {
+        let base = match size {
+            1 => 0x3860_6800,
+            2 => 0x7860_6800,
+            4 => 0xb860_6800,
+            8 => 0xf860_6800,
+            _ => unreachable!("width"),
+        };
+        self.emit(
+            base | ((xm as u32 & 0x1f) << 16) | ((xn as u32 & 0x1f) << 5) | (xt as u32 & 0x1f),
+        );
+    }
+
+    /// Width-sized plain stores with register offset.
+    pub fn str_reg_width(&mut self, xt: u8, xn: u8, xm: u8, size: u8) {
+        let base = match size {
+            1 => 0x3820_6800,
+            2 => 0x7820_6800,
+            4 => 0xb820_6800,
+            8 => 0xf820_6800,
+            _ => unreachable!("width"),
+        };
+        self.emit(
+            base | ((xm as u32 & 0x1f) << 16) | ((xn as u32 & 0x1f) << 5) | (xt as u32 & 0x1f),
+        );
+    }
+
+    /// LDAR Xt/Wt/Wt16/Wt8, [Xn] - load-acquire of the given width. These
+    /// carry the guest-visible ordering of the shared-memory fast path; no
+    /// register-offset form exists in the architecture, hence the separate
+    /// address add at the emission sites.
+    pub fn ldar_width(&mut self, xt: u8, xn: u8, size: u8) {
+        let base = match size {
+            1 => 0x08df_fc00,
+            2 => 0x48df_fc00,
+            4 => 0x88df_fc00,
+            8 => 0xc8df_fc00,
+            _ => unreachable!("width"),
+        };
+        self.emit(base | ((xn as u32 & 0x1f) << 5) | (xt as u32 & 0x1f));
+    }
+
+    /// STLR Xt/Wt/Wt16/Wt8, [Xn] - store-release of the given width.
+    pub fn stlr_width(&mut self, xt: u8, xn: u8, size: u8) {
+        let base = match size {
+            1 => 0x089f_fc00,
+            2 => 0x489f_fc00,
+            4 => 0x889f_fc00,
+            8 => 0xc89f_fc00,
+            _ => unreachable!("width"),
+        };
+        self.emit(base | ((xn as u32 & 0x1f) << 5) | (xt as u32 & 0x1f));
+    }
+
+    /// CMP Xn, Xm, LSR #shift (alias of SUBS XZR with a shifted operand).
+    pub fn cmp_reg_lsr_64(&mut self, xn: u8, xm: u8, shift: u8) {
+        self.emit(
+            0xeb00_001f
+                | ((xm as u32 & 0x1f) << 16)
+                | (1 << 22)
+                | ((shift as u32 & 0x3f) << 10)
+                | ((xn as u32 & 0x1f) << 5),
+        );
+    }
+
+    /// CMP Xn, #imm12 (alias of SUBS XZR).
+    pub fn cmp_imm_64(&mut self, xn: u8, imm12: u16) {
+        self.emit(0xf100_001f | ((imm12 as u32 & 0xfff) << 10) | ((xn as u32 & 0x1f) << 5));
+    }
+
+    /// AND Xd, Xn, #mask where the mask is a contiguous run of low one bits
+    /// (`(1 << bits) - 1`). That shape encodes as N=1, immr=0, imms=bits-1.
+    pub fn and_lowmask_64(&mut self, xd: u8, xn: u8, bits: u8) {
+        debug_assert!(bits > 0 && bits < 64);
+        self.emit(
+            0x9200_0000
+                | (1 << 22)
+                | (((bits - 1) as u32) << 10)
+                | ((xn as u32 & 0x1f) << 5)
+                | (xd as u32 & 0x1f),
+        );
+    }
+
+    /// ORR Xd, Xn, #(1 << bit) for one set bit, encoded as a bitmask
+    /// immediate of a single one in a 64-bit element: N=1, immr chosen so
+    /// the replicated rotation lands the one at `bit`, imms=0.
+    pub fn orr_bit_64(&mut self, xd: u8, xn: u8, bit: u8) {
+        let immr = (64 - bit) & 63;
+        self.emit(
+            0xb200_0000
+                | (1 << 22)
+                | ((immr as u32) << 16)
+                | ((xn as u32 & 0x1f) << 5)
+                | (xd as u32 & 0x1f),
+        );
+    }
+
     /// STR (64-bit register offset): STR Xt, [Xn, Xm]
     pub fn str_reg_64(&mut self, xt: u8, xn: u8, xm: u8) {
         self.emit(
@@ -1159,7 +1523,7 @@ mod tests {
         asm.cbz_64(X5, 7);
         asm.cbnz_64(X9, -2);
         assert_eq!(asm.instructions(), &[0xb40000e5, 0xb5ffffc9]);
-        asm.patch_cbz_64(0, X5, 1);
+        asm.patch_cbz_64(0, 1);
         assert_eq!(asm.instructions()[0], 0xb4000025);
         let mut branch = Arm64Assembler::new();
         branch.b(0);

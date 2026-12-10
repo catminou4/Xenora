@@ -400,6 +400,20 @@ impl Guest {
             .expect("the scheduler attaches")
     }
 
+    /// Run guest code from `entry` as the main thread of a scheduled run.
+    pub fn scheduled_entry(
+        &mut self,
+        entry: u64,
+        quantum: usize,
+        budget: usize,
+    ) -> xenora_loader::scheduler::ScheduleReport {
+        let mut cpu = CpuState::new(entry, STACK_TOP);
+        cpu.gs_base = self.teb;
+        xenora_loader::scheduler::Scheduler::new(Arc::clone(&self.state), quantum)
+            .run(&mut self.engine, &mut self.memory, &cpu, budget)
+            .expect("the scheduler attaches")
+    }
+
     /// Run guest code from `entry` on the calling thread's TEB until it stops.
     pub fn execute(&mut self, entry: u64, max_instructions: usize) -> (CpuState, ExitReason) {
         let mut cpu = CpuState::new(entry, STACK_TOP);

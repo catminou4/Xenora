@@ -5,11 +5,14 @@
 //! See Microsoft Learn: CreateNamedPipeW, ConnectNamedPipe, DisconnectNamedPipe,
 //! WaitNamedPipeW, PeekNamedPipe and SetNamedPipeHandleState.
 
-use super::{GuestObject, ServicesState, threads::Pending};
+use super::{GuestObject, ServicesState, iocp::FileCompletion, threads::Pending};
 use crate::{cpu::ExitReason, memory::GuestMemory, runtime::ServiceContext};
 use std::{
     collections::{BTreeMap, VecDeque},
-    sync::{Arc, Mutex, Weak},
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 const INVALID_HANDLE: u64 = u64::MAX;
@@ -23,6 +26,8 @@ const MAX_INSTANCES: usize = 128;
 const MAX_QUEUE: usize = 1024 * 1024;
 const MAX_MESSAGES: usize = 65536;
 const DEFAULT_QUEUE: usize = 4096;
+const FILE_FLAG_OVERLAPPED: u32 = 0x4000_0000;
+static NEXT_INSTANCE_ID: AtomicU64 = AtomicU64::new(1);
 
 type Outcome<T> = Result<T, ExitReason>;
 
@@ -70,6 +75,7 @@ struct Connection {
 }
 
 struct Instance {
+    id: u64,
     access: u32,
     message: bool,
     instances: u32,
@@ -85,6 +91,8 @@ pub(super) struct Endpoint {
     epoch: u64,
     readable: bool,
     writable: bool,
+    overlapped: bool,
+    completion: Mutex<Option<FileCompletion>>,
     mode: Mutex<u32>,
 }
 
@@ -141,6 +149,37 @@ impl Endpoint {
 
     pub(super) fn writable(&self) -> bool {
         self.writable
+    }
+
+    pub(super) fn overlapped(&self) -> bool {
+        self.overlapped
+    }
+
+    pub(super) fn completion(&self) -> Option<FileCompletion> {
+        self.completion
+            .lock()
+            .expect("named pipe completion association")
+            .clone()
+    }
+
+    pub(super) fn set_completion(&self, completion: FileCompletion) -> bool {
+        let mut current = self
+            .completion
+            .lock()
+            .expect("named pipe completion association");
+        if current.is_some() {
+            return false;
+        }
+        *current = Some(completion);
+        true
+    }
+
+    pub(super) fn connected(&self) -> bool {
+        self.instance
+            .connection
+            .lock()
+            .expect("named pipe connection")
+            .connected
     }
 
     pub(super) fn read(&self, limit: usize, peek: bool) -> Result<(Vec<u8>, usize, usize), u32> {
@@ -268,8 +307,9 @@ fn create(
         return fail(123);
     };
     let access = open_mode & 3;
+    let overlapped = open_mode & FILE_FLAG_OVERLAPPED != 0;
     if access == 0
-        || open_mode & !(3 | 0x0008_0000) != 0
+        || open_mode & !(3 | 0x0008_0000 | FILE_FLAG_OVERLAPPED) != 0
         || pipe_mode & !15 != 0
         || (pipe_mode & 2 != 0 && pipe_mode & 4 == 0)
         || !(1..=255).contains(&instances)
@@ -331,6 +371,7 @@ fn create(
     };
     let server = Arc::new(Endpoint {
         instance: Arc::new(Instance {
+            id: NEXT_INSTANCE_ID.fetch_add(1, Ordering::Relaxed),
             access,
             message: pipe_mode & 4 != 0,
             instances,
@@ -354,6 +395,8 @@ fn create(
         epoch: 0,
         readable: access & 1 != 0,
         writable: access & 2 != 0,
+        overlapped,
+        completion: Mutex::new(None),
         mode: Mutex::new(pipe_mode & 3),
     });
     servers.push(Arc::downgrade(&server));
@@ -406,7 +449,12 @@ pub(super) fn open(
     flags: u32,
 ) -> Outcome<u64> {
     let fail = |error| state.fail(teb, error, INVALID_HANDLE);
-    if disposition != 3 || flags & !0x80 != 0 || access & !0xc000_0000 != 0 || access == 0 {
+    let overlapped = flags & FILE_FLAG_OVERLAPPED != 0;
+    if disposition != 3
+        || flags & !(0x80 | FILE_FLAG_OVERLAPPED) != 0
+        || access & !0xc000_0000 != 0
+        || access == 0
+    {
         return fail(87);
     }
     let Some(key) = key(name) else {
@@ -451,6 +499,8 @@ pub(super) fn open(
             epoch: connection.epoch,
             readable,
             writable,
+            overlapped,
+            completion: Mutex::new(None),
             mode: Mutex::new(0),
         });
         objects.insert_handle(handle, GuestObject::NamedPipe(client));
@@ -462,6 +512,27 @@ pub(super) fn open(
     fail(if exists { ERROR_PIPE_BUSY } else { 2 })
 }
 
+/// Whether the exact server instance a blocking ConnectNamedPipe captured
+/// has entered a connected client epoch.
+pub(super) fn connect_ready(state: &ServicesState, instance_id: u64) -> bool {
+    state
+        .session
+        .pipes
+        .lock()
+        .expect("named pipe namespace")
+        .instances
+        .iter()
+        .filter_map(Weak::upgrade)
+        .any(|instance| {
+            instance.id == instance_id
+                && instance
+                    .connection
+                    .lock()
+                    .expect("named pipe connection")
+                    .connected
+        })
+}
+
 pub fn connect_named_pipe(
     ctx: &mut ServiceContext<'_>,
     handle: u64,
@@ -471,7 +542,25 @@ pub fn connect_named_pipe(
         return ctx.state.fail(ctx.teb, 6, false);
     };
     if overlapped != 0 {
-        return ctx.state.fail(ctx.teb, 50, false);
+        if !endpoint.overlapped() {
+            return ctx.state.fail(ctx.teb, 87, false);
+        }
+        if endpoint.connected() {
+            return ctx.state.fail(ctx.teb, ERROR_PIPE_CONNECTED, false);
+        }
+        return match super::async_io::arm_pipe_connect(
+            &Arc::clone(ctx.state),
+            ctx.teb,
+            ctx.memory,
+            handle,
+            endpoint,
+            overlapped,
+        ) {
+            Ok(()) => ctx
+                .state
+                .fail(ctx.teb, super::async_io::ERROR_IO_PENDING, false),
+            Err(error) => ctx.state.fail(ctx.teb, error, false),
+        };
     }
     let nonblocking = *endpoint.mode.lock().expect("named pipe mode") & 1 != 0;
     let mut connection = endpoint
@@ -508,6 +597,18 @@ pub fn connect_named_pipe(
     }
     connection.just_disconnected = false;
     connection.waiting_for_client = true;
+    drop(connection);
+    ctx.state
+        .threads
+        .lock()
+        .expect("guest thread table")
+        .waits
+        .insert(
+            ctx.teb,
+            Pending::PipeConnect {
+                instance: endpoint.instance.id,
+            },
+        );
     Err(ExitReason::GuestBlocked)
 }
 
@@ -515,6 +616,14 @@ pub fn disconnect_named_pipe(ctx: &mut ServiceContext<'_>, handle: u64) -> Outco
     let Some(endpoint) = endpoint(ctx.state, handle).filter(|end| end.server) else {
         return ctx.state.fail(ctx.teb, 6, false);
     };
+    // A retrying connect first clears its previous parked marker. If it still
+    // cannot complete, the marker is published again before GuestBlocked.
+    ctx.state
+        .threads
+        .lock()
+        .expect("guest thread table")
+        .waits
+        .remove(&ctx.teb);
     let mut connection = endpoint
         .instance
         .connection
@@ -543,6 +652,7 @@ fn wait(ctx: &mut ServiceContext<'_>, address: u64, timeout: u32, wide: bool) ->
     let mut table = state.threads.lock().expect("guest thread table");
     if let Some(Pending::NamedPipe {
         deadline: Some(deadline),
+        ..
     }) = table.waits.get(&teb)
         && state.clock.performance_count() >= *deadline
     {
@@ -583,8 +693,32 @@ fn wait(ctx: &mut ServiceContext<'_>, address: u64, timeout: u32, wide: bool) ->
         .entry(teb)
         .or_insert_with(|| Pending::NamedPipe {
             deadline: state.deadline(timeout),
+            key: key.clone(),
         });
     Err(ExitReason::GuestBlocked)
+}
+
+/// Whether a server instance for the exact pipe name a waiter captured is
+/// currently available for a client connection.
+pub(super) fn wait_ready(state: &ServicesState, key: &str) -> bool {
+    state
+        .session
+        .pipes
+        .lock()
+        .expect("named pipe namespace")
+        .servers
+        .get(key)
+        .into_iter()
+        .flatten()
+        .filter_map(Weak::upgrade)
+        .any(|server| {
+            !server
+                .instance
+                .connection
+                .lock()
+                .expect("named pipe connection")
+                .connected
+        })
 }
 
 pub fn wait_named_pipe_a(ctx: &mut ServiceContext<'_>, name: u64, timeout: u32) -> Outcome<bool> {
@@ -634,12 +768,556 @@ pub fn set_named_pipe_handle_state(
     ctx.state.fail(ctx.teb, 6, false)
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn transfer(
+fn close_pipe_client_handle(state: &ServicesState, handle: u64) {
+    if handle == INVALID_HANDLE || handle == 0 {
+        return;
+    }
+    state
+        .objects
+        .lock()
+        .expect("guest object state")
+        .close_pipe_handle(handle);
+    state.hooks.signal();
+}
+
+fn finish_pipe_call(
     state: &ServicesState,
     teb: u64,
+    handle: u64,
+    error: Option<u32>,
+    value: bool,
+) -> Outcome<bool> {
+    close_pipe_client_handle(state, handle);
+    state
+        .threads
+        .lock()
+        .expect("guest thread table")
+        .waits
+        .remove(&teb);
+    super::async_io::clear_sync_io_wait(state, teb);
+    if let Some(error) = error {
+        state.fail(teb, error, false)
+    } else {
+        Ok(value)
+    }
+}
+
+fn pipe_default_timeout(state: &ServicesState, key: &str) -> Option<u32> {
+    let namespace = state.session.pipes.lock().expect("named pipe namespace");
+    namespace.servers.get(key).and_then(|servers| {
+        servers
+            .iter()
+            .filter_map(Weak::upgrade)
+            .next()
+            .map(|server| server.instance.default_timeout)
+    })
+}
+
+/// CallNamedPipeA/W: wait for an instance, open a write/read client,
+/// transact one message pair and close that client. The scheduler-visible
+/// state machine keeps the client handle and write phase across retries, so
+/// the open and request are not duplicated.
+#[allow(clippy::too_many_arguments)]
+fn call_named_pipe(
+    ctx: &mut ServiceContext<'_>,
+    address: u64,
+    in_buffer: u64,
+    in_count: u32,
+    out_buffer: u64,
+    out_count: u32,
+    bytes_read: u64,
+    timeout: u32,
+    wide: bool,
+) -> Outcome<bool> {
+    let state = ctx.state;
+    let teb = ctx.teb;
+    {
+        let memory = &mut *ctx.memory;
+        if bytes_read == 0 {
+            return state.fail(teb, 87, false);
+        }
+        if memory.check_write(bytes_read, 4).is_err() {
+            return state.fail(teb, 998, false);
+        }
+        let out_count = out_count as usize;
+        if in_count as usize > MAX_QUEUE || out_count > MAX_QUEUE {
+            return state.fail(teb, 8, false);
+        }
+        if out_count != 0 && memory.check_write(out_buffer, out_count).is_err() {
+            return state.fail(teb, 998, false);
+        }
+    }
+    let out_count = out_count as usize;
+    let Some(key) = name(ctx, address, wide)? else {
+        return state.fail(teb, 123, false);
+    };
+    let memory = &mut *ctx.memory;
+    memory
+        .write_u32(bytes_read, 0)
+        .map_err(ExitReason::MemoryFault)?;
+
+    let prior = state
+        .threads
+        .lock()
+        .expect("guest thread table")
+        .waits
+        .remove(&teb);
+    let (mut handle, mut written, mut deadline) = match prior {
+        Some(Pending::PipeCall {
+            handle,
+            written,
+            deadline,
+            ..
+        }) => (handle, written, deadline),
+        _ => (0, false, None),
+    };
+    if super::async_io::take_sync_io_cancellation(state, teb) {
+        close_pipe_client_handle(state, handle);
+        super::async_io::clear_sync_io_wait(state, teb);
+        return state.fail(teb, super::async_io::ERROR_OPERATION_ABORTED, false);
+    }
+
+    if handle == 0 {
+        if deadline.is_none() {
+            let timeout = if timeout == 0 {
+                pipe_default_timeout(state, &key).unwrap_or(50)
+            } else {
+                timeout
+            };
+            deadline = state.deadline(timeout);
+        }
+        if timeout != 1
+            && deadline.is_some_and(|deadline| state.clock.performance_count() >= deadline)
+        {
+            return state.fail(teb, 121, false);
+        }
+        let opened = open(state, teb, &key, 0xC000_0000, 3, 0)?;
+        if opened == INVALID_HANDLE {
+            let error = state.last_error(teb);
+            if error != ERROR_PIPE_BUSY {
+                return state.fail(teb, error, false);
+            }
+            // NMPWAIT_NOWAIT is the documented numeric value 1 for
+            // CallNamedPipe: report the CreateFile failure immediately.
+            if timeout == 1 {
+                return state.fail(teb, ERROR_PIPE_BUSY, false);
+            }
+            if !state.hooks.is_attached() {
+                return state.fail(teb, 121, false);
+            }
+            state
+                .threads
+                .lock()
+                .expect("guest thread table")
+                .waits
+                .insert(
+                    teb,
+                    Pending::PipeCall {
+                        handle: 0,
+                        written: false,
+                        deadline,
+                        key: key.clone(),
+                        write_len: in_count as usize,
+                    },
+                );
+            return Err(ExitReason::GuestBlocked);
+        }
+        handle = opened;
+        let Some(endpoint) = endpoint(state, handle) else {
+            close_pipe_client_handle(state, handle);
+            return state.fail(teb, 6, false);
+        };
+        if !endpoint.instance.message {
+            close_pipe_client_handle(state, handle);
+            return state.fail(teb, 87, false);
+        }
+        // CallNamedPipe uses message-read semantics even though a local
+        // CreateFile client normally starts in byte-read mode.
+        *endpoint.mode.lock().expect("named pipe mode") = 2;
+    }
+
+    let Some(endpoint) = endpoint(state, handle) else {
+        return finish_pipe_call(state, teb, handle, Some(6), false);
+    };
+    if !written {
+        let mut input = vec![0; in_count as usize];
+        if in_count != 0 && memory.read_bytes(in_buffer, &mut input).is_err() {
+            return finish_pipe_call(state, teb, handle, Some(998), false);
+        }
+        match endpoint.write(&input) {
+            Ok(_) => written = true,
+            Err(ERROR_PIPE_BUSY | ERROR_NO_DATA) if state.hooks.is_attached() => {
+                super::async_io::note_sync_io_wait(state, teb);
+                state
+                    .threads
+                    .lock()
+                    .expect("guest thread table")
+                    .waits
+                    .insert(
+                        teb,
+                        Pending::PipeCall {
+                            handle,
+                            written: false,
+                            deadline: None,
+                            key: key.clone(),
+                            write_len: in_count as usize,
+                        },
+                    );
+                return Err(ExitReason::GuestBlocked);
+            }
+            Err(ERROR_PIPE_BUSY | ERROR_NO_DATA) => {
+                return finish_pipe_call(state, teb, handle, Some(50), false);
+            }
+            Err(error) => return finish_pipe_call(state, teb, handle, Some(error), false),
+        }
+    }
+
+    match endpoint.read(out_count, false) {
+        Ok((bytes, _, left)) => {
+            if !bytes.is_empty() {
+                memory
+                    .write_bytes(out_buffer, &bytes)
+                    .map_err(ExitReason::MemoryFault)?;
+            }
+            memory
+                .write_u32(bytes_read, bytes.len() as u32)
+                .map_err(ExitReason::MemoryFault)?;
+            state.hooks.signal();
+            finish_pipe_call(
+                state,
+                teb,
+                handle,
+                (left != 0).then_some(ERROR_MORE_DATA),
+                true,
+            )
+        }
+        Err(ERROR_PIPE_BUSY | ERROR_NO_DATA) if state.hooks.is_attached() => {
+            super::async_io::note_sync_io_wait(state, teb);
+            state
+                .threads
+                .lock()
+                .expect("guest thread table")
+                .waits
+                .insert(
+                    teb,
+                    Pending::PipeCall {
+                        handle,
+                        written,
+                        deadline: None,
+                        key: key.clone(),
+                        write_len: in_count as usize,
+                    },
+                );
+            Err(ExitReason::GuestBlocked)
+        }
+        Err(ERROR_PIPE_BUSY | ERROR_NO_DATA) => {
+            finish_pipe_call(state, teb, handle, Some(50), false)
+        }
+        Err(error) => finish_pipe_call(state, teb, handle, Some(error), false),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn call_named_pipe_a(
+    ctx: &mut ServiceContext<'_>,
+    name: u64,
+    in_buffer: u64,
+    in_count: u32,
+    out_buffer: u64,
+    out_count: u32,
+    bytes_read: u64,
+    timeout: u32,
+) -> Outcome<bool> {
+    call_named_pipe(
+        ctx, name, in_buffer, in_count, out_buffer, out_count, bytes_read, timeout, false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn call_named_pipe_w(
+    ctx: &mut ServiceContext<'_>,
+    name: u64,
+    in_buffer: u64,
+    in_count: u32,
+    out_buffer: u64,
+    out_count: u32,
+    bytes_read: u64,
+    timeout: u32,
+) -> Outcome<bool> {
+    call_named_pipe(
+        ctx, name, in_buffer, in_count, out_buffer, out_count, bytes_read, timeout, true,
+    )
+}
+
+/// Exact readiness for a CallNamedPipe open/write/read state. Connection and
+/// lifetime errors count as progress because the service returns them rather
+/// than remaining parked.
+pub(super) fn call_ready(
+    state: &ServicesState,
+    handle: u64,
+    written: bool,
+    key: &str,
+    write_len: usize,
+) -> bool {
+    if handle == 0 {
+        return wait_ready(state, key);
+    }
+    let Some(endpoint) = endpoint(state, handle) else {
+        return true;
+    };
+    let connection = endpoint
+        .instance
+        .connection
+        .lock()
+        .expect("named pipe connection");
+    if !connection.connected || endpoint.epoch != connection.epoch || !connection.server_open {
+        return true;
+    }
+    if written {
+        return !connection.outbound.bytes.is_empty();
+    }
+    if write_len > endpoint.instance.in_capacity {
+        return true;
+    }
+    connection.inbound.bytes.len() + write_len <= endpoint.instance.in_capacity
+        && (!endpoint.instance.message
+            || write_len == 0
+            || connection.inbound.messages.len() < MAX_MESSAGES)
+}
+
+/// Whether a synchronous transaction waiter can finish, fail, write or read
+/// rather than remain blocked if retried now. Connection/lifetime errors count
+/// as progress because the service returns them instead of parking again.
+pub(super) fn transaction_ready(
+    state: &ServicesState,
+    instance_id: u64,
+    server: bool,
+    epoch: u64,
+    written: bool,
+    write_len: usize,
+) -> bool {
+    state
+        .session
+        .pipes
+        .lock()
+        .expect("named pipe namespace")
+        .instances
+        .iter()
+        .filter_map(Weak::upgrade)
+        .any(|instance| {
+            if instance.id != instance_id {
+                return false;
+            }
+            let connection = instance.connection.lock().expect("named pipe connection");
+            if !connection.connected || (!server && epoch != connection.epoch) {
+                return true;
+            }
+            let peer = if server {
+                connection.client_open
+                    && if written {
+                        connection.client_write
+                    } else {
+                        connection.client_read
+                    }
+            } else {
+                connection.server_open
+            };
+            if written {
+                let queue = if server {
+                    &connection.inbound
+                } else {
+                    &connection.outbound
+                };
+                !queue.bytes.is_empty() || !peer
+            } else {
+                if !peer
+                    || write_len
+                        > if server {
+                            instance.out_capacity
+                        } else {
+                            instance.in_capacity
+                        }
+                {
+                    return true;
+                }
+                let (queue, capacity) = if server {
+                    (&connection.outbound, instance.out_capacity)
+                } else {
+                    (&connection.inbound, instance.in_capacity)
+                };
+                queue.bytes.len() + write_len <= capacity
+                    && (!instance.message || write_len == 0 || queue.messages.len() < MAX_MESSAGES)
+            }
+        })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn transact_named_pipe(
+    ctx: &mut ServiceContext<'_>,
+    handle: u64,
+    in_buffer: u64,
+    in_count: u32,
+    out_buffer: u64,
+    out_count: u32,
+    bytes_read: u64,
+    overlapped: u64,
+) -> Outcome<bool> {
+    let state = ctx.state;
+    let teb = ctx.teb;
+    let memory = &mut *ctx.memory;
+    let Some(endpoint) = endpoint(state, handle) else {
+        return state.fail(teb, 6, false);
+    };
+    let message_mode = *endpoint.mode.lock().expect("named pipe mode") & 2 != 0;
+    if !endpoint.instance.message || !message_mode || !endpoint.readable() || !endpoint.writable() {
+        return state.fail(teb, 87, false);
+    }
+    if in_count as usize > MAX_QUEUE || out_count as usize > MAX_QUEUE {
+        return state.fail(teb, 8, false);
+    }
+    if overlapped != 0 {
+        if !endpoint.overlapped() {
+            return state.fail(teb, 87, false);
+        }
+        return match super::async_io::arm_pipe_transact(
+            state,
+            teb,
+            memory,
+            handle,
+            endpoint,
+            in_buffer,
+            in_count as usize,
+            out_buffer,
+            out_count as usize,
+            overlapped,
+        ) {
+            Ok(()) => state.fail(teb, super::async_io::ERROR_IO_PENDING, false),
+            Err(error) => state.fail(teb, error, false),
+        };
+    }
+    if endpoint.overlapped() || bytes_read == 0 {
+        return state.fail(teb, 87, false);
+    }
+    if memory.check_write(bytes_read, 4).is_err() {
+        return state.fail(teb, 998, false);
+    }
+    memory
+        .write_u32(bytes_read, 0)
+        .map_err(ExitReason::MemoryFault)?;
+    let out_count = out_count as usize;
+    if out_count != 0 && memory.check_write(out_buffer, out_count).is_err() {
+        return state.fail(teb, 998, false);
+    }
+    if super::async_io::take_sync_io_cancellation(state, teb) {
+        state
+            .threads
+            .lock()
+            .expect("guest thread table")
+            .waits
+            .remove(&teb);
+        super::async_io::clear_sync_io_wait(state, teb);
+        return state.fail(teb, super::async_io::ERROR_OPERATION_ABORTED, false);
+    }
+
+    let written = {
+        let table = state.threads.lock().expect("guest thread table");
+        matches!(
+            table.waits.get(&teb),
+            Some(Pending::PipeTransaction { written: true, .. })
+        )
+    };
+    if !written {
+        let mut input = vec![0; in_count as usize];
+        if in_count != 0 && memory.read_bytes(in_buffer, &mut input).is_err() {
+            return state.fail(teb, 998, false);
+        }
+        match endpoint.write(&input) {
+            Ok(_) => {
+                state
+                    .threads
+                    .lock()
+                    .expect("guest thread table")
+                    .waits
+                    .insert(
+                        teb,
+                        Pending::PipeTransaction {
+                            written: true,
+                            instance: endpoint.instance.id,
+                            server: endpoint.server,
+                            epoch: endpoint.epoch,
+                            write_len: in_count as usize,
+                        },
+                    );
+            }
+            Err(ERROR_PIPE_BUSY | ERROR_NO_DATA) if state.hooks.is_attached() => {
+                super::async_io::note_sync_io_wait(state, teb);
+                state
+                    .threads
+                    .lock()
+                    .expect("guest thread table")
+                    .waits
+                    .insert(
+                        teb,
+                        Pending::PipeTransaction {
+                            written: false,
+                            instance: endpoint.instance.id,
+                            server: endpoint.server,
+                            epoch: endpoint.epoch,
+                            write_len: in_count as usize,
+                        },
+                    );
+                return Err(ExitReason::GuestBlocked);
+            }
+            Err(ERROR_PIPE_BUSY | ERROR_NO_DATA) => {
+                return state.fail(teb, 50, false);
+            }
+            Err(error) => return state.fail(teb, error, false),
+        }
+    }
+
+    let finish = |value: bool, error: Option<u32>| {
+        state
+            .threads
+            .lock()
+            .expect("guest thread table")
+            .waits
+            .remove(&teb);
+        super::async_io::clear_sync_io_wait(state, teb);
+        if let Some(error) = error {
+            state.fail(teb, error, false)
+        } else {
+            Ok(value)
+        }
+    };
+    match endpoint.read(out_count, false) {
+        Ok((bytes, _, left)) => {
+            if !bytes.is_empty() {
+                memory
+                    .write_bytes(out_buffer, &bytes)
+                    .map_err(ExitReason::MemoryFault)?;
+            }
+            memory
+                .write_u32(bytes_read, bytes.len() as u32)
+                .map_err(ExitReason::MemoryFault)?;
+            state.hooks.signal();
+            finish(true, (left != 0).then_some(ERROR_MORE_DATA))
+        }
+        Err(ERROR_PIPE_BUSY | ERROR_NO_DATA) if state.hooks.is_attached() => {
+            super::async_io::note_sync_io_wait(state, teb);
+            Err(ExitReason::GuestBlocked)
+        }
+        Err(ERROR_PIPE_BUSY | ERROR_NO_DATA) => finish(false, Some(50)),
+        Err(error) => finish(false, Some(error)),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn transfer(
+    state: &Arc<ServicesState>,
+    teb: u64,
     memory: &mut GuestMemory,
-    end: &Endpoint,
+    handle: u64,
+    end: Arc<Endpoint>,
     buffer: u64,
     count: usize,
     transferred_out: u64,
@@ -647,7 +1325,44 @@ pub(super) fn transfer(
     writing: bool,
 ) -> Outcome<u64> {
     if overlapped != 0 {
-        return state.fail(teb, 50, 0);
+        if !end.overlapped() {
+            return state.fail(teb, 87, 0);
+        }
+        if (writing && !end.writable()) || (!writing && !end.readable()) {
+            return state.fail(teb, 5, 0);
+        }
+        let armed = if writing {
+            super::async_io::arm_pipe_write(
+                state,
+                teb,
+                memory,
+                handle,
+                Arc::clone(&end),
+                buffer,
+                count,
+                overlapped,
+                0,
+            )
+        } else {
+            super::async_io::arm_pipe_read(
+                state,
+                teb,
+                memory,
+                handle,
+                Arc::clone(&end),
+                buffer,
+                count,
+                overlapped,
+                0,
+            )
+        };
+        return match armed {
+            Ok(()) => state.fail(teb, super::async_io::ERROR_IO_PENDING, 0),
+            Err(error) => state.fail(teb, error, 0),
+        };
+    }
+    if super::async_io::take_sync_io_cancellation(state, teb) {
+        return state.fail(teb, super::async_io::ERROR_OPERATION_ABORTED, 0);
     }
     if transferred_out == 0 || memory.check_write(transferred_out, 4).is_err() {
         return state.fail(teb, 998, 0);
@@ -679,6 +1394,7 @@ pub(super) fn transfer(
     };
     match result {
         Ok((count, more)) => {
+            super::async_io::clear_sync_io_wait(state, teb);
             memory
                 .write_u32(transferred_out, count as u32)
                 .map_err(ExitReason::MemoryFault)?;
@@ -689,8 +1405,170 @@ pub(super) fn transfer(
                 Ok(1)
             }
         }
-        Err(ERROR_PIPE_BUSY) if state.hooks.is_attached() => Err(ExitReason::GuestBlocked),
-        Err(ERROR_PIPE_BUSY) => state.fail(teb, 50, 0),
+        Err(ERROR_PIPE_BUSY) if state.hooks.is_attached() => {
+            super::async_io::note_sync_io_wait(state, teb);
+            Err(ExitReason::GuestBlocked)
+        }
+        result => {
+            super::async_io::clear_sync_io_wait(state, teb);
+            match result {
+                Err(ERROR_PIPE_BUSY) => state.fail(teb, 50, 0),
+                Err(error) => state.fail(teb, error, 0),
+                Ok(_) => unreachable!("successful transfers returned above"),
+            }
+        }
+    }
+}
+#[allow(clippy::too_many_arguments)]
+pub(super) fn transfer_ex(
+    state: &Arc<ServicesState>,
+    teb: u64,
+    memory: &mut GuestMemory,
+    handle: u64,
+    end: Arc<Endpoint>,
+    buffer: u64,
+    count: usize,
+    overlapped: u64,
+    completion_routine: u64,
+    writing: bool,
+) -> Outcome<u64> {
+    if overlapped == 0 || !end.overlapped() {
+        return state.fail(teb, 87, 0);
+    }
+    if (writing && !end.writable()) || (!writing && !end.readable()) {
+        return state.fail(teb, 5, 0);
+    }
+    let armed = if writing {
+        super::async_io::arm_pipe_write(
+            state,
+            teb,
+            memory,
+            handle,
+            end,
+            buffer,
+            count,
+            overlapped,
+            completion_routine,
+        )
+    } else {
+        super::async_io::arm_pipe_read(
+            state,
+            teb,
+            memory,
+            handle,
+            end,
+            buffer,
+            count,
+            overlapped,
+            completion_routine,
+        )
+    };
+    match armed {
+        // ReadFileEx and WriteFileEx report successful submission, unlike the
+        // plain forms which expose ERROR_IO_PENDING as a false return.
+        Ok(()) => Ok(1),
         Err(error) => state.fail(teb, error, 0),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_instance(state: &ServicesState) -> Arc<Instance> {
+        let instance = Arc::new(Instance {
+            id: NEXT_INSTANCE_ID.fetch_add(1, Ordering::Relaxed),
+            access: 3,
+            message: true,
+            instances: 1,
+            in_capacity: 4,
+            out_capacity: 4,
+            default_timeout: 50,
+            connection: Mutex::new(Connection {
+                epoch: 1,
+                connected: true,
+                waiting_for_client: false,
+                just_disconnected: false,
+                client_open: true,
+                server_open: true,
+                client_read: true,
+                client_write: true,
+                inbound: Queue::default(),
+                outbound: Queue::default(),
+            }),
+        });
+        state
+            .session
+            .pipes
+            .lock()
+            .unwrap()
+            .instances
+            .push(Arc::downgrade(&instance));
+        instance
+    }
+
+    #[test]
+    fn transaction_ready_tracks_direction_capacity_and_data() {
+        let state = ServicesState::new(Arc::new(super::super::MockClock::new(0)));
+        let instance = test_instance(&state);
+        assert!(transaction_ready(&state, instance.id, true, 0, false, 4));
+        assert!(transaction_ready(&state, instance.id, true, 0, false, 5));
+        instance
+            .connection
+            .lock()
+            .unwrap()
+            .outbound
+            .bytes
+            .extend([1, 2, 3]);
+        assert!(!transaction_ready(&state, instance.id, true, 0, false, 4));
+        assert!(transaction_ready(&state, instance.id, true, 0, false, 1));
+
+        assert!(!transaction_ready(&state, instance.id, true, 0, true, 1));
+        instance
+            .connection
+            .lock()
+            .unwrap()
+            .inbound
+            .bytes
+            .push_back(9);
+        assert!(transaction_ready(&state, instance.id, true, 0, true, 1));
+        assert!(!transaction_ready(&state, u64::MAX, true, 0, true, 1));
+    }
+
+    #[test]
+    fn connect_ready_follows_the_exact_instance() {
+        let state = ServicesState::new(Arc::new(super::super::MockClock::new(0)));
+        let instance = Arc::new(Instance {
+            id: NEXT_INSTANCE_ID.fetch_add(1, Ordering::Relaxed),
+            access: 3,
+            message: true,
+            instances: 1,
+            in_capacity: DEFAULT_QUEUE,
+            out_capacity: DEFAULT_QUEUE,
+            default_timeout: 50,
+            connection: Mutex::new(Connection {
+                epoch: 0,
+                connected: false,
+                waiting_for_client: true,
+                just_disconnected: false,
+                client_open: false,
+                server_open: true,
+                client_read: false,
+                client_write: false,
+                inbound: Queue::default(),
+                outbound: Queue::default(),
+            }),
+        });
+        state
+            .session
+            .pipes
+            .lock()
+            .unwrap()
+            .instances
+            .push(Arc::downgrade(&instance));
+        assert!(!connect_ready(&state, instance.id));
+        assert!(!connect_ready(&state, u64::MAX));
+        instance.connection.lock().unwrap().connected = true;
+        assert!(connect_ready(&state, instance.id));
     }
 }

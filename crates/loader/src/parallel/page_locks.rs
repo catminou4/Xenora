@@ -95,6 +95,13 @@ thread_local! {
             .push(slot);
         slot
     };
+    /// Nesting depth of live announcements on this thread. One execution-wide
+    /// fast-memory announcement spans whole native calls while the memory
+    /// helpers inside them still announce their own accesses; counting rather
+    /// than the bare flag keeps the slot active until the outermost section
+    /// ends. Drops may happen in any order, hence a count rather than a
+    /// boolean depth.
+    static THREAD_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 /// Announce one data-access critical section on this thread. Cheap: the slot
@@ -105,6 +112,17 @@ pub struct Announcement(&'static ActivitySlot);
 impl Announcement {
     pub fn new() -> Self {
         let slot = THREAD_SLOT.with(|slot| *slot);
+        let nested = THREAD_DEPTH.with(|depth| {
+            let current = depth.get();
+            depth.set(current + 1);
+            current != 0
+        });
+        if nested {
+            // The outermost announcement already published the active flag
+            // and the mutation retry; the slot stays announced until the
+            // count drains.
+            return Self(slot);
+        }
         // SeqCst pairs with the structural scanner: a scanner that observes no
         // active flag must also not observe an in-flight access. The flag
         // check closes the other direction: an accessor that starts while a
@@ -132,8 +150,16 @@ impl Default for Announcement {
 
 impl Drop for Announcement {
     fn drop(&mut self) {
-        std::sync::atomic::fence(SeqCst);
-        self.0.state.store(0, SeqCst);
+        let outermost = THREAD_DEPTH.with(|depth| {
+            let current = depth.get();
+            debug_assert!(current > 0);
+            depth.set(current - 1);
+            current == 1
+        });
+        if outermost {
+            std::sync::atomic::fence(SeqCst);
+            self.0.state.store(0, SeqCst);
+        }
     }
 }
 

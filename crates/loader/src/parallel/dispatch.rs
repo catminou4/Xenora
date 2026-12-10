@@ -63,6 +63,7 @@ enum Phase {
 struct Guest {
     priority: i32,
     affinity: u64,
+    ideal: Option<usize>,
     phase: Phase,
 }
 
@@ -189,6 +190,19 @@ impl Dispatch {
     /// Higher numeric priorities run first; equal priorities retain the order
     /// in which guests became runnable. Guest IDs cannot be reused.
     pub fn submit(&self, id: GuestId, priority: i32, affinity: u64) -> Result<(), DispatchError> {
+        self.submit_with_ideal(id, priority, affinity, None)
+    }
+
+    /// Admission counterpart carrying the guest's preferred logical worker.
+    /// The preference only breaks ties inside one priority class; affinity
+    /// remains the hard placement constraint.
+    pub fn submit_with_ideal(
+        &self,
+        id: GuestId,
+        priority: i32,
+        affinity: u64,
+        ideal: Option<usize>,
+    ) -> Result<(), DispatchError> {
         if affinity == 0 || affinity & !self.affinity_mask() != 0 {
             return Err(DispatchError::InvalidAffinity);
         }
@@ -208,12 +222,43 @@ impl Dispatch {
             Guest {
                 priority,
                 affinity,
+                ideal,
                 phase: Phase::Ready,
             },
         );
         state.ready.push_back(id);
         self.changed.notify_all();
         Ok(())
+    }
+
+    /// Synchronize mutable placement metadata for an already admitted guest.
+    /// Returns false when the guest is not known yet. A narrow affinity can
+    /// make a parked worker newly eligible, so every successful update uses the
+    /// same notification edge as admission.
+    pub fn synchronize(
+        &self,
+        id: GuestId,
+        priority: i32,
+        affinity: u64,
+        ideal: Option<usize>,
+    ) -> Result<bool, DispatchError> {
+        if affinity == 0 || affinity & !self.affinity_mask() != 0 {
+            return Err(DispatchError::InvalidAffinity);
+        }
+        let mut state = self.lock()?;
+        let Some(guest) = state.guests.get_mut(&id) else {
+            return Ok(false);
+        };
+        if guest.priority != priority || guest.affinity != affinity || guest.ideal != ideal {
+            *guest = Guest {
+                priority,
+                affinity,
+                ideal,
+                phase: guest.phase,
+            };
+            self.changed.notify_all();
+        }
+        Ok(true)
     }
 
     /// Close admission of new guests; already admitted guests can still run,
@@ -337,10 +382,12 @@ impl Dispatch {
             let mut best = None;
             for (position, id) in state.ready.iter().enumerate() {
                 let guest = &state.guests[id];
-                if guest.affinity & worker_bit != 0
-                    && best.is_none_or(|(_, priority)| guest.priority > priority)
-                {
-                    best = Some((position, guest.priority));
+                if guest.affinity & worker_bit == 0 {
+                    continue;
+                }
+                let score = (guest.priority, guest.ideal == Some(worker));
+                if best.is_none_or(|(_, best_score)| score > best_score) {
+                    best = Some((position, score));
                 }
             }
             if let Some((position, _)) = best {

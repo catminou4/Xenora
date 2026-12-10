@@ -847,6 +847,7 @@ fn run_child_image(
             CHILD_STEP_BUDGET,
             quantum,
             crate::pe::DEFAULT_MAPPED_IMAGE_BUDGET,
+            None,
             |_| {},
         )
     }

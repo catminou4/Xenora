@@ -237,6 +237,7 @@ impl RuntimeSession {
                 config.step_budget,
                 quantum,
                 DEFAULT_MAPPED_IMAGE_BUDGET,
+                None,
                 |event| {
                     if matches!(&event, StartupEvent::Entering { .. }) {
                         hook.entering(Some(config.layout.tls_base.saturating_add(0x10000)));
@@ -283,6 +284,7 @@ impl RuntimeSession {
                 registry,
                 config.step_budget,
                 Some((Arc::clone(&state), quantum)),
+                None,
                 |event| match event {
                     PackageEntryEvent::Entering { main_teb, .. } => {
                         hook.entering(Some(main_teb));

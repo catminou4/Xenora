@@ -12,7 +12,7 @@ use super::events::{INFINITE, SYNCHRONIZE, TICKS_PER_MILLI, Waitable};
 use super::{
     CURRENT_THREAD, ERROR_ACCESS_DENIED, ERROR_INVALID_HANDLE, ERROR_INVALID_PARAMETER,
     ERROR_NOACCESS, ERROR_NOT_ENOUGH_MEMORY, ERROR_NOT_SUPPORTED, GuestObject, KERNEL32, PAGE_SIZE,
-    PROCESS_THREADS_V1, ServicesState, THREAD_QUERY_RIGHTS,
+    PROCESS_THREADS_V1, ServicesState, THREAD_QUERY_RIGHTS, THREAD_SET_RIGHTS,
 };
 use crate::cpu::{CpuState, ExitReason, Register};
 use crate::imports::{CallbackStart, CallbackStep, CallbackTask, ImportRegistry, ServiceStatus};
@@ -23,6 +23,10 @@ use std::sync::{Arc, Mutex};
 
 /// Most guest threads alive at once, the main thread included.
 pub const MAX_THREADS: usize = 64;
+pub(crate) type ParallelPlacement = (u64, Option<usize>);
+pub(crate) type ParallelPlacementEntry = (u32, Option<ParallelPlacement>);
+pub(crate) type ParallelReadyPlacement = (u32, Option<ParallelPlacement>, u64);
+
 /// Stack of a thread created with a zero size.
 pub const DEFAULT_STACK: u64 = 256 * 1024;
 const MAX_STACK: u64 = 8 * 1024 * 1024;
@@ -39,7 +43,6 @@ const THREAD_SUSPEND_RESUME: u32 = 2;
 pub(super) const WORKER_RIGHTS: u32 = THREAD_TERMINATE | THREAD_SUSPEND_RESUME;
 const ERROR_SIGNAL_REFUSED: u32 = 156;
 const THREAD_SET_INFORMATION: u32 = 0x20;
-const THREAD_QUERY_INFORMATION: u32 = 0x40;
 /// Size of GROUP_AFFINITY: a KAFFINITY mask, a WORD group, three reserved WORDs.
 const GROUP_AFFINITY_SIZE: usize = 16;
 
@@ -151,9 +154,17 @@ pub(crate) struct GuestThread {
     pub(crate) cpu: Option<CpuState>,
     pub(crate) run: RunState,
     pub(crate) suspend: u32,
+    /// Explicit group-zero affinity, or zero when the thread inherits the
+    /// current process affinity. A nonzero value is always a subset of it.
+    pub(crate) affinity: u64,
+    /// Preferred logical processor in group zero. This is a scheduling hint,
+    /// never a restriction, and defaults to processor zero.
+    pub(crate) ideal_processor: u32,
+    /// Logical parallel worker on which the current or most recent slice ran.
+    pub(crate) current_processor: u32,
     /// What is left of a turn the thread interrupted by signaling.
     pub(crate) credit: Option<usize>,
-    object: Arc<Mutex<Waitable>>,
+    pub(super) object: Arc<Mutex<Waitable>>,
     slot: Option<u64>,
     allocations: Vec<u64>,
     /// Set by ExitThread and TerminateThread.
@@ -161,6 +172,10 @@ pub(crate) struct GuestThread {
     pub(crate) clean_exit: bool,
     pub(crate) attach_cutoff: Option<u64>,
     pub(crate) notification: Option<ThreadNotification>,
+    pub(crate) apcs: VecDeque<super::apc::PendingApc>,
+    pub(crate) apc_alertable: bool,
+    pub(crate) apc_delivered: bool,
+    pub(crate) apc_running: bool,
     fls_cleanup_started: bool,
 }
 
@@ -294,6 +309,13 @@ pub(super) struct AddressWait {
     pub(super) woken: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum WinsockWaitKind {
+    Read,
+    Write,
+    Accept,
+}
+
 /// What the call a thread is blocked in has to remember between retries.
 pub(super) enum Pending {
     Objects(PendingWait),
@@ -316,12 +338,53 @@ pub(super) enum Pending {
     /// A local named pipe server instance to become available.
     NamedPipe {
         deadline: Option<u64>,
+        key: String,
+    },
+    /// A local mailslot read waits for a datagram or its timeout.
+    Mailslot {
+        deadline: Option<u64>,
+        slot: u64,
     },
     /// A threadpool timer/wait callback wait. The scheduler retries when the
     /// deadline passes or another thread signals progress.
     Threadpool {
         deadline: Option<u64>,
+        target: Option<(u8, u64)>,
     },
+    /// A synchronous named-pipe transaction whose request write may already
+    /// be visible while the response read is still waiting.
+    PipeTransaction {
+        written: bool,
+        instance: u64,
+        server: bool,
+        epoch: u64,
+        write_len: usize,
+    },
+    /// A CallNamedPipe client-open/write/read state machine. The deadline is
+    /// used only while waiting for an instance to become available.
+    PipeCall {
+        handle: u64,
+        written: bool,
+        deadline: Option<u64>,
+        key: String,
+        write_len: usize,
+    },
+    /// A blocking ConnectNamedPipe retry waits for a client epoch change.
+    PipeConnect {
+        instance: u64,
+    },
+    /// A blocking WSAGetOverlappedResult retry waits for that operation to
+    /// leave the pending table and publish its completion state.
+    WinsockOverlapped {
+        overlapped: u64,
+    },
+    /// A blocking stream/datagram read, stream write or listener accept.
+    WinsockSocket {
+        handle: u64,
+        kind: WinsockWaitKind,
+    },
+    /// A user-mode synchronization barrier generation.
+    SynchronizationBarrier,
 }
 
 impl Pending {
@@ -332,10 +395,19 @@ impl Pending {
             Self::Condition(sleep) if sleep.phase == SleepPhase::Asleep => sleep.deadline,
             Self::Address(wait) if !wait.woken => wait.deadline,
             Self::Sleep(deadline) => *deadline,
-            Self::TaskQueue { deadline, .. } | Self::NamedPipe { deadline } => *deadline,
-            Self::Threadpool { deadline } => *deadline,
+            Self::TaskQueue { deadline, .. }
+            | Self::NamedPipe { deadline, .. }
+            | Self::Mailslot { deadline, .. }
+            | Self::PipeCall { deadline, .. } => *deadline,
+            Self::Threadpool { deadline, .. } => *deadline,
             Self::Srw { deadline, .. } => *deadline,
-            Self::Condition(_) | Self::Address(_) => None,
+            Self::Condition(_)
+            | Self::Address(_)
+            | Self::PipeTransaction { .. }
+            | Self::PipeConnect { .. }
+            | Self::WinsockOverlapped { .. }
+            | Self::WinsockSocket { .. }
+            | Self::SynchronizationBarrier => None,
         }
     }
 
@@ -592,6 +664,9 @@ impl ServicesState {
                 cpu: Some(main.clone()),
                 run: RunState::Ready,
                 suspend: 0,
+                affinity: 0,
+                ideal_processor: 0,
+                current_processor: 0,
                 credit: None,
                 object: Arc::new(Mutex::new(Waitable::Thread {
                     id: self.thread_id,
@@ -604,6 +679,10 @@ impl ServicesState {
                 clean_exit: false,
                 attach_cutoff: None,
                 notification,
+                apcs: VecDeque::new(),
+                apc_alertable: false,
+                apc_delivered: false,
+                apc_running: false,
                 fls_cleanup_started: false,
             },
         );
@@ -774,6 +853,7 @@ impl ServicesState {
         {
             *exit_code = Some(code);
         }
+        super::async_io::cancel_thread(self, memory, thread.teb);
         super::msvc_xnotify::drain_thread_exit(self, memory, id, thread.teb);
         self.abandon_mutexes(thread.teb);
         self.pthreads
@@ -859,6 +939,55 @@ impl ServicesState {
         Err(ExitReason::GuestBlocked)
     }
 
+    /// Alertable `SleepEx`. APC delivery wins over timeout completion exactly
+    /// because the injected APC frame restores the service trampoline and the
+    /// retried import observes the delivery marker before completing the wait.
+    pub(super) fn sleep_ex_thread(
+        &self,
+        teb: u64,
+        milliseconds: u32,
+        alertable: bool,
+    ) -> Result<u64, ExitReason> {
+        if super::apc::take_delivered(self, teb) {
+            self.clear_sleep_wait(teb);
+            super::apc::set_alertable(self, teb, false);
+            return Ok(super::apc::WAIT_IO_COMPLETION);
+        }
+        if !self.hooks.is_attached() && !super::apc::has_pending(self, teb) {
+            return super::sysinfo::sleep_typed(self, teb, milliseconds);
+        }
+        if !alertable {
+            return self.sleep_thread(teb, milliseconds);
+        }
+        super::apc::set_alertable(self, teb, true);
+        if super::apc::has_pending(self, teb) {
+            self.arm_immediate_sleep_wait(teb);
+            return Err(ExitReason::GuestBlocked);
+        }
+        let result = self.sleep_thread(teb, milliseconds);
+        if result.is_ok() {
+            super::apc::set_alertable(self, teb, false);
+        }
+        result
+    }
+
+    pub(super) fn arm_immediate_sleep_wait(&self, teb: u64) {
+        let now = self.clock.performance_count();
+        self.threads
+            .lock()
+            .expect("guest thread table")
+            .waits
+            .insert(teb, Pending::Sleep(Some(now)));
+    }
+
+    pub(super) fn clear_sleep_wait(&self, teb: u64) {
+        self.threads
+            .lock()
+            .expect("guest thread table")
+            .waits
+            .remove(&teb);
+    }
+
     /// Wake the oldest thread asleep on a condition variable, or all of them. A
     /// sleep whose timeout has passed is over and takes no wake-up.
     pub(super) fn wake_condition(&self, variable: u64, all: bool) {
@@ -916,7 +1045,16 @@ impl ServicesState {
         }
     }
 
-    /// ID of the guest thread whose TEB is `teb`.
+    /// TEB of the live guest thread whose ID is `id`.
+    pub(crate) fn teb_of_id(&self, id: u32) -> Option<u64> {
+        self.threads
+            .lock()
+            .expect("guest thread table")
+            .threads
+            .get(&id)
+            .map(|thread| thread.teb)
+    }
+
     pub(super) fn thread_id_of(&self, teb: u64) -> u32 {
         self.threads
             .lock()
@@ -1051,6 +1189,9 @@ impl ServicesState {
                 cpu: Some(cpu),
                 run: RunState::Ready,
                 suspend: u32::from(request.suspended),
+                affinity: 0,
+                ideal_processor: 0,
+                current_processor: 0,
                 credit: None,
                 object,
                 slot: Some(slot),
@@ -1059,6 +1200,10 @@ impl ServicesState {
                 clean_exit: false,
                 attach_cutoff,
                 notification: None,
+                apcs: VecDeque::new(),
+                apc_alertable: false,
+                apc_delivered: false,
+                apc_running: false,
                 fls_cleanup_started: false,
             },
         );
@@ -1133,17 +1278,81 @@ impl ServicesState {
         }
     }
 
-    /// Processors of group 0 the guest is shown. Every thread may run on all of
-    /// them, and no other affinity is modelled.
-    fn processor_mask(&self) -> u64 {
-        let processors = self.guest_profile.processors.clamp(1, 64);
-        u64::MAX >> (64 - processors)
+    /// Resolve a thread handle for affinity and ideal-processor services.
+    /// Handles opened for the initial thread through the legacy `GuestObject::Thread`
+    /// representation do not carry its identity, so they remain unsupported.
+    fn affinity_target(&self, teb: u64, handle: u64) -> Result<(u32, u32), u32> {
+        if handle == CURRENT_THREAD {
+            let table = self.threads.lock().expect("guest thread table");
+            let id = table.id_of(teb).ok_or(ERROR_INVALID_HANDLE)?;
+            return Ok((id, THREAD_ALL_ACCESS));
+        }
+        let (object, access) = self.thread_handle(teb, handle)?;
+        let id = match *object.lock().expect("guest waitable state") {
+            Waitable::Thread { id, .. } => id,
+            _ => return Err(ERROR_INVALID_HANDLE),
+        };
+        if !self
+            .threads
+            .lock()
+            .expect("guest thread table")
+            .threads
+            .contains_key(&id)
+        {
+            return Err(ERROR_ACCESS_DENIED);
+        }
+        Ok((id, access))
     }
 
-    fn group_affinity(&self) -> [u8; GROUP_AFFINITY_SIZE] {
+    fn effective_affinity(&self, thread: &GuestThread) -> u64 {
+        let process = self.process_affinity_mask();
+        if thread.affinity == 0 {
+            process
+        } else {
+            thread.affinity & process
+        }
+    }
+
+    fn group_affinity_bytes(mask: u64) -> [u8; GROUP_AFFINITY_SIZE] {
         let mut affinity = [0; GROUP_AFFINITY_SIZE];
-        affinity[..8].copy_from_slice(&self.processor_mask().to_le_bytes());
+        affinity[..8].copy_from_slice(&mask.to_le_bytes());
         affinity
+    }
+
+    /// Validate and apply a group-zero affinity. The previous mask is returned;
+    /// the zero per-thread sentinel is never exposed as a guest-visible mask.
+    fn set_validated_affinity(&self, teb: u64, handle: u64, mask: u64) -> Result<u64, u32> {
+        let process = self.process_affinity_mask();
+        if mask == 0 || mask & !process != 0 {
+            return Err(ERROR_INVALID_PARAMETER);
+        }
+        let (id, access) = self.affinity_target(teb, handle)?;
+        if access & THREAD_SET_RIGHTS == 0 || access & THREAD_QUERY_RIGHTS == 0 {
+            return Err(ERROR_ACCESS_DENIED);
+        }
+        let mut table = self.threads.lock().expect("guest thread table");
+        let thread = table.threads.get_mut(&id).ok_or(ERROR_ACCESS_DENIED)?;
+        let previous = self.effective_affinity(thread);
+        let inherited = mask == process;
+        let next = if inherited { 0 } else { mask };
+        if thread.affinity != next {
+            thread.affinity = next;
+            drop(table);
+            self.hooks.signal();
+        }
+        Ok(previous)
+    }
+
+    pub(crate) fn set_thread_affinity(
+        &self,
+        teb: u64,
+        handle: u64,
+        mask: u64,
+    ) -> Result<u64, ExitReason> {
+        match self.set_validated_affinity(teb, handle, mask) {
+            Ok(previous) => Ok(previous),
+            Err(error) => self.fail(teb, error, 0),
+        }
     }
 
     fn get_group_affinity(
@@ -1153,14 +1362,43 @@ impl ServicesState {
         output: u64,
         memory: &mut GuestMemory,
     ) -> Result<u64, ExitReason> {
-        let access = match self.thread_rights(handle) {
-            Ok(access) => access,
+        let (id, access) = match self.affinity_target(teb, handle) {
+            Ok(target) => target,
+            // Detached direct startup has a real current guest thread but no
+            // scheduler registration for it. The pseudo-handle still names
+            // that thread; its affinity is the process mask because no
+            // scheduler-visible per-thread restriction can exist there.
+            Err(ERROR_INVALID_HANDLE) if handle == CURRENT_THREAD && !self.hooks.is_attached() => {
+                let mask = self.process_affinity_mask();
+                if memory
+                    .write_bytes(output, &Self::group_affinity_bytes(mask))
+                    .is_err()
+                {
+                    return self.fail(teb, ERROR_NOACCESS, 0);
+                }
+                return Ok(1);
+            }
             Err(error) => return self.fail(teb, error, 0),
         };
         if access & THREAD_QUERY_RIGHTS == 0 {
             return self.fail(teb, ERROR_ACCESS_DENIED, 0);
         }
-        if memory.write_bytes(output, &self.group_affinity()).is_err() {
+        let mask = {
+            let table = self.threads.lock().expect("guest thread table");
+            table
+                .threads
+                .get(&id)
+                .map(|thread| self.effective_affinity(thread))
+                .ok_or(ERROR_ACCESS_DENIED)
+        };
+        let mask = match mask {
+            Ok(mask) => mask,
+            Err(error) => return self.fail(teb, error, 0),
+        };
+        if memory
+            .write_bytes(output, &Self::group_affinity_bytes(mask))
+            .is_err()
+        {
             return self.fail(teb, ERROR_NOACCESS, 0);
         }
         Ok(1)
@@ -1174,38 +1412,386 @@ impl ServicesState {
         previous: u64,
         memory: &mut GuestMemory,
     ) -> Result<u64, ExitReason> {
-        let access = match self.thread_rights(handle) {
-            Ok(access) => access,
-            Err(error) => return self.fail(teb, error, 0),
-        };
-        let needed = THREAD_SET_INFORMATION | THREAD_QUERY_INFORMATION;
-        if access & needed != needed {
-            return self.fail(teb, ERROR_ACCESS_DENIED, 0);
-        }
         let mut affinity = [0; GROUP_AFFINITY_SIZE];
         if memory.read_bytes(requested, &mut affinity).is_err() {
             return self.fail(teb, ERROR_NOACCESS, 0);
         }
         let mask = u64::from_le_bytes(affinity[..8].try_into().expect("eight bytes"));
-        // One group exists. The mask must name processors of it, and the
-        // reserved words must be zero.
         let group_valid = affinity[8..].iter().all(|&byte| byte == 0);
-        if !group_valid || mask == 0 || mask & !self.processor_mask() != 0 {
+        if !group_valid {
             return self.fail(teb, ERROR_INVALID_PARAMETER, 0);
         }
-        // Restricting a thread to fewer processors has no meaning when guest
-        // threads take turns on one host thread, so it is refused, not ignored.
-        if mask != self.processor_mask() {
-            return self.fail(teb, ERROR_NOT_SUPPORTED, 0);
+        let (id, access) = match self.affinity_target(teb, handle) {
+            Ok(target) => target,
+            // A detached current thread has nowhere to store a restriction,
+            // but setting its affinity to the complete process mask is the
+            // documented no-op inheritance state and can succeed directly.
+            Err(ERROR_INVALID_HANDLE) if handle == CURRENT_THREAD && !self.hooks.is_attached() => {
+                let process = self.process_affinity_mask();
+                if mask == 0 || mask & !process != 0 {
+                    return self.fail(teb, ERROR_INVALID_PARAMETER, 0);
+                }
+                if mask != process {
+                    return self.fail(teb, ERROR_NOT_SUPPORTED, 0);
+                }
+                if previous != 0
+                    && memory
+                        .write_bytes(previous, &Self::group_affinity_bytes(process))
+                        .is_err()
+                {
+                    return self.fail(teb, ERROR_NOACCESS, 0);
+                }
+                return Ok(1);
+            }
+            Err(error) => return self.fail(teb, error, 0),
+        };
+        if access & THREAD_SET_RIGHTS == 0 || access & THREAD_QUERY_RIGHTS == 0 {
+            return self.fail(teb, ERROR_ACCESS_DENIED, 0);
         }
+        let process = self.process_affinity_mask();
+        if mask == 0 || mask & !process != 0 {
+            return self.fail(teb, ERROR_INVALID_PARAMETER, 0);
+        }
+        let mut table = self.threads.lock().expect("guest thread table");
+        let Some(thread) = table.threads.get_mut(&id) else {
+            return self.fail(teb, ERROR_ACCESS_DENIED, 0);
+        };
+        let old = self.effective_affinity(thread);
         if previous != 0
             && memory
-                .write_bytes(previous, &self.group_affinity())
+                .write_bytes(previous, &Self::group_affinity_bytes(old))
                 .is_err()
         {
             return self.fail(teb, ERROR_NOACCESS, 0);
         }
+        let next = if mask == process { 0 } else { mask };
+        if thread.affinity != next {
+            thread.affinity = next;
+            drop(table);
+            self.hooks.signal();
+        }
         Ok(1)
+    }
+
+    /// Effective placement passed to native parallel dispatch. The ideal
+    /// processor remains only a hint; if affinity excludes it, the first
+    /// allowed worker is the deterministic fallback.
+    pub(crate) fn parallel_placement(
+        &self,
+        id: u32,
+        worker_mask: u64,
+    ) -> Option<(u64, Option<usize>)> {
+        let table = self.threads.lock().expect("guest thread table");
+        let thread = table.threads.get(&id)?;
+        let affinity = self.effective_affinity(thread) & worker_mask;
+        if affinity == 0 {
+            return None;
+        }
+        let ideal = u64::from(thread.ideal_processor);
+        let ideal = if ideal < 64 && affinity & (1 << ideal) != 0 {
+            Some(ideal as usize)
+        } else {
+            Some(affinity.trailing_zeros() as usize)
+        };
+        Some((affinity, ideal))
+    }
+
+    /// Blocked threads whose source-of-truth wait state can make progress now.
+    /// Parallel dispatch uses this after a service signal instead of retrying
+    /// every waiter. Types without a cheap exact readiness marker remain
+    /// conservative; object, SRW, barrier, mailslot, named-pipe/connect/transaction/call, condition,
+    /// address, sleep and APC waits are exact.
+    pub(crate) fn parallel_progress_waiters(&self) -> Vec<u32> {
+        enum WaitSnapshot {
+            Objects {
+                objects: Vec<Arc<Mutex<Waitable>>>,
+                all: bool,
+            },
+            Condition(SleepPhase),
+            Address(bool),
+            Sleep,
+            Mailslot(u64),
+            NamedPipe(String),
+            PipeConnect(u64),
+            PipeTransaction {
+                instance: u64,
+                server: bool,
+                epoch: u64,
+                written: bool,
+                write_len: usize,
+            },
+            PipeCall {
+                handle: u64,
+                written: bool,
+                key: String,
+                write_len: usize,
+            },
+            Threadpool {
+                target: Option<(u8, u64)>,
+                deadline: Option<u64>,
+            },
+            WinsockOverlapped(u64),
+            WinsockSocket {
+                handle: u64,
+                kind: WinsockWaitKind,
+            },
+            Srw {
+                lock: u64,
+                mode: SrwMode,
+                writer_ahead: bool,
+            },
+            Barrier,
+            Conservative,
+        }
+
+        let now = self.clock.performance_count();
+        // The thread table may be acquired after the synchronization table in
+        // service callbacks, so never lock `synch` while this guard is alive.
+        // Snapshot compact scalar state and shared object ownership first,
+        // then evaluate object/synchronization locks outside it.
+        let snapshots = {
+            let table = self.threads.lock().expect("guest thread table");
+            table
+                .threads
+                .iter()
+                .filter(|(_, thread)| thread.suspend == 0)
+                .filter_map(|(&id, thread)| {
+                    let pending = table.waits.get(&thread.teb)?;
+                    let apc_ready = thread.apcs.iter().any(|apc| apc.special)
+                        || (thread.apc_alertable && !thread.apcs.is_empty());
+                    let expired = pending.deadline().is_some_and(|deadline| now >= deadline);
+                    let wait = match pending {
+                        Pending::Objects(wait) => WaitSnapshot::Objects {
+                            objects: wait.objects.clone(),
+                            all: wait.all,
+                        },
+                        Pending::Condition(sleep) => WaitSnapshot::Condition(sleep.phase),
+                        Pending::Address(wait) => WaitSnapshot::Address(wait.woken),
+                        Pending::Sleep(_) => WaitSnapshot::Sleep,
+                        Pending::Mailslot { slot, .. } => WaitSnapshot::Mailslot(*slot),
+                        Pending::NamedPipe { key, .. } => WaitSnapshot::NamedPipe(key.clone()),
+                        Pending::PipeConnect { instance } => WaitSnapshot::PipeConnect(*instance),
+                        Pending::PipeTransaction {
+                            instance,
+                            server,
+                            epoch,
+                            written,
+                            write_len,
+                        } => WaitSnapshot::PipeTransaction {
+                            instance: *instance,
+                            server: *server,
+                            epoch: *epoch,
+                            written: *written,
+                            write_len: *write_len,
+                        },
+                        Pending::PipeCall {
+                            handle,
+                            written,
+                            key,
+                            write_len,
+                            ..
+                        } => WaitSnapshot::PipeCall {
+                            handle: *handle,
+                            written: *written,
+                            key: key.clone(),
+                            write_len: *write_len,
+                        },
+                        Pending::Srw {
+                            lock, mode, ticket, ..
+                        } => WaitSnapshot::Srw {
+                            lock: *lock,
+                            mode: *mode,
+                            writer_ahead: *mode == SrwMode::Shared
+                                && table.writer_waits(*lock, thread.teb, *ticket),
+                        },
+                        Pending::WinsockOverlapped { overlapped } => {
+                            WaitSnapshot::WinsockOverlapped(*overlapped)
+                        }
+                        Pending::WinsockSocket { handle, kind } => WaitSnapshot::WinsockSocket {
+                            handle: *handle,
+                            kind: *kind,
+                        },
+                        Pending::SynchronizationBarrier => WaitSnapshot::Barrier,
+                        Pending::TaskQueue { .. } => WaitSnapshot::Conservative,
+                        Pending::Threadpool { target, deadline } => WaitSnapshot::Threadpool {
+                            target: *target,
+                            deadline: *deadline,
+                        },
+                    };
+                    Some((id, thread.teb, apc_ready || expired, wait))
+                })
+                .collect::<Vec<_>>()
+        };
+        snapshots
+            .into_iter()
+            .filter_map(|(id, teb, already_ready, wait)| {
+                let ready = already_ready
+                    || match wait {
+                        WaitSnapshot::Objects { objects, all } => {
+                            let owner = (self.process_id, teb);
+                            let readiness = objects.iter().map(|object| {
+                                object.lock().expect("guest waitable state").is_ready(owner)
+                            });
+                            if all {
+                                readiness.into_iter().all(|ready| ready)
+                            } else {
+                                readiness.into_iter().any(|ready| ready)
+                            }
+                        }
+                        WaitSnapshot::Condition(phase) => phase != SleepPhase::Asleep,
+                        WaitSnapshot::Address(woken) => woken,
+                        WaitSnapshot::Sleep => false,
+                        WaitSnapshot::Mailslot(slot) => super::mailslots::read_ready(self, slot),
+                        WaitSnapshot::NamedPipe(key) => super::named_pipes::wait_ready(self, &key),
+                        WaitSnapshot::PipeConnect(instance) => {
+                            super::named_pipes::connect_ready(self, instance)
+                        }
+                        WaitSnapshot::PipeTransaction {
+                            instance,
+                            server,
+                            epoch,
+                            written,
+                            write_len,
+                        } => super::named_pipes::transaction_ready(
+                            self, instance, server, epoch, written, write_len,
+                        ),
+                        WaitSnapshot::PipeCall {
+                            handle,
+                            written,
+                            key,
+                            write_len,
+                        } => super::named_pipes::call_ready(self, handle, written, &key, write_len),
+                        WaitSnapshot::Threadpool { target, deadline } => {
+                            super::threadpool::wait_ready(self, target, deadline)
+                        }
+                        WaitSnapshot::WinsockOverlapped(overlapped) => {
+                            super::winsock::overlapped_result_ready(self, overlapped)
+                        }
+                        WaitSnapshot::WinsockSocket { handle, kind } => {
+                            super::winsock::socket_wait_ready(self, handle, kind)
+                        }
+                        WaitSnapshot::Srw {
+                            lock,
+                            mode,
+                            writer_ahead,
+                        } => super::synch::srw_can_acquire(self, lock, mode, writer_ahead),
+                        WaitSnapshot::Barrier => {
+                            super::synch::synchronization_barrier_released(self, teb)
+                        }
+                        WaitSnapshot::Conservative => true,
+                    };
+                ready.then_some(id)
+            })
+            .collect()
+    }
+
+    /// Snapshot placement metadata for every thread in one table hold. Wake
+    /// publication uses this before making a blocked dispatch lease runnable,
+    /// so a waiter cannot re-enter dispatch with stale affinity.
+    pub(crate) fn parallel_all_placements(&self, worker_mask: u64) -> Vec<ParallelPlacementEntry> {
+        let table = self.threads.lock().expect("guest thread table");
+        table
+            .threads
+            .iter()
+            .map(|(&id, thread)| {
+                let affinity = self.effective_affinity(thread) & worker_mask;
+                let placement = (affinity != 0).then(|| {
+                    let ideal = u64::from(thread.ideal_processor);
+                    let ideal = if ideal < 64 && affinity & (1 << ideal) != 0 {
+                        Some(ideal as usize)
+                    } else {
+                        Some(affinity.trailing_zeros() as usize)
+                    };
+                    (affinity, ideal)
+                });
+                (id, placement)
+            })
+            .collect()
+    }
+
+    /// Atomically snapshot ready unsuspended threads and their placement while
+    /// the thread table is held once. The parallel runner must not call the
+    /// per-thread helper while iterating this table, as that would recursively
+    /// lock the same mutex.
+    pub(crate) fn parallel_ready_placements(
+        &self,
+        worker_mask: u64,
+    ) -> (usize, Vec<ParallelReadyPlacement>) {
+        let table = self.threads.lock().expect("guest thread table");
+        let count = table.threads.len();
+        let placements = table
+            .threads
+            .iter()
+            .filter(|(_, thread)| thread.suspend == 0 && matches!(thread.run, RunState::Ready))
+            .map(|(&id, thread)| {
+                let affinity = self.effective_affinity(thread) & worker_mask;
+                let placement = (affinity != 0).then(|| {
+                    let ideal = u64::from(thread.ideal_processor);
+                    let ideal = if ideal < 64 && affinity & (1 << ideal) != 0 {
+                        Some(ideal as usize)
+                    } else {
+                        Some(affinity.trailing_zeros() as usize)
+                    };
+                    (affinity, ideal)
+                });
+                (id, placement, thread.cpu.as_ref().map_or(0, |cpu| cpu.rip))
+            })
+            .collect();
+        (count, placements)
+    }
+
+    pub(crate) fn mark_current_processor(&self, id: u32, processor: usize) {
+        if let Some(thread) = self
+            .threads
+            .lock()
+            .expect("guest thread table")
+            .threads
+            .get_mut(&id)
+        {
+            thread.current_processor = processor as u32;
+        }
+    }
+
+    pub(crate) fn current_processor(&self, teb: u64) -> u32 {
+        let table = self.threads.lock().expect("guest thread table");
+        table
+            .id_of(teb)
+            .and_then(|id| table.threads.get(&id))
+            .map_or(0, |thread| thread.current_processor)
+    }
+
+    pub(crate) fn set_ideal_processor(
+        &self,
+        teb: u64,
+        handle: u64,
+        ideal: u64,
+    ) -> Result<u64, ExitReason> {
+        const MAXIMUM_PROCESSORS: u64 = 64;
+        const FAILED: u64 = u32::MAX as u64;
+        let (id, access) = match self.affinity_target(teb, handle) {
+            Ok(target) => target,
+            Err(error) => return self.fail(teb, error, FAILED),
+        };
+        if access & THREAD_SET_INFORMATION == 0 {
+            return self.fail(teb, ERROR_ACCESS_DENIED, FAILED);
+        }
+        if ideal != MAXIMUM_PROCESSORS && ideal >= u64::from(self.processor_count()) {
+            return self.fail(teb, ERROR_INVALID_PARAMETER, FAILED);
+        }
+        let mut table = self.threads.lock().expect("guest thread table");
+        let Some(thread) = table.threads.get_mut(&id) else {
+            return self.fail(teb, ERROR_ACCESS_DENIED, FAILED);
+        };
+        let previous = u64::from(thread.ideal_processor);
+        if ideal != MAXIMUM_PROCESSORS {
+            let next = ideal as u32;
+            if thread.ideal_processor != next {
+                thread.ideal_processor = next;
+                drop(table);
+                self.hooks.signal();
+            }
+        }
+        Ok(previous)
     }
 
     /// Change another thread's suspend count and return the previous one.
@@ -1429,6 +2015,161 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parallel_progress_waiters_follow_source_state_not_broadcasts() {
+        let state = ServicesState::new(Arc::new(super::super::MockClock::new(0)));
+        let memory = GuestMemory::new();
+        let mut main = CpuState::new(0x1000, 0x2000);
+        main.gs_base = 0x3000;
+        let main_id = state.attach_scheduler(&main, &memory).unwrap();
+        let object = Arc::new(Mutex::new(Waitable::Event {
+            manual_reset: true,
+            signaled: false,
+        }));
+        state.threads.lock().unwrap().waits.insert(
+            main.gs_base,
+            Pending::Objects(PendingWait {
+                objects: vec![Arc::clone(&object)],
+                all: false,
+                deadline: None,
+            }),
+        );
+        assert_eq!(state.parallel_progress_waiters(), Vec::<u32>::new());
+        object
+            .lock()
+            .unwrap()
+            .is_ready((state.process_id, main.gs_base));
+        match &mut *object.lock().unwrap() {
+            Waitable::Event { signaled, .. } => *signaled = true,
+            _ => unreachable!(),
+        }
+        assert_eq!(state.parallel_progress_waiters(), vec![main_id]);
+    }
+
+    #[test]
+    fn parallel_progress_waiters_distinguish_condition_sleep_and_apc_readiness() {
+        let state = ServicesState::new(Arc::new(super::super::MockClock::new(0)));
+        let memory = GuestMemory::new();
+        let mut main = CpuState::new(0x1000, 0x2000);
+        main.gs_base = 0x3000;
+        let main_id = state.attach_scheduler(&main, &memory).unwrap();
+        state.threads.lock().unwrap().waits.insert(
+            main.gs_base,
+            Pending::Condition(ConditionSleep {
+                variable: 0x5000,
+                lock: SleepLock::Section(0x6000),
+                deadline: None,
+                phase: SleepPhase::Asleep,
+                ticket: 0,
+            }),
+        );
+        assert_eq!(state.parallel_progress_waiters(), Vec::<u32>::new());
+        state.threads.lock().unwrap().waits.insert(
+            main.gs_base,
+            Pending::Condition(ConditionSleep {
+                variable: 0x5000,
+                lock: SleepLock::Section(0x6000),
+                deadline: None,
+                phase: SleepPhase::Woken,
+                ticket: 0,
+            }),
+        );
+        assert_eq!(state.parallel_progress_waiters(), vec![main_id]);
+
+        state
+            .threads
+            .lock()
+            .unwrap()
+            .waits
+            .insert(main.gs_base, Pending::Sleep(None));
+        assert_eq!(state.parallel_progress_waiters(), Vec::<u32>::new());
+        let mut table = state.threads.lock().unwrap();
+        let thread = table.threads.get_mut(&main_id).unwrap();
+        thread.apcs.push_back(super::super::apc::PendingApc {
+            kind: super::super::apc::ApcKind::User,
+            special: true,
+            entry: 0x7000,
+            args: [0; 4],
+        });
+        drop(table);
+        assert_eq!(state.parallel_progress_waiters(), vec![main_id]);
+    }
+
+    #[test]
+    fn parallel_progress_waiters_track_srw_and_barrier_readiness_exactly() {
+        let state = ServicesState::new(Arc::new(super::super::MockClock::new(0)));
+        let mut memory = GuestMemory::new();
+        memory
+            .map_region(0x6000, 0x1000, MemoryPermissions::READ_WRITE)
+            .unwrap();
+        let mut main = CpuState::new(0x1000, 0x2000);
+        main.gs_base = 0x3000;
+        let main_id = state.attach_scheduler(&main, &memory).unwrap();
+
+        // An exclusive SRW waiter cannot progress while another owner holds
+        // the lock, and becomes an exact candidate when the owner releases it.
+        super::super::synch::initialize_srw(&state, &mut memory, 0x6000).unwrap();
+        assert!(
+            super::super::synch::try_acquire_srw(
+                &state,
+                &mut memory,
+                0x6000,
+                0x4000,
+                SrwMode::Exclusive,
+            )
+            .unwrap()
+        );
+        state.threads.lock().unwrap().waits.insert(
+            main.gs_base,
+            Pending::Srw {
+                lock: 0x6000,
+                mode: SrwMode::Exclusive,
+                ticket: 0,
+                deadline: None,
+            },
+        );
+        assert_eq!(state.parallel_progress_waiters(), Vec::<u32>::new());
+        super::super::synch::release_srw(&state, &mut memory, 0x6000, 0x4000, SrwMode::Exclusive)
+            .unwrap();
+        assert_eq!(state.parallel_progress_waiters(), vec![main_id]);
+
+        // A barrier waiter is not a candidate for unrelated signals; only the
+        // generation completion represented in synchronization state is one.
+        state.threads.lock().unwrap().waits.remove(&main.gs_base);
+        super::super::synch::initialize_synchronization_barrier(
+            &state,
+            &mut memory,
+            0x3000,
+            0x6100,
+            2,
+            0,
+        )
+        .unwrap();
+        assert!(matches!(
+            super::super::synch::enter_synchronization_barrier(
+                &state,
+                &mut memory,
+                main.gs_base,
+                0x6100,
+                0,
+            ),
+            Err(ExitReason::GuestBlocked)
+        ));
+        assert_eq!(state.parallel_progress_waiters(), Vec::<u32>::new());
+        assert_eq!(
+            super::super::synch::enter_synchronization_barrier(
+                &state,
+                &mut memory,
+                0x4000,
+                0x6100,
+                0,
+            )
+            .unwrap(),
+            1
+        );
+        assert_eq!(state.parallel_progress_waiters(), vec![main_id]);
+    }
 
     #[test]
     fn shutdown_caller_stays_mapped_until_scheduler_reclaims_it() {

@@ -11,6 +11,7 @@ use super::{ERROR_INVALID_PARAMETER, ServicesState};
 use crate::cpu::{CPUID_CMPXCHG16B, CPUID_CX8, CPUID_TSC, ExitReason};
 
 use crate::memory::{ALLOCATION_GRANULARITY, DYNAMIC_BUDGET, GuestMemory, MemoryError};
+use std::sync::atomic::Ordering;
 
 const PROCESSOR_ARCHITECTURE_AMD64: u16 = 9;
 const PROCESSOR_AMD_X8664: u32 = 8664;
@@ -42,6 +43,62 @@ pub struct GuestSystemProfile {
 impl Default for GuestSystemProfile {
     fn default() -> Self {
         Self { processors: 1 }
+    }
+}
+
+impl ServicesState {
+    /// Logical processors currently exposed in the one guest processor group.
+    pub(crate) fn processor_count(&self) -> u32 {
+        let parallel = self.parallel_processors.load(Ordering::SeqCst);
+        if parallel != 0 {
+            parallel
+        } else {
+            self.guest_profile.processors.clamp(1, 64)
+        }
+    }
+
+    /// Bits of the currently exposed processors. Bit zero is the first logical
+    /// parallel worker while the opt-in parallel topology is active.
+    pub(crate) fn system_processor_mask(&self) -> u64 {
+        let processors = self.processor_count();
+        u64::MAX >> (64 - processors)
+    }
+
+    /// Effective process affinity. Zero is stored only as the unrestricted
+    /// sentinel so enlarging the parallel topology does not accidentally keep
+    /// an unrestricted process confined to processor zero.
+    pub(crate) fn process_affinity_mask(&self) -> u64 {
+        let explicit = self.process_affinity.load(Ordering::SeqCst);
+        if explicit == 0 {
+            self.system_processor_mask()
+        } else {
+            explicit & self.system_processor_mask()
+        }
+    }
+
+    /// Apply a validated process affinity to every thread. Windows documents
+    /// that a changed process affinity is applied to the process's threads;
+    /// the zero per-thread sentinel means exactly that inherited mask.
+    pub(crate) fn apply_process_affinity(&self, mask: u64) {
+        self.process_affinity.store(mask, Ordering::SeqCst);
+        let mut table = self.threads.lock().expect("guest thread table");
+        for thread in table.threads.values_mut() {
+            thread.affinity = 0;
+        }
+        drop(table);
+        self.hooks.signal();
+    }
+
+    /// Select the temporary logical topology of the opt-in parallel runner,
+    /// returning the previous override for restoration when no guest is running.
+    pub(crate) fn enter_parallel_topology(&self, processors: usize) -> u32 {
+        debug_assert!((1..=64).contains(&processors));
+        self.parallel_processors
+            .swap(processors as u32, Ordering::SeqCst)
+    }
+
+    pub(crate) fn leave_parallel_topology(&self, previous: u32) {
+        self.parallel_processors.store(previous, Ordering::SeqCst);
     }
 }
 
@@ -231,8 +288,8 @@ fn write_system_info(
     memory: &mut GuestMemory,
     address: u64,
 ) -> Result<(), ExitReason> {
-    let processors = state.guest_profile.processors.clamp(1, 64);
-    let mask = u64::MAX >> (64 - processors);
+    let processors = state.processor_count();
+    let mask = state.system_processor_mask();
     let mut info = [0u8; 48];
     info[0..2].copy_from_slice(&PROCESSOR_ARCHITECTURE_AMD64.to_le_bytes());
     info[4..8].copy_from_slice(&GUEST_PAGE_SIZE.to_le_bytes());
@@ -444,22 +501,44 @@ pub(super) fn get_system_time_typed(
     Ok(0)
 }
 
-pub(super) fn get_current_processor_number_typed() -> Result<u64, ExitReason> {
-    Ok(0)
+pub(super) fn get_current_processor_number_typed(
+    state: &ServicesState,
+    teb: u64,
+) -> Result<u64, ExitReason> {
+    Ok(u64::from(state.current_processor(teb)))
+}
+
+pub(super) fn get_current_processor_number_ex_typed(
+    state: &ServicesState,
+    memory: &mut GuestMemory,
+    teb: u64,
+    output: u64,
+) -> Result<(), ExitReason> {
+    let number = state.current_processor(teb);
+    // PROCESSOR_NUMBER is four bytes on Win64: WORD Group, BYTE Number,
+    // BYTE Reserved. Xenora exposes one processor group.
+    memory.write_u16(output, 0).map_err(fault)?;
+    memory.write_u8(output + 2, number as u8).map_err(fault)?;
+    memory.write_u8(output + 3, 0).map_err(fault)?;
+    Ok(())
 }
 
 pub(super) fn set_thread_affinity_mask_typed(
     state: &ServicesState,
     teb: u64,
+    thread: u64,
     mask: u64,
 ) -> Result<u64, ExitReason> {
-    if mask == 0 || mask & !1 != 0 {
-        // Zero is invalid, and bits outside the one processor never
-        // overlap the process affinity mask.
-        return state.fail(teb, ERROR_INVALID_PARAMETER, 0);
-    }
-    // The previous mask is one: the only processor there is.
-    Ok(1)
+    state.set_thread_affinity(teb, thread, mask)
+}
+
+pub(super) fn set_thread_ideal_processor_typed(
+    state: &ServicesState,
+    teb: u64,
+    thread: u64,
+    ideal: u64,
+) -> Result<u64, ExitReason> {
+    state.set_ideal_processor(teb, thread, ideal)
 }
 
 pub(super) fn global_memory_status_ex_typed(
@@ -523,8 +602,28 @@ pub(super) fn get_process_affinity_mask_typed(
         // Only the current process exists.
         return state.fail(teb, ERROR_INVALID_HANDLE, 0);
     }
-    memory.write_u64(process_mask, 1).map_err(fault)?;
-    memory.write_u64(system_mask, 1).map_err(fault)?;
+    memory
+        .write_u64(process_mask, state.process_affinity_mask())
+        .map_err(fault)?;
+    memory
+        .write_u64(system_mask, state.system_processor_mask())
+        .map_err(fault)?;
+    Ok(1)
+}
+
+pub(super) fn set_process_affinity_mask_typed(
+    state: &ServicesState,
+    teb: u64,
+    process: u64,
+    mask: u64,
+) -> Result<u64, ExitReason> {
+    if process != u64::MAX {
+        return state.fail(teb, ERROR_INVALID_HANDLE, 0);
+    }
+    if mask == 0 || mask & !state.system_processor_mask() != 0 {
+        return state.fail(teb, ERROR_INVALID_PARAMETER, 0);
+    }
+    state.apply_process_affinity(mask);
     Ok(1)
 }
 
@@ -540,10 +639,13 @@ pub(super) fn get_windows_directory_typed(
     write_directory(memory, buffer, capacity, path).map_err(fault)
 }
 
-pub(super) fn get_active_processor_count_typed(group: u64) -> Result<u64, ExitReason> {
+pub(super) fn get_active_processor_count_typed(
+    state: &ServicesState,
+    group: u64,
+) -> Result<u64, ExitReason> {
     let group = group as u32;
     if group == 0 || group == ALL_PROCESSOR_GROUPS {
-        Ok(1)
+        Ok(u64::from(state.processor_count()))
     } else {
         Ok(0)
     }
@@ -596,7 +698,9 @@ pub(super) fn get_logical_processor_information_ex_typed(
             .map_err(fault)?;
         // flags and efficiency class zero, twenty reserved bytes zero.
         memory.write_u16(at + 30, 1).map_err(fault)?; // one group affinity
-        memory.write_u64(at + 32, 1).map_err(fault)?; // mask: processor 0
+        memory
+            .write_u64(at + 32, state.system_processor_mask())
+            .map_err(fault)?;
         memory.write_u16(at + 40, 0).map_err(fault)?; // group zero
         at += PROCESSOR_ENTRY_SIZE;
     }
@@ -628,7 +732,9 @@ pub(super) fn get_logical_processor_information_typed(
     .enumerate()
     {
         let at = buffer + index as u64 * LEGACY_PROCESSOR_ENTRY_SIZE;
-        memory.write_u64(at, 1).map_err(fault)?; // processor mask
+        memory
+            .write_u64(at, state.system_processor_mask())
+            .map_err(fault)?;
         memory.write_u32(at + 8, relationship).map_err(fault)?;
         // The union's active member starts at offset 16. SMT is
         // off for the single core; the NUMA node is node zero.

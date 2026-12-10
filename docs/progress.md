@@ -10,6 +10,8 @@ reproducible tests, not by estimated game compatibility percentages.
 - **Decoded forms** counts rows marked decoded in the [status registry](status.toml), out of all rows in that reviewed gfx1030 instruction inventory.
 - **Accepted Metal forms** counts rows with accepted native fixture readback, over the same inventory. See the [form-by-form results](shaders/instruction-coverage.md) and [implementation checkpoint](testing/phase-02-baseline.md#implementation-checkpoint) for class A evidence from Apple M5.
 
+- Address waits now serialize comparison and parking against same-address wake publication, closing the local lost-wakeup race; broader cross-core x86 memory-order certification remains separately bounded.
+
 ## Feature status
 
 <!-- status:features:start -->
@@ -43,7 +45,7 @@ reproducible tests, not by estimated game compatibility percentages.
 | guest-process-ipc | arm64 macOS, synthetic PE32+ x86-64 guest | implemented | local-dbt-and-interpreter-witness-passed | not-applicable |  | Bounded synthetic session with up to 64 concurrent scheduled processes and 1,024 lifetime child launches, one job per member, and no arbitrary executable launch, cross-session global namespace, remote pipes or Windows commit-charge accounting. Original PE32+ witness passed locally at quanta 1 and 64 under both CPU engines. Independent acceptance pending. Xbox and game execution unsupported. |
 | guest-cng-aes-pbkdf2 | arm64 macOS | implemented | local-dbt-and-interpreter-witness-passed | not-applicable |  | No CFB block padding, other CFB segment sizes, CCM, chained GCM, HMAC-MD5 PBKDF2, key import/export or algorithm pseudo-handles for these paths. PBKDF2 is bounded to 2^24 iteration-blocks per call. Padding failure status, padded-decrypt size queries and updated IV bytes are not compared with Windows. Cipher round keys and HMAC states are not wiped, and no side-channel claim is made. Independent acceptance remains pending. |
 | guest-cng-ncrypt-pkcs12 | ARM64 macOS host, synthetic PE32+ x86-64 guest | implemented | local-core-dbt-and-interpreter-witness-passed | not-applicable | A | RSA 2048/3072, ECDSA/ECDH P-256/P-384 and X25519 agreement with RFC key formats. PFX/CMS profiles bounded; legacy CryptoAPI translation, generic Windows X25519 ECC blob encoding, hardware key storage, actual Windows persistence, constant-time assurance, Windows or Xbox comparison and game execution unsupported or unverified. Independent acceptance pending. |
-| guest-threadpool-callbacks | arm64 macOS, synthetic PE32+ x86-64 guest | implemented | local-dbt-and-interpreter-witness-passed | not-applicable |  | Cooperative single-threaded callback execution only. Pool priorities and thread limits are bounded metadata, callbacks do not run in parallel or preempt guest code, wait objects poll at scheduler boundaries, and no Windows scheduling, timer-console behavior, Xbox execution or commercial-title compatibility is claimed. Independent acceptance remains pending. |
+| guest-threadpool-callbacks | arm64 macOS, synthetic PE32+ x86-64 guest | implemented | local-dbt-and-interpreter-witness-passed | not-applicable |  | Cooperative single-threaded callback execution only. Pool priorities, thread limits and legacy timer execution flags are bounded metadata, callbacks do not run in parallel, overlap themselves or preempt guest code, wait objects poll at scheduler boundaries, and no Windows scheduling, timer-console behavior, Xbox execution or commercial-title compatibility is claimed. Independent acceptance remains pending. |
 | guest-tls-x509-sspi | ARM64 macOS, synthetic PE32+ x86-64 guest | implemented | local-core-dbt-and-interpreter-witness-passed | not-applicable | A | Bounded DER, X.509, PKCS#7, PE and SSPI profiles. Original synthetic credentials and peers. Variable-time asymmetric arithmetic, no host trust or external sockets, network revocation, general-purpose TLS library, Windows or Xbox comparison, protected content or game execution. Independent acceptance pending. |
 | guest-shell-paths | arm64 macOS, synthetic PE32+ x86-64 guest | implemented | local-dbt-and-interpreter-witness-passed | not-applicable | A | MAX_PATH semantics only for the shlwapi subset; the PathCch flags other than PATHCCH_ALLOW_LONG_PATHS, PATHCCH_DO_NOT_NORMALIZE_SEGMENTS, PATHCCH_ENSURE_IS_EXTENDED_LENGTH_PATH and PATHCCH_ENSURE_TRAILING_SLASH are accepted and ignored; known folders are a fixed public table for the synthetic profile and no host directory is created. Case folding is ASCII-only, PathIsDirectoryEmpty is deliberately absent, and no Windows or Xbox comparison, real package mount or commercial-title compatibility is claimed. Independent acceptance remains pending. |
 | dxbc-sm5-and-guest-reflection | ARM64 macOS, SM5.0 DXBC and original PE32+ x86-64 guest | implemented | local-cpu-metal-and-guest-witness-passed | verified on Apple M1 Max | A | Original synthetic profile and one Apple M1 Max GPU. Bounded compute and raster workloads, limited resource and operator combinations, CPU preflight of concrete inputs, partial legacy metadata and public COM operations. Compiler-specific test parts remain unsupported. HLSL compilation is a separate partial feature; no independent Windows, Xbox or game execution evidence. Maintainer acceptance pending. |
@@ -133,12 +135,30 @@ Ready callbacks
 advance at explicit threadpool waits and at cooperative service wait/yield
 boundaries, so a callback can signal an event that the submitting thread is
 already waiting on; timer and finite wait deadlines participate in scheduler
-wakeups. An original PE32+ witness passes locally on the ARM64 DBT at quanta 1
+wakeups. Timer drains also regard an already running callback as outstanding
+and completion updates publish scheduler reevaluation for parallel workers. An original PE32+ witness passes locally on the ARM64 DBT at quanta 1
 and 64 and on the x86-64 interpreter. This remains a synthetic cooperative
 model: callbacks do not execute in parallel or preempt guest code, pool thread
 limits do not create host workers, wait objects poll at scheduler boundaries,
 and no Windows or Xbox scheduling fidelity is claimed. Independent acceptance
 is pending.
+
+## Legacy guest timer queues
+
+The legacy timer-queue services now have distinct bounded queue and timer
+handles rather than aliases of the modern threadpool objects. Runtime coverage
+pins the `WAITORTIMERCALLBACK` argument order, default and explicit queues,
+immediate one-shot execution, periodic re-arming, live-timer changes and the
+successful no-op change of an expired one-shot. Deletion cancels future pending
+callbacks, retains a matured callback long enough to run, implements the
+documented `ERROR_IO_PENDING` result for notification-less deletion with
+outstanding callbacks, supports completion events with correct object lifetime,
+and provides scheduler-backed synchronous completion waits for
+`INVALID_HANDLE_VALUE`. Unit coverage exercises deletion while callbacks are
+running. The underlying execution model remains Xenora's cooperative
+threadpool pump: callbacks are not parallel host work, do not overlap one
+another, and legacy execution flags/maximum-thread metadata do not alter host
+scheduling. Windows comparison and independent acceptance remain pending.
 
 ## Guest WinRT system classes
 
@@ -334,9 +354,47 @@ with fences, on a software reference and native Metal. Its shaders are authored
 for Xenora; it translates no console shader and shows nothing about Xbox
 hardware.
 
+## Guest user APCs and alertable waits
+
+`QueueUserAPC`, `QueueUserAPC2`, `NtQueueApcThread` and `NtTestAlert` are backed by a bounded per-thread FIFO. Scheduler injection executes user APCs with the complete interrupted CPU context restored before the originating service is retried. Ordinary routines require an alertable boundary; the documented `QueueUserAPC2` special-user form may preempt at scheduler boundaries. `SleepEx`, `WaitForSingleObjectEx`, `WaitForMultipleObjectsEx`, `SignalObjectAndWait`, alertable `GetQueuedCompletionStatusEx` and alertable `WSAWaitForMultipleEvents` report the I/O-completion result when APC delivery interrupts them. The original freestanding PE32+ witness passes locally in the interpreter, cooperative ARM64 DBT at quanta 1 and 64, and the opt-in parallel DBT scheduler with four workers. Recursive alertable waits nested inside an APC, genuinely pending regular-file I/O, Windows comparison and independent acceptance remain pending.
+
+## Selective parallel wait wakeups
+
+The first combined APC/overlapped-I/O torture witness is now an original freestanding Clang/LLD PE32+ executable: a concurrent writer completes a pending named-pipe `ReadFileEx`, completion arguments and nested user-APC order are checked at an alertable wait, and overlapped cancellation publishes the aborted result. The witness passes in the interpreter, DBT quanta 1/64 and four parallel workers; it is a synthetic scheduling witness, not Windows equivalence evidence.
+
+The SMP threadpool torture witness adds four affinity-placed guest lanes racing through work drains and staggered timer drains. It proves once-only callback completion, exact context/object identity and valid logical-processor execution in the interpreter, DBT quanta 1/64 and four parallel workers. Because threadpool callbacks have no lane ownership and any cooperative pump boundary may execute ready work, the witness intentionally does not claim execution on the draining lane or true host-worker parallelism.
+
+The mailslot/transactional-pipe torture witness overlaps an eight-datagram FIFO mailslot stream with a cross-thread `CallNamedPipeA` message-pipe transaction. It validates datagram ordering, exact byte counts, request/response payloads and thread completion in the interpreter, DBT quanta 1/64 and four parallel workers. The witness exercises Xenora scheduling and IPC state only; it is not Windows equivalence evidence.
+
+Parallel service signals no longer retry every blocked guest thread indiscriminately. The scheduler inspects the authoritative service wait state after a signal: object waits examine their captured event/semaphore/mutex/thread objects, condition-variable and address waiters use persistent wake marks, expired deadlines remain retryable, and APCs are considered only when their ordinary-alertable or special-user delivery rules permit injection. SRW waits now mirror their acquisition predicate, including the shared-reader/writer fairness ticket, synchronization-barrier waits become candidates only after generation publication, mailslot reads inspect the exact server datagram queue, and WaitNamedPipe waits inspect availability for their exact pipe name. Blocking ConnectNamedPipe retries also capture their exact server instance, so only a connected client epoch on that instance makes the parallel lease runnable. Threadpool timer and I/O callback drains carry typed object targets. I/O drains no longer use a one-millisecond polling retry, timer drains account for already running callbacks as well as future deadlines, and state mutation/completion publishes reevaluation after the waiter is visible. Blocking `WSAGetOverlappedResult` retries also publish their exact overlapped operation and use publication/recheck so completion cannot race waiter visibility. Blocking socket reads, stream writes and accepts now carry their exact socket handle and operation kind, with readiness derived from the loopback receive queue, orderly-close state, flow-control window or accept backlog; close and terminal-error states are retryable so the service can report them. Wait families without a cheap exact readiness predicate—task queues and the remaining wait-object/cleanup/legacy threadpool waits—remain conservative and are still retried. This is a scheduling-precision improvement, not proof of realtime wake ordering; the unresolved cross-core memory model, complete per-family targeting and independent validation remain pending.
+
+## SMP processor affinity and placement
+
+The opt-in parallel runner temporarily exposes its logical worker count as the guest's active group-zero processor topology while a parallel guest session is attached; the deterministic cooperative default still reports the configured profile, normally one processor. Process affinity is validated against the active system mask and applied to existing threads, while per-thread affinity must be a nonempty subset of it. `Get/SetThreadGroupAffinity`, `SetThreadIdealProcessor`, `GetCurrentProcessorNumber` and `GetCurrentProcessorNumberEx` use the same group-zero model. Native dispatch receives synchronized hard affinity masks and uses the ideal processor only as an equal-priority tie-break. A freestanding Clang/LLD PE32+ witness pins two threads to logical processors 2 and 3 and passes with four native workers; focused runtime and dispatch tests pass locally. Detached direct startup again treats the current-thread pseudo-handle as valid for group-affinity queries even though it has no scheduler registration; setting the complete process mask is the no-op inherited state, while unrepresentable restrictions remain refused. Changes do not preempt an already executing bounded slice, multiple processor groups and host physical topology remain unmodeled, the unresolved parallel cross-core memory-ordering boundary is unchanged, and Windows comparison or independent acceptance remains pending.
+
+## Threadpool I/O completion objects
+
+`CreateThreadpoolIo` through `CloseThreadpoolIo` are implemented for overlapped named pipes and Winsock sockets. Armed start notifications are consumed exactly once by completions, callbacks carry the original overlapped/error/byte-count values using the six-argument Win64 ABI, cancellation suppresses an unconsumed notification, and FILE_SKIP_COMPLETION_PORT_ON_SUCCESS suppresses an immediate-success socket callback. Callbacks still use the documented cooperative pump rather than parallel host workers; regular-file binding remains a boundary.
+
+## Pending overlapped named-pipe I/O
+
+Overlapped named-pipe connect, read and write operations now use a bounded process-local pending-operation registry rather than failing every nonzero `OVERLAPPED`. Submission writes `STATUS_PENDING`, completion writes the final status and byte count, valid events are signaled, IOCP associations reserve completion capacity, and the documented `hEvent` low bit suppresses the port packet. `GetOverlappedResult` and `GetOverlappedResultEx` report completion, `ERROR_IO_INCOMPLETE`, cancellation errors and scheduler-backed timeout waits; `CancelIo` is restricted to the initiating guest thread while `CancelIoEx` may cancel matching operations across threads. Pipe `ReadFileEx` and `WriteFileEx` return successful submission and queue their completion routines as I/O-completion APCs. The regular synthetic-file forms transfer immediately at their explicit offsets and then queue the same completion APCs. Thread exit cancels pending pipe operations initiated by that thread, and `CancelSynchronousIo` wakes a thread blocked in a synchronous anonymous or named-pipe transfer with `ERROR_OPERATION_ABORTED`. Focused runtime tests pass locally. Genuinely pending regular-file operations, synchronous cancellation of other device classes, Windows comparison and independent acceptance remain pending.
+
+## Transactional named pipes
+
+`TransactNamedPipe` combines one complete message write and one message response read for local duplex message pipes in message-read mode. The synchronous form carries its write/read phase in scheduler-visible state, so a retry cannot enqueue the request twice; `CancelSynchronousIo` can abort the blocked transfer after the request becomes visible. The overlapped form is a first-class operation in the bounded pending-I/O registry, advancing through write and response-read phases at scheduler boundaries and participating in event signaling, IOCP completion, cancellation and `GetOverlappedResult`. `CallNamedPipeA/W` implement the documented wait/open/transact/close sequence, including `NMPWAIT_NOWAIT`, default, finite and infinite availability waits, byte-pipe rejection and temporary-client closure. Focused runtime coverage passes locally, including a cross-thread round trip, short responses, overlapped completion and validation failures. Anonymous-pipe transaction handles, remote pipes, immediate synchronous completion of overlapped pipe operations, Windows comparison and independent acceptance remain pending.
+
+## Win32 synchronization barriers
+
+`InitializeSynchronizationBarrier`, `EnterSynchronizationBarrier` and `DeleteSynchronizationBarrier` implement bounded process-local barrier generations using the opaque 32-byte Win64 cell. A two-thread scheduler witness confirms that both entrants release and exactly the last arrival returns TRUE; validation coverage includes invalid counts and flags. Spin-count fidelity, deletion safety beyond normal phased use, Windows comparison and independent acceptance remain pending.
+
+## Local mailslots
+
+`CreateMailslotA/W`, `GetMailslotInfo` and `SetMailslotInfo` implement a bounded local mailslot model. A live local name has one server queue; duplicated server handles share that queue, old clients remain bound to the deleted instance after final server closure, and local clients open the same `\\.\mailslot\...` path through `CreateFileA/W` with write access and the documented read-sharing flag. Client writes queue complete datagrams atomically in FIFO order, including empty datagrams, while server reads consume exactly one datagram. A short read fails with `ERROR_INSUFFICIENT_BUFFER` and leaves the datagram queued. Finite and infinite empty-queue reads park in the guest scheduler and are released by writes or their deadline; a zero timeout returns immediately. Focused runtime coverage passes locally, including narrow/wide round trips, finite timeout expiry and a writer waking a blocked reader at cooperative quanta 1 and 64. Remote or domain broadcast collection, overlapped mailslot I/O, security-descriptor/inheritance fidelity, Windows comparison and independent acceptance remain pending.
+
 ## Winsock overlapped loopback
 
-The process-local Winsock loopback now supports bounded overlapped send and receive operations, socket IOCP association, `WSAGetOverlappedResult`, cancellation/close completion, and the `AcceptEx`, `ConnectEx` and `GetAcceptExSockaddrs` extension-function path. Original PE32+ witnesses pass through the cooperative scheduler under both the ARM64 DBT and the x86-64 interpreter at quanta 1 and 64, and through the experimental opt-in native parallel DBT scheduler with two workers at the same quanta. This remains loopback-only research behavior: no host socket, external network route, APC completion routine, production multicore networking, Windows comparison or Xbox execution is claimed.
+The process-local Winsock loopback now supports bounded overlapped send and receive operations, socket IOCP association, `WSAGetOverlappedResult`, cancellation/close completion, and the `AcceptEx`, `ConnectEx` and `GetAcceptExSockaddrs` extension-function path. Original PE32+ witnesses pass through the cooperative scheduler under both the ARM64 DBT and the x86-64 interpreter at quanta 1 and 64, and through the experimental opt-in native parallel DBT scheduler with two workers at the same quanta. This remains loopback-only research behavior. Overlapped send/receive completion routines are represented as I/O-completion APCs for their initiating thread, including routines for operations that complete immediately; the event field is ignored in that form and an IOCP-associated socket rejects the mutually exclusive completion-routine form. No host socket, external network route, production multicore networking, Windows comparison or Xbox execution is claimed.
 
 ## Local XUser and XGameSave persistence
 
@@ -691,8 +749,11 @@ unimplemented. See
   because their operand is decoded inside the interpreter. Before it can be
   treated as a production multicore runtime it still needs a realtime in-block
   executable-memory mutation retirement gate with direct-link re-enablement,
-  service-side per-thread priority/affinity recording (the dispatch layer
-  already honors both), and independent validation. Workers now park
+  slice-boundary rather than realtime affinity migration, incomplete
+  wait-family-specific targeted wakeups, and independent validation.
+  Service-side affinity and ideal-processor metadata now feed native dispatch,
+  and exact object/condition/address/APC wait states limit needless retries.
+  Workers now park
   reactively on the dispatch condition variable instead of polling, the audio
   pump is integrated through deadline-tightened parking, package startup
   accepts `--parallel-workers`, and an adversarial cross-thread code-patching

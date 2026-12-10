@@ -754,6 +754,9 @@ pub struct DbtEngine {
     /// are stored, and every restored block is verified before publication.
     persistent_cache: Option<PersistentTranslationCache>,
     cache_identity: Option<CacheIdentity>,
+    /// Directory the cache was opened from, kept so parallel workers can open
+    /// their own handles on the same store.
+    cache_dir: Option<std::path::PathBuf>,
     last_persistent_cache_error: Option<String>,
 }
 
@@ -789,6 +792,7 @@ impl DbtEngine {
             exited: None,
             persistent_cache: None,
             cache_identity: None,
+            cache_dir: None,
             last_persistent_cache_error: None,
         })
     }
@@ -828,9 +832,21 @@ impl DbtEngine {
         engine.rip_hash_prediction = false;
         engine.profiling = self.profiling;
         engine.import_registry = self.import_registry.clone();
-        // Persistent-cache state and identity stay worker-local/disabled. Sharing
-        // one host cache file or validation stream across native workers is not
-        // part of this experimental boundary.
+        // Multi-worker translation sharing: each worker opens its own handle
+        // on the same bounded directory. The store coordinates concurrent
+        // access with file locks and atomic renames, every restored block is
+        // re-verified against the guest bytes and re-derived from a fresh
+        // translation before publication, and a block one worker publishes
+        // spares the others the translation.
+        if let (Some(dir), Some(identity)) = (&self.cache_dir, &self.cache_identity)
+            && let Ok(cache) = crate::dbt_cache::PersistentTranslationCache::open(
+                dir,
+                crate::dbt_cache::CacheLimits::default(),
+            )
+        {
+            engine.attach_persistent_cache(cache, identity.clone());
+            engine.cache_dir = Some(dir.clone());
+        }
         Ok(engine)
     }
 
@@ -926,11 +942,31 @@ impl DbtEngine {
         self.last_persistent_cache_error = None;
     }
 
+    /// Open the bounded on-disk translation cache at `dir` and attach it with
+    /// the identity derived from the guest image bytes. Every concurrent or
+    /// later handle on the same directory coordinates through the cache's file
+    /// locks; entries written by other processes are fully verified before use.
+    pub fn attach_jit_cache_dir(
+        &mut self,
+        dir: impl AsRef<std::path::Path>,
+        guest_code: &[u8],
+    ) -> Result<(), crate::dbt_cache::CacheError> {
+        let cache = crate::dbt_cache::PersistentTranslationCache::open(
+            dir.as_ref(),
+            crate::dbt_cache::CacheLimits::default(),
+        )?;
+        let identity = crate::dbt_cache::default_identity(guest_code);
+        self.attach_persistent_cache(cache, identity);
+        self.cache_dir = Some(dir.as_ref().to_path_buf());
+        Ok(())
+    }
+
     /// Stop using a persistent cache. Already published blocks in the in-memory
     /// code cache are unaffected.
     pub fn detach_persistent_cache(&mut self) {
         self.persistent_cache = None;
         self.cache_identity = None;
+        self.cache_dir = None;
     }
 
     /// Stable benchmark seam: process-local cache counters, or `None` when no
@@ -1447,16 +1483,26 @@ impl DbtEngine {
                 guest_memory_calls: 0,
                 profile_helpers: self.profiling,
                 vector_scratch: [0; 2],
+                atomic_guard: None,
+                atomic_executable: 0,
                 return_stack: &mut return_stack,
                 hash_targets: hash_targets.as_ptr(),
                 hash_probes: 0,
                 hash_followed: 0,
                 flag_spills_elided: 0,
+                // SAFETY: momentary field read; the memory object outlives
+                // the table it owns, which outlives this invocation.
+                fast_tlb: unsafe { (&*memory).fast_tlb.base() },
             };
 
             self.metrics.dbt_dispatches += 1;
             let cpu_raw_ptr = cpu as *mut CpuState as *mut u64;
             let dispatch_started = self.profiling.then(Instant::now);
+            // The announcement outlives every inline fast-memory access of
+            // the native call: structural mutation waits for it, so backing
+            // storage the table points at can never be freed or moved while
+            // translated code is inside it.
+            let _execution_announcement = shared_memory.then(crate::parallel::Announcement::new);
             let insns_in_block = unsafe { block_fn(cpu_raw_ptr, &mut ctx) };
             if let Some(started) = dispatch_started {
                 self.profile.dispatch_ns += started.elapsed().as_nanos();
@@ -1941,6 +1987,34 @@ fn decode_block(
         }
         rip = insn.next_rip();
         decoded.push(insn);
+        // Intra-block self-modifying code: when any byte of this instruction
+        // is writable, an earlier memory-writing instruction in the same
+        // block could mutate it — dynamically, after the whole block was
+        // decoded — and x86 requires the write to be observed. The mutation
+        // epoch only re-verifies translations at dispatch boundaries, so the
+        // block must end before execution can reach writable code bytes.
+        // Truncation is target-side, so every writing form — stores, RMWs,
+        // string operations, pushes and calls alike — is covered without
+        // knowing which instructions write: either no byte of the block is
+        // writable and no write can mutate it, or the block ends before the
+        // writable bytes. A writable first instruction forms a
+        // single-instruction block, which is exact: its own writes complete
+        // before the exit. Non-writable code — the common case — is
+        // unaffected. The per-byte scan runs once per translation.
+        if (insn.rip..insn.next_rip()).any(|address| memory.can_write(address, 1)) {
+            if decoded.len() == 1 {
+                break;
+            }
+            let tail = decoded.pop().expect("more than one instruction");
+            rip = tail.rip;
+            fetched.truncate(fetched.len() - usize::from(tail.len));
+            break;
+        }
+        // The terminator check comes after the writability truncation on
+        // purpose: a terminator in writable memory must not close a block
+        // that earlier instructions could have rewritten mid-flight —
+        // crossing from read-execute into writable bytes is exactly the
+        // mixed-permission shape real images produce at page boundaries.
         if insn.op.is_terminator() {
             break;
         }
@@ -2118,9 +2192,10 @@ fn emit_translation_words(
     // Epilogue: faulting paths jump here with X0 already set to the number
     // of instructions that completed before the fault.
     let epilogue = asm.current_offset();
-    // A translatable x86 instruction has at most one memory operand, and its
-    // read-modify-write forms can therefore emit at most two guards.
-    debug_assert!(guards.len() <= MAX_BLOCK_INSTRUCTIONS * 2);
+    // A translatable x86 instruction has at most one memory operand. A
+    // read-modify-write form can have read and write guards, and a guarded
+    // native lowering can add one shared-semantics exit.
+    debug_assert!(guards.len() <= MAX_BLOCK_INSTRUCTIONS * 3);
     for &index in &guards {
         asm.patch_b(index, epilogue as i32 - index as i32);
     }
@@ -2212,17 +2287,21 @@ fn emit_return_stack_pop(asm: &mut Arm64Assembler) -> usize {
     asm.patch_b_cond(mismatch, Condition::Ne, clear as i32 - mismatch as i32);
     asm.str_uoff_64(XZR, X10, RETURN_STACK_DEPTH_OFFSET);
     let absent = asm.current_offset();
-    asm.patch_cbz_64(empty, X11, absent as i32 - empty as i32);
+    asm.patch_cbz_64(empty, absent as i32 - empty as i32);
     matched
 }
 
 /// Write the arithmetic flags using the operands in X9/X10, result in
 /// `result`, and the NZCV just produced by the corresponding host operation.
 /// X12 and X13 are scratch. Shared by normal lowering and the CMP cold path.
-fn emit_alu_flags(asm: &mut Arm64Assembler, op: Op, wide: bool, live: u8, result: u8) {
+fn emit_alu_flags(asm: &mut Arm64Assembler, op: Op, size: u8, live: u8, result: u8) {
     let logical = matches!(op, Op::And | Op::Or | Op::Xor | Op::Test);
+    let wide = size == 8;
+    let narrow = matches!(size, 1 | 2);
+    let bits = 8 * size;
+    let sign = bits - 1;
     if logical {
-        if live & (ZF_BIT | SF_BIT) != 0 {
+        if live & (ZF_BIT | SF_BIT) != 0 && !narrow {
             if wide {
                 asm.tst_reg_64(result, result);
             } else {
@@ -2240,8 +2319,23 @@ fn emit_alu_flags(asm: &mut Arm64Assembler, op: Op, wide: bool, live: u8, result
             match op {
                 // INC and DEC leave CF unchanged.
                 Op::Inc | Op::Dec => {}
+                Op::Add | Op::Adc if narrow => {
+                    // The unmasked narrow sum is preserved in X17 before the
+                    // architectural result is truncated. Its first bit above
+                    // the operand is exactly the x86 carry.
+                    asm.ubfx_bit_32(X12, X17, bits);
+                    asm.strb_uoff(X12, X19, CF);
+                }
                 Op::Add | Op::Adc => {
                     asm.cset_32(X12, Condition::Cs);
+                    asm.strb_uoff(X12, X19, CF);
+                }
+                _ if narrow => {
+                    // X16 is the width-truncated subtrahend plus the incoming
+                    // borrow. ARM C is clear exactly when X9 < X16, which is
+                    // the x86 borrow out of the narrow subtraction.
+                    asm.cmp_reg_64(X9, X16);
+                    asm.cset_32(X12, Condition::Cc);
                     asm.strb_uoff(X12, X19, CF);
                 }
                 // ARM C is set when a subtraction does not borrow; x86 CF
@@ -2253,16 +2347,40 @@ fn emit_alu_flags(asm: &mut Arm64Assembler, op: Op, wide: bool, live: u8, result
             }
         }
         if live & OF_BIT != 0 {
-            asm.cset_32(X12, Condition::Vs);
+            if narrow {
+                if matches!(op, Op::Add | Op::Adc | Op::Inc) {
+                    // Addition overflows when both inputs have the result's
+                    // opposite sign at the operand sign bit.
+                    asm.eor_reg_64(X12, X9, result);
+                    asm.eor_reg_64(X13, X10, result);
+                    asm.and_reg_64(X12, X12, X13);
+                } else {
+                    // Subtraction overflows when the input signs differ and
+                    // the result sign differs from the minuend's sign.
+                    asm.eor_reg_64(X12, X9, X10);
+                    asm.eor_reg_64(X13, X9, result);
+                    asm.and_reg_64(X12, X12, X13);
+                }
+                asm.ubfx_bit_32(X12, X12, sign);
+            } else {
+                asm.cset_32(X12, Condition::Vs);
+            }
             asm.strb_uoff(X12, X19, OF);
         }
     }
     if live & ZF_BIT != 0 {
+        if narrow {
+            asm.tst_reg_64(result, result);
+        }
         asm.cset_32(X12, Condition::Eq);
         asm.strb_uoff(X12, X19, ZF);
     }
     if live & SF_BIT != 0 {
-        asm.cset_32(X12, Condition::Mi);
+        if narrow {
+            asm.ubfx_bit_32(X12, result, sign);
+        } else {
+            asm.cset_32(X12, Condition::Mi);
+        }
         asm.strb_uoff(X12, X19, SF);
     }
     if !logical && live & AF_BIT != 0 {
@@ -2293,7 +2411,13 @@ fn materialize_deferred_compare(asm: &mut Arm64Assembler, compare: DeferredCompa
     } else {
         asm.subs_reg_32(X11, X9, X10);
     }
-    emit_alu_flags(asm, Op::Cmp, compare.wide, ALL_FLAGS, X11);
+    emit_alu_flags(
+        asm,
+        Op::Cmp,
+        if compare.wide { 8 } else { 4 },
+        ALL_FLAGS,
+        X11,
+    );
 }
 
 /// Emit the exit stub of a full block with static or predicted successors.
@@ -2425,7 +2549,7 @@ fn emit_link_exit(
     // across recomputation; X7 distinguishes this path from dispatcher exits.
     let to_materialize = materialize_link.map(|branch| {
         let preserve = asm.current_offset();
-        asm.patch_cbz_64(branch, X14, preserve as i32 - branch as i32);
+        asm.patch_cbz_64(branch, preserve as i32 - branch as i32);
         asm.mov_reg_64(X4, X9);
         asm.mov_reg_64(X5, X12);
         asm.mov_reg_64(X6, X13);
@@ -2442,8 +2566,8 @@ fn emit_link_exit(
         emit_rip_hash_probe(asm, len, follow);
     }
     let exit = asm.current_offset();
-    asm.patch_cbz_64(no_target, X12, miss as i32 - no_target as i32);
-    asm.patch_cbz_64(stopped, X14, miss as i32 - stopped as i32);
+    asm.patch_cbz_64(no_target, miss as i32 - no_target as i32);
+    asm.patch_cbz_64(stopped, miss as i32 - stopped as i32);
     for branch in [unverified, elsewhere] {
         asm.patch_b_cond(branch, Condition::Ne, miss as i32 - branch as i32);
     }
@@ -2465,7 +2589,6 @@ fn emit_link_exit(
         let end = asm.current_offset();
         asm.patch_cbz_64(
             return_to_dispatcher,
-            X7,
             end as i32 - return_to_dispatcher as i32,
         );
     }
@@ -2515,8 +2638,8 @@ fn emit_rip_hash_probe(asm: &mut Arm64Assembler, len: u64, follow: usize) {
     asm.str_uoff_64(X10, X20, BLOCK_CTX_HASH_FOLLOWED_OFFSET);
     asm.b(follow as i32 - asm.current_offset() as i32);
     let exit = asm.current_offset();
-    asm.patch_cbz_64(absent, X12, exit as i32 - absent as i32);
-    asm.patch_cbz_64(stopped, X14, exit as i32 - stopped as i32);
+    asm.patch_cbz_64(absent, exit as i32 - absent as i32);
+    asm.patch_cbz_64(stopped, exit as i32 - stopped as i32);
     for branch in [stale, collision] {
         asm.patch_b_cond(branch, Condition::Ne, exit as i32 - branch as i32);
     }
@@ -2543,6 +2666,7 @@ const AF_BIT: u8 = 32;
 const ALL_FLAGS: u8 = 0x3F;
 
 const NEON_EOR: u32 = 0x6e20_1c00; // EOR Vd.16B, Vn.16B, Vm.16B
+const NEON_ORR: u32 = 0x4ea0_1c00; // ORR Vd.16B, Vn.16B, Vm.16B
 const NEON_BSL: u32 = 0x6e60_1c00; // BSL Vd.16B, Vn.16B, Vm.16B
 // SXTL and UXTL of the low lanes; the lane width in bits goes at bit 16.
 const NEON_SXTL: u32 = 0x0f00_a400;
@@ -2554,6 +2678,18 @@ fn xmm_offset(index: u8) -> u32 {
 
 fn ymm_high_offset(index: u8) -> u32 {
     std::mem::offset_of!(CpuState, ymm_high) as u32 + u32::from(index) * 16
+}
+
+/// Byte offset of one vector lane in the architectural register file. The
+/// high 128-bit half of a YMM register is stored separately from its XMM half.
+fn vector_lane_offset(index: u8, lane: u8, width: u8) -> u32 {
+    let lanes_in_half = 16 / width;
+    let base = if lane < lanes_in_half {
+        xmm_offset(index)
+    } else {
+        ymm_high_offset(index)
+    };
+    base + u32::from(lane % lanes_in_half) * u32::from(width)
 }
 
 fn reg_offset(index: u8) -> u32 {
@@ -2569,16 +2705,98 @@ fn vex_vector_native(insn: &Insn) -> bool {
     let Some(vex) = insn.vex else {
         return false;
     };
-    if insn.memory().is_some() && insn.rm_size != vex.length {
-        return false;
+    let uniform_shift = matches!(
+        insn.op,
+        Op::Psllw
+            | Op::Pslld
+            | Op::Psllq
+            | Op::Psrlw
+            | Op::Psrld
+            | Op::Psrlq
+            | Op::Psraw
+            | Op::Psrad
+    ) && matches!(insn.encoding, Encoding::XmmRm | Encoding::RmImmXmm);
+    let widening = neon_widening(insn.op).is_some();
+    if insn.memory().is_some() {
+        let operand_size = if widening {
+            vex.length >> neon_widening(insn.op).expect("widening").1.len()
+        } else {
+            vex.length
+        };
+        if !scalar_lane_native_op(insn.op) && insn.rm_size != operand_size && !uniform_shift {
+            return false;
+        }
     }
     match (insn.op, insn.encoding) {
         (Op::Movaps | Op::Movups | Op::Movdqa | Op::Movdqu, Encoding::XmmRm | Encoding::RmXmm) => {
             vex.source.is_none()
         }
-        (op, Encoding::XmmRm) => {
-            vex.source.is_some() && lane_binary_rule(op).is_some_and(|rule| rule.neon.is_some())
+        (op, encoding)
+            if (uniform_shift
+                && matches!(
+                    op,
+                    Op::Psllw
+                        | Op::Pslld
+                        | Op::Psllq
+                        | Op::Psrlw
+                        | Op::Psrld
+                        | Op::Psrlq
+                        | Op::Psraw
+                        | Op::Psrad
+                )
+                && matches!(encoding, Encoding::XmmRm | Encoding::RmImmXmm))
+                || (matches!(op, Op::Pslldq | Op::Psrldq) && encoding == Encoding::RmImmXmm) =>
+        {
+            vex.source.is_some()
         }
+        (Op::Pinsrb | Op::Pinsrw | Op::Pinsrd, Encoding::XmmGprImm) => {
+            vex.length == 16 && vex.source.is_some()
+        }
+        (Op::Pextrb | Op::Pextrw | Op::Pextrd | Op::Extractps, Encoding::GprXmmImm) => {
+            vex.length == 16 && vex.source.is_none()
+        }
+        (Op::Pextrw, Encoding::RegXmmImm) => vex.length == 16 && vex.source.is_none(),
+        (Op::Movmskps | Op::Movmskpd | Op::Pmovmskb, Encoding::RegXmm) => true,
+        (Op::Pblendvb | Op::Blendvps | Op::Blendvpd, Encoding::XmmRmImm) => vex.source.is_some(),
+        (Op::Testps | Op::Testpd, Encoding::XmmRm) => true,
+        (
+            Op::Ptest
+            | Op::Psadbw
+            | Op::Pmaddwd
+            | Op::Phaddw
+            | Op::Phaddd
+            | Op::Phaddsw
+            | Op::Phsubw
+            | Op::Phsubd
+            | Op::Phsubsw
+            | Op::Pmaddubsw
+            | Op::Psignb
+            | Op::Psignw
+            | Op::Psignd
+            | Op::Pmuludq
+            | Op::Pmuldq
+            | Op::Pmulhw
+            | Op::Pmulhuw
+            | Op::Pmulhrsw
+            | Op::Packsswb
+            | Op::Packuswb
+            | Op::Packssdw
+            | Op::Packusdw,
+            Encoding::XmmRm,
+        ) => vex.source.is_some() || insn.op == Op::Ptest,
+        (Op::Mpsadbw, Encoding::XmmRmImm) => vex.source.is_some(),
+        (Op::Phminposuw, Encoding::XmmRm) => vex.source.is_none(),
+        (op, Encoding::XmmRm) if neon_abs(op).is_some() => vex.source.is_none(),
+        (op, Encoding::XmmRm) if neon_widening(op).is_some() => {
+            vex.source.is_none()
+                && insn.rm_size == vex.length >> neon_widening(op).expect("widening").1.len()
+        }
+        (Op::Pshufb, Encoding::XmmRm) => vex.source.is_some(),
+        (Op::Vpermd | Op::Vpermps, Encoding::XmmRm) => vex.length == 32 && vex.source.is_some(),
+        (op @ (Op::Vpsllv | Op::Vpsrlv | Op::Vpsravd), Encoding::XmmRm) => {
+            vex.source.is_some() && (op != Op::Vpsravd || !vex.wide)
+        }
+        (op, Encoding::XmmRm) => vex.source.is_some() && neon_operation(op).is_some(),
         _ => false,
     }
 }
@@ -2603,6 +2821,18 @@ fn crc32_native_available() -> bool {
     }
 }
 
+/// Whether the host has the ARMv8.1 LSE atomics used by locked memory forms.
+fn lse_native_available() -> bool {
+    #[cfg(target_arch = "aarch64")]
+    {
+        std::arch::is_aarch64_feature_detected!("lse")
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        false
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FpKind {
     Add,
@@ -2616,6 +2846,9 @@ enum FpKind {
     CompareFlags,
     Convert,
     FromInteger,
+    AddSub,
+    HAdd,
+    HSub,
     Fused(FusedShape),
 }
 
@@ -2634,24 +2867,124 @@ fn fp_form(insn: &Insn) -> Option<FpForm> {
         return None;
     }
     if let Some(vex) = insn.vex {
-        let shape = fused_shape(insn.op)?;
-        if vex.length != 16
-            || vex.source.is_none()
-            || shape.alternate
-            || !matches!(insn.rm, Some(RmOperand::Reg(_)))
+        if let Some(shape) = fused_shape(insn.op) {
+            let bounded_packed =
+                !shape.scalar && (insn.memory().is_none() || insn.rm_size == vex.length);
+            let bounded_scalar = shape.scalar && vex.length == 16 && !shape.alternate;
+            if vex.source.is_none() || !(bounded_packed || bounded_scalar) {
+                return None;
+            }
+            let source_bytes = if shape.scalar {
+                if vex.wide { 8 } else { 4 }
+            } else {
+                vex.length
+            };
+            return Some(FpForm {
+                kind: FpKind::Fused(shape),
+                scalar: shape.scalar,
+                double: vex.wide,
+                source_bytes,
+            });
+        }
+        use FpKind::*;
+        let scalar = matches!(
+            insn.op,
+            Op::Addss
+                | Op::Addsd
+                | Op::Subss
+                | Op::Subsd
+                | Op::Mulss
+                | Op::Mulsd
+                | Op::Divss
+                | Op::Divsd
+                | Op::Sqrtss
+                | Op::Sqrtsd
+                | Op::Minss
+                | Op::Minsd
+                | Op::Maxss
+                | Op::Maxsd
+                | Op::Cmpss
+                | Op::Cmpsd
+                | Op::Comiss
+                | Op::Comisd
+                | Op::Ucomiss
+                | Op::Ucomisd
+        );
+        let (kind, binary) = match insn.op {
+            Op::Addps | Op::Addpd | Op::Addss | Op::Addsd => (Add, true),
+            Op::Subps | Op::Subpd | Op::Subss | Op::Subsd => (Sub, true),
+            Op::Mulps | Op::Mulpd | Op::Mulss | Op::Mulsd => (Mul, true),
+            Op::Divps | Op::Divpd | Op::Divss | Op::Divsd => (Div, true),
+            Op::Sqrtps | Op::Sqrtpd | Op::Sqrtss | Op::Sqrtsd => (Sqrt, false),
+            Op::Minps | Op::Minpd | Op::Minss | Op::Minsd => (Min, true),
+            Op::Maxps | Op::Maxpd | Op::Maxss | Op::Maxsd => (Max, true),
+            Op::Cmpps | Op::Cmppd | Op::Cmpss | Op::Cmpsd => (CompareMask, true),
+            Op::Comiss | Op::Comisd | Op::Ucomiss | Op::Ucomisd => (CompareFlags, false),
+            Op::Addsubps | Op::Addsubpd => (AddSub, true),
+            Op::Haddps | Op::Haddpd => (HAdd, true),
+            Op::Hsubps | Op::Hsubpd => (HSub, true),
+            _ => return None,
+        };
+        let scalar_double = matches!(
+            insn.op,
+            Op::Addsd
+                | Op::Subsd
+                | Op::Mulsd
+                | Op::Divsd
+                | Op::Sqrtsd
+                | Op::Minsd
+                | Op::Maxsd
+                | Op::Cmpsd
+                | Op::Comisd
+                | Op::Ucomisd
+        );
+        if scalar {
+            // Ordered/unordered compares have no VEX.vvvv source and write no
+            // vector state; every other scalar form is three-operand.
+            if vex.length != 16
+                || (vex.source.is_none() && !matches!(kind, CompareFlags))
+                || (insn.memory().is_some() && insn.rm_size != if scalar_double { 8 } else { 4 })
+            {
+                return None;
+            }
+        } else if binary != vex.source.is_some()
+            || (insn.memory().is_some() && insn.rm_size != vex.length)
         {
             return None;
         }
-        let source_bytes = if shape.scalar {
-            if vex.wide { 8 } else { 4 }
-        } else {
-            16
-        };
+        let double = matches!(
+            insn.op,
+            Op::Addpd
+                | Op::Addsd
+                | Op::Subpd
+                | Op::Subsd
+                | Op::Mulpd
+                | Op::Mulsd
+                | Op::Divpd
+                | Op::Divsd
+                | Op::Sqrtpd
+                | Op::Sqrtsd
+                | Op::Minpd
+                | Op::Minsd
+                | Op::Maxpd
+                | Op::Maxsd
+                | Op::Cmppd
+                | Op::Cmpsd
+                | Op::Comisd
+                | Op::Ucomisd
+                | Op::Addsubpd
+                | Op::Haddpd
+                | Op::Hsubpd
+        );
         return Some(FpForm {
-            kind: FpKind::Fused(shape),
-            scalar: shape.scalar,
-            double: vex.wide,
-            source_bytes,
+            kind,
+            scalar,
+            double,
+            source_bytes: if scalar {
+                if scalar_double { 8 } else { 4 }
+            } else {
+                vex.length
+            },
         });
     }
     use FpKind::*;
@@ -2705,8 +3038,223 @@ fn fp_form(insn: &Insn) -> Option<FpForm> {
 
 /// A native-eligible instruction that can still need the interpreter at run time.
 /// Its fallback is counted by the same shared-semantics helper as before.
+/// Whether the VEX dot-product forms can use the guarded host fast path.
+/// They are xmm-width only, take an immediate lane selector and need the
+/// exact 16-byte memory width.
+fn dp_native(insn: &Insn) -> bool {
+    let Some(vex) = insn.vex else {
+        return false;
+    };
+    if vex.source.is_none() || insn.encoding != Encoding::XmmRmImm || insn.rm.is_none() || insn.lock
+    {
+        return false;
+    }
+    // VDPPD is xmm-only in the architecture; VDPPS also has a 256-bit form
+    // that evaluates the same immediate independently in each 128-bit half.
+    if insn.op == Op::Dppd && vex.length != 16 {
+        return false;
+    }
+    if insn.op == Op::Dpps && !matches!(vex.length, 16 | 32) {
+        return false;
+    }
+    matches!(insn.op, Op::Dpps | Op::Dppd)
+        && (insn.memory().is_none() || insn.rm_size == vex.length)
+}
+
+/// Whether a VEX conversion form can use the guarded host conversion fast
+/// path. Every width-changing or scalar-memory form must match its exact
+/// operand width so the shared semantics and the translation fault at the
+/// same point.
+fn cvt_native(insn: &Insn) -> bool {
+    let Some(vex) = insn.vex else {
+        return false;
+    };
+    if insn.lock || insn.rm.is_none() {
+        return false;
+    }
+    let packed_width = |narrow_source: bool, same: bool| {
+        if vex.source.is_some() || insn.encoding != Encoding::XmmRm {
+            return false;
+        }
+        let want = if same {
+            vex.length
+        } else if narrow_source {
+            vex.length / 2
+        } else {
+            vex.length
+        };
+        insn.memory().is_none() || insn.rm_size == want
+    };
+    match insn.op {
+        Op::Cvtps2pd | Op::Cvtdq2pd => packed_width(true, false),
+        Op::Cvtdq2ps | Op::Cvtps2dq | Op::Cvttps2dq => packed_width(false, true),
+        Op::Cvtpd2ps | Op::Cvtpd2dq | Op::Cvttpd2dq => packed_width(false, true),
+        Op::Cvtss2sd | Op::Cvtsd2ss => {
+            insn.encoding == Encoding::XmmRm
+                && vex.length == 16
+                && vex.source.is_some()
+                && (insn.memory().is_none()
+                    || insn.rm_size == if insn.op == Op::Cvtss2sd { 4 } else { 8 })
+        }
+        Op::Cvtsi2ss | Op::Cvtsi2sd => {
+            insn.encoding == Encoding::XmmGpr
+                && vex.length == 16
+                && vex.source.is_some()
+                && (insn.memory().is_none() || insn.rm_size == insn.size)
+        }
+        Op::Cvtss2si | Op::Cvtsd2si | Op::Cvttss2si | Op::Cvttsd2si => {
+            insn.encoding == Encoding::RegXmm
+                && vex.length == 16
+                && (insn.memory().is_none()
+                    || insn.rm_size
+                        == if matches!(insn.op, Op::Cvtss2si | Op::Cvttss2si) {
+                            4
+                        } else {
+                            8
+                        })
+        }
+        _ => false,
+    }
+}
+
+/// Whether the VEX rounding forms can use host FRINT on the guarded fast
+/// path. Packed forms are unary and full width; the scalar forms merge the
+/// rounded low lane with the first source and take an exact-width memory
+/// scalar.
+fn round_native(insn: &Insn) -> bool {
+    let Some(vex) = insn.vex else {
+        return false;
+    };
+    if insn.lock || insn.rm.is_none() || insn.encoding != Encoding::XmmRmImm {
+        return false;
+    }
+    let scalar = matches!(insn.op, Op::Roundss | Op::Roundsd);
+    let packed = matches!(insn.op, Op::Roundps | Op::Roundpd);
+    if scalar {
+        vex.source.is_some()
+            && vex.length == 16
+            && (insn.memory().is_none()
+                || insn.rm_size == if insn.op == Op::Roundsd { 8 } else { 4 })
+    } else if packed {
+        vex.source.is_none() && (insn.memory().is_none() || insn.rm_size == vex.length)
+    } else {
+        false
+    }
+}
+
 pub fn is_guarded_native(insn: &Insn) -> bool {
+    if locked_atomic_native(insn) {
+        return true;
+    }
     fp_form(insn).is_some()
+        || f16c_native(insn)
+        || masked_move_native(insn)
+        || round_native(insn)
+        || cvt_native(insn)
+        || dp_native(insn)
+}
+
+/// Whether the host can execute the ARMv8.2 half-precision conversion pair.
+fn f16c_native_available() -> bool {
+    #[cfg(target_arch = "aarch64")]
+    {
+        std::arch::is_aarch64_feature_detected!("fp16")
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        false
+    }
+}
+
+/// The exact decoded F16C forms lowered directly. Memory stores of VCVTPS2PH
+/// perform their writeability check before publishing conversion state, and
+/// memory sources of VCVTPH2PS are ordinary checked reads.
+fn f16c_native(insn: &Insn) -> bool {
+    if insn.lock || !f16c_native_available() {
+        return false;
+    }
+    let Some(vex) = insn.vex else {
+        return false;
+    };
+    match (insn.op, insn.encoding) {
+        (Op::Vcvtph2ps, Encoding::XmmRm) => vex.source.is_none() && insn.rm_size == vex.length / 2,
+        (Op::Vcvtps2ph, Encoding::RmXmmImm) => {
+            vex.source.is_none() && insn.rm_size == vex.length / 2
+        }
+        _ => false,
+    }
+}
+
+/// Masked vector loads and stores whose inactive lanes suppress all memory
+/// faults. Only decoded memory forms are eligible; the lowering checks each
+/// sign bit and calls the same checked memory helper only for active lanes.
+fn masked_move_native(insn: &Insn) -> bool {
+    if insn.lock || !matches!(insn.rm, Some(RmOperand::Mem(_))) {
+        return false;
+    }
+    let Some(vex) = insn.vex else {
+        return false;
+    };
+    if vex.source.is_none() || insn.rm_size != vex.length {
+        return false;
+    }
+    matches!(
+        (insn.op, insn.encoding),
+        (
+            Op::Pmaskmov | Op::Maskmovps | Op::Maskmovpd,
+            Encoding::XmmRm | Encoding::RmXmm
+        )
+    )
+}
+
+/// AVX2 gather forms with independent destination, mask and index registers.
+/// Aliased forms are deliberately left to shared semantics: their partial
+/// write ordering is degenerate and the interpreter already defines it. The
+/// native lane loop below still preserves exact partial state across a fault.
+fn gather_native(insn: &Insn) -> bool {
+    if insn.lock {
+        return false;
+    }
+    let Some(vex) = insn.vex else {
+        return false;
+    };
+    let Some(RmOperand::Mem(operand)) = insn.rm else {
+        return false;
+    };
+    let Some(mask) = vex.source else {
+        return false;
+    };
+    let Some((indices, _)) = operand.index else {
+        return false;
+    };
+    if !operand.vsib || insn.encoding != Encoding::XmmRm {
+        return false;
+    }
+    if insn.reg.index == mask || insn.reg.index == indices || mask == indices {
+        return false;
+    }
+    let bits = if vex.wide { 64 } else { 32 };
+    let index_bits = if matches!(
+        insn.op,
+        Op::Gatherdd | Op::Gatherdq | Op::Gatherdps | Op::Gatherdpd
+    ) {
+        32
+    } else {
+        64
+    };
+    let lanes = u32::from(vex.length) * 8 / bits.max(index_bits);
+    matches!(
+        insn.op,
+        Op::Gatherdd
+            | Op::Gatherdq
+            | Op::Gatherqd
+            | Op::Gatherqq
+            | Op::Gatherdps
+            | Op::Gatherqps
+            | Op::Gatherdpd
+            | Op::Gatherqpd
+    ) && u32::from(insn.rm_size) == bits / 8
+        && lanes != 0
 }
 
 /// The crypto subset accepts only the decoded legacy and 128-bit VEX forms.
@@ -2853,11 +3401,38 @@ fn shuffle_indices(insn: &Insn, half: u8) -> ([u8; 16], bool) {
     (indices, pair)
 }
 
+/// Locked memory forms with a direct LSE fast path. Unsupported alignments,
+/// sparse backing and permission or mapping failures still use the shared
+/// semantics through the runtime guard in the lowering.
+fn locked_atomic_native(insn: &Insn) -> bool {
+    if !lse_native_available()
+        || !matches!(insn.size, 1 | 2 | 4 | 8)
+        || !matches!(insn.rm, Some(RmOperand::Mem(_)))
+    {
+        return false;
+    }
+    match insn.op {
+        Op::Xadd | Op::Cmpxchg => insn.lock && insn.encoding == Encoding::RmReg,
+        Op::Xchg => insn.encoding == Encoding::RmReg,
+        Op::Add | Op::Adc | Op::Sub | Op::Sbb | Op::Or | Op::And | Op::Xor => {
+            insn.lock && matches!(insn.encoding, Encoding::RmReg | Encoding::RmImm)
+        }
+        Op::Inc | Op::Dec | Op::Not => insn.lock && insn.encoding == Encoding::Rm,
+        Op::Bts | Op::Btr | Op::Btc => insn.lock && insn.encoding == Encoding::RmImm,
+        _ => false,
+    }
+}
+
 /// Whether an instruction is eligible for ARM64 lowering. Guarded forms may
 /// call the shared semantics at run time, counted in
 /// [`DbtMetrics::interpreter_fallbacks`].
 pub fn is_native(insn: &Insn) -> bool {
-    if is_guarded_native(insn) || crypto_native(insn) || shuffle_native(insn) {
+    if is_guarded_native(insn)
+        || crypto_native(insn)
+        || shuffle_native(insn)
+        || f16c_native(insn)
+        || gather_native(insn)
+    {
         return true;
     }
     // Locked read-modify-writes stay on the shared semantics, the one place
@@ -2866,6 +3441,9 @@ pub fn is_native(insn: &Insn) -> bool {
     // and the scalar BMI2 operations lowered below; their operation may be one
     // that is otherwise lowered.
     if !insn.lock && vex_vector_native(insn) {
+        return true;
+    }
+    if locked_atomic_native(insn) {
         return true;
     }
     if insn.lock
@@ -2889,7 +3467,7 @@ pub fn is_native(insn: &Insn) -> bool {
     {
         return false;
     }
-    let wide = matches!(insn.size, 4 | 8);
+    let wide = matches!(insn.size, 1 | 2 | 4 | 8);
     // The bit scans work on any register or memory source, and the bit test
     // needs the index in a register.
     let scanned = matches!(insn.size, 2 | 4 | 8);
@@ -2899,6 +3477,12 @@ pub fn is_native(insn: &Insn) -> bool {
         // to restore the guest carry again after the store helper call.
         Op::Adc | Op::Sbb => wide && insn.memory().is_none(),
         Op::Inc | Op::Dec | Op::Neg | Op::Not => wide,
+        Op::Mul | Op::Imul | Op::Imul2 => wide,
+        // The 64-bit form needs a 128-bit dividend and remains shared until
+        // a widening divider is implemented.
+        Op::Div | Op::Idiv => matches!(insn.size, 1 | 2 | 4 | 8),
+        Op::Shl | Op::Shr | Op::Sar | Op::Rol | Op::Ror | Op::Rcl | Op::Rcr => wide,
+        Op::Shld | Op::Shrd => matches!(insn.size, 2 | 4 | 8),
         Op::Cmov => wide,
         // Only register destinations are native. Memory destinations, even
         // without LOCK, participate in the shared-memory design rather than a
@@ -3032,6 +3616,24 @@ fn neon_widening(op: Op) -> Option<(bool, &'static [u32])> {
     })
 }
 
+/// Scalar lane insert/extract forms whose ModRM width is not a whole vector.
+fn scalar_lane_native_op(op: Op) -> bool {
+    matches!(
+        op,
+        Op::Pinsrb | Op::Pinsrw | Op::Pinsrd | Op::Pextrb | Op::Pextrw | Op::Pextrd | Op::Extractps
+    )
+}
+
+/// NEON absolute-value opcode for byte, word or doubleword lanes.
+fn neon_abs(op: Op) -> Option<u32> {
+    Some(match op {
+        Op::Pabsb => 0x4e20_b820,
+        Op::Pabsw => 0x4e60_b820,
+        Op::Pabsd => 0x4ea0_b820,
+        _ => return None,
+    })
+}
+
 /// The flags a condition code tests (Intel SDM Vol. 1, Appendix B, "EFLAGS
 /// Condition Codes"). The low bit only negates the test. This matches the
 /// loads in [`Emitter::load_condition`].
@@ -3099,7 +3701,14 @@ fn flags_live_after(insns: &[Insn]) -> Vec<u8> {
 /// not change NZCV. Intel SDM Vol. 1 Appendix B and Arm A64 condition codes
 /// define the individual and compound predicates below.
 fn native_branch_condition(previous: &Insn, live: u8, code: u8) -> Option<Condition> {
+    // Narrow (8/16-bit) forms compute their x86 flags into the guest flag
+    // bytes with width-exact fixups: the host NZCV left behind by their
+    // zero-extended 32-bit arithmetic are not width-correct (a byte sum of
+    // 0x100 is nonzero in 32 bits, yet x86 ZF is set, and host C never
+    // carries out of bit 31 while x86 CF is the borrow/carry of bit 7/15).
+    // Only 32/64-bit producers keep host flags in the exact x86 shape.
     if live != ALL_FLAGS
+        || !matches!(previous.size, 4 | 8)
         || !is_native(previous)
         || may_leave_block(previous)
         || !matches!(
@@ -3206,7 +3815,8 @@ fn register_alu_destination(insn: &Insn) -> Option<RegOperand> {
     if !matches!(
         insn.op,
         Op::Add | Op::Sub | Op::And | Op::Or | Op::Xor | Op::Adc | Op::Sbb | Op::Inc | Op::Dec
-    ) || !is_native(insn)
+    ) || !matches!(insn.size, 4 | 8)
+        || !is_native(insn)
         || may_leave_block(insn)
     {
         return None;
@@ -3521,6 +4131,16 @@ impl Emitter<'_> {
         }
     }
 
+    /// Sign-extend the low `size` bytes of `xd` to the full 64-bit register.
+    fn sign_extend(&mut self, xd: u8, size: u8) {
+        match size {
+            8 => {}
+            4 => self.asm.sxtw_64(xd, xd),
+            2 => self.asm.sxth_64(xd, xd),
+            _ => self.asm.sxtb_64(xd, xd),
+        }
+    }
+
     /// Effective address into X1, clobbering X9.
     fn effective_address(&mut self, operand: &MemOperand, with_segment: bool) {
         let asm = &mut *self.asm;
@@ -3564,6 +4184,152 @@ impl Emitter<'_> {
         }
     }
 
+    /// Emit the inline fast-memory probe for the access whose guest address
+    /// is in X1. On a hit the data access itself is performed here and the
+    /// sequence branches to the label the caller patches with
+    /// [`Arm64Assembler::patch_b`]; on any miss condition it falls through to
+    /// the checked helper the caller emits next. Loads place the zero-extended
+    /// value in X0; stores consume it from X2. The probe validates the full
+    /// tag twice around a dependency-ordered delta load, so a concurrent fill
+    /// can never yield a matching tag with a torn delta, and entries are only
+    /// ever installed for whole pages inside one stable allocation with the
+    /// access's permission. A hit also requires the page-end boundary and the
+    /// natural alignment every acquire/release piece needs, so a hit can
+    /// neither fault nor cross into an unmapped byte; under-aligned
+    /// accesses — which x86 permits but host ldar/stlr can fault on when they
+    /// cross a cache line — miss into the checked helper. Data accesses are load-acquire/store-release, which
+    /// preserves the guest-visible ordering the checked page-lock path
+    /// provides; they cost no measurable time against it. X9-X12 are
+    /// clobbered; X13-X17 stay untouched because the shift/rotate lowerings
+    /// keep live state there across memory accesses.
+    /// Returns the branch index of the hit exit.
+    fn fastmem_probe(&mut self, size: u8, store: bool) -> usize {
+        self.fastmem_probe_ex(size, store, 0, FastmemAccess::Scalar)
+    }
+
+    /// The probe with a vector-width access tail. `align_bits` is the base-2
+    /// logarithm of the alignment an aligned form requires (4 for 16 bytes, 5
+    /// for 32); a misaligned address misses so the checked helper raises the
+    /// alignment fault instead. Vector loads and stores move data in 64-bit
+    /// acquire/release halves: x86 defines no intra-instruction byte ordering
+    /// for a vector access, and each half keeps the instruction boundary
+    /// ordered exactly like the scalar probe. 256-bit accesses mirror the
+    /// helper contract through [`BlockContext::vector_scratch`].
+    fn fastmem_probe_ex(
+        &mut self,
+        size: u8,
+        store: bool,
+        align_bits: u8,
+        access: FastmemAccess,
+    ) -> usize {
+        let asm = &mut *self.asm;
+        asm.lsr_imm_64(X9, X1, 12);
+        asm.and_lowmask_64(X9, X9, 10); // page & 1023
+        if store {
+            asm.orr_bit_64(X9, X9, 10); // write entries live at index + 1024
+        }
+        asm.ldr_uoff_64(X10, X20, BLOCK_CTX_FAST_TLB_OFFSET);
+        asm.add_reg_shifted_64(X9, X10, X9, 4); // 16 bytes per entry
+        asm.ldr_uoff_64(X11, X9, 0); // tag, first read
+        asm.cmp_reg_lsr_64(X11, X1, 12);
+        let mut misses = Vec::new();
+        use crate::arm64::Condition;
+        misses.push((asm.current_offset(), Condition::Ne));
+        asm.b_cond(Condition::Ne, 0);
+        // The delta load's address depends on the first tag value, and the
+        // revalidating load's address depends on the delta, so neither can be
+        // observed before what it must follow even though all three are plain
+        // relaxed loads.
+        // X13-X15 stay live across memory accesses in the shift/rotate
+        // lowerings (the masked count in particular), so the probe works
+        // entirely in X9-X12 and the result registers. The dependency-zero
+        // and its destination can share a register because the address is
+        // consumed by the load before the destination is written.
+        asm.eor_reg_64(X12, X11, X11);
+        asm.add_imm_64(X10, X9, 8);
+        asm.ldr_reg_64(X12, X10, X12); // delta, address dependent on tag1
+        asm.eor_reg_64(X10, X12, X12);
+        asm.ldr_reg_64(X10, X9, X10); // tag revalidation, dependent on delta
+        asm.cmp_reg_64(X10, X11);
+        misses.push((asm.current_offset(), Condition::Ne));
+        asm.b_cond(Condition::Ne, 0);
+        if size > 1 {
+            // The delta is only valid inside one page: the access must end
+            // before the boundary.
+            asm.and_lowmask_64(X10, X1, 12); // offset inside the page
+            asm.cmp_imm_64(X10, 4096 - size as u16);
+            misses.push((asm.current_offset(), Condition::Hi));
+            asm.b_cond(Condition::Hi, 0);
+            // LDAR/STLR fault on an under-aligned address (for accesses
+            // crossing a cache line even where the host otherwise tolerates
+            // misalignment), while x86 imposes no alignment requirement on
+            // scalar or explicitly unaligned vector accesses. The probe
+            // therefore hits only when every acquire/release piece is
+            // naturally aligned: scalars to their width, vectors to the
+            // 8-byte pieces they move in, and aligned vector forms to their
+            // architectural alignment so the checked helper raises the exact
+            // alignment fault instead. The alignment inside the page is the
+            // absolute alignment because the page size is a multiple of
+            // every width.
+            let required = if align_bits != 0 {
+                align_bits
+            } else if access == FastmemAccess::Scalar {
+                size.trailing_zeros() as u8
+            } else {
+                3
+            };
+            asm.and_lowmask_64(X9, X10, required);
+            asm.cmp_reg_64(X9, XZR);
+            misses.push((asm.current_offset(), Condition::Ne));
+            asm.b_cond(Condition::Ne, 0);
+        }
+        asm.add_reg_64(X10, X1, X12);
+        match access {
+            FastmemAccess::Scalar => {
+                if store {
+                    asm.stlr_width(X2, X10, size);
+                } else {
+                    asm.ldar_width(X0, X10, size);
+                }
+            }
+            FastmemAccess::VecLoad128 => {
+                asm.ldar_width(X0, X10, 8);
+                asm.add_imm_64(X10, X10, 8);
+                asm.ldar_width(X1, X10, 8);
+            }
+            FastmemAccess::VecStore128 => {
+                asm.stlr_width(X2, X10, 8);
+                asm.add_imm_64(X10, X10, 8);
+                asm.stlr_width(X3, X10, 8);
+            }
+            FastmemAccess::VecLoad256 => {
+                for quarter in 0..4u32 {
+                    asm.ldar_width(X0, X10, 8);
+                    asm.str_uoff_64(X0, X20, BLOCK_CTX_VECTOR_SCRATCH_OFFSET + quarter * 8);
+                    if quarter != 3 {
+                        asm.add_imm_64(X10, X10, 8);
+                    }
+                }
+            }
+            FastmemAccess::VecStore256 => {
+                for quarter in 0..4u32 {
+                    asm.ldr_uoff_64(X0, X20, BLOCK_CTX_VECTOR_SCRATCH_OFFSET + quarter * 8);
+                    asm.stlr_width(X0, X10, 8);
+                    if quarter != 3 {
+                        asm.add_imm_64(X10, X10, 8);
+                    }
+                }
+            }
+        }
+        let done = asm.current_offset();
+        asm.b(0);
+        let miss = asm.current_offset();
+        for (branch, cond) in misses {
+            asm.patch_b_cond(branch, cond, miss as i32 - branch as i32);
+        }
+        done
+    }
+
     /// Load the ModRM operand into `xd`. A register is loaded whole; a memory
     /// operand is zero-extended.
     fn load_rm(&mut self, xd: u8, insn: &Insn, completed: usize) {
@@ -3571,7 +4337,14 @@ impl Emitter<'_> {
             Some(RmOperand::Reg(reg)) => self.load_reg(xd, reg),
             Some(RmOperand::Mem(operand)) => {
                 self.effective_address(&operand, true);
+                let probe = std::env::var_os("XENORA_FM_DISABLE").is_none()
+                    && matches!(insn.rm_size, 1 | 2 | 4 | 8);
+                let done = probe.then(|| self.fastmem_probe(insn.rm_size, false));
                 self.call_helper(load_helper(insn.rm_size));
+                let end = self.asm.current_offset();
+                if let Some(done) = done {
+                    self.asm.patch_b(done, end as i32 - done as i32);
+                }
                 self.guard(insn, completed);
                 self.asm.mov_reg_64(xd, X0);
             }
@@ -3587,7 +4360,14 @@ impl Emitter<'_> {
             Some(RmOperand::Mem(operand)) => {
                 self.asm.mov_reg_64(X2, xs);
                 self.effective_address(&operand, true);
+                let probe = std::env::var_os("XENORA_FM_DISABLE").is_none()
+                    && matches!(insn.rm_size, 1 | 2 | 4 | 8);
+                let done = probe.then(|| self.fastmem_probe(insn.rm_size, true));
                 self.call_helper(store_helper(insn.rm_size));
+                let end = self.asm.current_offset();
+                if let Some(done) = done {
+                    self.asm.patch_b(done, end as i32 - done as i32);
+                }
                 self.guard(insn, completed);
             }
             None => {}
@@ -3595,18 +4375,42 @@ impl Emitter<'_> {
     }
 
     /// X11 = X9 op X10, setting host NZCV only for the arithmetic operations.
-    /// ADC and SBB also read the guest CF and clobber X12 and X13.
-    fn compute(&mut self, op: Op, wide: bool) {
-        self.compute_into(op, wide, X11);
+    /// ADC and SBB also read the guest CF and clobber X12 and X13. Narrow
+    /// forms zero-extend their operands first; X17 preserves the unmasked sum
+    /// and X16 the effective narrow subtrahend for exact width-dependent CF.
+    fn compute(&mut self, op: Op, size: u8) {
+        self.compute_into(op, size, X11);
     }
 
-    fn compute_into(&mut self, op: Op, wide: bool, result: u8) {
+    fn compute_into(&mut self, op: Op, size: u8, result: u8) {
+        let narrow = matches!(size, 1 | 2);
+        let wide = size == 8;
+        if narrow {
+            self.zero_extend(X9, size);
+            self.zero_extend(X10, size);
+        }
+        let subtract = !matches!(
+            op,
+            Op::Add | Op::Adc | Op::Inc | Op::And | Op::Or | Op::Xor | Op::Test
+        );
+        if narrow && subtract {
+            if op == Op::Sbb {
+                self.asm.ldrb_uoff(X12, X19, CF);
+                self.asm.add_reg_64(X16, X10, X12);
+            } else {
+                self.asm.mov_reg_64(X16, X10);
+            }
+        }
         let asm = &mut *self.asm;
         if matches!(op, Op::Adc | Op::Sbb) {
             // ADCS adds the host C, so C must equal the guest CF. SBCS
             // subtracts NOT C, while x86 SBB subtracts the borrow CF, so there
             // C must be its inverse. A compare sets C when it does not borrow.
-            asm.ldrb_uoff(X12, X19, CF);
+            if op == Op::Sbb && narrow {
+                // X12 already holds the incoming borrow.
+            } else {
+                asm.ldrb_uoff(X12, X19, CF);
+            }
             if op == Op::Adc {
                 asm.load_imm_64(X13, 1);
                 asm.cmp_reg_32(X12, X13); // C = CF >= 1
@@ -3634,17 +4438,27 @@ impl Emitter<'_> {
             (_, true) => asm.subs_reg_64(result, X9, X10),
             (_, false) => asm.subs_reg_32(result, X9, X10),
         }
+        if narrow && !matches!(op, Op::And | Op::Or | Op::Xor | Op::Test) {
+            if matches!(op, Op::Add | Op::Adc | Op::Inc) {
+                asm.mov_reg_64(X17, result);
+            }
+            if size == 1 {
+                asm.uxtb_32(result, result);
+            } else {
+                asm.uxth_32(result, result);
+            }
+        }
     }
 
     /// Store the guest flags of `X11 = X9 op X10` after [`Self::compute`].
     /// Store the flags in `live` that `op` writes. A flag outside `live` is
     /// overwritten later in the block before anything can observe it.
-    fn store_flags(&mut self, op: Op, wide: bool, live: u8) {
-        self.store_flags_from(op, wide, live, X11);
+    fn store_flags(&mut self, op: Op, size: u8, live: u8) {
+        self.store_flags_from(op, size, live, X11);
     }
 
-    fn store_flags_from(&mut self, op: Op, wide: bool, live: u8, result: u8) {
-        emit_alu_flags(self.asm, op, wide, live, result);
+    fn store_flags_from(&mut self, op: Op, size: u8, live: u8, result: u8) {
+        emit_alu_flags(self.asm, op, size, live, result);
     }
 
     /// W12 = 1 if the guest condition holds, else 0. Clobbers X13 and X14.
@@ -3729,7 +4543,6 @@ impl Emitter<'_> {
 
     fn alu(&mut self, insn: &Insn, completed: usize, live: u8) {
         let flags = live & insn.op.flags_written() != 0;
-        let wide = insn.size == 8;
         let writes = !matches!(insn.op, Op::Cmp | Op::Test);
         let result = self
             .gpr_run
@@ -3743,9 +4556,9 @@ impl Emitter<'_> {
             Encoding::RegRm => {
                 self.load_rm(X10, insn, completed);
                 self.load_reg(X9, insn.reg);
-                self.compute_into(insn.op, wide, result);
+                self.compute_into(insn.op, insn.size, result);
                 if flags {
-                    self.store_flags_from(insn.op, wide, live, result);
+                    self.store_flags_from(insn.op, insn.size, live, result);
                 }
                 if writes {
                     self.store_reg(insn.reg, insn.size, result);
@@ -3754,9 +4567,9 @@ impl Emitter<'_> {
             Encoding::AccImm => {
                 self.load_reg(X9, insn.reg);
                 self.load_source(insn);
-                self.compute_into(insn.op, wide, result);
+                self.compute_into(insn.op, insn.size, result);
                 if flags {
-                    self.store_flags_from(insn.op, wide, live, result);
+                    self.store_flags_from(insn.op, insn.size, live, result);
                 }
                 if writes {
                     self.store_reg(insn.reg, insn.size, result);
@@ -3769,19 +4582,19 @@ impl Emitter<'_> {
                     // Keep the old value across the store, then recompute the
                     // flags so a faulting store leaves them unchanged.
                     self.asm.mov_reg_64(X21, X9);
-                    self.compute_into(insn.op, wide, result);
+                    self.compute_into(insn.op, insn.size, result);
                     self.store_rm(insn, result, completed);
                     if flags {
                         self.asm.mov_reg_64(X9, X21);
                         self.load_source(insn);
-                        self.compute_into(insn.op, wide, result);
-                        self.store_flags_from(insn.op, wide, live, result);
+                        self.compute_into(insn.op, insn.size, result);
+                        self.store_flags_from(insn.op, insn.size, live, result);
                     }
                     return;
                 }
-                self.compute_into(insn.op, wide, result);
+                self.compute_into(insn.op, insn.size, result);
                 if flags {
-                    self.store_flags_from(insn.op, wide, live, result);
+                    self.store_flags_from(insn.op, insn.size, live, result);
                 }
                 if writes {
                     self.store_rm(insn, result, completed);
@@ -3796,7 +4609,7 @@ impl Emitter<'_> {
     /// bit 31 of the widened host subtraction.
     fn store_cmpxchg_flags(&mut self, size: u8, live: u8) {
         if matches!(size, 4 | 8) {
-            self.store_flags(Op::Sub, size == 8, live);
+            self.store_flags(Op::Sub, size, live);
             return;
         }
         let asm = &mut *self.asm;
@@ -3854,7 +4667,7 @@ impl Emitter<'_> {
         self.zero_extend(X9, insn.size);
         self.load_reg(X21, insn.reg);
         self.zero_extend(X21, insn.size);
-        self.compute(Op::Sub, insn.size == 8);
+        self.compute(Op::Sub, insn.size);
         self.asm.cset_32(X16, Condition::Eq);
         self.store_cmpxchg_flags(insn.size, live);
 
@@ -3889,12 +4702,26 @@ impl Emitter<'_> {
     /// Load a 16-byte memory operand into X0 (low) and X1 (high).
     fn load_wide(&mut self, insn: &Insn, operand: &MemOperand, completed: usize) {
         self.effective_address(operand, true);
-        let helper = if FORMS[usize::from(insn.form)].unaligned {
+        let unaligned_form = FORMS[usize::from(insn.form)].unaligned;
+        let probe = std::env::var_os("XENORA_FM_DISABLE").is_none();
+        let done = probe.then(|| {
+            self.fastmem_probe_ex(
+                16,
+                false,
+                if unaligned_form { 0 } else { 4 },
+                FastmemAccess::VecLoad128,
+            )
+        });
+        let helper = if unaligned_form {
             read_u128_helper as *const ()
         } else {
             read_aligned_u128_helper as *const ()
         };
         self.call_helper(helper as u64);
+        let end = self.asm.current_offset();
+        if let Some(done) = done {
+            self.asm.patch_b(done, end as i32 - done as i32);
+        }
         self.guard(insn, completed);
     }
 
@@ -3915,7 +4742,25 @@ impl Emitter<'_> {
     fn wide_memory(&mut self, insn: &Insn, operand: &MemOperand, unaligned: u64, aligned: u64) {
         self.effective_address(operand, true);
         let unaligned_form = FORMS[usize::from(insn.form)].unaligned;
+        let store = unaligned == write_u256_helper as *const () as u64;
+        let probe = std::env::var_os("XENORA_FM_DISABLE").is_none();
+        let done = probe.then(|| {
+            self.fastmem_probe_ex(
+                32,
+                store,
+                if unaligned_form { 0 } else { 5 },
+                if store {
+                    FastmemAccess::VecStore256
+                } else {
+                    FastmemAccess::VecLoad256
+                },
+            )
+        });
         self.call_helper(if unaligned_form { unaligned } else { aligned });
+        let end = self.asm.current_offset();
+        if let Some(done) = done {
+            self.asm.patch_b(done, end as i32 - done as i32);
+        }
     }
 
     /// Read the ModRM source of a VEX form into V1 (low) and, at 256 bits, V3
@@ -3952,12 +4797,878 @@ impl Emitter<'_> {
     /// Lower the VEX forms [`vex_vector_native`] accepts. All sources are read
     /// before any destination is written, so a destination that is also a
     /// source, or a faulting memory operand, behaves as in the shared semantics.
-    fn vex_vector(&mut self, insn: &Insn, completed: usize) {
+    /// One 128-bit half of an AVX2 variable shift. `data` is the VEX.vvvv
+    /// operand, `count` the ModRM operand, and `out` must not alias either.
+    /// NEON's signed-count shift instructions implement the in-range cases;
+    /// an unsigned mask applies the x86 saturation rules outside the lane.
+    fn variable_shift_half(&mut self, op: Op, lane: u32, data: u8, count: u8, out: u8) {
+        let asm = &mut *self.asm;
+        asm.load_imm_64(X9, u64::from(lane - 1));
+        asm.dup_vector_gpr(4, X9, lane);
+        // count <= lane - 1, unsigned. High bits participate for qword counts.
+        asm.cmhs_vector_reg(4, 4, count, lane);
+        // The bitselect mask must start in the eventual destination register.
+        asm.neon3(0x4ea0_1c00, out, 4, 4); // ORR out, mask, mask
+        match op {
+            Op::Vpsllv => asm.ushl_vector_reg(5, data, count, lane),
+            Op::Vpsrlv | Op::Vpsravd => {
+                asm.neg_vector(5, count, lane);
+                if op == Op::Vpsrlv {
+                    asm.ushl_vector_reg(5, data, 5, lane);
+                } else {
+                    asm.sshl_vector_reg(5, data, 5, lane);
+                }
+            }
+            _ => unreachable!("not a variable vector shift"),
+        }
+        if op == Op::Vpsravd {
+            asm.sshr_vector(4, data, lane, lane - 1);
+        } else {
+            asm.neon3(NEON_EOR, 4, 4, 4);
+        }
+        // Where the in-range mask is clear use zero or the replicated sign.
+        asm.neon3(NEON_BSL, out, 5, 4);
+    }
+
+    fn vex_vector(&mut self, insn: &Insn, completed: usize, live: u8) {
         let Some(vex) = insn.vex else {
             return;
         };
         let wide = vex.length == 32;
         let reg = insn.reg.index;
+        if matches!(insn.op, Op::Pinsrb | Op::Pinsrw | Op::Pinsrd) {
+            let first = vex.source.expect("lane-insert first source");
+            let width = insn.rm_size;
+            let lanes = 16 / width;
+            let lane = (insn.imm as u8) & (lanes - 1);
+            // Read the exact-width scalar first. A memory helper is caller-saved
+            // over the low NEON registers, so the first source is loaded after it.
+            self.load_rm(X9, insn, completed);
+            let asm = &mut *self.asm;
+            asm.ldr_q_uoff(0, X19, xmm_offset(first));
+            asm.ins_vector_gpr(0, X9, width, lane);
+            asm.str_q_uoff(0, X19, xmm_offset(reg));
+            self.clear_upper(reg);
+            return;
+        }
+        if insn.op == Op::Pextrw && insn.encoding == Encoding::RegXmmImm {
+            // The 0F C5 form reverses the operand roles: the ModRM register is
+            // the xmm source and the VEX/ModRM reg field names the zero-extended
+            // dword general destination.
+            let source = match insn.rm {
+                Some(RmOperand::Reg(source)) => source.index,
+                _ => unreachable!("register extract has a vector ModRM operand"),
+            };
+            let lane = (insn.imm as u8) & 7;
+            let asm = &mut *self.asm;
+            asm.ldr_q_uoff(1, X19, xmm_offset(source));
+            asm.umov_vector_half(X9, 1, lane);
+            self.store_reg(insn.reg, 4, X9);
+            return;
+        }
+        if matches!(
+            insn.op,
+            Op::Pextrb | Op::Pextrw | Op::Pextrd | Op::Extractps
+        ) {
+            let width = insn.rm_size;
+            let lanes = 16 / width;
+            let lane = (insn.imm as u8) & (lanes - 1);
+            let asm = &mut *self.asm;
+            asm.ldr_q_uoff(1, X19, xmm_offset(reg));
+            match width {
+                1 => asm.umov_vector_byte(X9, 1, lane),
+                2 => asm.umov_vector_half(X9, 1, lane),
+                4 => asm.umov_fp_bits(X9, 1, false, lane),
+                8 => asm.umov_fp_bits(X9, 1, true, lane),
+                _ => unreachable!("scalar lane width"),
+            }
+            match insn.rm {
+                Some(RmOperand::Reg(target)) => {
+                    // Register destinations are zero-extended to at least dword;
+                    // memory destinations retain the exact scalar width.
+                    self.store_reg(target, width.max(4), X9);
+                }
+                Some(RmOperand::Mem(_)) => self.store_rm(insn, X9, completed),
+                None => {}
+            }
+            return;
+        }
+        if matches!(insn.op, Op::Movmskps | Op::Movmskpd | Op::Pmovmskb) {
+            let source = match insn.rm {
+                Some(RmOperand::Reg(source)) => source.index,
+                _ => unreachable!("move masks are register only"),
+            };
+            let lane_bits = match insn.op {
+                Op::Movmskps => 32,
+                Op::Movmskpd => 64,
+                _ => 8,
+            };
+            let lanes = if wide {
+                256 / lane_bits
+            } else {
+                128 / lane_bits
+            };
+            let asm = &mut *self.asm;
+            asm.ldr_q_uoff(0, X19, xmm_offset(source));
+            if wide {
+                asm.ldr_q_uoff(2, X19, ymm_high_offset(source));
+            }
+            asm.mov_reg_64(X12, XZR);
+            for index in 0..lanes {
+                let vector = if index < 128 / lane_bits { 0 } else { 2 };
+                let lane = (index % (128 / lane_bits)) as u8;
+                if lane_bits == 8 {
+                    asm.umov_vector_byte(X9, vector, lane);
+                } else {
+                    asm.umov_fp_bits(X9, vector, lane_bits == 64, lane);
+                }
+                asm.lsr_imm_64(X9, X9, (lane_bits - 1) as u8);
+                if index != 0 {
+                    asm.lsl_imm_64(X9, X9, index as u8);
+                }
+                asm.orr_reg_64(X12, X12, X9);
+            }
+            self.store_reg(insn.reg, insn.size, X12);
+            return;
+        }
+        if matches!(insn.op, Op::Pslldq | Op::Psrldq) {
+            let target = vex.source.expect("byte shift destination");
+            let source = match insn.rm {
+                Some(RmOperand::Reg(source)) => source.index,
+                _ => unreachable!("byte vector shifts are register only"),
+            };
+            let count = insn.imm.min(16) as u8;
+            self.asm.ldr_q_uoff(0, X19, xmm_offset(source));
+            if wide {
+                self.asm.ldr_q_uoff(2, X19, ymm_high_offset(source));
+            }
+            for &(data, out) in if wide {
+                [(0, 4), (2, 5)].as_slice()
+            } else {
+                [(0, 4)].as_slice()
+            } {
+                let indices = table_indices(1, |byte| {
+                    if insn.op == Op::Pslldq {
+                        byte.checked_sub(count)
+                    } else {
+                        let source = byte + count;
+                        (source < 16).then_some(source)
+                    }
+                });
+                self.select_vector_bytes(out, data, false, indices);
+            }
+            self.asm.str_q_uoff(4, X19, xmm_offset(target));
+            if wide {
+                self.asm.str_q_uoff(5, X19, ymm_high_offset(target));
+            } else {
+                self.clear_upper(target);
+            }
+            return;
+        }
+        if matches!(
+            insn.op,
+            Op::Psllw
+                | Op::Pslld
+                | Op::Psllq
+                | Op::Psrlw
+                | Op::Psrld
+                | Op::Psrlq
+                | Op::Psraw
+                | Op::Psrad
+        ) {
+            let lane = match insn.op {
+                Op::Psllw | Op::Psrlw | Op::Psraw => 16,
+                Op::Pslld | Op::Psrld | Op::Psrad => 32,
+                _ => 64,
+            };
+            let shift_op = match insn.op {
+                Op::Psllw | Op::Pslld | Op::Psllq => Op::Vpsllv,
+                Op::Psrlw | Op::Psrld | Op::Psrlq => Op::Vpsrlv,
+                _ => Op::Vpsravd,
+            };
+            if insn.encoding == Encoding::RmImmXmm {
+                // The opcode-extension forms have no register field for the
+                // destination: VEX.vvvv is the destination and the ModRM
+                // operand is the data source.
+                let target = vex.source.expect("immediate shift destination");
+                let source = match insn.rm {
+                    Some(RmOperand::Reg(source)) => source.index,
+                    _ => unreachable!("immediate vector shifts are register only"),
+                };
+                self.asm.load_imm_64(X9, insn.imm.min(u64::from(lane)));
+                self.asm.dup_vector_gpr(1, X9, lane);
+                self.asm.ldr_q_uoff(0, X19, xmm_offset(source));
+                if wide {
+                    self.asm.ldr_q_uoff(2, X19, ymm_high_offset(source));
+                }
+                self.variable_shift_half(shift_op, lane, 0, 1, 6);
+                if wide {
+                    self.variable_shift_half(shift_op, lane, 2, 1, 7);
+                }
+                self.asm.str_q_uoff(6, X19, xmm_offset(target));
+                if wide {
+                    self.asm.str_q_uoff(7, X19, ymm_high_offset(target));
+                } else {
+                    self.clear_upper(target);
+                }
+                return;
+            }
+
+            // Uniform-count forms use the low 64 bits of an XMM count source,
+            // even for a 256-bit data operand. Clamp above-width counts before
+            // narrowing replication so bit 32 or higher cannot alias to zero.
+            self.load_vector_source(insn, completed);
+            self.asm.umov_fp_bits(X9, 1, true, 0);
+            self.asm.load_imm_64(X10, u64::from(lane));
+            self.asm.cmp_reg_64(X9, X10);
+            self.asm.csel_64(X9, X9, X10, Condition::Cc);
+            self.asm.dup_vector_gpr(1, X9, lane);
+            let first = vex.source.expect("uniform shift first source");
+            self.asm.ldr_q_uoff(0, X19, xmm_offset(first));
+            if wide {
+                self.asm.ldr_q_uoff(2, X19, ymm_high_offset(first));
+            }
+            self.variable_shift_half(shift_op, lane, 0, 1, 6);
+            if wide {
+                self.variable_shift_half(shift_op, lane, 2, 1, 7);
+            }
+            self.asm.str_q_uoff(6, X19, xmm_offset(reg));
+            if wide {
+                self.asm.str_q_uoff(7, X19, ymm_high_offset(reg));
+            } else {
+                self.clear_upper(reg);
+            }
+            return;
+        }
+        if matches!(insn.op, Op::Pblendvb | Op::Blendvps | Op::Blendvpd) {
+            let first = vex.source.expect("variable blend first source");
+            self.load_vex_source(insn, wide, completed);
+            let lane = match insn.op {
+                Op::Pblendvb => 8,
+                Op::Blendvps => 32,
+                _ => 64,
+            };
+            let control = (insn.imm >> 4) as u8;
+            let asm = &mut *self.asm;
+            asm.ldr_q_uoff(0, X19, xmm_offset(first));
+            if wide {
+                asm.ldr_q_uoff(2, X19, ymm_high_offset(first));
+            }
+            asm.ldr_q_uoff(4, X19, xmm_offset(control));
+            if wide {
+                asm.ldr_q_uoff(5, X19, ymm_high_offset(control));
+            }
+            for &(old, source, mask, out) in if wide {
+                [(0, 1, 4, 6), (2, 3, 5, 7)].as_slice()
+            } else {
+                [(0, 1, 4, 6)].as_slice()
+            } {
+                // Arithmetic shift replicates the control sign bit through the
+                // whole lane. BSL then chooses the second source where it is set.
+                asm.sshr_vector(mask, mask, lane, lane - 1);
+                asm.neon3(0x4ea0_1c00, out, mask, mask); // copy mask into BSL destination
+                asm.neon3(NEON_BSL, out, source, old);
+            }
+            asm.str_q_uoff(6, X19, xmm_offset(reg));
+            if wide {
+                asm.str_q_uoff(7, X19, ymm_high_offset(reg));
+            } else {
+                self.clear_upper(reg);
+            }
+            return;
+        }
+        if matches!(insn.op, Op::Pmulhw | Op::Pmulhuw | Op::Pmulhrsw) {
+            let first = vex.source.expect("high multiply first source");
+            self.load_vex_source(insn, wide, completed);
+            let asm = &mut *self.asm;
+            asm.ldr_q_uoff(0, X19, xmm_offset(first));
+            if wide {
+                asm.ldr_q_uoff(2, X19, ymm_high_offset(first));
+            }
+            let (multiply, multiply2) = if insn.op == Op::Pmulhuw {
+                (0x2e60_c000, 0x6e60_c000) // UMULL/UMULL2 words
+            } else {
+                (0x0e60_c000, 0x4e60_c000) // SMULL/SMULL2 words
+            };
+            for &(data, source, out) in if wide {
+                [(0, 1, 6), (2, 3, 7)].as_slice()
+            } else {
+                [(0, 1, 6)].as_slice()
+            } {
+                asm.neon3(multiply, 4, data, source);
+                asm.neon3(multiply2, 5, data, source);
+                if insn.op == Op::Pmulhrsw {
+                    // Signed products are rounded by adding 1<<14 before the
+                    // arithmetic shift by fifteen, exactly the PMULHRSW rule.
+                    asm.neon3(0x0f11_8c00, out, 4, 0); // RSHRN.4H #15
+                    asm.neon3(0x4f11_8c00, out, 5, 0); // RSHRN2.8H #15
+                } else {
+                    // The high word of every 32-bit product, in original order.
+                    asm.neon3(0x0f10_8400, out, 4, 0); // SHRN.4H #16
+                    asm.neon3(0x4f10_8400, out, 5, 0); // SHRN2.8H #16
+                }
+            }
+            asm.str_q_uoff(6, X19, xmm_offset(reg));
+            if wide {
+                asm.str_q_uoff(7, X19, ymm_high_offset(reg));
+            } else {
+                self.clear_upper(reg);
+            }
+            return;
+        }
+        if matches!(
+            insn.op,
+            Op::Packsswb | Op::Packuswb | Op::Packssdw | Op::Packusdw
+        ) {
+            let first = vex.source.expect("pack first source");
+            self.load_vex_source(insn, wide, completed);
+            let asm = &mut *self.asm;
+            asm.ldr_q_uoff(0, X19, xmm_offset(first));
+            if wide {
+                asm.ldr_q_uoff(2, X19, ymm_high_offset(first));
+            }
+            let word_lanes = matches!(insn.op, Op::Packsswb | Op::Packuswb);
+            let signed_result = matches!(insn.op, Op::Packsswb | Op::Packssdw);
+            let (low, high) = match (word_lanes, signed_result) {
+                (true, true) => (0x0e21_4800, 0x4e21_4800), // SQXTN/SQXTN2 .8B
+                (true, false) => (0x2e21_2800, 0x6e21_2800), // SQXTUN/SQXTUN2 .8B
+                (false, true) => (0x0e61_4800, 0x4e61_4800), // SQXTN/SQXTN2 .4H
+                (false, false) => (0x2e61_2800, 0x6e61_2800), // SQXTUN/SQXTUN2 .4H
+            };
+            for &(a, b, out) in if wide {
+                [(0, 1, 6), (2, 3, 7)].as_slice()
+            } else {
+                [(0, 1, 6)].as_slice()
+            } {
+                // Within every 128-bit lane the first source supplies the low
+                // narrowed half and the second source the high narrowed half.
+                asm.neon3(low, out, a, 0);
+                asm.neon3(high, out, b, 0);
+            }
+            asm.str_q_uoff(6, X19, xmm_offset(reg));
+            if wide {
+                asm.str_q_uoff(7, X19, ymm_high_offset(reg));
+            } else {
+                self.clear_upper(reg);
+            }
+            return;
+        }
+        if matches!(insn.op, Op::Pmuludq | Op::Pmuldq) {
+            let first = vex.source.expect("widening multiply first source");
+            self.load_vex_source(insn, wide, completed);
+            let asm = &mut *self.asm;
+            asm.ldr_q_uoff(0, X19, xmm_offset(first));
+            if wide {
+                asm.ldr_q_uoff(2, X19, ymm_high_offset(first));
+            }
+            let multiply = if insn.op == Op::Pmuludq {
+                0x2ea0_c000 // UMULL Vd.2D, Vn.2S, Vm.2S
+            } else {
+                0x0ea0_c000 // SMULL Vd.2D, Vn.2S, Vm.2S
+            };
+            for &(data, source, out) in if wide {
+                [(0, 1, 6), (2, 3, 7)].as_slice()
+            } else {
+                [(0, 1, 6)].as_slice()
+            } {
+                // Even dword lanes of each qword are the x86 inputs. UZP1
+                // with the same vector twice places them in lanes zero/one.
+                asm.neon3(0x4e80_1800, 4, data, data); // UZP1 data.4S
+                asm.neon3(0x4e80_1800, 5, source, source); // UZP1 source.4S
+                asm.neon3(multiply, out, 4, 5);
+            }
+            asm.str_q_uoff(6, X19, xmm_offset(reg));
+            if wide {
+                asm.str_q_uoff(7, X19, ymm_high_offset(reg));
+            } else {
+                self.clear_upper(reg);
+            }
+            return;
+        }
+        if matches!(
+            insn.op,
+            Op::Phaddw | Op::Phaddd | Op::Phaddsw | Op::Phsubw | Op::Phsubd | Op::Phsubsw
+        ) {
+            let first = vex.source.expect("horizontal operation first source");
+            self.load_vex_source(insn, wide, completed);
+            let lane = if matches!(insn.op, Op::Phaddw | Op::Phaddsw | Op::Phsubw | Op::Phsubsw) {
+                16
+            } else {
+                32
+            };
+            let asm = &mut *self.asm;
+            asm.ldr_q_uoff(0, X19, xmm_offset(first));
+            if wide {
+                asm.ldr_q_uoff(2, X19, ymm_high_offset(first));
+            }
+            for &(data, source, out) in if wide {
+                [(0, 1, 6), (2, 3, 7)].as_slice()
+            } else {
+                [(0, 1, 6)].as_slice()
+            } {
+                if matches!(insn.op, Op::Phaddsw | Op::Phsubsw) {
+                    // Sign-extend the even and odd lanes to dwords, where the
+                    // adjacent pair operation cannot overflow. A signed narrow
+                    // then applies exactly the x86 word saturation rule.
+                    let zip = 0x4e40_1800;
+                    asm.neon3(zip, 4, data, source); // UZP1 even words
+                    asm.neon3(zip + 0x4000, 5, data, source); // UZP2 odd words
+                    let sxtl = NEON_SXTL | 16 << 16;
+                    asm.neon3(sxtl, 8, 4, 0); // even low half
+                    asm.neon3(sxtl | 0x4000_0000, 9, 4, 0); // even high half
+                    asm.neon3(sxtl, 10, 5, 0); // odd low half
+                    asm.neon3(sxtl | 0x4000_0000, 11, 5, 0); // odd high half
+                    let arithmetic = if insn.op == Op::Phaddsw {
+                        0x4ea0_8400 // ADD.4S
+                    } else {
+                        0x6ea0_8400 // SUB.4S
+                    };
+                    asm.neon3(arithmetic, 8, 8, 10);
+                    asm.neon3(arithmetic, 9, 9, 11);
+                    asm.neon3(0x0e61_4800, out, 8, 0); // SQXTN low results
+                    asm.neon3(0x4e61_4800, out, 9, 0); // SQXTN2 high results
+                } else if matches!(insn.op, Op::Phaddw | Op::Phaddd) {
+                    // ADDP concatenates pairwise sums from the first operand,
+                    // then the second, exactly the x86 horizontal-add order.
+                    let base = if lane == 16 { 0x4e60_bc00 } else { 0x4ea0_bc00 };
+                    asm.neon3(base, out, data, source);
+                } else {
+                    // There is no pairwise-subtract NEON instruction. UZP1/2
+                    // arrange even and odd lanes in the same first-then-second
+                    // source order, and lane subtraction wraps modulo the width.
+                    let zip = if lane == 16 { 0x4e40_1800 } else { 0x4e80_1800 };
+                    let sub = if lane == 16 { 0x6e60_8400 } else { 0x6ea0_8400 };
+                    asm.neon3(zip, 4, data, source); // UZP1 even lanes
+                    asm.neon3(zip + 0x4000, 5, data, source); // UZP2 odd lanes
+                    asm.neon3(sub, out, 4, 5); // SUB even - odd
+                }
+            }
+            asm.str_q_uoff(6, X19, xmm_offset(reg));
+            if wide {
+                asm.str_q_uoff(7, X19, ymm_high_offset(reg));
+            } else {
+                self.clear_upper(reg);
+            }
+            return;
+        }
+        if matches!(insn.op, Op::Vpermd | Op::Vpermps) {
+            let indices = vex.source.expect("cross-lane permute indices");
+            self.load_vex_source(insn, true, completed);
+            let asm = &mut *self.asm;
+            // TBL needs the 32 data bytes in two consecutive table registers.
+            asm.neon3(NEON_ORR, 2, 3, 3); // copy high data half into V2
+            asm.ldr_q_uoff(0, X19, xmm_offset(indices));
+            asm.ldr_q_uoff(3, X19, ymm_high_offset(indices));
+            asm.neon3(NEON_EOR, 4, 4, 4);
+            asm.neon3(NEON_EOR, 5, 5, 5);
+            for lane in 0..4 {
+                for (index_vector, control) in [(0, 4), (3, 5)] {
+                    asm.umov_fp_bits(X9, index_vector, false, lane);
+                    // Only the low three index bits participate. Expanding the
+                    // dword byte base by this repeating mask yields bytes
+                    // base, base+1, base+2 and base+3 without carries.
+                    asm.lsl_imm_64(X9, X9, 61);
+                    asm.lsr_imm_64(X9, X9, 61);
+                    asm.lsl_imm_64(X9, X9, 2);
+                    asm.load_imm_64(X10, 0x0101_0101);
+                    asm.mul_64(X9, X9, X10);
+                    asm.load_imm_64(X10, 0x0302_0100);
+                    asm.add_reg_64(X9, X9, X10);
+                    asm.ins_vector_gpr(control, X9, 4, lane);
+                }
+            }
+            asm.neon3(0x4e00_2000, 6, 1, 4); // TBL low half, {V1,V2}
+            asm.neon3(0x4e00_2000, 7, 1, 5); // TBL high half, {V1,V2}
+            asm.str_q_uoff(6, X19, xmm_offset(reg));
+            asm.str_q_uoff(7, X19, ymm_high_offset(reg));
+            return;
+        }
+        if insn.op == Op::Phminposuw {
+            self.load_vex_source(insn, wide, completed);
+            let asm = &mut *self.asm;
+            asm.load_imm_64(X10, 0xffff);
+            asm.mov_reg_64(X11, XZR);
+            for lane in 0..8 {
+                asm.umov_vector_half(X9, 1, lane);
+                asm.load_imm_64(X12, u64::from(lane) << 16);
+                asm.cmp_reg_64(X9, X10);
+                // Strictly lower updates only, preserving the first equal minimum.
+                asm.csel_64(X10, X9, X10, Condition::Cc);
+                asm.csel_64(X11, X12, X11, Condition::Cc);
+            }
+            asm.orr_reg_64(X9, X10, X11);
+            asm.fmov_d_from_x(6, X9);
+            asm.str_q_uoff(6, X19, xmm_offset(reg));
+            self.clear_upper(reg);
+            return;
+        }
+        if matches!(insn.op, Op::Psignb | Op::Psignw | Op::Psignd) {
+            let first = vex.source.expect("sign-operation first source");
+            self.load_vex_source(insn, wide, completed);
+            let lane: u32 = match insn.op {
+                Op::Psignb => 8,
+                Op::Psignw => 16,
+                _ => 32,
+            };
+            let asm = &mut *self.asm;
+            asm.ldr_q_uoff(0, X19, xmm_offset(first));
+            if wide {
+                asm.ldr_q_uoff(2, X19, ymm_high_offset(first));
+            }
+            for &(data, source, out) in if wide {
+                [(0, 1, 6), (2, 3, 7)].as_slice()
+            } else {
+                [(0, 1, 6)].as_slice()
+            } {
+                // Positive control lanes select X, negative lanes select the
+                // wrapping negation of X, and zero control lanes select neither.
+                let size = (lane / 8).trailing_zeros();
+                let cmgt = 0x4e20_3400 | size << 22;
+                asm.neg_vector(5, data, lane);
+                asm.dup_vector_gpr(12, XZR, lane);
+                asm.neon3(cmgt, 4, source, 12); // positive-control mask
+                asm.neon3(cmgt, 8, 12, source); // negative-control mask
+                asm.neon3(0x4e20_1c00, 4, data, 4); // X where positive
+                asm.neon3(0x4e20_1c00, 5, 5, 8); // -X where negative
+                asm.neon3(NEON_ORR, out, 4, 5);
+            }
+            asm.str_q_uoff(6, X19, xmm_offset(reg));
+            if wide {
+                asm.str_q_uoff(7, X19, ymm_high_offset(reg));
+            } else {
+                self.clear_upper(reg);
+            }
+            return;
+        }
+        if insn.op == Op::Pmaddubsw {
+            let first = vex
+                .source
+                .expect("multiply-add unsigned/signed first source");
+            self.load_vex_source(insn, wide, completed);
+            let asm = &mut *self.asm;
+            asm.ldr_q_uoff(0, X19, xmm_offset(first));
+            if wide {
+                asm.ldr_q_uoff(2, X19, ymm_high_offset(first));
+            }
+            for &(data, source, out) in if wide {
+                [(0, 1, 6), (2, 3, 7)].as_slice()
+            } else {
+                [(0, 1, 6)].as_slice()
+            } {
+                // The first operand is unsigned and the second signed. Every
+                // individual byte product still fits a signed word, so word
+                // multiplication is exact before adjacent pairs are lengthened
+                // and summed in dwords. SQXTN then applies word saturation.
+                let uxtl = NEON_UXTL | 8 << 16;
+                let sxtl = NEON_SXTL | 8 << 16;
+                asm.neon3(uxtl, 4, data, 0); // unsigned bytes 0..7
+                asm.neon3(uxtl | 0x4000_0000, 5, data, 0); // unsigned bytes 8..15
+                asm.neon3(sxtl, 8, source, 0); // signed bytes 0..7
+                asm.neon3(sxtl | 0x4000_0000, 9, source, 0); // signed bytes 8..15
+                asm.neon3(0x4e60_9c00, 4, 4, 8); // MULL low products
+                asm.neon3(0x4e60_9c00, 5, 5, 9); // MULL high products
+                asm.neon3(0x4e60_2800, 4, 4, 0); // SADDLP low pairs
+                asm.neon3(0x4e60_2800, 5, 5, 0); // SADDLP high pairs
+                asm.neon3(0x0e61_4800, out, 4, 0); // SQXTN low results
+                asm.neon3(0x4e61_4800, out, 5, 0); // SQXTN2 high results
+            }
+            asm.str_q_uoff(6, X19, xmm_offset(reg));
+            if wide {
+                asm.str_q_uoff(7, X19, ymm_high_offset(reg));
+            } else {
+                self.clear_upper(reg);
+            }
+            return;
+        }
+        if insn.op == Op::Mpsadbw {
+            let first = vex
+                .source
+                .expect("multi-sum absolute-difference first source");
+            self.load_vex_source(insn, wide, completed);
+            let asm = &mut *self.asm;
+            asm.ldr_q_uoff(0, X19, xmm_offset(first));
+            if wide {
+                asm.ldr_q_uoff(2, X19, ymm_high_offset(first));
+            }
+            for &(half, data, source, out) in if wide {
+                [(0u32, 0u8, 1u8, 6u8), (1, 2, 3, 7)].as_slice()
+            } else {
+                [(0u32, 0u8, 1u8, 6u8)].as_slice()
+            } {
+                // Each half uses its own three immediate bits at 256 bits. The
+                // first operand contributes eight overlapping four-byte windows;
+                // EXT forms those windows one byte-plane at a time. The second
+                // operand contributes one fixed byte per plane, replicated over
+                // the low eight lanes. Widening before addition cannot overflow:
+                // every word sum is at most 4*255.
+                let half_imm = insn.imm >> (3 * half);
+                let from_a = ((half_imm >> 2 & 1) * 4) as u8;
+                let from_b = ((half_imm & 3) * 4) as u8;
+                let uxtl = NEON_UXTL | 8 << 16;
+                for at in 0..4u8 {
+                    asm.ext_vector(8, data, data, from_a + at);
+                    asm.dup_vector_byte_lane(9, source, from_b + at);
+                    asm.neon3(0x6e20_7400, 8, 8, 9); // UABD.16B
+                    asm.neon3(uxtl, if at == 0 { 10 } else { 11 }, 8, 0);
+                    if at != 0 {
+                        asm.neon3(0x4e60_8400, 10, 10, 11); // ADD.8H
+                    }
+                }
+                asm.neon3(NEON_ORR, out, 10, 10);
+            }
+            asm.str_q_uoff(6, X19, xmm_offset(reg));
+            if wide {
+                asm.str_q_uoff(7, X19, ymm_high_offset(reg));
+            } else {
+                self.clear_upper(reg);
+            }
+            return;
+        }
+        if insn.op == Op::Psadbw {
+            let first = vex
+                .source
+                .expect("sum-of-absolute-differences first source");
+            self.load_vex_source(insn, wide, completed);
+            let asm = &mut *self.asm;
+            asm.ldr_q_uoff(0, X19, xmm_offset(first));
+            if wide {
+                asm.ldr_q_uoff(2, X19, ymm_high_offset(first));
+            }
+            for &(data, source, out) in if wide {
+                [(0, 1, 6), (2, 3, 7)].as_slice()
+            } else {
+                [(0, 1, 6)].as_slice()
+            } {
+                // UABD leaves unsigned byte distances. Three unsigned pairwise
+                // lengthening reductions sum each group of eight bytes into the
+                // low bits of the corresponding qword; 8*255 cannot overflow.
+                asm.neon3(0x6e20_7400, 4, data, source); // UABD.16B
+                asm.neon3(0x6e20_2800, 4, 4, 0); // UADDLP.8H
+                asm.neon3(0x6e60_2800, 4, 4, 0); // UADDLP.4S
+                asm.neon3(0x6ea0_2800, out, 4, 0); // UADDLP.2D
+            }
+            asm.str_q_uoff(6, X19, xmm_offset(reg));
+            if wide {
+                asm.str_q_uoff(7, X19, ymm_high_offset(reg));
+            } else {
+                self.clear_upper(reg);
+            }
+            return;
+        }
+        if insn.op == Op::Pmaddwd {
+            let first = vex.source.expect("multiply-add first source");
+            self.load_vex_source(insn, wide, completed);
+            let asm = &mut *self.asm;
+            asm.ldr_q_uoff(0, X19, xmm_offset(first));
+            if wide {
+                asm.ldr_q_uoff(2, X19, ymm_high_offset(first));
+            }
+            for &(data, source, out) in if wide {
+                [(0, 1, 6), (2, 3, 7)].as_slice()
+            } else {
+                [(0, 1, 6)].as_slice()
+            } {
+                // Signed 16-bit products of the low and high four words.
+                asm.neon3(0x0e60_c000, 4, data, source); // SMULL products 0..3
+                asm.neon3(0x4e60_c000, 5, data, source); // SMULL2 products 4..7
+                // Pairwise addition of the concatenated product vectors gives
+                // exactly lanes (0+1, 2+3, 4+5, 6+7), wrapping mod 2^32.
+                asm.neon3(0x4ea0_bc00, out, 4, 5); // ADDP.4S
+            }
+            asm.str_q_uoff(6, X19, xmm_offset(reg));
+            if wide {
+                asm.str_q_uoff(7, X19, ymm_high_offset(reg));
+            } else {
+                self.clear_upper(reg);
+            }
+            return;
+        }
+        if matches!(insn.op, Op::Testps | Op::Testpd) {
+            self.load_vex_source(insn, wide, completed);
+            let lane = if insn.op == Op::Testps { 32 } else { 64 };
+            let asm = &mut *self.asm;
+            asm.ldr_q_uoff(0, X19, xmm_offset(reg));
+            if wide {
+                asm.ldr_q_uoff(2, X19, ymm_high_offset(reg));
+            }
+            asm.load_imm_64(X9, 1 << (lane - 1));
+            asm.dup_vector_gpr(4, X9, lane);
+            // Only sign positions participate. First form the conjunctions
+            // for ZF (dst & src) and CF (src & !dst), then apply the sign mask.
+            asm.neon3(0x4e20_1c00, 5, 0, 1); // AND low inputs
+            asm.neon3(0x4e20_1c00, 5, 5, 4); // ZF low signs
+            asm.neon3(0x4e60_1c00, 6, 1, 0); // BIC low: src & !dst
+            asm.neon3(0x4e20_1c00, 6, 6, 4); // CF low signs
+            if wide {
+                asm.neon3(0x4e20_1c00, 7, 2, 3); // AND high inputs
+                asm.neon3(0x4e20_1c00, 7, 7, 4); // ZF high signs
+                asm.neon3(0x4ea0_1c00, 5, 5, 7); // ZF halves
+                asm.neon3(0x4e60_1c00, 7, 3, 2); // BIC high: src & !dst
+                asm.neon3(0x4e20_1c00, 7, 7, 4); // CF high signs
+                asm.neon3(0x4ea0_1c00, 6, 6, 7); // CF halves
+            }
+            for (bits, vector) in [(ZF_BIT, 5), (CF_BIT, 6)] {
+                if live & bits != 0 {
+                    asm.umov_fp_bits(X9, vector, true, 0);
+                    asm.umov_fp_bits(X10, vector, true, 1);
+                    asm.orr_reg_64(X9, X9, X10);
+                    asm.tst_reg_64(X9, X9);
+                    asm.cset_32(X12, Condition::Eq);
+                    asm.strb_uoff(X12, X19, if bits == ZF_BIT { ZF } else { CF });
+                }
+            }
+            for (bit, offset) in [(OF_BIT, OF), (SF_BIT, SF), (AF_BIT, AF), (PF_BIT, PF)] {
+                if live & bit != 0 {
+                    asm.strb_uoff(XZR, X19, offset);
+                }
+            }
+            return;
+        }
+        if insn.op == Op::Ptest {
+            self.load_vex_source(insn, wide, completed);
+            let asm = &mut *self.asm;
+            asm.ldr_q_uoff(0, X19, xmm_offset(reg));
+            if wide {
+                asm.ldr_q_uoff(2, X19, ymm_high_offset(reg));
+            }
+            // ZF tests dst & src. CF tests src & !dst; BIC is exactly the
+            // latter when the source is Vn and the destination is Vm.
+            asm.neon3(0x4e20_1c00, 4, 0, 1); // AND low
+            asm.neon3(0x4e60_1c00, 5, 1, 0); // BIC low
+            if wide {
+                asm.neon3(0x4e20_1c00, 6, 2, 3); // AND high
+                asm.neon3(0x4ea0_1c00, 4, 4, 6); // OR halves
+                asm.neon3(0x4e60_1c00, 6, 3, 2); // BIC high
+                asm.neon3(0x4ea0_1c00, 5, 5, 6); // OR halves
+            }
+            for (bits, vector) in [(ZF_BIT, 4), (CF_BIT, 5)] {
+                if live & bits != 0 {
+                    asm.umov_fp_bits(X9, vector, true, 0);
+                    asm.umov_fp_bits(X10, vector, true, 1);
+                    asm.orr_reg_64(X9, X9, X10);
+                    asm.tst_reg_64(X9, X9);
+                    asm.cset_32(X12, Condition::Eq);
+                    asm.strb_uoff(X12, X19, if bits == ZF_BIT { ZF } else { CF });
+                }
+            }
+            for (bit, offset) in [(OF_BIT, OF), (SF_BIT, SF), (AF_BIT, AF), (PF_BIT, PF)] {
+                if live & bit != 0 {
+                    asm.strb_uoff(XZR, X19, offset);
+                }
+            }
+            return;
+        }
+        if insn.op == Op::Pshufb {
+            let first = vex.source.expect("byte shuffle first source");
+            self.load_vex_source(insn, wide, completed);
+            let asm = &mut *self.asm;
+            asm.ldr_q_uoff(0, X19, xmm_offset(first));
+            if wide {
+                asm.ldr_q_uoff(2, X19, ymm_high_offset(first));
+            }
+            // x86 uses only the low four index bits within each 128-bit lane
+            // and bit seven as the zeroing control. TBL treats every index
+            // above fifteen as zero, so clear the ignored bits four to six.
+            asm.load_imm_64(X9, 0x8f8f_8f8f_8f8f_8f8f);
+            asm.fmov_d_from_x(4, X9);
+            asm.ins_d1_from_x(4, X9);
+            asm.neon3(0x4e20_1c00, 5, 1, 4); // AND low control
+            asm.table_lookup(6, 0, 5);
+            if wide {
+                asm.neon3(0x4e20_1c00, 5, 3, 4); // AND high control
+                asm.table_lookup(7, 2, 5);
+            }
+            asm.str_q_uoff(6, X19, xmm_offset(reg));
+            if wide {
+                asm.str_q_uoff(7, X19, ymm_high_offset(reg));
+            } else {
+                self.clear_upper(reg);
+            }
+            return;
+        }
+        if let Some(base) = neon_abs(insn.op) {
+            self.load_vex_source(insn, wide, completed);
+            let asm = &mut *self.asm;
+            asm.neon3(base, 0, 1, 0);
+            if wide {
+                asm.neon3(base, 2, 3, 0);
+            }
+            asm.str_q_uoff(0, X19, xmm_offset(reg));
+            if wide {
+                asm.str_q_uoff(2, X19, ymm_high_offset(reg));
+            } else {
+                self.clear_upper(reg);
+            }
+            return;
+        }
+        if let Some((signed, steps)) = neon_widening(insn.op) {
+            // The source is always half the encoded output width. Read exactly
+            // that many memory bytes; a register source is the low XMM even
+            // for a YMM destination. Each 128-bit output half widens the
+            // corresponding qword of that source through one or more SXTL or
+            // UXTL steps.
+            match insn.rm {
+                Some(RmOperand::Mem(operand)) => {
+                    if insn.rm_size == 16 {
+                        self.load_wide(insn, &operand, completed);
+                    } else {
+                        self.effective_address(&operand, true);
+                        self.call_helper(load_helper(insn.rm_size));
+                        self.guard(insn, completed);
+                        self.asm.mov_reg_64(X1, XZR);
+                    }
+                    self.asm.fmov_d_from_x(1, X0);
+                    self.asm.ins_d1_from_x(1, X1);
+                }
+                Some(RmOperand::Reg(source)) => {
+                    self.asm.ldr_q_uoff(1, X19, xmm_offset(source.index));
+                }
+                None => unreachable!("widening requires a source"),
+            }
+            let extend = if signed { NEON_SXTL } else { NEON_UXTL };
+            let asm = &mut *self.asm;
+            asm.neon3(NEON_ORR, 0, 1, 1);
+            for lane in steps {
+                asm.neon3(extend | lane << 16, 0, 0, 0);
+            }
+            if wide {
+                // The high output half consumes the second half of the exact
+                // source bytes. That start is not always the high qword:
+                // byte-to-dword widening starts at byte four, for example.
+                let source_bytes = vex.length >> steps.len();
+                asm.ext_vector(2, 1, 1, source_bytes / 2);
+                for lane in steps {
+                    asm.neon3(extend | lane << 16, 2, 2, 0);
+                }
+            }
+            asm.str_q_uoff(0, X19, xmm_offset(reg));
+            if wide {
+                asm.str_q_uoff(2, X19, ymm_high_offset(reg));
+            } else {
+                self.clear_upper(reg);
+            }
+            return;
+        }
+        if matches!(insn.op, Op::Vpsllv | Op::Vpsrlv | Op::Vpsravd) {
+            let first = vex.source.expect("variable shift first source");
+            self.load_vex_source(insn, wide, completed);
+            let lane = if vex.wide { 64 } else { 32 };
+            self.asm.ldr_q_uoff(0, X19, xmm_offset(first));
+            if wide {
+                self.asm.ldr_q_uoff(2, X19, ymm_high_offset(first));
+            }
+            self.variable_shift_half(insn.op, lane, 0, 1, 6);
+            if wide {
+                self.variable_shift_half(insn.op, lane, 2, 3, 7);
+            }
+            self.asm.str_q_uoff(6, X19, xmm_offset(reg));
+            if wide {
+                self.asm.str_q_uoff(7, X19, ymm_high_offset(reg));
+            } else {
+                self.clear_upper(reg);
+            }
+            return;
+        }
         match (insn.op, insn.encoding, insn.rm) {
             // Stores: VMOVAPS/VMOVUPS/VMOVDQA/VMOVDQU with a memory destination.
             (_, Encoding::RmXmm, Some(RmOperand::Mem(operand))) => {
@@ -4050,12 +5761,1349 @@ impl Emitter<'_> {
         asm.cbnz_64(X9, 0);
     }
 
+    /// Packed VEX FMA, including alternating add/sub forms, full-width memory
+    /// operands and both vector lengths. Inputs occupy disjoint host vectors;
+    /// the exact product-add is committed only after every exception guard has
+    /// accepted both halves.
+    fn floating_point_vex_fused(
+        &mut self,
+        insn: &Insn,
+        completed: usize,
+        form: FpForm,
+        shape: FusedShape,
+    ) {
+        let wide = insn.vex.is_some_and(|vex| vex.length == 32);
+        let mut fallback = Vec::new();
+        let mxcsr = std::mem::offset_of!(CpuState, mxcsr) as u32;
+        let asm = &mut *self.asm;
+        asm.ldr_uoff_32(X9, X19, mxcsr);
+        asm.lsr_imm_64(X9, X9, 6);
+        asm.load_imm_64(X10, 0x1f80 >> 6);
+        asm.eor_reg_64(X9, X9, X10);
+        fallback.push(asm.current_offset());
+        asm.cbnz_64(X9, 0);
+        asm.mrs_fpcr(X9);
+        fallback.push(asm.current_offset());
+        asm.cbnz_64(X9, 0);
+
+        // Host vectors: destination V0/V2, ModRM source V1/V10 and VEX.vvvv
+        // source V9/V11. Results are V8/V12, leaving V3-V7 for guard scratch.
+        self.load_vex_source(insn, wide, completed);
+        if wide {
+            self.asm.neon3(NEON_ORR, 10, 3, 3);
+        }
+        let second = insn
+            .vex
+            .and_then(|vex| vex.source)
+            .expect("FMA second source");
+        let destination = insn.reg.index;
+        self.asm.ldr_q_uoff(0, X19, xmm_offset(destination));
+        self.asm.ldr_q_uoff(9, X19, xmm_offset(second));
+        if wide {
+            self.asm.ldr_q_uoff(2, X19, ymm_high_offset(destination));
+            self.asm.ldr_q_uoff(11, X19, ymm_high_offset(second));
+        }
+
+        let (exponent, magnitude) = if form.double {
+            (0x7ff0_0000_0000_0000, 0x7fff_ffff_ffff_ffff)
+        } else {
+            (0x7f80_0000, 0x7fff_ffff)
+        };
+        self.asm.load_imm_64(X9, exponent);
+        self.asm.dup_fp_bits(3, X9, form.double);
+        self.asm.load_imm_64(X9, magnitude);
+        self.asm.dup_fp_bits(4, X9, form.double);
+        for input in if wide {
+            [0, 1, 2, 9, 10, 11].as_slice()
+        } else {
+            [0, 1, 9].as_slice()
+        } {
+            self.fp_guard_operand(*input, form.double, 16, &mut fallback);
+        }
+
+        self.asm.mrs_fpsr(X12);
+        self.asm.msr_fpsr(XZR);
+        let size = if form.double { 1 << 22 } else { 0 };
+        for &(dest, third, second, out) in if wide {
+            [(0, 1, 9, 8), (2, 10, 11, 12)].as_slice()
+        } else {
+            [(0, 1, 9, 8)].as_slice()
+        } {
+            let (a, b, c) = match shape.ordering {
+                132 => (dest, third, second),
+                213 => (second, dest, third),
+                _ => (second, third, dest),
+            };
+            let negate = matches!(shape.form, FusedOperation::NegAdd | FusedOperation::NegSub);
+            let subtract = matches!(shape.form, FusedOperation::Sub | FusedOperation::NegSub);
+            let asm = &mut *self.asm;
+            if negate {
+                asm.load_imm_64(X9, if form.double { 1 << 63 } else { 1 << 31 });
+                asm.dup_fp_bits(3, X9, form.double);
+                asm.neon3(NEON_EOR, a, a, 3);
+            }
+            // For alternating forms the even lanes use the opposite add/sub
+            // operation. Build the exact sign-flip mask for the addend lanes.
+            let even_flip = subtract != shape.alternate;
+            let odd_flip = subtract;
+            if even_flip || odd_flip {
+                let (low, high) = if form.double {
+                    (
+                        if even_flip { 1 << 63 } else { 0 },
+                        if odd_flip { 1 << 63 } else { 0 },
+                    )
+                } else {
+                    let pair = (if even_flip { 1 << 31 } else { 0 })
+                        | (if odd_flip { 1 << 63 } else { 0 });
+                    (pair, pair)
+                };
+                asm.load_imm_64(X9, low);
+                asm.load_imm_64(X10, high);
+                asm.fmov_d_from_x(4, X9);
+                asm.ins_d1_from_x(4, X10);
+                asm.neon3(NEON_EOR, c, c, 4);
+            }
+            asm.neon3(NEON_ORR, out, c, c);
+            asm.neon3(0x4e20_cc00 | size, out, a, b); // FMLA
+        }
+
+        let asm = &mut *self.asm;
+        asm.mrs_fpsr(X13);
+        asm.msr_fpsr(X12);
+        asm.load_imm_64(X10, !0x10);
+        asm.and_reg_64(X9, X13, X10);
+        fallback.push(asm.current_offset());
+        asm.cbnz_64(X9, 0);
+        let exact = asm.current_offset();
+        asm.cbz_64(X13, 0);
+        asm.load_imm_64(X9, if form.double { 1 << 52 } else { 1 << 23 });
+        asm.dup_fp_bits(3, X9, form.double);
+        asm.load_imm_64(
+            X9,
+            if form.double {
+                0x7fff_ffff_ffff_ffff
+            } else {
+                0x7fff_ffff
+            },
+        );
+        asm.dup_fp_bits(4, X9, form.double);
+        asm.mov_reg_64(X11, XZR);
+        for out in if wide {
+            [8, 12].as_slice()
+        } else {
+            [8].as_slice()
+        } {
+            asm.neon3(0x4e20_1c00, 5, *out, 4);
+            asm.neon3(0x6ea0_3c00 | size, 6, 3, 5);
+            asm.neon3(0x4ea0_8c00 | size, 7, 5, 5);
+            asm.neon3(0x4e20_1c00, 6, 6, 7);
+            asm.umov_fp_bits(X9, 6, true, 0);
+            asm.umov_fp_bits(X10, 6, true, 1);
+            asm.orr_reg_64(X9, X9, X10);
+            asm.orr_reg_64(X11, X11, X9);
+        }
+        fallback.push(asm.current_offset());
+        asm.cbnz_64(X11, 0);
+        let asm = &mut *self.asm;
+        asm.add_reg_64(X13, X13, X13);
+        asm.ldr_uoff_32(X9, X19, mxcsr);
+        asm.orr_reg_32(X9, X9, X13);
+        asm.str_uoff_32(X9, X19, mxcsr);
+        asm.patch_cbz_64(exact, asm.current_offset() as i32 - exact as i32);
+
+        self.asm.str_q_uoff(8, X19, xmm_offset(destination));
+        if wide {
+            self.asm.str_q_uoff(12, X19, ymm_high_offset(destination));
+        } else {
+            self.clear_upper(destination);
+        }
+        let done = self.asm.current_offset();
+        self.asm.b(0);
+        let slow = self.asm.current_offset();
+        for branch in fallback {
+            self.asm.patch_cbz_64(branch, slow as i32 - branch as i32);
+        }
+        self.call_semantics(insn, completed);
+        let end = self.asm.current_offset();
+        self.asm.patch_b(done, end as i32 - done as i32);
+    }
+
+    /// Scalar VEX arithmetic. Only the low scalar lane participates in the
+    /// operation or its input guards; the upper destination lanes are copied
+    /// bit-for-bit from VEX.vvvv after every exception decision is resolved.
+    fn floating_point_vex_scalar(&mut self, insn: &Insn, completed: usize, form: FpForm) {
+        let mut fallback = Vec::new();
+        let mxcsr = std::mem::offset_of!(CpuState, mxcsr) as u32;
+        {
+            let asm = &mut *self.asm;
+            asm.ldr_uoff_32(X9, X19, mxcsr);
+            asm.lsr_imm_64(X9, X9, 6);
+            asm.load_imm_64(X10, 0x1f80 >> 6);
+            asm.eor_reg_64(X9, X9, X10);
+            fallback.push(asm.current_offset());
+            asm.cbnz_64(X9, 0);
+            asm.mrs_fpcr(X9);
+            fallback.push(asm.current_offset());
+            asm.cbnz_64(X9, 0);
+        }
+        self.load_vector_source(insn, completed);
+        let first = insn
+            .vex
+            .and_then(|vex| vex.source)
+            .expect("scalar first source");
+        let binary = !matches!(form.kind, FpKind::Sqrt);
+        {
+            let asm = &mut *self.asm;
+            asm.ldr_q_uoff(0, X19, xmm_offset(first));
+            let (exponent, magnitude) = if form.double {
+                (0x7ff0_0000_0000_0000, 0x7fff_ffff_ffff_ffff)
+            } else {
+                (0x7f80_0000, 0x7fff_ffff)
+            };
+            asm.load_imm_64(X9, exponent);
+            asm.dup_fp_bits(3, X9, form.double);
+            asm.load_imm_64(X9, magnitude);
+            asm.dup_fp_bits(4, X9, form.double);
+        }
+        self.fp_guard_operand(1, form.double, form.source_bytes, &mut fallback);
+        if binary {
+            self.fp_guard_operand(0, form.double, form.source_bytes, &mut fallback);
+        }
+
+        let size = if form.double { 1 << 22 } else { 0 };
+        let arithmetic = matches!(
+            form.kind,
+            FpKind::Add | FpKind::Sub | FpKind::Mul | FpKind::Div | FpKind::Sqrt
+        );
+        {
+            let asm = &mut *self.asm;
+            if arithmetic {
+                asm.mrs_fpsr(X12);
+                asm.msr_fpsr(XZR);
+            }
+            use FpKind::*;
+            match form.kind {
+                Min | Max => {
+                    let cmp_gt = 0x7ea0_e400 | size;
+                    let (n, m) = if form.kind == Min { (1, 0) } else { (0, 1) };
+                    asm.neon3(cmp_gt, 8, n, m);
+                    asm.neon3(NEON_BSL, 8, 0, 1);
+                }
+                CompareMask => {
+                    let cmp_eq = 0x5e20_e400 | size;
+                    let cmp_gt = 0x7ea0_e400 | size;
+                    let cmp_ge = 0x7e20_e400 | size;
+                    match insn.imm & 7 {
+                        0 => asm.neon3(cmp_eq, 8, 0, 1),
+                        1 => asm.neon3(cmp_gt, 8, 1, 0),
+                        2 => asm.neon3(cmp_ge, 8, 1, 0),
+                        3 => asm.neon3(NEON_EOR, 8, 8, 8),
+                        4 => {
+                            asm.neon3(cmp_eq, 8, 0, 1);
+                            asm.neon3(0x6e20_5800, 8, 8, 0);
+                        }
+                        5 => asm.neon3(cmp_ge, 8, 0, 1),
+                        6 => asm.neon3(cmp_gt, 8, 0, 1),
+                        _ => {
+                            asm.neon3(NEON_EOR, 8, 8, 8);
+                            asm.neon3(0x6e20_5800, 8, 8, 0);
+                        }
+                    }
+                }
+                _ => {
+                    let base = match form.kind {
+                        Add => 0x1e20_2800,
+                        Sub => 0x1e20_3800,
+                        Mul => 0x1e20_0800,
+                        Div => 0x1e20_1800,
+                        Sqrt => 0x1e21_c000,
+                        _ => unreachable!("scalar floating-point operation"),
+                    } | size;
+                    let (n, m) = if form.kind == Sqrt { (1, 0) } else { (0, 1) };
+                    asm.neon3(base, 8, n, m);
+                }
+            }
+            if arithmetic {
+                asm.mrs_fpsr(X13);
+                asm.msr_fpsr(X12);
+                asm.load_imm_64(X10, !0x10);
+                asm.and_reg_64(X9, X13, X10);
+                fallback.push(asm.current_offset());
+                asm.cbnz_64(X9, 0);
+                // Inexact tiny/minimum-normal scalar results have different
+                // tininess timing on Arm and x86. Upper zero lanes cannot
+                // satisfy the nonzero-magnitude half of this reduction.
+                asm.load_imm_64(X9, if form.double { 1 << 52 } else { 1 << 23 });
+                asm.dup_fp_bits(3, X9, form.double);
+                asm.load_imm_64(
+                    X9,
+                    if form.double {
+                        0x7fff_ffff_ffff_ffff
+                    } else {
+                        0x7fff_ffff
+                    },
+                );
+                asm.dup_fp_bits(4, X9, form.double);
+                asm.neon3(0x4e20_1c00, 5, 8, 4);
+                asm.neon3(0x6ea0_3c00 | size, 6, 3, 5);
+                asm.neon3(0x4ea0_8c00 | size, 7, 5, 5);
+                asm.neon3(0x4e20_1c00, 6, 6, 7);
+                asm.umov_fp_bits(X9, 6, form.double, 0);
+                fallback.push(asm.current_offset());
+                asm.cbnz_64(X9, 0);
+                asm.add_reg_64(X13, X13, X13);
+                asm.ldr_uoff_32(X9, X19, mxcsr);
+                asm.orr_reg_32(X9, X9, X13);
+                asm.str_uoff_32(X9, X19, mxcsr);
+            }
+            // Build a mask covering only the active scalar lane, then merge
+            // the computed lane with every upper lane of the first source.
+            asm.load_imm_64(
+                X9,
+                if form.double {
+                    u64::MAX
+                } else {
+                    u64::from(u32::MAX)
+                },
+            );
+            asm.fmov_d_from_x(9, X9);
+            asm.neon3(NEON_BSL, 9, 8, 0);
+        }
+        let reg = insn.reg.index;
+        self.asm.str_q_uoff(9, X19, xmm_offset(reg));
+        self.clear_upper(reg);
+        let done = self.asm.current_offset();
+        self.asm.b(0);
+        let slow = self.asm.current_offset();
+        for branch in fallback {
+            self.asm.patch_cbz_64(branch, slow as i32 - branch as i32);
+        }
+        self.call_semantics(insn, completed);
+        let end = self.asm.current_offset();
+        self.asm.patch_b(done, end as i32 - done as i32);
+    }
+
+    /// Packed VEX floating-point arithmetic. This is separate from the legacy
+    /// destructive form because the first input is VEX.vvvv and a 256-bit
+    /// instruction computes two independent NEON vectors. All inputs are read
+    /// and all exception/tininess guards are resolved before either half is
+    /// committed, so a slow-path interpreter execution still sees exact state.
+    fn floating_point_vex_packed(&mut self, insn: &Insn, completed: usize, form: FpForm) {
+        let wide = insn.vex.is_some_and(|vex| vex.length == 32);
+        let mut fallback = Vec::new();
+        let mxcsr = std::mem::offset_of!(CpuState, mxcsr) as u32;
+        let asm = &mut *self.asm;
+        asm.ldr_uoff_32(X9, X19, mxcsr);
+        asm.lsr_imm_64(X9, X9, 6);
+        asm.load_imm_64(X10, 0x1f80 >> 6);
+        asm.eor_reg_64(X9, X9, X10);
+        fallback.push(asm.current_offset());
+        asm.cbnz_64(X9, 0);
+        asm.mrs_fpcr(X9);
+        fallback.push(asm.current_offset());
+        asm.cbnz_64(X9, 0);
+
+        // V1/V10 are the ModRM source halves. Copy the high half out of the
+        // guard scratch range before checking operands.
+        self.load_vex_source(insn, wide, completed);
+        if wide {
+            self.asm.neon3(NEON_ORR, 10, 3, 3);
+        }
+        let binary = !matches!(form.kind, FpKind::Sqrt);
+        if binary {
+            let first = insn
+                .vex
+                .and_then(|vex| vex.source)
+                .expect("packed first source");
+            self.asm.ldr_q_uoff(0, X19, xmm_offset(first));
+            if wide {
+                self.asm.ldr_q_uoff(9, X19, ymm_high_offset(first));
+            }
+        }
+
+        // Reject every NaN, infinity and subnormal input. That conservative
+        // domain lets the host IEEE instructions agree exactly with x86 for
+        // the fast path; all subtle MXCSR priority cases stay shared.
+        let (exponent, magnitude) = if form.double {
+            (0x7ff0_0000_0000_0000, 0x7fff_ffff_ffff_ffff)
+        } else {
+            (0x7f80_0000, 0x7fff_ffff)
+        };
+        self.asm.load_imm_64(X9, exponent);
+        self.asm.dup_fp_bits(3, X9, form.double);
+        self.asm.load_imm_64(X9, magnitude);
+        self.asm.dup_fp_bits(4, X9, form.double);
+        self.fp_guard_operand(1, form.double, 16, &mut fallback);
+        if binary {
+            self.fp_guard_operand(0, form.double, 16, &mut fallback);
+        }
+        if wide {
+            self.fp_guard_operand(10, form.double, 16, &mut fallback);
+            if binary {
+                self.fp_guard_operand(9, form.double, 16, &mut fallback);
+            }
+        }
+
+        let size = if form.double { 1 << 22 } else { 0 };
+        let cmp_eq = 0x4e20_e400 | size;
+        let cmp_gt = 0x6ea0_e400 | size;
+        let cmp_ge = 0x6e20_e400 | size;
+        let arithmetic = matches!(
+            form.kind,
+            FpKind::Add
+                | FpKind::Sub
+                | FpKind::Mul
+                | FpKind::Div
+                | FpKind::Sqrt
+                | FpKind::AddSub
+                | FpKind::HAdd
+                | FpKind::HSub
+        );
+        if arithmetic {
+            self.asm.mrs_fpsr(X12);
+            self.asm.msr_fpsr(XZR);
+        }
+        use FpKind::*;
+        for &(first, second, out) in if wide {
+            [(0, 1, 2), (9, 10, 8)].as_slice()
+        } else {
+            [(0, 1, 2)].as_slice()
+        } {
+            let asm = &mut *self.asm;
+            match form.kind {
+                Min | Max => {
+                    let (n, m) = if form.kind == Min {
+                        (second, first)
+                    } else {
+                        (first, second)
+                    };
+                    asm.neon3(cmp_gt, 7, n, m);
+                    asm.neon3(NEON_BSL, 7, first, second);
+                    asm.neon3(NEON_ORR, out, 7, 7);
+                }
+                CompareMask => match insn.imm & 7 {
+                    0 => asm.neon3(cmp_eq, out, first, second),
+                    1 => asm.neon3(cmp_gt, out, second, first),
+                    2 => asm.neon3(cmp_ge, out, second, first),
+                    3 => asm.neon3(NEON_EOR, out, out, out),
+                    4 => {
+                        asm.neon3(cmp_eq, out, first, second);
+                        asm.neon3(0x6e20_5800, out, out, 0);
+                    }
+                    5 => asm.neon3(cmp_ge, out, first, second),
+                    6 => asm.neon3(cmp_gt, out, first, second),
+                    _ => {
+                        asm.neon3(NEON_EOR, out, out, out);
+                        asm.neon3(0x6e20_5800, out, out, 0);
+                    }
+                },
+                HAdd => {
+                    // FADDP pairs adjacent lanes of Vn in the low result half
+                    // and of Vm in the high half, exactly the x86 horizontal
+                    // layout with the first source in Vn.
+                    asm.neon3(0x6e20_d400 | size, out, first, second);
+                }
+                HSub | AddSub => {
+                    // x - y is bit-identical to x + (-y) in IEEE arithmetic,
+                    // including every signed zero. Flip only the sign bits of
+                    // the lanes that subtract, then use the plain or pairwise
+                    // add. HSUB flips the odd lanes of both inputs; ADDSUB the
+                    // even lanes of the second input only.
+                    let (low, high) = match (form.kind, form.double) {
+                        (HSub, true) => (0, 1 << 63),
+                        (HSub, false) => (1 << 63, 1 << 63),
+                        (_, true) => (1 << 63, 0),
+                        (_, false) => (0x8000_0000, 0x8000_0000),
+                    };
+                    asm.load_imm_64(X9, low);
+                    asm.load_imm_64(X10, high);
+                    asm.fmov_d_from_x(7, X9);
+                    asm.ins_d1_from_x(7, X10);
+                    asm.neon3(NEON_EOR, second, second, 7);
+                    if form.kind == HSub {
+                        asm.neon3(NEON_EOR, first, first, 7);
+                        asm.neon3(0x6e20_d400 | size, out, first, second);
+                    } else {
+                        asm.neon3(0x4e20_d400 | size, out, first, second);
+                    }
+                }
+                _ => {
+                    let base = match form.kind {
+                        Add => 0x4e20_d400,
+                        Sub => 0x4ea0_d400,
+                        Mul => 0x6e20_dc00,
+                        Div => 0x6e20_fc00,
+                        Sqrt => 0x6ea1_f800,
+                        _ => unreachable!("packed floating-point operation"),
+                    } | size;
+                    let (n, m) = if form.kind == Sqrt {
+                        (second, 0)
+                    } else {
+                        (first, second)
+                    };
+                    asm.neon3(base, out, n, m);
+                }
+            }
+        }
+        if arithmetic {
+            let asm = &mut *self.asm;
+            asm.mrs_fpsr(X13);
+            asm.msr_fpsr(X12);
+            asm.load_imm_64(X10, !0x10);
+            asm.and_reg_64(X9, X13, X10);
+            fallback.push(asm.current_offset());
+            asm.cbnz_64(X9, 0);
+            // An inexact nonzero result at the tiny/normal boundary has
+            // different tininess timing on the two ISAs. Detect it in either
+            // destination half and leave the whole instruction to x86 semantics.
+            asm.load_imm_64(X9, if form.double { 1 << 52 } else { 1 << 23 });
+            asm.dup_fp_bits(3, X9, form.double);
+            asm.load_imm_64(
+                X9,
+                if form.double {
+                    0x7fff_ffff_ffff_ffff
+                } else {
+                    0x7fff_ffff
+                },
+            );
+            asm.dup_fp_bits(4, X9, form.double);
+            asm.mov_reg_64(X11, XZR);
+            for out in if wide {
+                [2, 8].as_slice()
+            } else {
+                [2].as_slice()
+            } {
+                asm.neon3(0x4e20_1c00, 5, *out, 4); // result magnitude
+                asm.neon3(0x6ea0_3c00 | size, 6, 3, 5); // min-normal >= magnitude
+                asm.neon3(0x4ea0_8c00 | size, 7, 5, 5); // nonzero magnitude
+                asm.neon3(0x4e20_1c00, 6, 6, 7);
+                asm.umov_fp_bits(X9, 6, true, 0);
+                asm.umov_fp_bits(X10, 6, true, 1);
+                asm.orr_reg_64(X9, X9, X10);
+                asm.orr_reg_64(X11, X11, X9);
+            }
+            fallback.push(asm.current_offset());
+            asm.cbnz_64(X11, 0);
+            asm.add_reg_64(X13, X13, X13);
+            asm.ldr_uoff_32(X9, X19, mxcsr);
+            asm.orr_reg_32(X9, X9, X13);
+            asm.str_uoff_32(X9, X19, mxcsr);
+        }
+
+        let reg = insn.reg.index;
+        self.asm.str_q_uoff(2, X19, xmm_offset(reg));
+        if wide {
+            self.asm.str_q_uoff(8, X19, ymm_high_offset(reg));
+        } else {
+            self.clear_upper(reg);
+        }
+        let done = self.asm.current_offset();
+        self.asm.b(0);
+        let slow = self.asm.current_offset();
+        for branch in fallback {
+            self.asm.patch_cbz_64(branch, slow as i32 - branch as i32);
+        }
+        self.call_semantics(insn, completed);
+        let end = self.asm.current_offset();
+        self.asm.patch_b(done, end as i32 - done as i32);
+    }
+
+    /// VEX dot products. The multiplications of lanes the immediate does
+    /// not select must raise no exception, so the input is masked bitwise
+    /// before multiplying (finite times zero is exact) and the product is
+    /// masked again for the exact positive-zero term x86 uses. The tree
+    /// reduction order — pairs, then their sums — is exactly the pairwise
+    /// FADDP sequence.
+    fn dot_product_vector(&mut self, insn: &Insn, completed: usize) {
+        let mut fallback = Vec::new();
+        let mxcsr = std::mem::offset_of!(CpuState, mxcsr) as u32;
+        {
+            let asm = &mut *self.asm;
+            asm.ldr_uoff_32(X9, X19, mxcsr);
+            asm.lsr_imm_64(X9, X9, 6);
+            asm.load_imm_64(X10, 0x1f80 >> 6);
+            asm.eor_reg_64(X9, X9, X10);
+            fallback.push(asm.current_offset());
+            asm.cbnz_64(X9, 0);
+            asm.mrs_fpcr(X9);
+            fallback.push(asm.current_offset());
+            asm.cbnz_64(X9, 0);
+        }
+        let double = insn.op == Op::Dppd;
+        let wide = insn.vex.is_some_and(|vex| vex.length == 32);
+        let lanes = if double { 2u32 } else { 4u32 };
+        let imm = insn.imm;
+        // Load the sources before any state decision: V1/V10 are the ModRM
+        // operand halves, V0/V11 the VEX first-source halves.
+        self.load_vex_source(insn, wide, completed);
+        if wide {
+            self.asm.neon3(NEON_ORR, 10, 3, 3);
+        }
+        let first = insn
+            .vex
+            .and_then(|vex| vex.source)
+            .expect("dot product first source");
+        self.asm.ldr_q_uoff(0, X19, xmm_offset(first));
+        if wide {
+            self.asm.ldr_q_uoff(11, X19, ymm_high_offset(first));
+        }
+        {
+            let asm = &mut *self.asm;
+            let (exponent, magnitude) = if double {
+                (0x7ff0_0000_0000_0000, 0x7fff_ffff_ffff_ffff)
+            } else {
+                (0x7f80_0000, 0x7fff_ffff)
+            };
+            asm.load_imm_64(X9, exponent);
+            asm.dup_fp_bits(3, X9, double);
+            asm.load_imm_64(X9, magnitude);
+            asm.dup_fp_bits(4, X9, double);
+        }
+        self.fp_guard_operand(1, double, 16, &mut fallback);
+        self.fp_guard_operand(0, double, 16, &mut fallback);
+        if wide {
+            self.fp_guard_operand(10, double, 16, &mut fallback);
+            self.fp_guard_operand(11, double, 16, &mut fallback);
+        }
+        let size = if double { 1 << 22 } else { 0 };
+        // Lane masks baked from the immediate: qword q covers lanes 2q and
+        // 2q+1 for singles or lane q for doubles.
+        let lane_mask = |bit_base: u64, qword: u32| -> u64 {
+            if double {
+                if imm >> (bit_base as u32 + qword) & 1 != 0 {
+                    u64::MAX
+                } else {
+                    0
+                }
+            } else {
+                let low = if imm >> (bit_base as u32 + 2 * qword) & 1 != 0 {
+                    0xffff_ffffu64
+                } else {
+                    0
+                };
+                let high = if imm >> (bit_base as u32 + 2 * qword + 1) & 1 != 0 {
+                    0xffff_ffffu64
+                } else {
+                    0
+                };
+                low | high << 32
+            }
+        };
+        let emit_mask = |asm: &mut Arm64Assembler, vd: u8, bit_base: u64| {
+            asm.load_imm_64(X9, lane_mask(bit_base, 0));
+            asm.load_imm_64(X10, lane_mask(bit_base, 1));
+            asm.fmov_d_from_x(vd, X9);
+            asm.ins_d1_from_x(vd, X10);
+        };
+        let all_selected =
+            |bit_base: u64| (0..lanes).all(|lane| imm >> (bit_base as u32 + lane) & 1 != 0);
+        {
+            let asm = &mut *self.asm;
+            asm.mrs_fpsr(X12);
+            asm.msr_fpsr(XZR);
+            // Each 128-bit half evaluates the same immediate independently.
+            // Products and pair sums are copied aside in V8/V13 and V9/V14
+            // for the denormal boundary scan; the results land in V2/V12.
+            // The multiply mask is rebuilt in every half because the result
+            // mask reuses the same scratch register.
+            for &(first_h, second_h, out, products, intermediates) in if wide {
+                [(0u8, 1u8, 2u8, 8u8, 9u8), (11, 10, 12, 13, 14)].as_slice()
+            } else {
+                [(0u8, 1u8, 2u8, 8u8, 9u8)].as_slice()
+            } {
+                // Mask the second input before multiplying so unselected
+                // lanes compute finite times zero, which is exact and cannot
+                // raise; then mask the products again for x86's exact
+                // positive-zero terms.
+                if !all_selected(4) {
+                    emit_mask(asm, 7, 4);
+                    asm.neon3(0x4e20_1c00, second_h, second_h, 7);
+                }
+                asm.neon3(0x6e20_dc00 | size, out, first_h, second_h); // FMUL
+                if !all_selected(4) {
+                    asm.neon3(0x4e20_1c00, out, out, 7);
+                }
+                asm.neon3(NEON_ORR, products, out, out);
+                if double {
+                    asm.neon3(0x6e60_d400, out, out, out); // FADDP.2D lane 0
+                    asm.neon3(0x4e08_0400, out, out, 0); // broadcast lane 0
+                } else {
+                    asm.neon3(0x6e20_d400, out, out, out); // pair sums
+                    asm.neon3(NEON_ORR, intermediates, out, out);
+                    asm.neon3(0x6e20_d400, out, out, out); // lane 0 total
+                    asm.neon3(0x4e04_0400, out, out, 0); // broadcast lane 0
+                }
+                if !all_selected(0) {
+                    emit_mask(asm, 7, 0);
+                    asm.neon3(0x4e20_1c00, out, out, 7);
+                }
+            }
+        }
+        // Exception epilogue: non-inexact bits and inexact results at the
+        // tininess boundary of either the products, the intermediate pair
+        // sums or the total leave the instruction to the shared semantics.
+        let asm = &mut *self.asm;
+        asm.mrs_fpsr(X13);
+        asm.msr_fpsr(X12);
+        asm.load_imm_64(X10, !0x10);
+        asm.and_reg_64(X9, X13, X10);
+        fallback.push(asm.current_offset());
+        asm.cbnz_64(X9, 0);
+        // Denormal intermediates raise the x86 denormal-operand exception,
+        // which the host cannot reproduce, so the boundary scan is
+        // unconditional rather than inexact-only. Anything nonzero at or
+        // below the minimum normal magnitude in the products, the pair sums
+        // or the total leaves the instruction to the shared semantics.
+        asm.load_imm_64(X9, if double { 1 << 52 } else { 1 << 23 });
+        asm.dup_fp_bits(3, X9, double);
+        asm.load_imm_64(
+            X9,
+            if double {
+                0x7fff_ffff_ffff_ffff
+            } else {
+                0x7fff_ffff
+            },
+        );
+        asm.dup_fp_bits(4, X9, double);
+        asm.mov_reg_64(X11, XZR);
+        for out in if double {
+            [8u8, 2].as_slice()
+        } else if wide {
+            [8u8, 13, 9, 14, 2, 12].as_slice()
+        } else {
+            [8u8, 9, 2].as_slice()
+        } {
+            asm.neon3(0x4e20_1c00, 5, *out, 4);
+            asm.neon3(0x6ea0_3c00 | size, 6, 3, 5);
+            asm.neon3(0x4ea0_8c00 | size, 7, 5, 5);
+            asm.neon3(0x4e20_1c00, 6, 6, 7);
+            asm.umov_fp_bits(X9, 6, true, 0);
+            asm.umov_fp_bits(X10, 6, true, 1);
+            asm.orr_reg_64(X9, X9, X10);
+            asm.orr_reg_64(X11, X11, X9);
+        }
+        fallback.push(asm.current_offset());
+        asm.cbnz_64(X11, 0);
+        let exact = asm.current_offset();
+        asm.cbz_64(X13, 0);
+        asm.add_reg_64(X13, X13, X13);
+        asm.ldr_uoff_32(X9, X19, mxcsr);
+        asm.orr_reg_32(X9, X9, X13);
+        asm.str_uoff_32(X9, X19, mxcsr);
+        asm.patch_cbz_64(exact, asm.current_offset() as i32 - exact as i32);
+        self.asm.str_q_uoff(2, X19, xmm_offset(insn.reg.index));
+        if wide {
+            self.asm
+                .str_q_uoff(12, X19, ymm_high_offset(insn.reg.index));
+        } else {
+            self.clear_upper(insn.reg.index);
+        }
+        let done = self.asm.current_offset();
+        self.asm.b(0);
+        let slow = self.asm.current_offset();
+        for branch in fallback {
+            self.asm.patch_cbz_64(branch, slow as i32 - branch as i32);
+        }
+        self.call_semantics(insn, completed);
+        let end = self.asm.current_offset();
+        self.asm.patch_b(done, end as i32 - done as i32);
+    }
+
+    /// VEX conversion forms on the masked round-to-nearest host domain.
+    /// Widening and integer-input conversions are exact; narrowing and
+    /// float-to-integer conversions track FPSR like the arithmetic epilogue.
+    /// Float-to-integer forms pre-check the input range because x86 produces
+    /// the integer indefinite value where the host saturates. NaN, infinity
+    /// and subnormal floating-point inputs keep the shared semantics.
+    fn convert_vector(&mut self, insn: &Insn, completed: usize) {
+        let mut fallback = Vec::new();
+        let mxcsr = std::mem::offset_of!(CpuState, mxcsr) as u32;
+        {
+            let asm = &mut *self.asm;
+            asm.ldr_uoff_32(X9, X19, mxcsr);
+            asm.lsr_imm_64(X9, X9, 6);
+            asm.load_imm_64(X10, 0x1f80 >> 6);
+            asm.eor_reg_64(X9, X9, X10);
+            fallback.push(asm.current_offset());
+            asm.cbnz_64(X9, 0);
+            asm.mrs_fpcr(X9);
+            fallback.push(asm.current_offset());
+            asm.cbnz_64(X9, 0);
+        }
+        let vex = insn.vex.expect("VEX conversion form");
+        let wide = vex.length == 32;
+        let destination = insn.reg.index;
+        let mut fpsr_tracked = false;
+        // Every result is computed in scratch registers first. Nothing
+        // architectural is written until the exception epilogue has accepted
+        // the fast path, so a tininess or saturation fallback re-executes the
+        // shared semantics with the original inputs even when the destination
+        // aliases a source.
+        match insn.op {
+            Op::Cvtps2pd | Op::Cvtdq2pd => {
+                // Widening: exact for every finite input. The integer form
+                // cannot raise at all; the float form only needs the NaN and
+                // conservative subnormal input guards.
+                self.load_vector_source(insn, completed);
+                if insn.op == Op::Cvtps2pd {
+                    {
+                        let asm = &mut *self.asm;
+                        asm.load_imm_64(X9, 0x7f80_0000);
+                        asm.dup_fp_bits(3, X9, false);
+                        asm.load_imm_64(X9, 0x7fff_ffff);
+                        asm.dup_fp_bits(4, X9, false);
+                    }
+                    self.fp_guard_operand(1, false, if wide { 16 } else { 8 }, &mut fallback);
+                }
+                let asm = &mut *self.asm;
+                for half in 0..if wide { 2 } else { 1 } {
+                    let (input, out) = if half == 0 { (1, 2) } else { (10, 12) };
+                    if half != 0 {
+                        // The high output converts lanes two and three of the
+                        // low xmm source; move them into the low half first.
+                        asm.ext_vector(input, 1, 1, 8);
+                    }
+                    if insn.op == Op::Cvtps2pd {
+                        asm.neon3(0x0e61_7800, out, input, 0); // FCVTL.2D
+                    } else {
+                        asm.neon3(NEON_SXTL | 32 << 16, out, input, 0);
+                        asm.neon3(0x4e61_d800, out, out, 0); // SCVTF.2D
+                    }
+                }
+            }
+            Op::Cvtdq2ps => {
+                // Same-width integer input: exact conversion of every bit
+                // pattern, rounded only for large magnitudes. Inexactness is
+                // the only possible exception and FPSR reports it directly.
+                self.load_vex_source(insn, wide, completed);
+                fpsr_tracked = true;
+                let asm = &mut *self.asm;
+                asm.mrs_fpsr(X12);
+                asm.msr_fpsr(XZR);
+                asm.neon3(0x4e21_d800, 2, 1, 0); // SCVTF.4S
+                if wide {
+                    asm.neon3(0x4e21_d800, 12, 3, 0);
+                }
+            }
+            Op::Cvtpd2ps => {
+                // Narrowing float conversion. FCVTN writes the low result
+                // half, FCVTN2 the high one of the joined xmm destination.
+                self.load_vex_source(insn, wide, completed);
+                if wide {
+                    self.asm.neon3(NEON_ORR, 10, 3, 3);
+                }
+                {
+                    let asm = &mut *self.asm;
+                    asm.load_imm_64(X9, 0x7ff0_0000_0000_0000);
+                    asm.dup_fp_bits(3, X9, true);
+                    asm.load_imm_64(X9, 0x7fff_ffff_ffff_ffff);
+                    asm.dup_fp_bits(4, X9, true);
+                }
+                self.fp_guard_operand(1, true, 16, &mut fallback);
+                if wide {
+                    self.fp_guard_operand(10, true, 16, &mut fallback);
+                }
+                fpsr_tracked = true;
+                let asm = &mut *self.asm;
+                asm.mrs_fpsr(X12);
+                asm.msr_fpsr(XZR);
+                asm.neon3(0x0e61_6800, 2, 1, 0); // FCVTN.2S
+                if wide {
+                    asm.neon3(0x4e61_6800, 2, 10, 0); // FCVTN2.4S
+                }
+            }
+            Op::Cvtps2dq | Op::Cvttps2dq | Op::Cvtpd2dq | Op::Cvttpd2dq => {
+                // Float to signed dword. The host saturates out-of-range
+                // results where x86 writes the integer indefinite value, so
+                // any lane at or beyond the conversion bound falls back. For
+                // round-to-nearest double inputs the bound excludes the tie
+                // that would round out of range; single inputs are sparse
+                // enough near 2^31 that the power-of-two bound is exact.
+                let double = matches!(insn.op, Op::Cvtpd2dq | Op::Cvttpd2dq);
+                let truncating = matches!(insn.op, Op::Cvttps2dq | Op::Cvttpd2dq);
+                self.load_vex_source(insn, wide, completed);
+                if wide {
+                    self.asm.neon3(NEON_ORR, 10, 3, 3);
+                }
+                {
+                    let asm = &mut *self.asm;
+                    let (exponent, magnitude) = if double {
+                        (0x7ff0_0000_0000_0000, 0x7fff_ffff_ffff_ffff)
+                    } else {
+                        (0x7f80_0000, 0x7fff_ffff)
+                    };
+                    asm.load_imm_64(X9, exponent);
+                    asm.dup_fp_bits(3, X9, double);
+                    asm.load_imm_64(X9, magnitude);
+                    asm.dup_fp_bits(4, X9, double);
+                }
+                self.fp_guard_operand(1, double, 16, &mut fallback);
+                if wide {
+                    self.fp_guard_operand(10, double, 16, &mut fallback);
+                }
+                {
+                    let asm = &mut *self.asm;
+                    // Conversion bound in the input format: magnitude must be
+                    // strictly below it in every lane.
+                    let bound = if double {
+                        if truncating {
+                            2147483648.0f64
+                        } else {
+                            2147483647.5f64
+                        }
+                    } else {
+                        2147483648.0f32 as f64
+                    };
+                    if double {
+                        asm.load_imm_64(X9, bound.to_bits());
+                        asm.fmov_d_from_x(7, X9);
+                        asm.ins_d1_from_x(7, X9);
+                    } else {
+                        asm.load_imm_64(X9, (bound as f32).to_bits() as u64);
+                        asm.dup_fp_bits(7, X9, false);
+                    }
+                    for input in if wide {
+                        [1u8, 10].as_slice()
+                    } else {
+                        [1u8].as_slice()
+                    } {
+                        asm.neon3(0x4e20_1c00, 5, *input, 4); // magnitude
+                        asm.neon3(if double { 0x6e60_e400 } else { 0x6e20_e400 }, 5, 5, 7); // FCMGE magnitude >= bound
+                        asm.umov_fp_bits(X9, 5, true, 0);
+                        asm.umov_fp_bits(X10, 5, true, 1);
+                        asm.orr_reg_64(X9, X9, X10);
+                        fallback.push(asm.current_offset());
+                        asm.cbnz_64(X9, 0);
+                    }
+                }
+                fpsr_tracked = true;
+                let asm = &mut *self.asm;
+                asm.mrs_fpsr(X12);
+                asm.msr_fpsr(XZR);
+                let cvt = if truncating {
+                    if double { 0x4ee1_b800 } else { 0x4ea1_b800 } // FCVTZS
+                } else if double {
+                    0x4e61_a800 // FCVTNS.2D
+                } else {
+                    0x4e21_a800 // FCVTNS.4S
+                };
+                if double {
+                    // Convert each half, then narrow the in-range qword
+                    // integers to dwords. Results stay in V2/V12 until the
+                    // exception epilogue accepts them.
+                    for &(input, out) in if wide {
+                        [(1u8, 2u8), (10, 12)].as_slice()
+                    } else {
+                        [(1u8, 2u8)].as_slice()
+                    } {
+                        asm.neon3(cvt, out, input, 0);
+                        asm.neon3(0x0ea1_2800, out, out, 0); // XTN.2S
+                    }
+                } else {
+                    asm.neon3(cvt, 2, 1, 0);
+                    if wide {
+                        asm.neon3(cvt, 12, 10, 0);
+                    }
+                }
+            }
+            Op::Cvtss2sd | Op::Cvtsd2ss => {
+                // Scalar width change merged into a bitwise copy of the first
+                // source, exactly like the scalar rounding merge.
+                self.load_vector_source(insn, completed);
+                let source_double = insn.op == Op::Cvtsd2ss;
+                {
+                    let asm = &mut *self.asm;
+                    let (exponent, magnitude) = if source_double {
+                        (0x7ff0_0000_0000_0000, 0x7fff_ffff_ffff_ffff)
+                    } else {
+                        (0x7f80_0000, 0x7fff_ffff)
+                    };
+                    asm.load_imm_64(X9, exponent);
+                    asm.dup_fp_bits(3, X9, source_double);
+                    asm.load_imm_64(X9, magnitude);
+                    asm.dup_fp_bits(4, X9, source_double);
+                }
+                self.fp_guard_operand(
+                    1,
+                    source_double,
+                    if source_double { 8 } else { 4 },
+                    &mut fallback,
+                );
+                fpsr_tracked = source_double;
+                let first = vex.source.expect("scalar conversion first source");
+                let asm = &mut *self.asm;
+                if source_double {
+                    asm.mrs_fpsr(X12);
+                    asm.msr_fpsr(XZR);
+                    asm.neon3(0x1e62_4000, 2, 1, 0); // FCVT S, D
+                } else {
+                    asm.neon3(0x1e22_c000, 2, 1, 0); // FCVT D, S
+                }
+                asm.ldr_q_uoff(0, X19, xmm_offset(first));
+                // The merge covers the converted lane in the destination
+                // format: 64 bits when widening to double, 32 when narrowing
+                // to single.
+                asm.load_imm_64(
+                    X9,
+                    if insn.op == Op::Cvtss2sd {
+                        u64::MAX
+                    } else {
+                        0xffff_ffff
+                    },
+                );
+                asm.fmov_d_from_x(4, X9);
+                asm.neon3(NEON_ORR, 6, 4, 4);
+                asm.neon3(NEON_BSL, 6, 2, 0);
+                asm.neon3(NEON_ORR, 2, 6, 6);
+            }
+            Op::Cvtsi2ss | Op::Cvtsi2sd => {
+                // Signed integer to the low scalar lane, merged with the
+                // first source. The host converts W or X directly with the
+                // same signedness as x86.
+                let double = insn.op == Op::Cvtsi2sd;
+                self.load_rm(X9, insn, completed);
+                fpsr_tracked = true;
+                let first = vex.source.expect("integer conversion first source");
+                let asm = &mut *self.asm;
+                asm.mrs_fpsr(X12);
+                asm.msr_fpsr(XZR);
+                let base = match (double, insn.size) {
+                    (false, 8) => 0x9e22_0000, // SCVTF S, X
+                    (false, _) => 0x1e22_0000, // SCVTF S, W
+                    (true, 8) => 0x9e62_0000,  // SCVTF D, X
+                    (true, _) => 0x1e62_0000,  // SCVTF D, W
+                };
+                asm.neon3(base, 2, 9, 0);
+                asm.ldr_q_uoff(0, X19, xmm_offset(first));
+                asm.load_imm_64(X9, if double { u64::MAX } else { 0xffff_ffff });
+                asm.fmov_d_from_x(4, X9);
+                asm.neon3(NEON_ORR, 6, 4, 4);
+                asm.neon3(NEON_BSL, 6, 2, 0);
+                asm.neon3(NEON_ORR, 2, 6, 6);
+            }
+            Op::Cvtss2si | Op::Cvtsd2si | Op::Cvttss2si | Op::Cvttsd2si => {
+                // Scalar float to a general register. Same saturation caveat
+                // as the packed form, with the bound scaled for a 64-bit
+                // destination. The converted value waits in X14 until the
+                // exception epilogue has accepted it.
+                let source_double = matches!(insn.op, Op::Cvtsd2si | Op::Cvttsd2si);
+                let truncating = matches!(insn.op, Op::Cvttss2si | Op::Cvttsd2si);
+                self.load_vector_source(insn, completed);
+                {
+                    let asm = &mut *self.asm;
+                    let (exponent, magnitude) = if source_double {
+                        (0x7ff0_0000_0000_0000, 0x7fff_ffff_ffff_ffff)
+                    } else {
+                        (0x7f80_0000, 0x7fff_ffff)
+                    };
+                    asm.load_imm_64(X9, exponent);
+                    asm.dup_fp_bits(3, X9, source_double);
+                    asm.load_imm_64(X9, magnitude);
+                    asm.dup_fp_bits(4, X9, source_double);
+                }
+                self.fp_guard_operand(
+                    1,
+                    source_double,
+                    if source_double { 8 } else { 4 },
+                    &mut fallback,
+                );
+                {
+                    let asm = &mut *self.asm;
+                    let wide_gpr = insn.size == 8;
+                    let bound = if wide_gpr {
+                        9223372036854775808.0f64
+                    } else if truncating {
+                        2147483648.0f64
+                    } else {
+                        2147483647.5f64
+                    };
+                    if source_double {
+                        asm.load_imm_64(X9, bound.to_bits());
+                        asm.fmov_d_from_x(7, X9);
+                    } else {
+                        asm.load_imm_64(X9, (bound as f32).to_bits() as u64);
+                        asm.fmov_d_from_x(7, X9);
+                    }
+                    asm.neon3(0x4e20_1c00, 5, 1, 4); // magnitude
+                    asm.neon3(
+                        if source_double {
+                            0x6e60_e400
+                        } else {
+                            0x6e20_e400
+                        },
+                        5,
+                        5,
+                        7,
+                    );
+                    asm.umov_fp_bits(X9, 5, source_double, 0);
+                    fallback.push(asm.current_offset());
+                    asm.cbnz_64(X9, 0);
+                }
+                fpsr_tracked = true;
+                let asm = &mut *self.asm;
+                asm.mrs_fpsr(X12);
+                asm.msr_fpsr(XZR);
+                let base = match (truncating, insn.size == 8) {
+                    (true, true) => 0x9e38_0000,   // FCVTZS X
+                    (true, false) => 0x1e38_0000,  // FCVTZS W
+                    (false, true) => 0x9e20_0000,  // FCVTNS X
+                    (false, false) => 0x1e20_0000, // FCVTNS W
+                } | if source_double { 0x40_0000 } else { 0 };
+                asm.neon3(base, 14, 1, 0);
+            }
+            _ => unreachable!("not a conversion form"),
+        }
+        if fpsr_tracked {
+            let narrowing_float = matches!(insn.op, Op::Cvtpd2ps | Op::Cvtsd2ss);
+            let asm = &mut *self.asm;
+            asm.mrs_fpsr(X13);
+            asm.msr_fpsr(X12);
+            // ARM's IXC bit 4 shifts to x86's precision bit 5. Every other
+            // exception bit disagrees with the x86 exception model on this
+            // domain, so those cases return to the shared semantics.
+            asm.load_imm_64(X10, !0x10);
+            asm.and_reg_64(X9, X13, X10);
+            fallback.push(asm.current_offset());
+            asm.cbnz_64(X9, 0);
+            let exact = asm.current_offset();
+            asm.cbz_64(X13, 0);
+            if narrowing_float {
+                // Narrowing can produce a result at the subnormal boundary,
+                // where x86 detects tininess before rounding and the host
+                // after it. Any nonzero inexact result at or below the single
+                // minimum normal magnitude leaves the instruction to x86.
+                asm.load_imm_64(X9, 1 << 23);
+                asm.dup_fp_bits(3, X9, false);
+                asm.load_imm_64(X9, 0x7fff_ffff);
+                asm.dup_fp_bits(4, X9, false);
+                asm.neon3(0x4e20_1c00, 5, 2, 4); // result magnitude
+                asm.neon3(0x6ea0_3c00, 6, 3, 5); // min normal >= magnitude
+                asm.neon3(0x4ea0_8c00, 7, 5, 5); // nonzero magnitude
+                asm.neon3(0x4e20_1c00, 6, 6, 7);
+                asm.umov_fp_bits(X9, 6, true, 0);
+                if insn.op == Op::Cvtpd2ps {
+                    asm.umov_fp_bits(X10, 6, true, 1);
+                    asm.orr_reg_64(X9, X9, X10);
+                }
+                fallback.push(asm.current_offset());
+                asm.cbnz_64(X9, 0);
+            }
+            asm.add_reg_64(X13, X13, X13);
+            asm.ldr_uoff_32(X9, X19, mxcsr);
+            asm.orr_reg_32(X9, X9, X13);
+            asm.str_uoff_32(X9, X19, mxcsr);
+            asm.patch_cbz_64(exact, asm.current_offset() as i32 - exact as i32);
+        }
+        // The exception decision is final: commit the computed results.
+        match insn.op {
+            Op::Cvtps2pd | Op::Cvtdq2pd | Op::Cvtdq2ps | Op::Cvtps2dq | Op::Cvttps2dq => {
+                self.asm.str_q_uoff(2, X19, xmm_offset(destination));
+                if wide {
+                    self.asm.str_q_uoff(12, X19, ymm_high_offset(destination));
+                }
+            }
+            Op::Cvtpd2ps => {
+                self.asm.str_q_uoff(2, X19, xmm_offset(destination));
+            }
+            Op::Cvtpd2dq | Op::Cvttpd2dq => {
+                self.asm.umov_fp_bits(X9, 2, true, 0);
+                self.asm.str_uoff_64(X9, X19, xmm_offset(destination));
+                if wide {
+                    self.asm.umov_fp_bits(X9, 12, true, 0);
+                } else {
+                    self.asm.mov_reg_64(X9, XZR);
+                }
+                self.asm.str_uoff_64(X9, X19, xmm_offset(destination) + 8);
+            }
+            Op::Cvtss2sd | Op::Cvtsd2ss | Op::Cvtsi2ss | Op::Cvtsi2sd => {
+                self.asm.str_q_uoff(2, X19, xmm_offset(destination));
+            }
+            Op::Cvtss2si | Op::Cvtsd2si | Op::Cvttss2si | Op::Cvttsd2si => {
+                self.store_reg(insn.reg, insn.size, X14);
+            }
+            _ => unreachable!("not a conversion form"),
+        }
+        if !matches!(
+            insn.op,
+            Op::Cvtss2si | Op::Cvtsd2si | Op::Cvttss2si | Op::Cvttsd2si
+        ) && (!wide
+            || matches!(
+                insn.op,
+                Op::Cvtpd2ps
+                    | Op::Cvtpd2dq
+                    | Op::Cvttpd2dq
+                    | Op::Cvtss2sd
+                    | Op::Cvtsd2ss
+                    | Op::Cvtsi2ss
+                    | Op::Cvtsi2sd
+            ))
+        {
+            self.clear_upper(destination);
+        }
+        let done = self.asm.current_offset();
+        self.asm.b(0);
+        let slow = self.asm.current_offset();
+        for branch in fallback {
+            self.asm.patch_cbz_64(branch, slow as i32 - branch as i32);
+        }
+        self.call_semantics(insn, completed);
+        let end = self.asm.current_offset();
+        self.asm.patch_b(done, end as i32 - done as i32);
+    }
+
+    /// VEX ROUND forms on the masked round-to-nearest host domain. Immediate
+    /// rounding modes map to their FRINT variant; an immediate that selects
+    /// MXCSR is round-to-nearest here because every non-default control word
+    /// falls back. NaN, infinity and subnormal inputs keep the shared
+    /// semantics, as does any non-default host or guest control state. The
+    /// precision status bit is set from a bitwise input/output comparison
+    /// unless the immediate suppresses it.
+    fn round_vector(&mut self, insn: &Insn, completed: usize) {
+        let scalar = matches!(insn.op, Op::Roundss | Op::Roundsd);
+        let double = matches!(insn.op, Op::Roundpd | Op::Roundsd);
+        let vex = insn.vex.expect("VEX round form");
+        let wide = !scalar && vex.length == 32;
+        let destination = insn.reg.index;
+        let mut fallback = Vec::new();
+        let mxcsr = std::mem::offset_of!(CpuState, mxcsr) as u32;
+        {
+            let asm = &mut *self.asm;
+            asm.ldr_uoff_32(X9, X19, mxcsr);
+            asm.lsr_imm_64(X9, X9, 6);
+            asm.load_imm_64(X10, 0x1f80 >> 6);
+            asm.eor_reg_64(X9, X9, X10);
+            fallback.push(asm.current_offset());
+            asm.cbnz_64(X9, 0);
+            asm.mrs_fpcr(X9);
+            fallback.push(asm.current_offset());
+            asm.cbnz_64(X9, 0);
+        }
+        if scalar {
+            self.load_vector_source(insn, completed);
+        } else {
+            self.load_vex_source(insn, wide, completed);
+        }
+        {
+            let asm = &mut *self.asm;
+            if wide {
+                asm.neon3(NEON_ORR, 10, 3, 3); // high input half to V10
+            }
+            let (exponent, magnitude) = if double {
+                (0x7ff0_0000_0000_0000, 0x7fff_ffff_ffff_ffff)
+            } else {
+                (0x7f80_0000, 0x7fff_ffff)
+            };
+            asm.load_imm_64(X9, exponent);
+            asm.dup_fp_bits(3, X9, double);
+            asm.load_imm_64(X9, magnitude);
+            asm.dup_fp_bits(4, X9, double);
+        }
+        let guard_bytes = if scalar {
+            if double { 8 } else { 4 }
+        } else {
+            16
+        };
+        self.fp_guard_operand(1, double, guard_bytes, &mut fallback);
+        if wide {
+            self.fp_guard_operand(10, double, 16, &mut fallback);
+        }
+        {
+            let asm = &mut *self.asm;
+            // imm[2] clear uses imm[1:0]: nearest, floor, ceil, truncate. A set
+            // bit selects MXCSR, which the fast-path guard has already pinned
+            // to round-to-nearest.
+            let mode = if insn.imm & 4 != 0 { 0 } else { insn.imm & 3 };
+            let base = match mode {
+                0 => 0x4e21_8800, // FRINTN
+                1 => 0x4e21_9800, // FRINTM
+                2 => 0x4ea1_8800, // FRINTP
+                _ => 0x4ea1_9800, // FRINTZ
+            } | if double { 1 << 22 } else { 0 };
+            asm.neon3(base, 2, 1, 0);
+            if wide {
+                asm.neon3(base, 12, 10, 0);
+            }
+            // Bitwise input/output difference. The operation can only change a
+            // finite guarded input by rounding it, so any unequal bit means the
+            // result is inexact. Signed zero and already-integral inputs compare
+            // equal because FRINT preserves both bit patterns.
+            asm.mov_reg_64(X11, XZR);
+            if scalar {
+                asm.umov_fp_bits(X9, 1, double, 0);
+                asm.umov_fp_bits(X10, 2, double, 0);
+                asm.eor_reg_64(X11, X9, X10);
+            } else {
+                for &(input, out) in if wide {
+                    [(1u8, 2u8), (10, 12)].as_slice()
+                } else {
+                    [(1u8, 2u8)].as_slice()
+                } {
+                    for lane in 0..2 {
+                        asm.umov_fp_bits(X9, input, true, lane);
+                        asm.umov_fp_bits(X10, out, true, lane);
+                        asm.eor_reg_64(X9, X9, X10);
+                        asm.orr_reg_64(X11, X11, X9);
+                    }
+                }
+            }
+            // imm[3] suppresses the precision exception when set.
+            if insn.imm & 8 == 0 {
+                let skip = asm.current_offset();
+                asm.cbz_64(X11, 0);
+                asm.load_imm_64(X9, 0x20);
+                asm.ldr_uoff_32(X10, X19, mxcsr);
+                asm.orr_reg_32(X9, X9, X10);
+                asm.str_uoff_32(X9, X19, mxcsr);
+                let after = asm.current_offset();
+                asm.patch_cbz_64(skip, after as i32 - skip as i32);
+            }
+            if scalar {
+                // The low lane is the rounded source; the rest of the xmm
+                // destination is copied bit-for-bit from the first source.
+                let first = vex.source.expect("scalar round first source");
+                asm.ldr_q_uoff(0, X19, xmm_offset(first));
+                asm.load_imm_64(X9, if double { u64::MAX } else { 0xffff_ffff });
+                asm.fmov_d_from_x(4, X9);
+                asm.neon3(NEON_ORR, 6, 4, 4);
+                asm.neon3(NEON_BSL, 6, 2, 0);
+                asm.neon3(NEON_ORR, 2, 6, 6);
+            }
+            asm.str_q_uoff(2, X19, xmm_offset(destination));
+            if wide {
+                asm.str_q_uoff(12, X19, ymm_high_offset(destination));
+            }
+        }
+        if !wide {
+            self.clear_upper(destination);
+        }
+        let done = self.asm.current_offset();
+        self.asm.b(0);
+        let slow = self.asm.current_offset();
+        for branch in fallback {
+            self.asm.patch_cbz_64(branch, slow as i32 - branch as i32);
+        }
+        self.call_semantics(insn, completed);
+        let end = self.asm.current_offset();
+        self.asm.patch_b(done, end as i32 - done as i32);
+    }
+
     /// Guard FPCR/MXCSR and inputs before executing host floating point. The
     /// common masked round-to-nearest domain uses the IEEE ARM instructions.
     /// The shared semantics handles every other case, before any guest state
     /// is changed. In particular MXCSR denormal, NaN and exception priorities
     /// are kept on that path. Checked memory loads retain the normal fault guard.
     fn floating_point(&mut self, insn: &Insn, completed: usize, form: FpForm) {
+        if insn.vex.is_some() && !matches!(form.kind, FpKind::Fused(_) | FpKind::CompareFlags) {
+            if form.scalar {
+                return self.floating_point_vex_scalar(insn, completed, form);
+            }
+            return self.floating_point_vex_packed(insn, completed, form);
+        }
+        if let FpKind::Fused(shape) = form.kind
+            && !shape.scalar
+        {
+            return self.floating_point_vex_fused(insn, completed, form, shape);
+        }
         let mut fallback = Vec::new();
         let mxcsr = std::mem::offset_of!(CpuState, mxcsr) as u32;
         let asm = &mut *self.asm;
@@ -4163,6 +7211,7 @@ impl Emitter<'_> {
                     asm.neon3(0x6e20_5800, 2, 2, 0);
                 }
             },
+            AddSub | HAdd | HSub => unreachable!("horizontal forms are VEX-only"),
             Add | Sub | Mul | Div | Sqrt | Convert | FromInteger | Fused(_) => {
                 // Preserve host cumulative FP status independently of the guest.
                 // With FPCR=0 only exact and precision-only results are committed.
@@ -4286,7 +7335,7 @@ impl Emitter<'_> {
                 asm.ldr_uoff_32(X9, X19, mxcsr);
                 asm.orr_reg_32(X9, X9, X13);
                 asm.str_uoff_32(X9, X19, mxcsr);
-                asm.patch_cbz_64(exact, X13, asm.current_offset() as i32 - exact as i32);
+                asm.patch_cbz_64(exact, asm.current_offset() as i32 - exact as i32);
             }
         }
         if form.kind != CompareFlags {
@@ -4304,7 +7353,191 @@ impl Emitter<'_> {
         asm.b(0);
         let slow = asm.current_offset();
         for branch in fallback {
-            asm.patch_cbz_64(branch, X9, slow as i32 - branch as i32);
+            asm.patch_cbz_64(branch, slow as i32 - branch as i32);
+        }
+        self.call_semantics(insn, completed);
+        let end = self.asm.current_offset();
+        self.asm.patch_b(done, end as i32 - done as i32);
+    }
+
+    /// Lower F16C conversions. Widening is exact in every input mode. The
+    /// narrowing fast path uses the host rounding mode requested by the
+    /// immediate, restores FPCR before any fallback decision, and commits only
+    /// precision-only results directly; every other exception case is left to
+    /// the shared x86 exception model before state changes.
+    fn f16c_vector(&mut self, insn: &Insn, completed: usize) {
+        let wide = insn.vex.is_some_and(|vex| vex.length == 32);
+        if insn.op == Op::Vcvtph2ps {
+            self.load_vector_source(insn, completed);
+            let mut fallback = Vec::new();
+            let asm = &mut *self.asm;
+            // Conservatively leave NaN, infinity and binary16-denormal inputs
+            // to shared semantics. Finite normal values and zeros are exact in
+            // every MXCSR mode and need no host floating-point state guard.
+            asm.load_imm_64(X9, 0x7c00);
+            asm.dup_vector_gpr(3, X9, 16);
+            asm.load_imm_64(X9, 0x7fff);
+            asm.dup_vector_gpr(4, X9, 16);
+            asm.neon3(0x4e20_1c00, 5, 1, 3); // input exponents
+            asm.neon3(0x4e60_9800, 6, 5, 0); // CMEQ.8H exponent zero
+            asm.neon3(0x4e60_8c00, 7, 1, 4); // CMTST.8H magnitude nonzero
+            asm.neon3(0x4e20_1c00, 6, 6, 7); // denormal lanes
+            asm.neon3(0x6e60_8c00, 7, 5, 3); // CMEQ.8H all-ones exponent
+            asm.neon3(0x4ea0_1c00, 6, 6, 7); // ORR exceptional input lanes
+            asm.umov_fp_bits(X9, 6, true, 0);
+            if wide {
+                asm.umov_fp_bits(X10, 6, true, 1);
+                asm.orr_reg_64(X9, X9, X10);
+            }
+            fallback.push(asm.current_offset());
+            asm.cbnz_64(X9, 0);
+            asm.neon3(0x0e21_7800, 2, 1, 0); // FCVTL low halves
+            if wide {
+                asm.neon3(0x4e21_7800, 8, 1, 0); // FCVTL2 high halves
+            }
+            let reg = insn.reg.index;
+            asm.str_q_uoff(2, X19, xmm_offset(reg));
+            if wide {
+                asm.str_q_uoff(8, X19, ymm_high_offset(reg));
+            } else {
+                self.clear_upper(reg);
+            }
+            let done = self.asm.current_offset();
+            self.asm.b(0);
+            let slow = self.asm.current_offset();
+            for branch in fallback {
+                self.asm.patch_cbz_64(branch, slow as i32 - branch as i32);
+            }
+            self.call_semantics(insn, completed);
+            let end = self.asm.current_offset();
+            self.asm.patch_b(done, end as i32 - done as i32);
+            return;
+        }
+
+        let mut fallback = Vec::new();
+        let mxcsr = std::mem::offset_of!(CpuState, mxcsr) as u32;
+        {
+            let asm = &mut *self.asm;
+            // Require every exception mask and round-to-nearest MXCSR control
+            // while ignoring sticky flags, DAZ and FTZ. F16C explicitly ignores
+            // DAZ/FTZ; explicit immediate rounding is encoded in FPCR below.
+            asm.ldr_uoff_32(X9, X19, mxcsr);
+            asm.load_imm_64(X10, 0x7f80);
+            asm.and_reg_64(X9, X9, X10);
+            asm.load_imm_64(X10, 0x1f80);
+            asm.eor_reg_64(X9, X9, X10);
+            fallback.push(asm.current_offset());
+            asm.cbnz_64(X9, 0);
+            asm.mrs_fpcr(X9);
+            fallback.push(asm.current_offset());
+            asm.cbnz_64(X9, 0);
+
+            let source = insn.reg.index;
+            asm.ldr_q_uoff(1, X19, xmm_offset(source));
+            if wide {
+                asm.ldr_q_uoff(10, X19, ymm_high_offset(source));
+            }
+            asm.load_imm_64(X9, 0x7f80_0000);
+            asm.dup_fp_bits(3, X9, false);
+            asm.load_imm_64(X9, 0x7fff_ffff);
+            asm.dup_fp_bits(4, X9, false);
+        }
+        self.fp_guard_operand(1, false, 16, &mut fallback);
+        if wide {
+            self.fp_guard_operand(10, false, 16, &mut fallback);
+        }
+
+        {
+            let asm = &mut *self.asm;
+            asm.mrs_fpsr(X12);
+            asm.msr_fpsr(XZR);
+            // x86 modes 1/2 are down/up; Arm encodes up/down as 1/2. Bit two
+            // of the x86 immediate selects MXCSR.RC, already guarded nearest.
+            let rounding = if insn.imm & 4 != 0 {
+                0
+            } else {
+                match insn.imm & 3 {
+                    1 => 0x0080_0000,
+                    2 => 0x0040_0000,
+                    3 => 0x00c0_0000,
+                    _ => 0,
+                }
+            };
+            if rounding != 0 {
+                asm.load_imm_64(X9, rounding);
+                asm.msr_fpcr(X9);
+            }
+            asm.neon3(NEON_EOR, 2, 2, 2);
+            asm.neon3(0x0e21_6800, 2, 1, 0); // FCVTN low four singles
+            if wide {
+                asm.neon3(0x4e21_6800, 2, 10, 0); // FCVTN2 high four singles
+            }
+            if rounding != 0 {
+                asm.msr_fpcr(XZR);
+            }
+            asm.mrs_fpsr(X13);
+            asm.msr_fpsr(X12);
+            asm.load_imm_64(X10, !0x10);
+            asm.and_reg_64(X9, X13, X10);
+            fallback.push(asm.current_offset());
+            asm.cbnz_64(X9, 0);
+            // A nonzero inexact binary16 denormal or exactly-minimum-normal
+            // result is on the tininess boundary; keep that ordering shared.
+            asm.load_imm_64(X9, 0x0400);
+            asm.dup_vector_gpr(3, X9, 16);
+            asm.load_imm_64(X9, 0x7fff);
+            asm.dup_vector_gpr(4, X9, 16);
+            asm.neon3(0x4e20_1c00, 5, 2, 4);
+            asm.neon3(0x6e60_3c00, 6, 3, 5); // CMHS.8H min-normal >= magnitude
+            asm.neon3(0x4e60_8c00, 7, 5, 5); // CMTST.8H nonzero
+            asm.neon3(0x4e20_1c00, 6, 6, 7);
+            asm.umov_fp_bits(X9, 6, true, 0);
+            asm.umov_fp_bits(X10, 6, true, 1);
+            asm.orr_reg_64(X9, X9, X10);
+            fallback.push(asm.current_offset());
+            asm.cbnz_64(X9, 0);
+        }
+        match insn.rm {
+            Some(RmOperand::Reg(target)) => {
+                self.asm.str_q_uoff(2, X19, xmm_offset(target.index));
+                self.clear_upper(target.index);
+            }
+            Some(RmOperand::Mem(operand)) => {
+                // The conversion result is still only in V2. A memory write
+                // fault therefore leaves MXCSR and every register untouched,
+                // matching the instruction's pre-conversion writeability check.
+                self.asm.umov_fp_bits(X2, 2, true, 0);
+                if insn.rm_size == 16 {
+                    self.asm.umov_fp_bits(X3, 2, true, 1);
+                }
+                // X13's accumulated exception bits cross the store helper,
+                // which may clobber every caller-saved register; park them in
+                // the block context scratch instead.
+                self.asm
+                    .str_uoff_64(X13, X20, BLOCK_CTX_VECTOR_SCRATCH_OFFSET);
+                self.effective_address(&operand, true);
+                if insn.rm_size == 16 {
+                    self.call_helper(write_u128_helper as *const () as u64);
+                } else {
+                    self.call_helper(write_u64_helper as *const () as u64);
+                }
+                self.guard(insn, completed);
+                self.asm
+                    .ldr_uoff_64(X13, X20, BLOCK_CTX_VECTOR_SCRATCH_OFFSET);
+            }
+            None => unreachable!("F16C narrowing requires a destination"),
+        }
+        let asm = &mut *self.asm;
+        asm.add_reg_64(X13, X13, X13);
+        asm.ldr_uoff_32(X9, X19, mxcsr);
+        asm.orr_reg_32(X9, X9, X13);
+        asm.str_uoff_32(X9, X19, mxcsr);
+
+        let done = self.asm.current_offset();
+        self.asm.b(0);
+        let slow = self.asm.current_offset();
+        for branch in fallback {
+            self.asm.patch_cbz_64(branch, slow as i32 - branch as i32);
         }
         self.call_semantics(insn, completed);
         let end = self.asm.current_offset();
@@ -4504,15 +7737,257 @@ impl Emitter<'_> {
         }
     }
 
+    /// Lower the VEX masked vector memory forms lane by lane. Inactive lanes
+    /// make no memory access at all, which is the x86 fault-suppression
+    /// contract. Loads collect in block scratch and commit the destination
+    /// only after every active lane succeeded; stores naturally retain lanes
+    /// completed before a later fault, as the reference does.
+    fn masked_move_vector(&mut self, insn: &Insn, completed: usize) {
+        let Some(RmOperand::Mem(operand)) = insn.rm else {
+            unreachable!("masked moves are memory forms")
+        };
+        let vex = insn.vex.expect("masked move lowering requires VEX");
+        let mask = vex.source.expect("masked move requires a mask register");
+        let load = insn.encoding == Encoding::XmmRm;
+        let width = match insn.op {
+            Op::Pmaskmov if vex.wide => 8,
+            Op::Pmaskmov | Op::Maskmovps => 4,
+            Op::Maskmovpd => 8,
+            _ => unreachable!("not a masked vector move"),
+        };
+        let lanes = vex.length / width;
+        let maximum_offset = u64::from((lanes - 1) * width);
+        self.effective_address(&operand, true);
+        self.asm.mov_reg_64(X21, X1);
+
+        // Lane addresses use checked addition in the reference. Reject the
+        // largest possible offset once, before any access, so no enabled lane
+        // can wrap. This is intentionally conservative for masked-off lanes;
+        // the rare wrapped form then executes exactly in shared semantics.
+        let mut fallback = Vec::new();
+        {
+            let asm = &mut *self.asm;
+            asm.load_imm_64(X9, maximum_offset);
+            asm.adds_reg_64(XZR, X21, X9);
+            asm.cset_32(X9, Condition::Cs);
+            fallback.push(asm.current_offset());
+            asm.cbnz_64(X9, 0);
+        }
+
+        if load {
+            for byte in 0..32u32 {
+                if byte % 8 == 0 {
+                    self.asm
+                        .str_uoff_64(XZR, X20, BLOCK_CTX_VECTOR_SCRATCH_OFFSET + byte);
+                }
+            }
+        }
+
+        for lane in 0..lanes {
+            let byte_offset = u32::from(lane * width);
+            let mask_offset = vector_lane_offset(mask, lane, width);
+            {
+                let asm = &mut *self.asm;
+                if width == 4 {
+                    asm.ldr_uoff_32(X9, X19, mask_offset);
+                } else {
+                    asm.ldr_uoff_64(X9, X19, mask_offset);
+                }
+                asm.lsr_imm_64(X9, X9, 8 * width - 1);
+            }
+            let skip = self.asm.current_offset();
+            self.asm.cbz_64(X9, 0);
+            {
+                let asm = &mut *self.asm;
+                asm.mov_reg_64(X1, X21);
+                if byte_offset != 0 {
+                    asm.add_imm_64(X1, X1, byte_offset as u16);
+                }
+            }
+            if load {
+                self.call_helper(load_helper(width));
+                self.guard(insn, completed);
+                if width == 4 {
+                    self.asm
+                        .str_uoff_32(X0, X20, BLOCK_CTX_VECTOR_SCRATCH_OFFSET + byte_offset);
+                } else {
+                    self.asm
+                        .str_uoff_64(X0, X20, BLOCK_CTX_VECTOR_SCRATCH_OFFSET + byte_offset);
+                }
+            } else {
+                let data_offset = vector_lane_offset(insn.reg.index, lane, width);
+                {
+                    let asm = &mut *self.asm;
+                    if width == 4 {
+                        asm.ldr_uoff_32(X2, X19, data_offset);
+                    } else {
+                        asm.ldr_uoff_64(X2, X19, data_offset);
+                    }
+                }
+                self.call_helper(store_helper(width));
+                self.guard(insn, completed);
+            }
+            let next = self.asm.current_offset();
+            self.asm.patch_cbz_64(skip, next as i32 - skip as i32);
+        }
+
+        if load {
+            let destination = insn.reg.index;
+            self.asm.ldr_q_uoff(0, X20, BLOCK_CTX_VECTOR_SCRATCH_OFFSET);
+            self.asm.str_q_uoff(0, X19, xmm_offset(destination));
+            if vex.length == 32 {
+                self.asm
+                    .ldr_q_uoff(0, X20, BLOCK_CTX_VECTOR_SCRATCH_OFFSET + 16);
+                self.asm.str_q_uoff(0, X19, ymm_high_offset(destination));
+            } else {
+                self.clear_upper(destination);
+            }
+        }
+
+        let done = self.asm.current_offset();
+        self.asm.b(0);
+        let slow = self.asm.current_offset();
+        for branch in fallback {
+            self.asm.patch_cbz_64(branch, slow as i32 - branch as i32);
+        }
+        self.call_semantics(insn, completed);
+        let end = self.asm.current_offset();
+        self.asm.patch_b(done, end as i32 - done as i32);
+    }
+
+    /// Lower a non-aliased AVX2 gather as an unrolled lane loop. A lane is
+    /// committed and its mask lane cleared immediately after its checked read,
+    /// so a fault in a later lane leaves the same restart state as the
+    /// reference. Inactive lanes are never accessed.
+    fn gather_vector(&mut self, insn: &Insn, completed: usize) {
+        let Some(RmOperand::Mem(operand)) = insn.rm else {
+            unreachable!("gather lowering requires a VSIB memory operand")
+        };
+        let vex = insn.vex.expect("gather lowering requires VEX");
+        let mask = vex.source.expect("gather requires a mask register");
+        let (indices, scale) = operand.index.expect("gather requires VSIB indices");
+        let bits = if vex.wide { 64u32 } else { 32 };
+        let index_bits = if matches!(
+            insn.op,
+            Op::Gatherdd | Op::Gatherdq | Op::Gatherdps | Op::Gatherdpd
+        ) {
+            32
+        } else {
+            64
+        };
+        let width = (bits / 8) as u8;
+        let index_width = (index_bits / 8) as u8;
+        let lanes = (u32::from(vex.length) * 8 / bits.max(index_bits)) as u8;
+        let result_length = (u32::from(lanes) * bits / 8) as u8;
+        let destination = insn.reg.index;
+
+        // Keep the scalar base in callee-saved X21 across the memory-helper
+        // calls. VSIB indexing in the reference uses wrapping arithmetic and
+        // no segment addition.
+        match operand.base {
+            Some(base) => self.asm.ldr_uoff_64(X21, X19, reg_offset(base)),
+            None => self.asm.mov_reg_64(X21, XZR),
+        }
+
+        for lane in 0..lanes {
+            let mask_offset = vector_lane_offset(mask, lane, width);
+            {
+                let asm = &mut *self.asm;
+                if width == 4 {
+                    asm.ldr_uoff_32(X12, X19, mask_offset);
+                } else {
+                    asm.ldr_uoff_64(X12, X19, mask_offset);
+                }
+                asm.lsr_imm_64(X12, X12, 8 * width - 1);
+            }
+            let skip = self.asm.current_offset();
+            self.asm.cbz_64(X12, 0);
+
+            let index_offset = vector_lane_offset(indices, lane, index_width);
+            {
+                let asm = &mut *self.asm;
+                if index_width == 4 {
+                    asm.ldr_uoff_32(X9, X19, index_offset);
+                    asm.sxtw_64(X9, X9);
+                } else {
+                    asm.ldr_uoff_64(X9, X19, index_offset);
+                }
+                if scale != 0 {
+                    asm.lsl_imm_64(X9, X9, scale);
+                }
+                asm.mov_reg_64(X1, X21);
+                asm.add_reg_64(X1, X1, X9);
+                if operand.disp != 0 {
+                    asm.load_imm_64(X10, operand.disp as u64);
+                    asm.add_reg_64(X1, X1, X10);
+                }
+            }
+            self.call_helper(load_helper(width));
+            self.guard(insn, completed);
+
+            let destination_offset = vector_lane_offset(destination, lane, width);
+            {
+                let asm = &mut *self.asm;
+                if width == 4 {
+                    asm.str_uoff_32(X0, X19, destination_offset);
+                    asm.str_uoff_32(XZR, X19, mask_offset);
+                } else {
+                    asm.str_uoff_64(X0, X19, destination_offset);
+                    asm.str_uoff_64(XZR, X19, mask_offset);
+                }
+            }
+            // write_ymm clears the architectural upper half whenever the
+            // encoded output or mask is only 128 bits. This must already be
+            // visible if a later lane faults.
+            if result_length != 32 {
+                self.clear_upper(destination);
+            }
+            if vex.length != 32 {
+                self.clear_upper(mask);
+            }
+            let next = self.asm.current_offset();
+            self.asm.patch_cbz_64(skip, next as i32 - skip as i32);
+        }
+
+        // The reference performs the final writes even when no lane was
+        // enabled. Inactive destination lanes already retain their original
+        // bytes through the lane-wise stores above; the mask becomes zero.
+        if result_length != 32 {
+            self.clear_upper(destination);
+        }
+        for base in [xmm_offset(mask), ymm_high_offset(mask)] {
+            self.asm.str_uoff_64(XZR, X19, base);
+            self.asm.str_uoff_64(XZR, X19, base + 8);
+        }
+    }
+
     fn vector(&mut self, insn: &Insn, completed: usize, live: u8) {
+        if gather_native(insn) {
+            return self.gather_vector(insn, completed);
+        }
+        if masked_move_native(insn) {
+            return self.masked_move_vector(insn, completed);
+        }
+        if round_native(insn) {
+            return self.round_vector(insn, completed);
+        }
+        if cvt_native(insn) {
+            return self.convert_vector(insn, completed);
+        }
+        if dp_native(insn) {
+            return self.dot_product_vector(insn, completed);
+        }
         if let Some(form) = fp_form(insn) {
             return self.floating_point(insn, completed, form);
         }
         if crypto_native(insn) {
             return self.crypto_vector(insn, completed);
         }
+        if f16c_native(insn) {
+            return self.f16c_vector(insn, completed);
+        }
         if insn.vex.is_some() {
-            return self.vex_vector(insn, completed);
+            return self.vex_vector(insn, completed, live);
         }
         let reg = insn.reg.index;
         match (insn.op, insn.encoding) {
@@ -4734,12 +8209,26 @@ impl Emitter<'_> {
                 self.asm.ldr_uoff_64(X2, X19, from);
                 self.asm.ldr_uoff_64(X3, X19, from + 8);
                 self.effective_address(&operand, true);
-                let helper = if FORMS[usize::from(insn.form)].unaligned {
+                let unaligned_form = FORMS[usize::from(insn.form)].unaligned;
+                let probe = std::env::var_os("XENORA_FM_DISABLE").is_none();
+                let done = probe.then(|| {
+                    self.fastmem_probe_ex(
+                        16,
+                        true,
+                        if unaligned_form { 0 } else { 4 },
+                        FastmemAccess::VecStore128,
+                    )
+                });
+                let helper = if unaligned_form {
                     write_u128_helper as *const ()
                 } else {
                     write_aligned_u128_helper as *const ()
                 };
                 self.call_helper(helper as u64);
+                let end = self.asm.current_offset();
+                if let Some(done) = done {
+                    self.asm.patch_b(done, end as i32 - done as i32);
+                }
                 self.guard(insn, completed);
             }
             Some(RmOperand::Mem(_)) => {
@@ -4854,7 +8343,7 @@ impl Emitter<'_> {
         let back = loop_start as i32 - self.asm.current_offset() as i32;
         self.asm.b(back);
         let end = self.asm.current_offset();
-        self.asm.patch_cbz_64(exit, X13, end as i32 - exit as i32);
+        self.asm.patch_cbz_64(exit, end as i32 - exit as i32);
         self.store_reg(insn.reg, insn.size, X11);
     }
 
@@ -5138,6 +8627,1209 @@ impl Emitter<'_> {
         self.store_reg(insn.reg, insn.size, X11);
     }
 
+    /// Extend both multiplication inputs exactly as the x86 signed or
+    /// unsigned form reads them.
+    fn extend_product_inputs(&mut self, size: u8, signed: bool) {
+        if signed {
+            self.sign_extend(X9, size);
+            self.sign_extend(X10, size);
+        } else {
+            self.zero_extend(X9, size);
+            self.zero_extend(X10, size);
+        }
+    }
+
+    /// Lower the locked memory forms admitted by [`locked_atomic_native`].
+    /// The resolver proves a naturally aligned dense target and holds the
+    /// parallel write stripes for exactly the host atomic instruction. Every
+    /// other shape goes through shared semantics before state changes, so
+    /// unaligned and sparse operations keep the conservative atomic model.
+    fn locked_atomic(&mut self, insn: &Insn, completed: usize, live: u8) {
+        let Some(RmOperand::Mem(operand)) = insn.rm else {
+            unreachable!("locked atomic requires a memory destination")
+        };
+        self.effective_address(&operand, true);
+        self.asm.movz_64(X2, u16::from(insn.size), 0);
+        self.call_helper(atomic_begin_helper as *const () as u64);
+        self.asm.mov_reg_64(X21, X0);
+        let unsupported = self.asm.current_offset();
+        self.asm.cbz_64(X21, 0);
+
+        let scratch = BLOCK_CTX_VECTOR_SCRATCH_OFFSET;
+        match insn.op {
+            Op::Add
+            | Op::Adc
+            | Op::Sub
+            | Op::Sbb
+            | Op::Or
+            | Op::And
+            | Op::Xor
+            | Op::Inc
+            | Op::Dec
+            | Op::Not => {
+                match insn.encoding {
+                    Encoding::RmReg => self.load_reg(X10, insn.reg),
+                    Encoding::RmImm => self.asm.load_imm_64(X10, insn.imm),
+                    Encoding::Rm => self
+                        .asm
+                        .load_imm_64(X10, u64::from(matches!(insn.op, Op::Inc | Op::Dec))),
+                    _ => unreachable!("locked ALU source encoding"),
+                }
+                self.zero_extend(X10, insn.size);
+                match insn.op {
+                    Op::Add | Op::Adc | Op::Inc => {
+                        self.asm.mov_reg_64(X12, X10);
+                        if insn.op == Op::Adc {
+                            self.asm.ldrb_uoff(X13, X19, CF);
+                            self.asm.add_reg_64(X12, X12, X13);
+                            self.zero_extend(X12, insn.size);
+                        }
+                        self.asm.ldaddal(insn.size, X12, X11, X21);
+                    }
+                    Op::Sub | Op::Sbb | Op::Dec => {
+                        self.asm.mov_reg_64(X12, X10);
+                        if insn.op == Op::Sbb {
+                            self.asm.ldrb_uoff(X13, X19, CF);
+                            self.asm.add_reg_64(X12, X12, X13);
+                            self.zero_extend(X12, insn.size);
+                        }
+                        self.asm.sub_reg_64(X12, XZR, X12);
+                        self.asm.ldaddal(insn.size, X12, X11, X21);
+                    }
+                    Op::Or => {
+                        self.asm.mov_reg_64(X12, X10);
+                        self.asm.ldsetal(insn.size, X12, X11, X21);
+                    }
+                    Op::And => {
+                        self.asm.mvn_64(X12, X10);
+                        self.asm.ldclral(insn.size, X12, X11, X21);
+                    }
+                    Op::Not => {
+                        self.asm.load_imm_64(X12, u64::MAX);
+                        self.asm.ldeoral(insn.size, X12, X11, X21);
+                    }
+                    _ => {
+                        self.asm.mov_reg_64(X12, X10);
+                        self.asm.ldeoral(insn.size, X12, X11, X21);
+                    }
+                }
+                self.asm.str_uoff_64(X11, X20, scratch);
+                self.asm.str_uoff_64(X10, X20, scratch + 8);
+                self.call_helper(atomic_end_helper as *const () as u64);
+                self.asm.ldr_uoff_64(X9, X20, scratch);
+                self.asm.ldr_uoff_64(X10, X20, scratch + 8);
+                if live & insn.op.flags_written() != 0 {
+                    self.compute(insn.op, insn.size);
+                    self.store_flags(insn.op, insn.size, live);
+                }
+            }
+            Op::Xadd => {
+                self.load_reg(X10, insn.reg);
+                self.zero_extend(X10, insn.size);
+                self.asm.ldaddal(insn.size, X10, X11, X21);
+                self.asm.str_uoff_64(X11, X20, scratch);
+                self.asm.str_uoff_64(X10, X20, scratch + 8);
+                self.call_helper(atomic_end_helper as *const () as u64);
+                self.asm.ldr_uoff_64(X9, X20, scratch);
+                self.asm.ldr_uoff_64(X10, X20, scratch + 8);
+                self.store_reg(insn.reg, insn.size, X9);
+                if live & insn.op.flags_written() != 0 {
+                    self.compute(Op::Add, insn.size);
+                    self.store_flags(Op::Add, insn.size, live);
+                }
+            }
+            Op::Xchg => {
+                self.load_reg(X10, insn.reg);
+                self.zero_extend(X10, insn.size);
+                self.asm.swpal(insn.size, X10, X11, X21);
+                self.asm.str_uoff_64(X11, X20, scratch);
+                self.call_helper(atomic_end_helper as *const () as u64);
+                self.asm.ldr_uoff_64(X9, X20, scratch);
+                self.store_reg(insn.reg, insn.size, X9);
+            }
+            Op::Cmpxchg => {
+                let accumulator = RegOperand {
+                    index: Register::Rax as u8,
+                    high: false,
+                };
+                self.load_reg(X9, accumulator);
+                self.zero_extend(X9, insn.size);
+                self.load_reg(X10, insn.reg);
+                self.zero_extend(X10, insn.size);
+                self.asm.casal(insn.size, X9, X10, X21);
+                self.asm.str_uoff_64(X9, X20, scratch);
+                self.call_helper(atomic_end_helper as *const () as u64);
+                self.asm.ldr_uoff_64(X10, X20, scratch);
+                self.load_reg(X9, accumulator);
+                self.zero_extend(X9, insn.size);
+                self.compute(Op::Sub, insn.size);
+                self.store_cmpxchg_flags(insn.size, live);
+                // The accumulator is architecturaly written only on a
+                // mismatch. In particular a matching 32-bit comparison must
+                // not zero the upper half of RAX.
+                self.asm.ldr_uoff_64(X10, X20, scratch);
+                self.load_reg(X9, accumulator);
+                self.zero_extend(X9, insn.size);
+                self.asm.cmp_reg_64(X9, X10);
+                let skip_write = self.asm.current_offset();
+                self.asm.b_cond(Condition::Eq, 0);
+                self.store_reg(accumulator, insn.size, X10);
+                let after_write = self.asm.current_offset();
+                self.asm.patch_b_cond(
+                    skip_write,
+                    Condition::Eq,
+                    after_write as i32 - skip_write as i32,
+                );
+            }
+            Op::Bts | Op::Btr | Op::Btc => {
+                let bit_index = (insn.imm & u64::from(8 * insn.size - 1)) as u8;
+                self.asm.load_imm_64(X10, 1_u64 << bit_index);
+                match insn.op {
+                    Op::Bts => self.asm.ldsetal(insn.size, X10, X11, X21),
+                    Op::Btr => self.asm.ldclral(insn.size, X10, X11, X21),
+                    _ => self.asm.ldeoral(insn.size, X10, X11, X21),
+                }
+                self.asm.str_uoff_64(X11, X20, scratch);
+                self.call_helper(atomic_end_helper as *const () as u64);
+                if live & insn.op.flags_written() != 0 {
+                    self.asm.ldr_uoff_64(X9, X20, scratch);
+                    self.extract_bit(X12, X9, bit_index);
+                    self.asm.strb_uoff(X12, X19, CF);
+                }
+            }
+            _ => unreachable!("not a locked atomic operation"),
+        }
+
+        let done = self.asm.current_offset();
+        self.asm.b(0);
+        let slow = self.asm.current_offset();
+        self.asm
+            .patch_cbz_64(unsupported, slow as i32 - unsupported as i32);
+        self.call_semantics(insn, completed);
+        let end = self.asm.current_offset();
+        self.asm.patch_b(done, end as i32 - done as i32);
+    }
+
+    /// High half of the product in X12. X11 is the low half. For narrow
+    /// products the complete product is already in X11, so the high half is a
+    /// logical extraction; only 64-bit products need the widening multiply.
+    fn multiply_high(&mut self, size: u8, signed: bool) {
+        if size == 8 {
+            if signed {
+                self.asm.smulh_64(X12, X9, X10);
+            } else {
+                self.asm.umulh_64(X12, X9, X10);
+            }
+        } else {
+            self.asm.lsr_imm_64(X12, X11, 8 * size);
+        }
+    }
+
+    /// Emit the x86 truncation test shared by MUL, IMUL and IMUL2. X11 holds
+    /// the low product; for 64-bit inputs X12 is the high half, while narrower
+    /// products fit completely in X11. X15 receives 1 when the width-truncated
+    /// result is not exactly representable. X13 is scratch.
+    fn multiply_overflow(&mut self, size: u8, signed: bool) {
+        if signed {
+            if size == 8 {
+                // The high half must be the sign replication of the low half.
+                self.asm.tst_reg_64(X11, X11);
+                self.asm.cset_32(X13, Condition::Mi);
+                self.asm.sub_reg_64(X13, XZR, X13);
+                self.asm.cmp_reg_64(X12, X13);
+            } else {
+                // A narrow signed product fits in X11. It overflows exactly
+                // when it differs from the sign-extension of its truncated
+                // low operand-width result.
+                self.asm.mov_reg_64(X13, X11);
+                self.sign_extend(X13, size);
+                self.asm.cmp_reg_64(X11, X13);
+            }
+        } else {
+            // For an unsigned product the high half must be zero. Narrow
+            // products have their high half in bits `bits` and above of X11;
+            // the caller has already shifted those bits into X12.
+            self.asm.tst_reg_64(X12, X12);
+        }
+        self.asm.cset_32(X15, Condition::Ne);
+    }
+
+    /// Commit CF and OF from X15 when they are live. Every other flag is
+    /// architecturally undefined after a multiply and keeps its value here,
+    /// matching the shared semantics.
+    fn store_multiply_flags(&mut self, live: u8) {
+        if live & CF_BIT != 0 {
+            self.asm.strb_uoff(X15, X19, CF);
+        }
+        if live & OF_BIT != 0 {
+            self.asm.strb_uoff(X15, X19, OF);
+        }
+    }
+
+    /// Lower legacy one-operand MUL and IMUL: accumulator times r/m into
+    /// RDX:RAX (or AX for the byte form), with CF and OF equal to truncation.
+    fn multiply(&mut self, insn: &Insn, completed: usize, live: u8) {
+        let signed = insn.op == Op::Imul;
+        // A memory multiplicand clobbers X9 while its address is formed, so
+        // read it before the accumulator.
+        self.load_rm(X10, insn, completed);
+        self.load_reg(
+            X9,
+            RegOperand {
+                index: Register::Rax as u8,
+                high: false,
+            },
+        );
+        self.extend_product_inputs(insn.size, signed);
+        self.asm.mul_64(X11, X9, X10);
+        self.multiply_high(insn.size, signed);
+        self.multiply_overflow(insn.size, signed);
+        self.store_multiply_flags(live);
+        let rax = RegOperand {
+            index: Register::Rax as u8,
+            high: false,
+        };
+        if insn.size == 1 {
+            // The byte product is written as AX: low byte in AL, high byte in
+            // AH, with the upper 48 bits of RAX preserved by the word merge.
+            self.store_reg(rax, 2, X11);
+        } else {
+            self.store_reg(rax, insn.size, X11);
+            self.store_reg(
+                RegOperand {
+                    index: Register::Rdx as u8,
+                    high: false,
+                },
+                insn.size,
+                X12,
+            );
+        }
+    }
+
+    /// Lower two- and three-operand IMUL. Only the width-truncated product is
+    /// written to the explicit destination; CF and OF report signed truncation.
+    fn imul2(&mut self, insn: &Insn, completed: usize, live: u8) {
+        match insn.encoding {
+            Encoding::RegRm => {
+                // Form the memory source before loading the destination into
+                // X9: effective-address generation uses X9 as scratch.
+                self.load_rm(X10, insn, completed);
+                self.load_reg(X9, insn.reg);
+            }
+            Encoding::RegRmImm => {
+                self.load_rm(X9, insn, completed);
+                self.asm.load_imm_64(X10, insn.imm);
+            }
+            _ => unreachable!("IMUL2 has only register forms"),
+        }
+        self.extend_product_inputs(insn.size, true);
+        self.asm.mul_64(X11, X9, X10);
+        self.multiply_high(insn.size, true);
+        self.multiply_overflow(insn.size, true);
+        self.store_multiply_flags(live);
+        self.store_reg(insn.reg, insn.size, X11);
+    }
+
+    /// Extract one bit into the low bit of `xd`, using a 64-bit extraction
+    /// when the bit number is outside the 32-bit encoding range.
+    fn extract_bit(&mut self, xd: u8, xn: u8, bit: u8) {
+        if bit < 32 {
+            self.asm.ubfx_bit_32(xd, xn, bit);
+        } else {
+            self.asm.ubfx_bit_64(xd, xn, bit);
+        }
+    }
+
+    /// Count of a legacy shift in X14, after the x86 width-dependent mask.
+    fn shift_count(&mut self, insn: &Insn) {
+        match insn.encoding {
+            Encoding::RmImm | Encoding::RmRegImm => self.asm.load_imm_64(X14, insn.imm),
+            Encoding::RmOne => self.asm.load_imm_64(X14, 1),
+            Encoding::RmCl | Encoding::RmRegCl => {
+                self.asm
+                    .ldrb_uoff(X14, X19, reg_offset(Register::Rcx as u8))
+            }
+            _ => unreachable!("legacy shift count encoding"),
+        }
+        self.asm
+            .load_imm_64(X13, if insn.size == 8 { 0x3F } else { 0x1F });
+        self.asm.and_reg_64(X14, X14, X13);
+    }
+
+    /// Pack one zero-or-one flag value from `value` into X16 at `position`.
+    /// X13 is scratch.
+    fn pack_shift_flag(&mut self, value: u8, position: u8) {
+        if position == 0 {
+            self.asm.orr_reg_64(X16, X16, value);
+        } else {
+            self.asm.lsl_imm_64(X13, value, position);
+            self.asm.orr_reg_64(X16, X16, X13);
+        }
+    }
+
+    /// Form the exact final CF of SHL/SHR/SAR in X15. X9 is the extended
+    /// input and X14 the nonzero masked count. For the architecturally
+    /// undefined narrow cases the shared semantics keep the old CF, so the
+    /// same final value is selected here.
+    fn shift_carry(&mut self, insn: &Insn) {
+        let bits = 8 * insn.size;
+        if insn.op == Op::Shl {
+            // The last bit shifted out is input bit `bits - count`.
+            self.asm.load_imm_64(X13, u64::from(bits));
+            self.asm.sub_reg_64(X13, X13, X14);
+            self.asm.lsrv(X12, X9, X13, true);
+        } else {
+            // Right shifts carry input bit `count - 1`.
+            self.asm.load_imm_64(X13, 1);
+            self.asm.sub_reg_64(X13, X14, X13);
+            self.asm.lsrv(X12, X9, X13, true);
+        }
+        self.asm.ubfx_bit_32(X12, X12, 0);
+        if insn.op != Op::Sar {
+            self.asm.load_imm_64(X13, u64::from(bits));
+            self.asm.cmp_reg_64(X14, X13);
+            self.asm.ldrb_uoff(X13, X19, CF);
+            // CS means count >= bits unsigned. SHL and SHR keep the old CF in
+            // that undefined case; SAR has a defined sign-fill carry.
+            self.asm.csel_64(X15, X13, X12, Condition::Cs);
+        } else {
+            self.asm.mov_reg_64(X15, X12);
+        }
+        self.asm.mov_reg_64(X16, XZR);
+        self.pack_shift_flag(X15, 0);
+    }
+
+    /// Pack ZF, SF, PF and the final OF of SHL/SHR/SAR into X16 bits 1..4.
+    /// X11 is the width-truncated result, X9 the extended input, X14 the
+    /// count and X15 the final CF. X12, X13 and X17 are scratch.
+    fn pack_shift_result_flags(&mut self, insn: &Insn) {
+        let sign = 8 * insn.size - 1;
+        // ZF.
+        self.asm.tst_reg_64(X11, X11);
+        self.asm.cset_32(X12, Condition::Eq);
+        self.pack_shift_flag(X12, 1);
+        // SF is the sign bit at the x86 operand width.
+        self.extract_bit(X12, X11, sign);
+        self.pack_shift_flag(X12, 2);
+        // OF is defined only for count one. Compute its count-one value, then
+        // select the old OF for every other count so the packed value can be
+        // committed unconditionally after a successful memory store.
+        match insn.op {
+            Op::Shl => {
+                self.extract_bit(X12, X11, sign);
+                self.asm.eor_reg_64(X12, X12, X15);
+            }
+            Op::Shr => self.extract_bit(X12, X9, sign),
+            _ => self.asm.mov_reg_64(X12, XZR),
+        }
+        self.asm.ldrb_uoff(X13, X19, OF);
+        self.asm.load_imm_64(X17, 1);
+        self.asm.cmp_reg_64(X14, X17);
+        self.asm.csel_64(X12, X12, X13, Condition::Eq);
+        self.pack_shift_flag(X12, 3);
+        // PF is even parity of the low result byte.
+        self.asm.eor_lsr_32(X12, X11, X11, 4);
+        self.asm.eor_lsr_32(X12, X12, X12, 2);
+        self.asm.eor_lsr_32(X12, X12, X12, 1);
+        self.asm.load_imm_64(X13, 1);
+        self.asm.bic_reg_32(X12, X13, X12);
+        self.pack_shift_flag(X12, 4);
+    }
+
+    /// Commit the packed shift flags that are live. Bit positions in X16 are
+    /// CF, ZF, SF, OF and PF in bits 0..4. AF is not written by x86 shifts in
+    /// the shared semantics and therefore has no packed bit.
+    fn store_shift_flags(&mut self, live: u8) {
+        for (bit, offset, position) in [
+            (CF_BIT, CF, 0),
+            (ZF_BIT, ZF, 1),
+            (SF_BIT, SF, 2),
+            (OF_BIT, OF, 3),
+            (PF_BIT, PF, 4),
+        ] {
+            if live & bit != 0 {
+                self.asm.ubfx_bit_32(X12, X16, position);
+                self.asm.strb_uoff(X12, X19, offset);
+            }
+        }
+    }
+
+    /// If a 16-bit double shift has a count above its operand width, replace
+    /// the candidate flag in `value` with the old architectural flag. The
+    /// shared semantics keeps every flag in that undefined case. X13 and X17
+    /// are scratch. Wider forms cannot exceed their width after the x86 count
+    /// mask, so they emit no code here.
+    fn merge_double_shift_flag(&mut self, insn: &Insn, value: u8, offset: u32) {
+        if insn.size != 2 {
+            return;
+        }
+        self.asm.load_imm_64(X17, 16);
+        self.asm.cmp_reg_64(X14, X17);
+        self.asm.ldrb_uoff(X13, X19, offset);
+        self.asm.csel_64(value, value, X13, Condition::Ls);
+    }
+
+    /// Pack the final flags of SHLD/SHRD. X11 is the width-truncated result,
+    /// X15 the candidate CF, X21 the original destination and X14 the masked
+    /// nonzero count. AF is never written by the shared semantics.
+    fn pack_double_shift_flags(&mut self, insn: &Insn) {
+        self.merge_double_shift_flag(insn, X15, CF);
+        self.asm.mov_reg_64(X16, XZR);
+        self.pack_shift_flag(X15, 0);
+
+        self.asm.tst_reg_64(X11, X11);
+        self.asm.cset_32(X12, Condition::Eq);
+        self.merge_double_shift_flag(insn, X12, ZF);
+        self.pack_shift_flag(X12, 1);
+
+        self.extract_bit(X12, X11, 8 * insn.size - 1);
+        self.merge_double_shift_flag(insn, X12, SF);
+        self.pack_shift_flag(X12, 2);
+
+        // Count-one OF is the XOR of the old and new destination signs. Other
+        // counts preserve OF. A count above the width is never one, so it is
+        // already handled by that selection.
+        self.extract_bit(X12, X11, 8 * insn.size - 1);
+        self.extract_bit(X13, X21, 8 * insn.size - 1);
+        self.asm.eor_reg_64(X12, X12, X13);
+        self.asm.ldrb_uoff(X13, X19, OF);
+        self.asm.load_imm_64(X17, 1);
+        self.asm.cmp_reg_64(X14, X17);
+        self.asm.csel_64(X12, X12, X13, Condition::Eq);
+        self.pack_shift_flag(X12, 3);
+
+        // PF is even parity of the low result byte.
+        self.asm.eor_lsr_32(X12, X11, X11, 4);
+        self.asm.eor_lsr_32(X12, X12, X12, 2);
+        self.asm.eor_lsr_32(X12, X12, X12, 1);
+        self.asm.load_imm_64(X13, 1);
+        self.asm.bic_reg_32(X12, X13, X12);
+        self.merge_double_shift_flag(insn, X12, PF);
+        self.pack_shift_flag(X12, 4);
+    }
+
+    /// Lower SHLD/SHRD. Word and dword forms build the complete double-width
+    /// pair in one host qword; qword forms use the usual two-register double
+    /// shift. Count zero runs shared semantics before anything is read, and
+    /// flags are committed only after a memory destination store succeeds.
+    fn double_shift(&mut self, insn: &Insn, completed: usize, live: u8) {
+        self.shift_count(insn);
+        let zero_branch = self.asm.current_offset();
+        self.asm.cbz_64(X14, 0);
+
+        self.load_rm(X9, insn, completed);
+        // Same caller-saved-count reload as the rotate and shift lowerings.
+        if insn.memory().is_some() {
+            self.shift_count(insn);
+        }
+        self.zero_extend(X9, insn.size);
+        self.load_reg(X10, insn.reg);
+        self.zero_extend(X10, insn.size);
+        self.asm.mov_reg_64(X21, X9);
+        let bits = 8 * insn.size;
+
+        if insn.size == 8 {
+            if insn.op == Op::Shld {
+                // High half of (dst:src) shifted left.
+                self.asm.lslv(X11, X9, X14, true);
+                self.asm.load_imm_64(X12, 64);
+                self.asm.sub_reg_64(X12, X12, X14);
+                self.asm.lsrv(X13, X10, X12, true);
+                self.asm.orr_reg_64(X11, X11, X13);
+                // CF is the last high-half bit shifted out.
+                self.asm.load_imm_64(X12, 64);
+                self.asm.sub_reg_64(X12, X12, X14);
+                self.asm.lsrv(X15, X9, X12, true);
+                self.asm.ubfx_bit_32(X15, X15, 0);
+            } else {
+                // Low half of (src:dst) shifted right.
+                self.asm.lsrv(X11, X9, X14, true);
+                self.asm.load_imm_64(X12, 64);
+                self.asm.sub_reg_64(X12, X12, X14);
+                self.asm.lslv(X13, X10, X12, true);
+                self.asm.orr_reg_64(X11, X11, X13);
+                // CF is the last low-half bit shifted out.
+                self.asm.load_imm_64(X12, 1);
+                self.asm.sub_reg_64(X12, X14, X12);
+                self.asm.lsrv(X15, X9, X12, true);
+                self.asm.ubfx_bit_32(X15, X15, 0);
+            }
+        } else if insn.op == Op::Shld {
+            // Pair dst:src fits exactly in one host qword.
+            self.asm.lsl_imm_64(X9, X9, bits);
+            self.asm.orr_reg_64(X9, X9, X10);
+            self.asm.lslv(X11, X9, X14, true);
+            self.asm.lsr_imm_64(X11, X11, bits);
+            self.zero_extend(X11, insn.size);
+            self.asm.load_imm_64(X12, u64::from(2 * bits));
+            self.asm.sub_reg_64(X12, X12, X14);
+            self.asm.lsrv(X15, X9, X12, true);
+            self.asm.ubfx_bit_32(X15, X15, 0);
+        } else {
+            // Pair src:dst fits exactly in one host qword.
+            self.asm.lsl_imm_64(X10, X10, bits);
+            self.asm.orr_reg_64(X9, X10, X9);
+            self.asm.lsrv(X11, X9, X14, true);
+            self.zero_extend(X11, insn.size);
+            self.asm.load_imm_64(X12, 1);
+            self.asm.sub_reg_64(X12, X14, X12);
+            self.asm.lsrv(X15, X9, X12, true);
+            self.asm.ubfx_bit_32(X15, X15, 0);
+        }
+
+        self.pack_double_shift_flags(insn);
+        self.finish_rotate(insn, completed, live, zero_branch);
+    }
+
+    /// Rotate amount in X13 for RCL/RCR, reduced modulo the operand width
+    /// plus the carry bit. RCL rotates left by that amount; RCR is converted
+    /// to the equivalent left rotation. X12 and X17 are scratch.
+    fn carry_rotate_amount(&mut self, insn: &Insn) {
+        let width = u64::from(8 * insn.size + 1);
+        if insn.size <= 2 {
+            self.asm.load_imm_64(X12, width);
+            self.asm.udiv_64(X17, X14, X12);
+            self.asm.mul_64(X17, X17, X12);
+            self.asm.sub_reg_64(X13, X14, X17);
+        } else {
+            // A masked count is below 32 for dword forms and below 64 for
+            // qword forms, hence already below the 33- or 65-position ring.
+            self.asm.mov_reg_64(X13, X14);
+        }
+        if insn.op == Op::Rcr {
+            self.asm.load_imm_64(X12, width);
+            self.asm.sub_reg_64(X13, X12, X13);
+            self.asm.cmp_reg_64(X13, X12);
+            self.asm.csel_64(X13, XZR, X13, Condition::Eq);
+        }
+    }
+
+    /// Pack the final CF and OF of a rotate into X16 positions 0 and 3, and
+    /// the unchanged ZF/SF/PF values into positions 1, 2 and 4. X11 is the
+    /// width-truncated result, X14 the original masked count and X15 the
+    /// final CF. X12, X13 and X17 are scratch.
+    fn pack_rotate_flags(&mut self, insn: &Insn) {
+        self.asm.mov_reg_64(X16, XZR);
+        self.pack_shift_flag(X15, 0);
+        for (offset, position) in [(ZF, 1), (SF, 2), (PF, 4)] {
+            self.asm.ldrb_uoff(X12, X19, offset);
+            self.pack_shift_flag(X12, position);
+        }
+        // Count-one OF is sign xor CF for RCL, and the XOR of the top two
+        // result bits for RCR. Other counts preserve OF.
+        self.extract_bit(X12, X11, 8 * insn.size - 1);
+        if insn.op == Op::Rcl {
+            self.asm.eor_reg_64(X12, X12, X15);
+        } else {
+            self.extract_bit(X13, X11, 8 * insn.size - 2);
+            self.asm.eor_reg_64(X12, X12, X13);
+        }
+        self.asm.ldrb_uoff(X13, X19, OF);
+        self.asm.load_imm_64(X17, 1);
+        self.asm.cmp_reg_64(X14, X17);
+        self.asm.csel_64(X12, X12, X13, Condition::Eq);
+        self.pack_shift_flag(X12, 3);
+    }
+
+    /// Complete a rotate-like instruction after X16 has been packed: store
+    /// the result, commit the packed flags only after any memory store has
+    /// succeeded, and jump over the zero-count shared-semantics path.
+    fn finish_rotate(&mut self, insn: &Insn, completed: usize, live: u8, zero_branch: usize) {
+        if insn.memory().is_some() {
+            self.asm
+                .str_uoff_64(X16, X20, BLOCK_CTX_VECTOR_SCRATCH_OFFSET);
+            self.store_rm(insn, X11, completed);
+            self.asm
+                .ldr_uoff_64(X16, X20, BLOCK_CTX_VECTOR_SCRATCH_OFFSET);
+        } else {
+            self.store_rm(insn, X11, completed);
+        }
+        self.store_shift_flags(live);
+
+        let end_branch = self.asm.current_offset();
+        self.asm.b(0);
+        let zero = self.asm.current_offset();
+        self.asm
+            .patch_cbz_64(zero_branch, zero as i32 - zero_branch as i32);
+        // The shared semantics performs the destination write even for a
+        // masked count of zero. Besides being a no-op value-wise, that write
+        // retains its permission check and the canonicalizing effect of a
+        // 32-bit register write. No flags are committed on this path.
+        self.load_rm(X11, insn, completed);
+        self.store_rm(insn, X11, completed);
+        let end = self.asm.current_offset();
+        self.asm.patch_b(end_branch, end as i32 - end_branch as i32);
+    }
+
+    /// Lower register and memory RCL/RCR. Byte, word and dword rings fit in
+    /// one host qword and rotate exactly. The qword ring has 65 positions,
+    /// but the x86 count mask limits the rotation to 1..63, so the two
+    /// shifting expressions below need only correct the shift-by-64 case.
+    fn carry_rotate(&mut self, insn: &Insn, completed: usize, live: u8) {
+        self.shift_count(insn);
+        let zero_branch = self.asm.current_offset();
+        self.asm.cbz_64(X14, 0);
+
+        self.load_rm(X9, insn, completed);
+        // Same caller-saved-count reload as the other rotate lowerings.
+        if insn.memory().is_some() {
+            self.shift_count(insn);
+        }
+        self.zero_extend(X9, insn.size);
+        let bits = 8 * insn.size;
+        self.carry_rotate_amount(insn);
+
+        if insn.size == 8 {
+            self.asm.ldrb_uoff(X15, X19, CF);
+            if insn.op == Op::Rcl {
+                // result = value << r | value >> (65-r) | cf << (r-1).
+                self.asm.lslv(X10, X9, X14, true);
+                self.asm.load_imm_64(X12, 65);
+                self.asm.sub_reg_64(X12, X12, X14);
+                self.asm.lsrv(X13, X9, X12, true);
+                // ARM variable shifts use the count modulo 64. The right
+                // shift is mathematically zero exactly when its count is 64.
+                self.asm.load_imm_64(X17, 64);
+                self.asm.cmp_reg_64(X12, X17);
+                self.asm.cset_32(X17, Condition::Ne);
+                self.asm.sub_reg_64(X17, XZR, X17);
+                self.asm.and_reg_64(X13, X13, X17);
+                self.asm.orr_reg_64(X10, X10, X13);
+                self.asm.load_imm_64(X12, 1);
+                self.asm.sub_reg_64(X12, X14, X12);
+                self.asm.lslv(X13, X15, X12, true);
+                self.asm.orr_reg_64(X10, X10, X13);
+                // The bit entering CF is input bit 64-r.
+                self.asm.load_imm_64(X12, 64);
+                self.asm.sub_reg_64(X12, X12, X14);
+                self.asm.lsrv(X15, X9, X12, true);
+                self.asm.ubfx_bit_32(X15, X15, 0);
+            } else {
+                // result = value >> r | value << (65-r) | cf << (64-r).
+                self.asm.lsrv(X10, X9, X14, true);
+                self.asm.load_imm_64(X12, 65);
+                self.asm.sub_reg_64(X12, X12, X14);
+                self.asm.lslv(X13, X9, X12, true);
+                // As above, a host shift count of 64 must contribute zero.
+                self.asm.load_imm_64(X17, 64);
+                self.asm.cmp_reg_64(X12, X17);
+                self.asm.cset_32(X17, Condition::Ne);
+                self.asm.sub_reg_64(X17, XZR, X17);
+                self.asm.and_reg_64(X13, X13, X17);
+                self.asm.orr_reg_64(X10, X10, X13);
+                self.asm.load_imm_64(X12, 64);
+                self.asm.sub_reg_64(X12, X12, X14);
+                self.asm.lslv(X13, X15, X12, true);
+                self.asm.orr_reg_64(X10, X10, X13);
+                // The bit entering CF is input bit r-1.
+                self.asm.load_imm_64(X12, 1);
+                self.asm.sub_reg_64(X12, X14, X12);
+                self.asm.lsrv(X15, X9, X12, true);
+                self.asm.ubfx_bit_32(X15, X15, 0);
+            }
+            self.asm.mov_reg_64(X11, X10);
+        } else {
+            // Put CF above the operand and rotate the width+1 bit ring in one
+            // host qword. X13 is the equivalent left rotation.
+            self.asm.ldrb_uoff(X12, X19, CF);
+            self.asm.lsl_imm_64(X12, X12, bits);
+            self.asm.orr_reg_64(X9, X9, X12);
+            self.asm.lslv(X10, X9, X13, true);
+            self.asm.load_imm_64(X12, u64::from(bits + 1));
+            self.asm.sub_reg_64(X12, X12, X13);
+            self.asm.lsrv(X12, X9, X12, true);
+            self.asm.orr_reg_64(X10, X10, X12);
+            let ring_mask = (1_u64 << (bits + 1)) - 1;
+            self.asm.load_imm_64(X12, ring_mask);
+            self.asm.and_reg_64(X10, X10, X12);
+            // An effective rotation of zero returns the original ring.
+            self.asm.cmp_reg_64(X13, XZR);
+            self.asm.csel_64(X10, X9, X10, Condition::Eq);
+            self.extract_bit(X15, X10, bits);
+            self.asm.mov_reg_64(X11, X10);
+            self.zero_extend(X11, insn.size);
+        }
+
+        self.pack_rotate_flags(insn);
+        self.finish_rotate(insn, completed, live, zero_branch);
+    }
+
+    /// Lower register and memory ROL/ROR. Narrow operands are first replicated
+    /// through a full host qword; because 8, 16 and 32 divide 64, one 64-bit
+    /// rotate then has the exact width-dependent x86 rotation in its low bits.
+    /// A masked count of zero takes the shared-semantics path before any read.
+    fn rotate(&mut self, insn: &Insn, completed: usize, live: u8) {
+        self.shift_count(insn);
+        let zero_branch = self.asm.current_offset();
+        self.asm.cbz_64(X14, 0);
+
+        self.load_rm(X9, insn, completed);
+        // The count in X14 does not survive the memory access: helpers are
+        // free to clobber every caller-saved register, so reload it.
+        if insn.memory().is_some() {
+            self.shift_count(insn);
+        }
+        self.zero_extend(X9, insn.size);
+        let bits = 8 * insn.size;
+        let lane_mask = u64::from(bits - 1);
+        // X13 is the rotate-right amount: count modulo the lane width for
+        // ROR, and its complement for ROL.
+        self.asm.load_imm_64(X12, lane_mask);
+        self.asm.and_reg_64(X13, X14, X12);
+        if insn.op == Op::Rol {
+            self.asm.load_imm_64(X12, u64::from(bits));
+            self.asm.sub_reg_64(X13, X12, X13);
+            self.asm.load_imm_64(X12, lane_mask);
+            self.asm.and_reg_64(X13, X13, X12);
+        }
+        if insn.size != 8 {
+            let replication = match insn.size {
+                1 => 0x0101_0101_0101_0101,
+                2 => 0x0001_0001_0001_0001,
+                _ => 0x0000_0001_0000_0001,
+            };
+            self.asm.load_imm_64(X12, replication);
+            self.asm.mul_64(X9, X9, X12);
+        }
+        self.asm.rorv(X11, X9, X13, true);
+        self.zero_extend(X11, insn.size);
+
+        // CF is bit 0 after ROL and the operand sign bit after ROR.
+        if insn.op == Op::Rol {
+            self.extract_bit(X15, X11, 0);
+        } else {
+            self.extract_bit(X15, X11, bits - 1);
+        }
+        self.asm.mov_reg_64(X16, XZR);
+        self.pack_shift_flag(X15, 0);
+        // Rotates do not write ZF, SF or PF. Pack their old values so the
+        // common commit path can rewrite them unchanged when they are live.
+        for (offset, position) in [(ZF, 1), (SF, 2), (PF, 4)] {
+            self.asm.ldrb_uoff(X12, X19, offset);
+            self.pack_shift_flag(X12, position);
+        }
+        // Count-one OF: sign xor CF for ROL; xor of the top two result bits
+        // for ROR. Every other count keeps the old OF.
+        if insn.op == Op::Rol {
+            self.extract_bit(X12, X11, bits - 1);
+            self.asm.eor_reg_64(X12, X12, X15);
+        } else {
+            self.extract_bit(X12, X11, bits - 1);
+            self.extract_bit(X13, X11, bits - 2);
+            self.asm.eor_reg_64(X12, X12, X13);
+        }
+        self.asm.ldrb_uoff(X13, X19, OF);
+        self.asm.load_imm_64(X17, 1);
+        self.asm.cmp_reg_64(X14, X17);
+        self.asm.csel_64(X12, X12, X13, Condition::Eq);
+        self.pack_shift_flag(X12, 3);
+
+        if insn.memory().is_some() {
+            self.asm
+                .str_uoff_64(X16, X20, BLOCK_CTX_VECTOR_SCRATCH_OFFSET);
+            self.store_rm(insn, X11, completed);
+            self.asm
+                .ldr_uoff_64(X16, X20, BLOCK_CTX_VECTOR_SCRATCH_OFFSET);
+        } else {
+            self.store_rm(insn, X11, completed);
+        }
+        self.store_shift_flags(live);
+
+        let end_branch = self.asm.current_offset();
+        self.asm.b(0);
+        let zero = self.asm.current_offset();
+        self.asm
+            .patch_cbz_64(zero_branch, zero as i32 - zero_branch as i32);
+        // The shared semantics performs the destination write even for a
+        // masked count of zero. Besides being a no-op value-wise, that write
+        // retains its permission check and the canonicalizing effect of a
+        // 32-bit register write. No flags are committed on this path.
+        self.load_rm(X11, insn, completed);
+        self.store_rm(insn, X11, completed);
+        let end = self.asm.current_offset();
+        self.asm.patch_b(end_branch, end as i32 - end_branch as i32);
+    }
+
+    /// Lower register and memory SHL/SHR/SAR. A masked count of zero takes
+    /// the shared-semantics path before anything is read or written; nonzero
+    /// counts compute every final flag before a memory store and commit those
+    /// flags only after the store has succeeded.
+    fn shift(&mut self, insn: &Insn, completed: usize, live: u8) {
+        self.shift_count(insn);
+        let zero_branch = self.asm.current_offset();
+        self.asm.cbz_64(X14, 0);
+
+        self.load_rm(X9, insn, completed);
+        // As in the rotate lowering, reload the caller-saved count after a
+        // memory operand's helper or fast-memory access.
+        if insn.memory().is_some() {
+            self.shift_count(insn);
+        }
+        if insn.op == Op::Sar {
+            self.sign_extend(X9, insn.size);
+        } else {
+            self.zero_extend(X9, insn.size);
+        }
+        self.shift_carry(insn);
+        match insn.op {
+            Op::Shl => self.asm.lslv(X11, X9, X14, true),
+            Op::Shr => self.asm.lsrv(X11, X9, X14, true),
+            _ => self.asm.asrv(X11, X9, X14, true),
+        }
+        self.zero_extend(X11, insn.size);
+        self.pack_shift_result_flags(insn);
+
+        if insn.memory().is_some() {
+            // vector_scratch is not live in an integer instruction. Use its
+            // first qword as spill space because the memory helper may clobber
+            // every caller-saved flag input.
+            self.asm
+                .str_uoff_64(X16, X20, BLOCK_CTX_VECTOR_SCRATCH_OFFSET);
+            self.store_rm(insn, X11, completed);
+            self.asm
+                .ldr_uoff_64(X16, X20, BLOCK_CTX_VECTOR_SCRATCH_OFFSET);
+        } else {
+            self.store_rm(insn, X11, completed);
+        }
+        self.store_shift_flags(live);
+
+        let end_branch = self.asm.current_offset();
+        self.asm.b(0);
+        let zero = self.asm.current_offset();
+        self.asm
+            .patch_cbz_64(zero_branch, zero as i32 - zero_branch as i32);
+        // The shared semantics performs the destination write even for a
+        // masked count of zero. Besides being a no-op value-wise, that write
+        // retains its permission check and the canonicalizing effect of a
+        // 32-bit register write. No flags are committed on this path.
+        self.load_rm(X11, insn, completed);
+        self.store_rm(insn, X11, completed);
+        let end = self.asm.current_offset();
+        self.asm.patch_b(end_branch, end as i32 - end_branch as i32);
+    }
+
+    /// Emit a bounded 64-iteration unsigned 128-by-64 restoring division
+    /// loop. Inputs are the high dividend in X13, low dividend in X9 and the
+    /// nonzero divisor in X10, with the high dividend already known to be
+    /// below the divisor. Outputs are the quotient in X11 and remainder in
+    /// X13. X9, X12, X15 and X17 are clobbered; X14 and X16 are preserved.
+    fn emit_div128_loop(&mut self) {
+        self.asm.mov_reg_64(X11, XZR);
+        self.asm.movz_64(X15, 64, 0);
+        let loop_start = self.asm.current_offset();
+
+        // Shift the 65-bit partial remainder left and inject the next low
+        // dividend bit. X12 remembers the bit shifted above bit 63.
+        self.asm.ubfx_bit_64(X12, X13, 63);
+        self.asm.lsl_imm_64(X13, X13, 1);
+        self.asm.ubfx_bit_64(X17, X9, 63);
+        self.asm.orr_reg_64(X13, X13, X17);
+        self.asm.lsl_imm_64(X9, X9, 1);
+        self.asm.lsl_imm_64(X11, X11, 1);
+
+        // If the shift produced bit 64, subtraction is mandatory. Otherwise
+        // subtract when the low 64 bits are at least the divisor. In both
+        // cases modulo-2^64 subtraction is exact because the mathematical
+        // difference is below the divisor.
+        let carry_branch = self.asm.current_offset();
+        self.asm.cbnz_64(X12, 0);
+        self.asm.cmp_reg_64(X13, X10);
+        let skip_branch = self.asm.current_offset();
+        self.asm.b_cond(Condition::Cc, 0);
+        let subtract = self.asm.current_offset();
+        self.asm
+            .patch_cbz_64(carry_branch, subtract as i32 - carry_branch as i32);
+        self.asm.sub_reg_64(X13, X13, X10);
+        self.asm.movz_64(X17, 1, 0);
+        self.asm.orr_reg_64(X11, X11, X17);
+        let no_subtract = self.asm.current_offset();
+        self.asm.patch_b_cond(
+            skip_branch,
+            Condition::Cc,
+            no_subtract as i32 - skip_branch as i32,
+        );
+
+        self.asm.movz_64(X17, 1, 0);
+        self.asm.subs_reg_64(X15, X15, X17);
+        self.asm.b_cond(
+            Condition::Ne,
+            loop_start as i32 - self.asm.current_offset() as i32,
+        );
+    }
+
+    /// Lower the qword forms of DIV and IDIV. Unsigned overflow is detected
+    /// exactly by high-dividend >= divisor. Signed forms reduce operand
+    /// magnitudes to the same unsigned 128-by-64 division, validate the
+    /// sign-dependent quotient limit, then restore quotient and remainder
+    /// signs. All exceptional cases re-enter shared semantics before writing
+    /// guest state, preserving the exact #DE behavior of the interpreter.
+    fn divide64(&mut self, insn: &Insn, completed: usize) {
+        let signed = insn.op == Op::Idiv;
+        let mut slow_branches = Vec::new();
+
+        self.load_rm(X10, insn, completed);
+        let zero_branch = self.asm.current_offset();
+        self.asm.cbz_64(X10, 0);
+        slow_branches.push(zero_branch);
+        self.load_reg(
+            X9,
+            RegOperand {
+                index: Register::Rax as u8,
+                high: false,
+            },
+        );
+        self.load_reg(
+            X13,
+            RegOperand {
+                index: Register::Rdx as u8,
+                high: false,
+            },
+        );
+
+        if signed {
+            // X16 is the dividend sign and X14 the quotient sign. Both live
+            // across the division loop, which deliberately does not use them.
+            self.extract_bit(X16, X13, 63);
+            self.extract_bit(X12, X10, 63);
+            self.asm.eor_reg_64(X14, X12, X16);
+
+            // Absolute value of the 128-bit dividend. The carry into the high
+            // half is one exactly when the original low half is zero.
+            self.asm.cmp_reg_64(X9, XZR);
+            self.asm.cset_32(X12, Condition::Eq);
+            self.asm.mvn_64(X17, X13);
+            self.asm.add_reg_64(X17, X17, X12);
+            self.asm.sub_reg_64(X12, XZR, X9);
+            self.asm.cmp_reg_64(X16, XZR);
+            self.asm.csel_64(X9, X12, X9, Condition::Ne);
+            self.asm.csel_64(X13, X17, X13, Condition::Ne);
+
+            // Absolute value of the divisor, using its saved sign bit.
+            self.extract_bit(X12, X10, 63);
+            self.asm.sub_reg_64(X17, XZR, X12);
+            self.asm.eor_reg_64(X15, X10, X17);
+            self.asm.sub_reg_64(X15, X15, X17);
+            self.asm.cmp_reg_64(X12, XZR);
+            self.asm.csel_64(X10, X15, X10, Condition::Ne);
+        }
+
+        // If the high half is not below the divisor the quotient needs at
+        // least 65 magnitude bits and cannot be representable in either mode.
+        self.asm.cmp_reg_64(X13, X10);
+        let overflow_branch = self.asm.current_offset();
+        self.asm.b_cond(Condition::Cs, 0);
+        slow_branches.push(overflow_branch);
+
+        self.emit_div128_loop();
+
+        if signed {
+            // Positive quotients are limited to 2^63-1; negative quotients
+            // may have magnitude 2^63. Compare as unsigned magnitudes.
+            self.asm.load_imm_64(X12, 1_u64 << 63);
+            self.asm.load_imm_64(X17, (1_u64 << 63) - 1);
+            self.asm.cmp_reg_64(X14, XZR);
+            self.asm.csel_64(X12, X17, X12, Condition::Eq);
+            self.asm.cmp_reg_64(X11, X12);
+            let signed_overflow = self.asm.current_offset();
+            self.asm.b_cond(Condition::Hi, 0);
+            slow_branches.push(signed_overflow);
+
+            // Quotient sign is the XOR of the input signs; remainder sign is
+            // the dividend sign. ARM/x86 division both truncate toward zero.
+            self.asm.cmp_reg_64(X14, XZR);
+            self.asm.sub_reg_64(X12, XZR, X11);
+            self.asm.csel_64(X11, X12, X11, Condition::Ne);
+            self.asm.cmp_reg_64(X16, XZR);
+            self.asm.sub_reg_64(X12, XZR, X13);
+            self.asm.csel_64(X13, X12, X13, Condition::Ne);
+        }
+
+        self.store_reg(
+            RegOperand {
+                index: Register::Rax as u8,
+                high: false,
+            },
+            8,
+            X11,
+        );
+        self.store_reg(
+            RegOperand {
+                index: Register::Rdx as u8,
+                high: false,
+            },
+            8,
+            X13,
+        );
+
+        let end_branch = self.asm.current_offset();
+        self.asm.b(0);
+        let slow = self.asm.current_offset();
+        for at in slow_branches {
+            if self.asm.instructions()[at] & 0xff00_0000 == 0x5400_0000 {
+                let cond = match self.asm.instructions()[at] & 0xf {
+                    0 => Condition::Eq,
+                    1 => Condition::Ne,
+                    2 => Condition::Cs,
+                    3 => Condition::Cc,
+                    4 => Condition::Mi,
+                    5 => Condition::Pl,
+                    6 => Condition::Vs,
+                    7 => Condition::Vc,
+                    8 => Condition::Hi,
+                    9 => Condition::Ls,
+                    10 => Condition::Ge,
+                    11 => Condition::Lt,
+                    12 => Condition::Gt,
+                    13 => Condition::Le,
+                    _ => Condition::Al,
+                };
+                self.asm.patch_b_cond(at, cond, slow as i32 - at as i32);
+            } else {
+                self.asm.patch_cbz_64(at, slow as i32 - at as i32);
+            }
+        }
+        self.call_semantics(insn, completed);
+        let end = self.asm.current_offset();
+        self.asm.patch_b(end_branch, end as i32 - end_branch as i32);
+    }
+
+    /// Lower DIV and IDIV when the double-width dividend fits in one host
+    /// register (the byte, word and dword forms). The quotient is validated
+    /// before either destination is written; zero divisors and overflow take
+    /// the shared-semantics path so their #DE exit is identical.
+    fn divide(&mut self, insn: &Insn, completed: usize) {
+        let signed = insn.op == Op::Idiv;
+        let bits = 8 * insn.size;
+        self.load_rm(X10, insn, completed);
+        if signed {
+            self.sign_extend(X10, insn.size);
+        } else {
+            self.zero_extend(X10, insn.size);
+        }
+
+        let mut slow_branches = Vec::new();
+        let zero_branch = self.asm.current_offset();
+        self.asm.cbz_64(X10, 0);
+        slow_branches.push(zero_branch);
+
+        // Form the double-width dividend in X9. Byte division uses AX; wider
+        // forms use RDX:RAX at the operand width.
+        self.load_reg(
+            X9,
+            RegOperand {
+                index: Register::Rax as u8,
+                high: false,
+            },
+        );
+        if insn.size == 1 {
+            if signed {
+                self.asm.sxth_64(X9, X9);
+            } else {
+                self.asm.uxth_32(X9, X9);
+            }
+        } else {
+            self.zero_extend(X9, insn.size);
+            self.load_reg(
+                X13,
+                RegOperand {
+                    index: Register::Rdx as u8,
+                    high: false,
+                },
+            );
+            self.zero_extend(X13, insn.size);
+            self.asm.lsl_imm_64(X13, X13, bits);
+            self.asm.orr_reg_64(X9, X9, X13);
+            if signed && insn.size == 2 {
+                self.asm.sxtw_64(X9, X9);
+            }
+        }
+
+        if signed {
+            self.asm.sdiv_64(X11, X9, X10);
+        } else {
+            self.asm.udiv_64(X11, X9, X10);
+        }
+
+        // Validate the architectural quotient range before committing either
+        // half. Out-of-range quotients branch to the same instruction through
+        // shared semantics, which raises #DE with no guest state changed.
+        if signed {
+            let limit = 1_u64 << (bits - 1);
+            self.asm.load_imm_64(X14, limit);
+            self.asm.cmp_reg_64(X11, X14);
+            let at = self.asm.current_offset();
+            self.asm.b_cond(Condition::Ge, 0);
+            slow_branches.push(at);
+            self.asm.load_imm_64(X14, limit.wrapping_neg());
+            self.asm.cmp_reg_64(X11, X14);
+            let at = self.asm.current_offset();
+            self.asm.b_cond(Condition::Lt, 0);
+            slow_branches.push(at);
+        } else {
+            self.asm
+                .load_imm_64(X14, u64::MAX >> (64 - 8 * u32::from(insn.size)));
+            self.asm.cmp_reg_64(X11, X14);
+            let at = self.asm.current_offset();
+            self.asm.b_cond(Condition::Hi, 0);
+            slow_branches.push(at);
+        }
+
+        // Remainder = dividend - quotient * divisor. ARM division truncates
+        // toward zero, matching x86 signed division.
+        self.asm.mul_64(X12, X11, X10);
+        self.asm.sub_reg_64(X12, X9, X12);
+        if insn.size == 1 {
+            self.asm.uxtb_32(X11, X11);
+            self.asm.uxtb_32(X12, X12);
+            self.asm.lsl_imm_64(X12, X12, 8);
+            self.asm.orr_reg_64(X11, X11, X12);
+            self.store_reg(
+                RegOperand {
+                    index: Register::Rax as u8,
+                    high: false,
+                },
+                2,
+                X11,
+            );
+        } else {
+            self.store_reg(
+                RegOperand {
+                    index: Register::Rax as u8,
+                    high: false,
+                },
+                insn.size,
+                X11,
+            );
+            self.store_reg(
+                RegOperand {
+                    index: Register::Rdx as u8,
+                    high: false,
+                },
+                insn.size,
+                X12,
+            );
+        }
+
+        let end_branch = self.asm.current_offset();
+        self.asm.b(0);
+        let slow = self.asm.current_offset();
+        for at in slow_branches {
+            if self.asm.instructions()[at] & 0xff00_0000 == 0x5400_0000 {
+                let cond = match self.asm.instructions()[at] & 0xf {
+                    8 => Condition::Hi,
+                    10 => Condition::Ge,
+                    _ => Condition::Lt,
+                };
+                self.asm.patch_b_cond(at, cond, slow as i32 - at as i32);
+            } else {
+                self.asm.patch_cbz_64(at, slow as i32 - at as i32);
+            }
+        }
+        self.call_semantics(insn, completed);
+        let end = self.asm.current_offset();
+        self.asm.patch_b(end_branch, end as i32 - end_branch as i32);
+    }
+
     /// Lower MULX. The r/m operand is the multiplicand and RDX is the
     /// implicit multiplier. Both are read before either destination is
     /// written. The low destination is written first so the high half wins
@@ -5198,17 +9890,35 @@ impl Emitter<'_> {
             // rules before concurrent guest scheduling exists.
             Op::Lfence | Op::Mfence | Op::Sfence => self.asm.dmb_ish(),
             _ if insn.op.is_vector() => self.vector(insn, completed, live),
+            Op::Cmpxchg if locked_atomic_native(insn) => self.locked_atomic(insn, completed, live),
+            Op::Xadd | Op::Xchg | Op::Bts | Op::Btr | Op::Btc if locked_atomic_native(insn) => {
+                self.locked_atomic(insn, completed, live)
+            }
+            Op::Add
+            | Op::Adc
+            | Op::Sub
+            | Op::Sbb
+            | Op::Or
+            | Op::And
+            | Op::Xor
+            | Op::Inc
+            | Op::Dec
+            | Op::Not
+                if locked_atomic_native(insn) =>
+            {
+                self.locked_atomic(insn, completed, live)
+            }
             Op::Neg => {
                 self.load_rm(X10, insn, completed);
                 self.asm.mov_reg_64(X21, X10);
                 self.asm.mov_reg_64(X9, XZR);
-                self.compute(Op::Sub, insn.size == 8);
+                self.compute(Op::Sub, insn.size);
                 self.store_rm(insn, X11, completed);
                 if flags {
                     self.asm.mov_reg_64(X10, X21);
                     self.asm.mov_reg_64(X9, XZR);
-                    self.compute(Op::Sub, insn.size == 8);
-                    self.store_flags(Op::Sub, insn.size == 8, live);
+                    self.compute(Op::Sub, insn.size);
+                    self.store_flags(Op::Sub, insn.size, live);
                 }
             }
             Op::Not => {
@@ -5216,6 +9926,14 @@ impl Emitter<'_> {
                 self.asm.mvn_64(X11, X9);
                 self.store_rm(insn, X11, completed);
             }
+            Op::Mul | Op::Imul => self.multiply(insn, completed, live),
+            Op::Imul2 => self.imul2(insn, completed, live),
+            Op::Div | Op::Idiv if insn.size == 8 => self.divide64(insn, completed),
+            Op::Div | Op::Idiv => self.divide(insn, completed),
+            Op::Shl | Op::Shr | Op::Sar => self.shift(insn, completed, live),
+            Op::Rol | Op::Ror => self.rotate(insn, completed, live),
+            Op::Rcl | Op::Rcr => self.carry_rotate(insn, completed, live),
+            Op::Shld | Op::Shrd => self.double_shift(insn, completed, live),
             Op::Cmpxchg => self.cmpxchg(insn, completed, live),
             Op::Mov => match insn.encoding {
                 Encoding::RmReg => {
@@ -5438,7 +10156,7 @@ fn emit_fault_guard(
     guards.push(asm.current_offset());
     asm.b(0);
     let resume = asm.current_offset();
-    asm.patch_cbz_64(skip, X5, resume as i32 - skip as i32);
+    asm.patch_cbz_64(skip, resume as i32 - skip as i32);
 }
 
 /// State shared by the dispatcher and the blocks of one native call: the
@@ -5480,6 +10198,15 @@ struct BlockContext {
     /// code fills it before a store helper writes it. One helper call checks
     /// and transfers the whole operand, so a fault leaves no half written.
     vector_scratch: [u128; 2],
+    /// Page locks held between the atomic-address resolver and the one LSE
+    /// instruction it prepared. Never live across a guest instruction.
+    atomic_guard: Option<(
+        crate::parallel::Announcement,
+        crate::parallel::page_locks::WriteSpan<'static>,
+    )>,
+    /// Nonzero when the resolved atomic target is in executable memory and
+    /// its completion must advance the shared mutation epoch.
+    atomic_executable: u64,
     /// Dispatcher-owned prediction stack, valid only for this execute call.
     return_stack: *mut ReturnStack,
     /// Slice-local table, only the dispatcher mutates it between native calls.
@@ -5487,6 +10214,10 @@ struct BlockContext {
     hash_probes: u64,
     hash_followed: u64,
     flag_spills_elided: u64,
+    /// Base of the address space's inline fast-memory table; see
+    /// [`crate::memory::FastTlb`]. Entries mirror the memory structure;
+    /// structural mutations clear the table under the quiescent boundary.
+    fast_tlb: *const u64,
 }
 
 const BLOCK_CTX_FLAG_SPILLS_ELIDED_OFFSET: u32 =
@@ -5501,6 +10232,7 @@ const BLOCK_CTX_VECTOR_SCRATCH_OFFSET: u32 =
 // LDR/STR (SIMD, unsigned offset) scale a Q register's offset by 16.
 const _: () = assert!(BLOCK_CTX_VECTOR_SCRATCH_OFFSET.is_multiple_of(16));
 
+const BLOCK_CTX_FAST_TLB_OFFSET: u32 = std::mem::offset_of!(BlockContext, fast_tlb) as u32;
 const BLOCK_CTX_FAULTED_OFFSET: u32 = 8;
 const _: () = assert!(std::mem::offset_of!(BlockContext, faulted) == 8);
 const BLOCK_CTX_EPOCH_OFFSET: u32 = std::mem::offset_of!(BlockContext, epoch) as u32;
@@ -5570,6 +10302,47 @@ fn note_guest_memory_call(ctx: *mut BlockContext) {
     }
 }
 
+/// Resolve one naturally aligned, writable, dense-memory atomic operand.
+/// Returns its host byte address, or zero when the checked/shared semantics
+/// must handle the access (unaligned, sparse, unmapped, crossing regions or
+/// permissionless). Zero is deliberately not a fault by itself: the fallback
+/// reproduces the exact architectural error and guard-page side effect.
+extern "C" fn atomic_begin_helper(ctx: *mut BlockContext, addr: u64, size: u64) -> u64 {
+    unsafe {
+        note_guest_memory_call(ctx);
+        if !matches!(size, 1 | 2 | 4 | 8) || addr & (size - 1) != 0 {
+            return 0;
+        }
+        if !x86_exec::canonical_access(addr, size as u8) {
+            return 0;
+        }
+        let guard = shared_write_guard(ctx, addr, size as usize);
+        let mem = &mut *(*ctx).memory_ptr;
+        let Some((ptr, executable)) = mem.dense_write_ptr(addr, size as usize) else {
+            return 0;
+        };
+        debug_assert!((*ctx).atomic_guard.is_none());
+        (*ctx).atomic_guard = guard;
+        (*ctx).atomic_executable = u64::from(executable);
+        ptr as u64
+    }
+}
+
+/// Finish the one-instruction atomic critical section prepared by
+/// [`atomic_begin_helper`]. Executable writes advance the same mutation epoch
+/// as ordinary checked stores before the stripe locks are released.
+extern "C" fn atomic_end_helper(ctx: *mut BlockContext) {
+    unsafe {
+        let executable = (*ctx).atomic_executable != 0;
+        (*ctx).atomic_executable = 0;
+        let guard = (*ctx).atomic_guard.take();
+        if executable {
+            (*(*ctx).memory_ptr).mutation_epoch.bump();
+        }
+        drop(guard);
+    }
+}
+
 extern "C" fn write_u64_helper(ctx: *mut BlockContext, addr: u64, val: u64) {
     unsafe {
         let _memory_guard = shared_write_guard(ctx, addr, 8);
@@ -5581,6 +10354,7 @@ extern "C" fn write_u64_helper(ctx: *mut BlockContext, addr: u64, val: u64) {
             return;
         }
         let mem = &mut *(*ctx).memory_ptr;
+        mem.fastmem_fill(addr, true);
         if let Err(e) = mem.guest_write_u64(addr, val) {
             fault(ctx, ExitReason::MemoryFault(e));
         }
@@ -5598,6 +10372,7 @@ extern "C" fn read_u64_helper(ctx: *mut BlockContext, addr: u64) -> u64 {
             return 0;
         }
         let mem = &mut *(*ctx).memory_ptr;
+        mem.fastmem_fill(addr, false);
         match mem.guest_read_u64(addr) {
             Ok(v) => v,
             Err(e) => {
@@ -5646,6 +10421,17 @@ fn record_exit(ctx: *mut BlockContext, reason: ExitReason) {
 }
 
 /// Read 16 bytes at any alignment; returned in X0 (low) and X1 (high).
+/// Vector-width inline fast-memory access kinds. Scalar is the ordinary
+/// probed width in `size`; the vector kinds always move 64-bit halves.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum FastmemAccess {
+    Scalar,
+    VecLoad128,
+    VecStore128,
+    VecLoad256,
+    VecStore256,
+}
+
 extern "C" fn read_u128_helper(ctx: *mut BlockContext, addr: u64) -> u128 {
     let _memory_guard = shared_read_guard(ctx, addr, 16);
     note_guest_memory_call(ctx);
@@ -5653,6 +10439,7 @@ extern "C" fn read_u128_helper(ctx: *mut BlockContext, addr: u64) -> u128 {
         return 0;
     }
     let memory = unsafe { &mut *(*ctx).memory_ptr };
+    memory.fastmem_fill(addr, false);
     let mut bytes = [0; 16];
     if let Err(error) = memory.guest_read_bytes(addr, &mut bytes) {
         fault(ctx, ExitReason::MemoryFault(error));
@@ -5676,6 +10463,7 @@ extern "C" fn write_u128_helper(ctx: *mut BlockContext, addr: u64, value: u128) 
         return;
     }
     let memory = unsafe { &mut *(*ctx).memory_ptr };
+    memory.fastmem_fill(addr, true);
     if let Err(error) = memory.guest_write_bytes(addr, &value.to_le_bytes()) {
         fault(ctx, ExitReason::MemoryFault(error));
     }
@@ -5699,6 +10487,7 @@ extern "C" fn read_u256_helper(ctx: *mut BlockContext, addr: u64) {
         return;
     }
     let memory = unsafe { &mut *(*ctx).memory_ptr };
+    memory.fastmem_fill(addr, false);
     let mut bytes = [0; 32];
     if let Err(error) = memory.guest_read_bytes(addr, &mut bytes) {
         fault(ctx, ExitReason::MemoryFault(error));
@@ -5728,6 +10517,7 @@ extern "C" fn write_u256_helper(ctx: *mut BlockContext, addr: u64) {
     bytes[..16].copy_from_slice(&low.to_le_bytes());
     bytes[16..].copy_from_slice(&high.to_le_bytes());
     let memory = unsafe { &mut *(*ctx).memory_ptr };
+    memory.fastmem_fill(addr, true);
     if let Err(error) = memory.guest_write_bytes(addr, &bytes) {
         fault(ctx, ExitReason::MemoryFault(error));
     }
@@ -5803,6 +10593,7 @@ extern "C" fn write_u16_helper(ctx: *mut BlockContext, addr: u64, val: u64) {
             return;
         }
         let mem = &mut *(*ctx).memory_ptr;
+        mem.fastmem_fill(addr, true);
         if let Err(e) = mem.guest_write_u16(addr, val as u16) {
             fault(ctx, ExitReason::MemoryFault(e));
         }
@@ -5820,6 +10611,7 @@ extern "C" fn write_u32_helper(ctx: *mut BlockContext, addr: u64, val: u64) {
             return;
         }
         let mem = &mut *(*ctx).memory_ptr;
+        mem.fastmem_fill(addr, true);
         if let Err(e) = mem.guest_write_u32(addr, val as u32) {
             fault(ctx, ExitReason::MemoryFault(e));
         }
@@ -5837,6 +10629,7 @@ extern "C" fn read_u32_helper(ctx: *mut BlockContext, addr: u64) -> u64 {
             return 0;
         }
         let mem = &mut *(*ctx).memory_ptr;
+        mem.fastmem_fill(addr, false);
         match mem.guest_read_u32(addr) {
             Ok(v) => u64::from(v),
             Err(e) => {
@@ -5858,6 +10651,7 @@ extern "C" fn write_u8_helper(ctx: *mut BlockContext, addr: u64, val: u64) {
             return;
         }
         let mem = &mut *(*ctx).memory_ptr;
+        mem.fastmem_fill(addr, true);
         if let Err(e) = mem.guest_write_u8(addr, val as u8) {
             fault(ctx, ExitReason::MemoryFault(e));
         }
@@ -5875,6 +10669,7 @@ extern "C" fn read_u8_helper(ctx: *mut BlockContext, addr: u64) -> u64 {
             return 0;
         }
         let mem = &mut *(*ctx).memory_ptr;
+        mem.fastmem_fill(addr, false);
         match mem.guest_read_u8(addr) {
             Ok(v) => v as u64,
             Err(e) => {
@@ -5896,6 +10691,7 @@ extern "C" fn read_u16_helper(ctx: *mut BlockContext, addr: u64) -> u64 {
             return 0;
         }
         let mem = &mut *(*ctx).memory_ptr;
+        mem.fastmem_fill(addr, false);
         match mem.guest_read_u16(addr) {
             Ok(v) => v as u64,
             Err(e) => {
@@ -5960,6 +10756,17 @@ mod tests {
         (DbtEngine::new(64 * 1024).unwrap(), memory)
     }
 
+    /// Read-execute code, as every ordinary program image is mapped: writes
+    /// to it fault rather than mutate, so blocks never truncate for
+    /// intra-block self-modification and retain their full shape.
+    fn rx_fixture(code: &[u8]) -> (DbtEngine, GuestMemory) {
+        let mut memory = GuestMemory::new();
+        memory
+            .map_region_with_data(ENTRY, code.len(), MemoryPermissions::READ_EXECUTE, code)
+            .unwrap();
+        (DbtEngine::new(64 * 1024).unwrap(), memory)
+    }
+
     fn rax_after_run(engine: &mut DbtEngine, memory: &mut GuestMemory, limit: usize) -> u64 {
         let mut cpu = CpuState::new(ENTRY, 0);
         let result = engine.run(&mut cpu, memory, limit);
@@ -5969,7 +10776,7 @@ mod tests {
 
     #[test]
     fn profile_reports_translation_cache_and_native_activity() {
-        let (mut engine, mut memory) = writable_fixture(&mov_eax(1));
+        let (mut engine, mut memory) = rx_fixture(&mov_eax(1));
         engine.set_profiling(true);
         assert_eq!(rax_after_run(&mut engine, &mut memory, 16), 1);
         assert_eq!(rax_after_run(&mut engine, &mut memory, 16), 1);
@@ -6055,6 +10862,42 @@ mod tests {
         );
         assert_eq!(warm.persistent_cache_snapshot().unwrap().hits, 1);
         assert_eq!(warm.persistent_cache_snapshot().unwrap().writes, 0);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn parallel_workers_share_published_cache_translations() {
+        // The multi-worker translation-sharing contract: a worker derived
+        // from a cache-attached template opens its own verified handle on
+        // the same bounded store, so translations one engine publishes are
+        // hits for the others rather than duplicate compilations.
+        let root = cache_root("worker-sharing");
+        let code = portable_program();
+        let mut memory = GuestMemory::new();
+        memory
+            .map_region_with_data(ENTRY, code.len(), MemoryPermissions::READ_EXECUTE, &code)
+            .unwrap();
+        let mut template = DbtEngine::new(64 * 1024).unwrap();
+        template
+            .attach_jit_cache_dir(&root, &code)
+            .expect("cache directory opens");
+        let cold_result = portable_result(&mut template, &mut memory);
+        assert_eq!(template.persistent_cache_snapshot().unwrap().writes, 1);
+
+        let mut worker = template.new_parallel_worker().unwrap();
+        assert!(
+            worker.persistent_cache_snapshot().is_some(),
+            "the worker must inherit the shared cache"
+        );
+        let worker_result = portable_result(&mut worker, &mut memory);
+        assert_eq!(worker_result.exit_reason, cold_result.exit_reason);
+        assert_eq!(
+            worker_result.instructions_executed,
+            cold_result.instructions_executed
+        );
+        let snapshot = worker.persistent_cache_snapshot().unwrap();
+        assert_eq!(snapshot.hits, 1, "the worker must reuse, not retranslate");
+        assert_eq!(snapshot.writes, 0);
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -6217,7 +11060,7 @@ mod tests {
             0x8B, 0x05, 0xFA, 0x0F, 0x00, 0x00, 0x83, 0xC0, 0x01, 0x89, 0x05, 0xF1, 0x0F, 0x00,
             0x00, 0xF4,
         ];
-        let (mut engine, mut memory) = writable_fixture(&code);
+        let (mut engine, mut memory) = rx_fixture(&code);
         engine.set_profiling(true);
         memory
             .map_region(0x2000, 4, MemoryPermissions::READ_WRITE)
@@ -6255,7 +11098,7 @@ mod tests {
 
     #[test]
     fn timing_collection_is_opt_in() {
-        let (mut engine, mut memory) = writable_fixture(&mov_eax(1));
+        let (mut engine, mut memory) = rx_fixture(&mov_eax(1));
         assert_eq!(rax_after_run(&mut engine, &mut memory, 16), 1);
         let profile = engine.profile();
         assert_eq!(profile.block_selection_ns, 0);
@@ -6267,7 +11110,7 @@ mod tests {
 
     #[test]
     fn unchanged_code_stays_cached() {
-        let (mut engine, mut memory) = writable_fixture(&mov_eax(1));
+        let (mut engine, mut memory) = rx_fixture(&mov_eax(1));
         assert_eq!(rax_after_run(&mut engine, &mut memory, 16), 1);
         assert_eq!(rax_after_run(&mut engine, &mut memory, 16), 1);
         assert_eq!(engine.metrics.blocks_compiled, 1);
@@ -6277,7 +11120,7 @@ mod tests {
 
     #[test]
     fn hot_block_profiling_is_opt_in_and_resettable() {
-        let (mut engine, mut memory) = writable_fixture(&mov_eax(1));
+        let (mut engine, mut memory) = rx_fixture(&mov_eax(1));
         assert_eq!(rax_after_run(&mut engine, &mut memory, 16), 1);
         let profile = engine.hot_block_profile();
         assert!(!profile.enabled);
@@ -6382,16 +11225,30 @@ mod tests {
         assert_eq!(rax_after_run(&mut engine, &mut memory, 16), 1);
         memory.write_bytes(ENTRY + 1, &[2]).unwrap();
         assert_eq!(rax_after_run(&mut engine, &mut memory, 16), 2);
-        assert_eq!(engine.metrics.blocks_compiled, 2);
+        assert_eq!(engine.metrics.blocks_compiled, 3);
         assert_eq!(engine.metrics.blocks_invalidated, 1);
 
+        // With the writable code page truncating every block before its
+        // writable bytes, the program is a one-instruction mov block and a
+        // one-instruction hlt block. Each run dispatches both once — chain
+        // links cannot form because the mov block is recompiled before its
+        // exit slot is ever followed twice — so four dispatches of one guest
+        // instruction each are recorded, and the retranslated mov block at
+        // the same address accounts for two executions of one instruction.
         let profile = engine.hot_block_profile();
-        assert_eq!(profile.recorded_dispatches, 2);
+        assert_eq!(profile.recorded_dispatches, 4);
         assert_eq!(profile.recorded_guest_instructions, 4);
-        assert_eq!(profile.blocks.len(), 1);
+        assert_eq!(profile.blocks.len(), 2);
+        // Both blocks executed two dispatches of one instruction; the
+        // score tie-break orders the higher guest address first.
+        assert_eq!(profile.blocks[0].start_rip, ENTRY + 5);
         assert_eq!(profile.blocks[0].executions, 2);
-        assert_eq!(profile.blocks[0].guest_instructions, 4);
-        assert_eq!(profile.blocks[0].source_bytes, mov_eax(1).len());
+        assert_eq!(profile.blocks[0].guest_instructions, 2);
+        // The mov entry accumulates across its retranslation at ENTRY.
+        assert_eq!(profile.blocks[1].start_rip, ENTRY);
+        assert_eq!(profile.blocks[1].executions, 2);
+        assert_eq!(profile.blocks[1].guest_instructions, 2);
+        assert_eq!(profile.blocks[1].source_bytes, 5);
     }
 
     #[test]
@@ -6437,11 +11294,15 @@ mod tests {
         assert_eq!(rax_after_run(&mut engine, &mut memory, 16), 1);
         memory.write_bytes(ENTRY + 1, &[2]).unwrap();
         assert_eq!(rax_after_run(&mut engine, &mut memory, 16), 2);
-        assert_eq!(engine.metrics.blocks_compiled, 2);
+        // The code page is writable, so intra-block SMC truncation splits the
+        // program into a mov block and a hlt block: the first run compiles
+        // both, the rewrite invalidates only the mov block, whose
+        // retranslation is the third compilation.
+        assert_eq!(engine.metrics.blocks_compiled, 3);
         assert_eq!(engine.metrics.blocks_invalidated, 1);
         // The new translation is cached in turn.
         assert_eq!(rax_after_run(&mut engine, &mut memory, 16), 2);
-        assert_eq!(engine.metrics.blocks_compiled, 2);
+        assert_eq!(engine.metrics.blocks_compiled, 3);
     }
 
     #[test]
@@ -9518,6 +14379,35 @@ mod tests {
         }
     }
 
+    #[test]
+    fn narrow_producers_never_forward_host_flags_to_a_branch() {
+        // add al, 1 with AL = 0xFF produces the byte sum zero: x86 ZF is set
+        // and JE jumps. The zero-extended 32-bit host sum is 0x100, whose Z
+        // is clear, so a forwarded host predicate would fall through. Every
+        // width-discriminating narrow producer/branch pair must therefore use
+        // the reloaded guest flags, which the exact agreement checks prove.
+        // mov al, imm; <producer>; jcc +1; hlt; hlt.
+        let cases: &[(&[u8], u8, &str)] = &[
+            (&[0x04, 0x01], 4, "add al,1 / je"), // je jumps on ZF
+            (&[0x2C, 0x01], 4, "sub al,1 / je"), // 0xFF - 1 != 0
+            (&[0x04, 0x01], 2, "add al,1 / jb"), // carry out of bit 7
+            (&[0x66, 0x05, 0xFF, 0x7F], 4, "add ax,0x7FFF / je"),
+            (&[0x38, 0xD8], 2, "cmp al,bl / jb"),
+        ];
+        for &(producer, cc, label) in cases {
+            let mut code = vec![0xB0, 0xFF]; // mov al, 0xFF
+            code.extend_from_slice(producer);
+            code.extend_from_slice(&[0x70 | cc, 1, 0xF4, 0xF4]);
+            for budget in 1..=4 {
+                let rx = MemoryPermissions::READ_EXECUTE;
+                let cpu = link_cpu();
+                let expected = interpreted_with_cpu(cpu.clone(), &code, rx, budget);
+                let (actual, _) = translated_with_cpu(cpu.clone(), &code, rx, budget, true);
+                assert_eq!(actual, expected, "{label} at budget {budget}");
+            }
+        }
+    }
+
     /// `rel8` from the end of an instruction at `next` to `target`.
     fn rel8(next: u64, target: u64) -> u8 {
         let offset = target.wrapping_sub(next) as i64;
@@ -10375,6 +15265,14 @@ mod tests {
 
     #[test]
     fn wave89b_conditional_successors_retarget_independently() {
+        // Intra-block SMC truncation reshaped this scenario: in writable
+        // memory every block is a single instruction, so a conditional
+        // multi-slot block cannot exist here — the write-invalidation path
+        // below is what remains meaningful, and it is exactly what writable
+        // code requires: each rewritten byte must retire the stale
+        // translation and produce the correct outcome. Slot-level
+        // independence itself is covered in read-execute memory by the
+        // sibling wave89 tests.
         let mut code = WAVE89B_CONDITIONAL;
         let permissions = MemoryPermissions::READ_WRITE_EXECUTE;
         let mut engine = DbtEngine::new_with_native_branch_publication(1024 * 1024).unwrap();
@@ -10384,22 +15282,18 @@ mod tests {
             outcome(actual, &memory),
             interpreted(&code, permissions, 256)
         );
-        let mut previous = wave89b_published_words(&engine);
-        // The taken edge is slot zero; the fallthrough edge is slot one.
-        for (offset, value, slot) in [(12usize, 9u8, 0usize), (7, 5, 1)] {
+        let retired = engine.link_metrics.targets_retired;
+        for (offset, value) in [(12usize, 9u8), (7, 5)] {
             code[offset] = value;
             memory.write_bytes(ENTRY + offset as u64, &[value]).unwrap();
             let actual = engine.run(&mut link_cpu(), &mut memory, 256);
             assert_eq!(
                 outcome(actual, &memory),
-                interpreted(&code, permissions, 256)
+                interpreted(&code, permissions, 256),
+                "offset {offset}"
             );
-            let current = wave89b_published_words(&engine);
-            assert_ne!(current[slot], previous[slot]);
-            assert_eq!(current[1 - slot], previous[1 - slot]);
-            previous = current;
         }
-        assert!(engine.link_metrics.targets_retired >= 2);
+        assert!(engine.link_metrics.targets_retired > retired);
     }
 
     #[test]
@@ -10778,13 +15672,13 @@ mod tests {
 
     #[test]
     fn shared_semantics_without_executable_stores_keeps_chains() {
-        // mov ecx, 10; L: add al, 1; sub rcx, 1; jnz L; hlt. The 8-bit ADD
+        // mov ecx, 10; L: xchg rax, rbx; sub rcx, 1; jnz L; hlt. The XCHG
         // runs through the shared semantics, but register-only fallback
         // instructions write no memory, so no mutation epoch moves and the
         // chain survives: invalidation is precise instead of conservative.
         let mut code = vec![0xB9, 10, 0, 0, 0];
         let head = ENTRY + code.len() as u64;
-        code.extend_from_slice(&[0x04, 0x01, 0x48, 0x83, 0xE9, 0x01, 0x75]);
+        code.extend_from_slice(&[0x48, 0x93, 0x48, 0x83, 0xE9, 0x01, 0x75]);
         let next = ENTRY + code.len() as u64 + 1;
         code.push(rel8(next, head));
         code.push(0xF4);

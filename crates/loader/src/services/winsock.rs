@@ -8,7 +8,7 @@ use crate::imports::{ImportRegistry, ServiceStatus};
 use crate::memory::GuestMemory;
 use crate::runtime::ServiceContext;
 type Outcome<T> = Result<T, ExitReason>;
-use super::threads::Pending;
+use super::threads::{Pending, WinsockWaitKind};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -155,6 +155,7 @@ struct PendingWsaIo {
     event: u64,
     kind: PendingIoKind,
     completion_reserved: bool,
+    completion_routine: u64,
     owner_teb: u64,
     sequence: u64,
 }
@@ -279,20 +280,132 @@ fn signal_progress(state: &ServicesState) {
     state.hooks.signal();
 }
 
+/// Exact parallel-scheduler readiness for a blocking WSAGetOverlappedResult
+/// retry. Completion is the normal ready case; disappearance from the pending
+/// table is also progress because the retried service must then report the
+/// operation state instead of sleeping forever.
+pub(crate) fn overlapped_result_ready(state: &ServicesState, overlapped: u64) -> bool {
+    let net = state.winsock.lock().expect("guest Winsock state");
+    net.completed_io.contains_key(&overlapped) || !net.pending_io.contains_key(&overlapped)
+}
+
+/// Exact readiness for a blocking socket operation. Error and close states
+/// count as ready because the retried service must observe them rather than
+/// sleeping forever; only the same would-block state may remain asleep.
+pub(crate) fn socket_wait_ready(state: &ServicesState, handle: u64, kind: WinsockWaitKind) -> bool {
+    let net = state.winsock.lock().expect("guest Winsock state");
+    let Some(socket) = net.sockets.get(&handle) else {
+        return true;
+    };
+    match kind {
+        WinsockWaitKind::Read => {
+            if socket.shutdown_receive {
+                return true;
+            }
+            if socket.stream {
+                // receive_bytes itself observes only queued bytes, orderly
+                // EOF and shutdown; a missing peer is not a separate success
+                // condition in that service predicate.
+                !socket.stream_read.is_empty() || socket.stream_eof
+            } else {
+                !socket.pending.is_empty()
+            }
+        }
+        WinsockWaitKind::Write => {
+            if socket.shutdown_send || !socket.stream {
+                return true;
+            }
+            let Some(peer) = socket.stream_peer else {
+                return true;
+            };
+            let Some(target) = net.sockets.get(&peer) else {
+                return true;
+            };
+            target.shutdown_receive || target.stream_read.len() < STREAM_WINDOW
+        }
+        WinsockWaitKind::Accept => socket.listening.is_none() || !socket.backlog.is_empty(),
+    }
+}
+
+fn probe_overlapped_result(
+    state: &Arc<ServicesState>,
+    memory: &mut GuestMemory,
+    socket: u64,
+    overlapped: u64,
+    transferred_out: u64,
+    flags_ptr: u64,
+) -> Result<u64, u32> {
+    if transferred_out == 0 || overlapped == 0 {
+        return Err(WSAEFAULT);
+    }
+    memory
+        .check_write(transferred_out, 4)
+        .map_err(|_| WSAEFAULT)?;
+    if flags_ptr != 0 {
+        memory.check_write(flags_ptr, 4).map_err(|_| WSAEFAULT)?;
+    }
+    let net = state.winsock.lock().expect("guest Winsock state");
+    net.socket(socket)?;
+    if net.pending_io.contains_key(&overlapped) {
+        return Err(WSA_IO_INCOMPLETE);
+    }
+    let Some(completed) = net.completed_io.get(&overlapped).copied() else {
+        return Err(WSAEINVAL);
+    };
+    memory
+        .write_u32(transferred_out, completed.bytes)
+        .map_err(|_| WSAEFAULT)?;
+    if flags_ptr != 0 {
+        memory
+            .write_u32(flags_ptr, completed.flags)
+            .map_err(|_| WSAEFAULT)?;
+    }
+    if completed.status == 0 {
+        Ok(1)
+    } else {
+        Err(completed.status)
+    }
+}
+
 /// Blocking guest socket operations park cooperatively after a would-block
 /// result. The original service is retried on another socket's progress.
+fn socket_blocking(state: &Arc<ServicesState>, handle: u64) -> bool {
+    state
+        .winsock
+        .lock()
+        .expect("guest Winsock state")
+        .sockets
+        .get(&handle)
+        .is_some_and(|socket| socket.blocking)
+}
+
 fn park_socket<T>(
     state: &Arc<ServicesState>,
-    net: &Winsock,
+    teb: u64,
     handle: u64,
+    kind: WinsockWaitKind,
+    blocking: bool,
     result: &Result<T, u32>,
 ) -> bool {
-    matches!(result, Err(WSAEWOULDBLOCK))
-        && state.hooks.is_attached()
-        && net
-            .sockets
-            .get(&handle)
-            .is_some_and(|socket| socket.blocking)
+    let park = matches!(result, Err(WSAEWOULDBLOCK)) && state.hooks.is_attached() && blocking;
+    if park {
+        state
+            .threads
+            .lock()
+            .expect("guest thread table")
+            .waits
+            .insert(teb, Pending::WinsockSocket { handle, kind });
+        return true;
+    }
+    if state.hooks.is_attached() {
+        state
+            .threads
+            .lock()
+            .expect("guest thread table")
+            .waits
+            .remove(&teb);
+    }
+    false
 }
 
 impl Winsock {
@@ -333,6 +446,14 @@ impl Winsock {
     /// numeric value with nothing else the CRT knows.
     pub(super) fn is_socket(&self, handle: u64) -> bool {
         self.refs != 0 && self.sockets.contains_key(&handle)
+    }
+
+    pub(super) fn is_overlapped_socket(&self, handle: u64) -> bool {
+        self.refs != 0
+            && self
+                .sockets
+                .get(&handle)
+                .is_some_and(|socket| socket.overlapped)
     }
 
     /// Install the permanent completion-port association on a socket created
@@ -400,6 +521,15 @@ impl Winsock {
                     false,
                     operation.completion_reserved,
                 );
+                queue_wsa_completion_routine(
+                    state,
+                    operation.owner_teb,
+                    operation.completion_routine,
+                    operation.overlapped,
+                    WSA_OPERATION_ABORTED,
+                    0,
+                    0,
+                );
             }
         }
         Ok(count)
@@ -454,6 +584,15 @@ impl Winsock {
                         0,
                         false,
                         operation.completion_reserved,
+                    );
+                    queue_wsa_completion_routine(
+                        state,
+                        operation.owner_teb,
+                        operation.completion_routine,
+                        operation.overlapped,
+                        WSA_OPERATION_ABORTED,
+                        0,
+                        0,
                     );
                 }
             }
@@ -763,6 +902,7 @@ fn validate_overlapped_operation(
     memory: &GuestMemory,
     handle: u64,
     overlapped: u64,
+    completion_routine: u64,
 ) -> Result<u64, u32> {
     if overlapped == 0 || memory.check_write(overlapped, 32).is_err() {
         return Err(WSAEFAULT);
@@ -781,6 +921,19 @@ fn validate_overlapped_operation(
         return Err(WSAENOBUFS);
     }
     let event = memory.read_u64(overlapped + 24).map_err(|_| WSAEFAULT)?;
+    if completion_routine != 0 {
+        // With a completion routine hEvent is caller-owned context rather
+        // than an event handle. Windows treats the two completion mechanisms
+        // as mutually exclusive on an IOCP-associated socket.
+        if net
+            .sockets
+            .get(&handle)
+            .is_some_and(|socket| socket.completion.is_some())
+        {
+            return Err(WSAEINVAL);
+        }
+        return Ok(0);
+    }
     if !overlapped_event_valid(state, event) {
         return Err(WSAEINVAL);
     }
@@ -840,14 +993,15 @@ fn finish_overlapped_operation(
         .sockets
         .get(&handle)
         .and_then(|socket| socket.completion.clone());
-    if let Some(completion) = completion {
-        let skip = synchronous
-            && status == 0
-            && net
-                .sockets
-                .get(&handle)
-                .is_some_and(|socket| socket.skip_completion_port_on_success);
-        if !skip && event & 1 == 0 {
+    let skip = synchronous
+        && status == 0
+        && net
+            .sockets
+            .get(&handle)
+            .is_some_and(|socket| socket.skip_completion_port_on_success);
+    if !skip && event & 1 == 0 {
+        super::threadpool::queue_io_completion(state, handle, overlapped, status, bytes);
+        if let Some(completion) = completion {
             if completion_reserved {
                 let _ = super::iocp::queue_reserved_socket_completion(
                     state,
@@ -873,6 +1027,7 @@ fn finish_overlapped_operation(
     signal_progress(state);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn arm_overlapped_operation(
     state: &Arc<ServicesState>,
     net: &mut Winsock,
@@ -880,9 +1035,11 @@ fn arm_overlapped_operation(
     handle: u64,
     overlapped: u64,
     kind: PendingIoKind,
+    completion_routine: u64,
     owner_teb: u64,
 ) -> Result<(), u32> {
-    let event = validate_overlapped_operation(state, net, memory, handle, overlapped)?;
+    let event =
+        validate_overlapped_operation(state, net, memory, handle, overlapped, completion_routine)?;
     // Reserve the asynchronous packet slot before publishing any pending
     // state. If a parallel poster wins the bounded queue race, the operation
     // must remain completely unstarted rather than leaving a half-initialized
@@ -892,9 +1049,12 @@ fn arm_overlapped_operation(
         .get(&handle)
         .and_then(|socket| socket.completion.as_ref())
         .is_some_and(|completion| {
-            event & 1 == 0 && super::iocp::reserve_completion_packet(&completion.port)
+            completion_routine == 0
+                && event & 1 == 0
+                && super::iocp::reserve_completion_packet(&completion.port)
         });
-    if event & 1 == 0
+    if completion_routine == 0
+        && event & 1 == 0
         && net
             .sockets
             .get(&handle)
@@ -919,6 +1079,7 @@ fn arm_overlapped_operation(
             event,
             kind,
             completion_reserved,
+            completion_routine,
             owner_teb,
             sequence,
         },
@@ -1160,6 +1321,29 @@ pub(super) fn pump_pending_operations(
     pump_pending_wsa_io(state, net, memory);
 }
 
+#[allow(clippy::too_many_arguments)]
+fn queue_wsa_completion_routine(
+    state: &Arc<ServicesState>,
+    owner_teb: u64,
+    completion_routine: u64,
+    overlapped: u64,
+    status: u32,
+    bytes: u32,
+    flags: u32,
+) {
+    if completion_routine != 0 {
+        let _ = super::apc::queue_io_completion(
+            state,
+            owner_teb,
+            completion_routine,
+            u64::from(status),
+            u64::from(bytes),
+            overlapped,
+            u64::from(flags),
+        );
+    }
+}
+
 fn pump_pending_wsa_io(state: &Arc<ServicesState>, net: &mut Winsock, memory: &mut GuestMemory) {
     // Every pass can make another operation ready (a receive frees stream
     // space; a send supplies a peer receive). The operation count is bounded,
@@ -1291,6 +1475,15 @@ fn pump_pending_wsa_io(state: &Arc<ServicesState>, net: &mut Winsock, memory: &m
             flags,
             false,
             operation.completion_reserved,
+        );
+        queue_wsa_completion_routine(
+            state,
+            operation.owner_teb,
+            operation.completion_routine,
+            overlapped,
+            status,
+            bytes,
+            flags,
         );
     }
 }
@@ -2003,7 +2196,19 @@ fn register_loopback(registry: &mut ImportRegistry, state: &Arc<ServicesState>) 
                 }
                 sent.map(|accepted| accepted as u64)
             })();
-            if park_socket(&send, &net, args.rcx, &result) {
+            let blocking = net
+                .sockets
+                .get(&args.rcx)
+                .is_some_and(|socket| socket.blocking);
+            drop(net);
+            if park_socket(
+                &send,
+                cpu.gs_base,
+                args.rcx,
+                WinsockWaitKind::Write,
+                blocking,
+                &result,
+            ) {
                 return Err(ExitReason::GuestBlocked);
             }
             socket_result(&send, cpu.gs_base, result)
@@ -2033,7 +2238,19 @@ fn register_loopback(registry: &mut ImportRegistry, state: &Arc<ServicesState>) 
             if result.is_err() {
                 rearm_read(&recv, &mut net, args.rcx);
             }
-            if park_socket(&recv, &net, args.rcx, &result) {
+            let blocking = net
+                .sockets
+                .get(&args.rcx)
+                .is_some_and(|socket| socket.blocking);
+            drop(net);
+            if park_socket(
+                &recv,
+                cpu.gs_base,
+                args.rcx,
+                WinsockWaitKind::Read,
+                blocking,
+                &result,
+            ) {
                 return Err(ExitReason::GuestBlocked);
             }
             socket_result(&recv, cpu.gs_base, result)
@@ -2056,9 +2273,6 @@ fn wsa_send_operation(
     destination: u64,
     destination_len: u32,
 ) -> Result<u64, u32> {
-    if completion != 0 {
-        return Err(WSAEOPNOTSUPP);
-    }
     if flags != 0 {
         return Err(WSAEOPNOTSUPP);
     }
@@ -2086,9 +2300,9 @@ fn wsa_send_operation(
         if !net.socket(handle)?.overlapped {
             return Err(WSAEINVAL);
         }
-        validate_overlapped_operation(state, &net, memory, handle, overlapped)?;
+        validate_overlapped_operation(state, &net, memory, handle, overlapped, completion)?;
     }
-    let event = if overlapped != 0 {
+    let event = if overlapped != 0 && completion == 0 {
         memory.read_u64(overlapped + 24).map_err(|_| WSAEFAULT)?
     } else {
         0
@@ -2101,11 +2315,11 @@ fn wsa_send_operation(
         let limit = (total as usize).min(STREAM_WINDOW);
         let data = gather_wsabufs(memory, &buffers, limit)?;
         let peer_handle = net.socket(handle)?.stream_peer.ok_or(WSAENOTCONN)?;
-        let room = net
-            .sockets
-            .get(&peer_handle)
-            .map(|target| STREAM_WINDOW.saturating_sub(target.stream_read.len()))
-            .ok_or(WSAECONNREFUSED)?;
+        let target_state = net.sockets.get(&peer_handle).ok_or(WSAECONNREFUSED)?;
+        if target_state.shutdown_receive {
+            return Err(WSAECONNRESET);
+        }
+        let room = STREAM_WINDOW.saturating_sub(target_state.stream_read.len());
         if room == 0 && !data.is_empty() && overlapped != 0 {
             arm_overlapped_operation(
                 state,
@@ -2114,6 +2328,7 @@ fn wsa_send_operation(
                 handle,
                 overlapped,
                 PendingIoKind::Send { data, completed: 0 },
+                completion,
                 teb,
             )?;
             return Err(WSA_IO_PENDING);
@@ -2125,9 +2340,6 @@ fn wsa_send_operation(
         let Some(target) = net.sockets.get_mut(&peer_handle) else {
             return Err(WSAECONNREFUSED);
         };
-        if target.shutdown_receive {
-            return Err(WSAECONNRESET);
-        }
         accepted = room.min(data.len());
         target.stream_read.extend(data[..accepted].iter().copied());
         if accepted != 0 {
@@ -2174,6 +2386,7 @@ fn wsa_send_operation(
             true,
             false,
         );
+        queue_wsa_completion_routine(state, teb, completion, overlapped, 0, accepted as u32, 0);
     }
     pump_pending_wsa_io(state, &mut net, memory);
     Ok(0)
@@ -2195,9 +2408,6 @@ fn wsa_recv_operation(
     source_length: u64,
     stream_allowed: bool,
 ) -> Result<u64, u32> {
-    if completion != 0 {
-        return Err(WSAEOPNOTSUPP);
-    }
     if flags_ptr == 0 || (bytes_out == 0 && overlapped == 0) {
         return Err(WSAEFAULT);
     }
@@ -2244,9 +2454,9 @@ fn wsa_recv_operation(
         if !net.socket(handle)?.overlapped {
             return Err(WSAEINVAL);
         }
-        validate_overlapped_operation(state, &net, memory, handle, overlapped)?;
+        validate_overlapped_operation(state, &net, memory, handle, overlapped, completion)?;
     }
-    let event = if overlapped != 0 {
+    let event = if overlapped != 0 && completion == 0 {
         memory.read_u64(overlapped + 24).map_err(|_| WSAEFAULT)?
     } else {
         0
@@ -2284,6 +2494,15 @@ fn wsa_recv_operation(
                     true,
                     false,
                 );
+                queue_wsa_completion_routine(
+                    state,
+                    teb,
+                    completion,
+                    overlapped,
+                    0,
+                    bytes as u32,
+                    out_flags,
+                );
             }
             pump_pending_wsa_io(state, &mut net, memory);
             Ok(0)
@@ -2301,6 +2520,7 @@ fn wsa_recv_operation(
                     source_address,
                     source_length,
                 },
+                completion,
                 teb,
             )?;
             Err(WSA_IO_PENDING)
@@ -2344,8 +2564,10 @@ fn register_wsa_io(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
             })();
             if park_socket(
                 &send,
-                &send.winsock.lock().expect("guest Winsock state"),
+                cpu.gs_base,
                 args.rcx,
+                WinsockWaitKind::Write,
+                socket_blocking(&send, args.rcx),
                 &result,
             ) {
                 return Err(ExitReason::GuestBlocked);
@@ -2389,8 +2611,10 @@ fn register_wsa_io(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
             }
             if park_socket(
                 &recv,
-                &recv.winsock.lock().expect("guest Winsock state"),
+                cpu.gs_base,
                 args.rcx,
+                WinsockWaitKind::Read,
+                socket_blocking(&recv, args.rcx),
                 &result,
             ) {
                 return Err(ExitReason::GuestBlocked);
@@ -2428,8 +2652,10 @@ fn register_wsa_io(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
             })();
             if park_socket(
                 &send_to,
-                &send_to.winsock.lock().expect("guest Winsock state"),
+                cpu.gs_base,
                 args.rcx,
+                WinsockWaitKind::Write,
+                socket_blocking(&send_to, args.rcx),
                 &result,
             ) {
                 return Err(ExitReason::GuestBlocked);
@@ -2475,8 +2701,10 @@ fn register_wsa_io(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
             }
             if park_socket(
                 &recv_from,
-                &recv_from.winsock.lock().expect("guest Winsock state"),
+                cpu.gs_base,
                 args.rcx,
+                WinsockWaitKind::Read,
+                socket_blocking(&recv_from, args.rcx),
                 &result,
             ) {
                 return Err(ExitReason::GuestBlocked);
@@ -2487,8 +2715,9 @@ fn register_wsa_io(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
 
     // WSAGetOverlappedResult reports the completion recorded in the
     // WSAOVERLAPPED storage. A nonblocking inquiry distinguishes a still
-    // pending operation with WSA_IO_INCOMPLETE; a blocking inquiry parks in
-    // the cooperative scheduler and is retried when socket progress signals.
+    // pending operation with WSA_IO_INCOMPLETE; a blocking inquiry publishes
+    // its exact operation before parking so parallel socket progress can wake
+    // this waiter rather than relying on a broadcast retry.
     let overlapped_result = Arc::clone(state);
     registry.register_with_status(
         MODULE,
@@ -2496,54 +2725,53 @@ fn register_wsa_io(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
         ServiceStatus::Partial,
         move |args, cpu, memory| {
             let flags_ptr = args.get(4, memory).unwrap_or(0);
-            let result = (|| {
-                if args.r8 == 0 || args.rdx == 0 {
-                    return Err(WSAEFAULT);
-                }
-                memory.check_write(args.r8, 4).map_err(|_| WSAEFAULT)?;
-                if flags_ptr != 0 {
-                    memory.check_write(flags_ptr, 4).map_err(|_| WSAEFAULT)?;
-                }
-                let net = overlapped_result
-                    .winsock
-                    .lock()
-                    .expect("guest Winsock state");
-                net.socket(args.rcx)?;
-                if net.pending_io.contains_key(&args.rdx) {
-                    if args.r9 != 0 && overlapped_result.hooks.is_attached() {
-                        return Err(WSA_IO_INCOMPLETE);
-                    }
-                    return Err(WSA_IO_INCOMPLETE);
-                }
-                let Some(completed) = net.completed_io.get(&args.rdx).copied() else {
-                    return Err(WSAEINVAL);
-                };
-                memory
-                    .write_u32(args.r8, completed.bytes)
-                    .map_err(|_| WSAEFAULT)?;
-                if flags_ptr != 0 {
-                    memory
-                        .write_u32(flags_ptr, completed.flags)
-                        .map_err(|_| WSAEFAULT)?;
-                }
-                if completed.status == 0 {
-                    Ok(1)
-                } else {
-                    Err(completed.status)
-                }
-            })();
-            if result == Err(WSA_IO_INCOMPLETE)
+            let probe = probe_overlapped_result(
+                &overlapped_result,
+                memory,
+                args.rcx,
+                args.rdx,
+                args.r8,
+                flags_ptr,
+            );
+            let result = if probe == Err(WSA_IO_INCOMPLETE)
                 && args.r9 != 0
                 && overlapped_result.hooks.is_attached()
-                && overlapped_result
-                    .winsock
-                    .lock()
-                    .expect("guest Winsock state")
-                    .pending_io
-                    .contains_key(&args.rdx)
             {
-                return Err(ExitReason::GuestBlocked);
-            }
+                // Publish before rechecking. A completion either already
+                // visible here is returned immediately; one arriving after
+                // the recheck sees the waiter marker and can target it.
+                overlapped_result
+                    .threads
+                    .lock()
+                    .expect("guest thread table")
+                    .waits
+                    .insert(
+                        cpu.gs_base,
+                        Pending::WinsockOverlapped {
+                            overlapped: args.rdx,
+                        },
+                    );
+                let recheck = probe_overlapped_result(
+                    &overlapped_result,
+                    memory,
+                    args.rcx,
+                    args.rdx,
+                    args.r8,
+                    flags_ptr,
+                );
+                if recheck == Err(WSA_IO_INCOMPLETE) {
+                    return Err(ExitReason::GuestBlocked);
+                }
+                recheck
+            } else {
+                probe
+            };
+            overlapped_result
+                .threads
+                .lock()
+                .expect("guest thread table")
+                .waits
+                .remove(&cpu.gs_base);
             bool_socket_result(&overlapped_result, cpu.gs_base, result)
         },
     );
@@ -2571,7 +2799,7 @@ fn register_extension_functions(registry: &mut ImportRegistry, state: &Arc<Servi
                 if !net.socket(args.rcx)?.overlapped {
                     return Err(WSAEINVAL);
                 }
-                validate_overlapped_operation(&accept, &net, memory, args.rcx, overlapped)?;
+                validate_overlapped_operation(&accept, &net, memory, args.rcx, overlapped, 0)?;
                 let event = memory.read_u64(overlapped + 24).map_err(|_| WSAEFAULT)?;
                 match accept_ex_transfer(
                     &accept,
@@ -2606,6 +2834,7 @@ fn register_extension_functions(registry: &mut ImportRegistry, state: &Arc<Servi
                                 local_len,
                                 remote_len,
                             },
+                            0,
                             cpu.gs_base,
                         )?;
                         Err(WSA_IO_PENDING)
@@ -2661,7 +2890,7 @@ fn register_extension_functions(registry: &mut ImportRegistry, state: &Arc<Servi
                 if !socket.stream || socket.port.is_none() || !socket.overlapped {
                     return Err(WSAEINVAL);
                 }
-                validate_overlapped_operation(&connect, &net, memory, args.rcx, overlapped)?;
+                validate_overlapped_operation(&connect, &net, memory, args.rcx, overlapped, 0)?;
                 let event = memory.read_u64(overlapped + 24).map_err(|_| WSAEFAULT)?;
                 connect_loopback(
                     &connect,
@@ -2877,7 +3106,14 @@ pub(crate) fn wsa_wait_for_multiple_events(
     use super::GuestObject;
     use super::events::{SYNCHRONIZE, Waitable};
     let state = ctx.state;
+    let alertable_wait = alertable != 0;
+    if alertable_wait && super::apc::finish_alertable(state, ctx.teb) {
+        return Ok(super::apc::WAIT_IO_COMPLETION as u32);
+    }
     if let Some(result) = super::events::resume_wait(state, ctx.teb) {
+        if alertable_wait && !matches!(result, Err(ExitReason::GuestBlocked)) {
+            super::apc::set_alertable(state, ctx.teb, false);
+        }
         return result.map(|value| value as u32);
     }
     let result = (|| {
@@ -2886,9 +3122,6 @@ pub(crate) fn wsa_wait_for_multiple_events(
         }
         if !(1..=64).contains(&count) {
             return Err(WSA_INVALID_PARAMETER);
-        }
-        if alertable != 0 {
-            return Err(WSAEOPNOTSUPP);
         }
         if address == 0 {
             return Err(WSAEINVAL);
@@ -2920,8 +3153,26 @@ pub(crate) fn wsa_wait_for_multiple_events(
         Ok(handles)
     })();
     match result {
-        Ok(handles) => super::events::wait_for_objects(state, ctx.teb, &handles, all != 0, timeout)
-            .map(|value| value as u32),
+        Ok(handles) => {
+            if alertable_wait {
+                super::apc::set_alertable(state, ctx.teb, true);
+                if super::apc::has_pending(state, ctx.teb) {
+                    return super::events::arm_objects_wait(
+                        state,
+                        ctx.teb,
+                        &handles,
+                        all != 0,
+                        timeout,
+                    )
+                    .map(|_| 0);
+                }
+            }
+            let wait = super::events::wait_for_objects(state, ctx.teb, &handles, all != 0, timeout);
+            if alertable_wait && !matches!(wait, Err(ExitReason::GuestBlocked)) {
+                super::apc::set_alertable(state, ctx.teb, false);
+            }
+            wait.map(|value| value as u32)
+        }
         Err(error) => state.fail(ctx.teb, error, u32::MAX),
     }
 }
@@ -3503,8 +3754,10 @@ fn register_streams(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
             }
             if park_socket(
                 &accept,
-                &accept.winsock.lock().expect("guest Winsock state"),
+                cpu.gs_base,
                 args.rcx,
+                WinsockWaitKind::Accept,
+                socket_blocking(&accept, args.rcx),
                 &result,
             ) {
                 return Err(ExitReason::GuestBlocked);
@@ -3537,8 +3790,10 @@ fn register_streams(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
             }
             if park_socket(
                 &wsa_accept,
-                &wsa_accept.winsock.lock().expect("guest Winsock state"),
+                cpu.gs_base,
                 args.rcx,
+                WinsockWaitKind::Accept,
+                socket_blocking(&wsa_accept, args.rcx),
                 &result,
             ) {
                 return Err(ExitReason::GuestBlocked);
@@ -3664,7 +3919,19 @@ fn register_datagrams(registry: &mut ImportRegistry, state: &Arc<ServicesState>)
             if result.is_err() {
                 rearm_read(&recvfrom, &mut net, args.rcx);
             }
-            if park_socket(&recvfrom, &net, args.rcx, &result) {
+            let blocking = net
+                .sockets
+                .get(&args.rcx)
+                .is_some_and(|socket| socket.blocking);
+            drop(net);
+            if park_socket(
+                &recvfrom,
+                cpu.gs_base,
+                args.rcx,
+                WinsockWaitKind::Read,
+                blocking,
+                &result,
+            ) {
                 return Err(ExitReason::GuestBlocked);
             }
             socket_result(&recvfrom, cpu.gs_base, result)
@@ -5927,11 +6194,6 @@ fn wsasend_and_wsarecv_reject_unsupported_forms_and_bad_inputs() {
             WSAEOPNOTSUPP,
         ),
         ("WSASend", [client, 0x1700, 1, 0x1800, 0, 1, 0], WSAEFAULT),
-        (
-            "WSASend",
-            [client, 0x1700, 1, 0x1800, 0, 0, 1],
-            WSAEOPNOTSUPP,
-        ),
         ("WSASend", [client, 0x1700, 0, 0x1800, 0, 0, 0], WSAEINVAL),
         ("WSASend", [client, 0x1700, 65, 0x1800, 0, 0, 0], WSAEINVAL),
         ("WSASend", [client, 0, 1, 0x1800, 0, 0, 0], WSAEFAULT),
@@ -6316,10 +6578,6 @@ fn wsasendto_and_wsarecvfrom_reject_bad_forms_without_losing_datagrams() {
             WSAEOPNOTSUPP,
         ),
         ([client, 0x1700, 1, 0x1800, 0, 0x1200, 16, 1, 0], WSAEFAULT),
-        (
-            [client, 0x1700, 1, 0x1800, 0, 0x1200, 16, 0, 1],
-            WSAEOPNOTSUPP,
-        ),
         ([client, 0x1700, 0, 0x1800, 0, 0x1200, 16, 0, 0], WSAEINVAL),
         ([client, 0x1700, 1, 0, 0, 0x1200, 16, 0, 0], WSAEFAULT),
     ] {
@@ -7231,7 +7489,6 @@ fn event_select_posts_and_enumeration_drains() {
     memory.write_u64(0x1600, event).unwrap();
     for (args, error) in [
         ([0, 0x1600, 0, 0, 0], WSA_INVALID_PARAMETER),
-        ([1, 0x1600, 0, 0, 1], WSAEOPNOTSUPP),
         ([1, 0, 0, 0, 0], WSAEINVAL),
     ] {
         assert_eq!(
@@ -7243,6 +7500,16 @@ fn event_select_posts_and_enumeration_drains() {
             u64::from(error)
         );
     }
+    assert_eq!(
+        call(
+            &mut memory,
+            MODULE,
+            "WSAWaitForMultipleEvents",
+            &[1, 0x1600, 0, 0, 1]
+        ),
+        0x102,
+        "an alertable zero-timeout poll still reports the nonsignaled event"
+    );
     assert_eq!(
         call(
             &mut memory,
@@ -7635,6 +7902,420 @@ fn servbyname_resolves_the_standard_ports_and_misses_honestly() {
 }
 
 #[cfg(test)]
+#[test]
+fn overlapped_completion_routines_queue_io_apcs_and_reject_iocp_association() {
+    use crate::cpu::{CpuState, Register};
+    use crate::import_table::ImportName;
+    use crate::imports::Win64Args;
+    use crate::memory::MemoryPermissions;
+    use crate::services::MockClock;
+    use crate::services::apc::ApcKind;
+
+    const TEB: u64 = 0x70000;
+    const KERNEL32: &str = "kernel32.dll";
+
+    let mut registry = ImportRegistry::new();
+    let state = Arc::new(ServicesState::new(Arc::new(MockClock::new(0))));
+    crate::runtime_table::register(&mut registry, &state);
+    super::iocp::register(&mut registry, &state);
+    register(&mut registry, &state);
+    let mut memory = GuestMemory::new();
+    memory
+        .map_region(0x1000, 0x4000, MemoryPermissions::READ_WRITE)
+        .unwrap();
+    let boot = CpuState {
+        gs_base: TEB,
+        ..Default::default()
+    };
+    state.attach_scheduler(&boot, &memory).unwrap();
+    let call = |memory: &mut GuestMemory, module: &str, symbol: &str, args: &[u64]| {
+        let mut cpu = CpuState {
+            gs_base: TEB,
+            ..Default::default()
+        };
+        cpu.set(Register::Rsp, 0x2000);
+        for (reg, &value) in [Register::Rcx, Register::Rdx, Register::R8, Register::R9]
+            .into_iter()
+            .zip(args)
+        {
+            cpu.set(reg, value);
+        }
+        for (index, &value) in args.iter().enumerate().skip(4) {
+            memory
+                .write_u64(0x2000 + 0x28 + (index as u64 - 4) * 8, value)
+                .unwrap();
+        }
+        let descriptor = registry
+            .resolve(module, &ImportName::Name(symbol.to_owned()))
+            .unwrap();
+        (descriptor.handler)(&Win64Args::new(&cpu), &mut cpu, memory).unwrap()
+    };
+    let wsabuf = |memory: &mut GuestMemory, at: u64, pointer: u64, length: u32| {
+        memory.write_u32(at, length).unwrap();
+        memory.write_u64(at + 8, pointer).unwrap();
+    };
+
+    assert_eq!(
+        call(&mut memory, MODULE, "WSAStartup", &[0x0202, 0x1000]),
+        0
+    );
+    let server = call(&mut memory, MODULE, "socket", &[2, 2, 17]);
+    let client = call(&mut memory, MODULE, "socket", &[2, 2, 17]);
+    let mut address = [0; 16];
+    address[..8].copy_from_slice(&[2, 0, 0x13, 0x88, 127, 0, 0, 1]);
+    memory.write_bytes(0x1200, &address).unwrap();
+    assert_eq!(call(&mut memory, MODULE, "bind", &[server, 0x1200, 16]), 0);
+    assert_eq!(
+        call(&mut memory, MODULE, "connect", &[client, 0x1200, 16]),
+        0
+    );
+
+    wsabuf(&mut memory, 0x1780, 0x1900, 8);
+    memory.write_u32(0x1840, 0).unwrap();
+    memory.write_u64(0x3000 + 24, 0xDEAD_BEEF).unwrap();
+    assert_eq!(
+        call(
+            &mut memory,
+            MODULE,
+            "WSARecv",
+            &[server, 0x1780, 1, 0, 0x1840, 0x3000, 0x4444]
+        ),
+        SOCKET_ERROR
+    );
+    assert_eq!(
+        call(&mut memory, MODULE, "WSAGetLastError", &[]),
+        u64::from(WSA_IO_PENDING)
+    );
+    assert!(
+        state
+            .threads
+            .lock()
+            .expect("guest thread table")
+            .threads
+            .values()
+            .find(|thread| thread.teb == TEB)
+            .unwrap()
+            .apcs
+            .is_empty(),
+        "a pending operation queues its routine only when it completes"
+    );
+
+    memory.write_bytes(0x1500, b"z").unwrap();
+    wsabuf(&mut memory, 0x1700, 0x1500, 1);
+    assert_eq!(
+        call(
+            &mut memory,
+            MODULE,
+            "WSASend",
+            &[client, 0x1700, 1, 0x1800, 0, 0, 0]
+        ),
+        0
+    );
+    {
+        let table = state.threads.lock().expect("guest thread table");
+        let thread = table
+            .threads
+            .values()
+            .find(|thread| thread.teb == TEB)
+            .unwrap();
+        assert_eq!(thread.apcs.len(), 1);
+        let apc = thread.apcs.front().unwrap();
+        assert_eq!(apc.kind, ApcKind::IoCompletion);
+        assert_eq!(apc.entry, 0x4444);
+        assert_eq!(apc.args, [0, 1, 0x3000, 0]);
+    }
+
+    memory.write_bytes(0x1500, b"y").unwrap();
+    assert_eq!(
+        call(
+            &mut memory,
+            MODULE,
+            "WSASend",
+            &[client, 0x1700, 1, 0x1800, 0, 0, 0]
+        ),
+        0
+    );
+    memory.write_u64(0x3020 + 24, 0xDEAD_BEEF).unwrap();
+    assert_eq!(
+        call(
+            &mut memory,
+            MODULE,
+            "WSARecv",
+            &[server, 0x1780, 1, 0, 0x1840, 0x3020, 0x5555]
+        ),
+        0,
+        "an immediate successful overlapped receive still schedules its routine"
+    );
+    {
+        let table = state.threads.lock().expect("guest thread table");
+        let thread = table
+            .threads
+            .values()
+            .find(|thread| thread.teb == TEB)
+            .unwrap();
+        assert_eq!(thread.apcs.len(), 2);
+        let apc = thread.apcs.get(1).unwrap();
+        assert_eq!(apc.kind, ApcKind::IoCompletion);
+        assert_eq!(apc.entry, 0x5555);
+        assert_eq!(apc.args, [0, 1, 0x3020, 0]);
+    }
+
+    wsabuf(&mut memory, 0x1780, 0x1900, 8);
+    memory.write_u64(0x3040 + 24, 0xDEAD_BEEF).unwrap();
+    assert_eq!(
+        call(
+            &mut memory,
+            MODULE,
+            "WSARecv",
+            &[server, 0x1780, 1, 0, 0x1840, 0x3040, 0x6666]
+        ),
+        SOCKET_ERROR
+    );
+    assert_eq!(
+        call(&mut memory, MODULE, "WSAGetLastError", &[]),
+        u64::from(WSA_IO_PENDING)
+    );
+    assert_eq!(
+        call(&mut memory, KERNEL32, "CancelIoEx", &[server, 0x3040]),
+        1
+    );
+    {
+        let table = state.threads.lock().expect("guest thread table");
+        let thread = table
+            .threads
+            .values()
+            .find(|thread| thread.teb == TEB)
+            .unwrap();
+        assert_eq!(thread.apcs.len(), 3);
+        let apc = thread.apcs.get(2).unwrap();
+        assert_eq!(apc.entry, 0x6666);
+        assert_eq!(apc.args, [u64::from(WSA_OPERATION_ABORTED), 0, 0x3040, 0]);
+    }
+
+    let port = call(
+        &mut memory,
+        KERNEL32,
+        "CreateIoCompletionPort",
+        &[u64::MAX, 0, 0, 0],
+    );
+    assert_ne!(port, 0);
+    assert_eq!(
+        call(
+            &mut memory,
+            KERNEL32,
+            "CreateIoCompletionPort",
+            &[client, port, 0x1234, 0]
+        ),
+        port
+    );
+    memory.write_u64(0x3060 + 24, 0).unwrap();
+    assert_eq!(
+        call(
+            &mut memory,
+            MODULE,
+            "WSASend",
+            &[client, 0x1700, 1, 0x1800, 0, 0x3060, 0x7777]
+        ),
+        SOCKET_ERROR
+    );
+    assert_eq!(
+        call(&mut memory, MODULE, "WSAGetLastError", &[]),
+        u64::from(WSAEINVAL),
+        "completion routines and an IOCP association are mutually exclusive"
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn socket_wait_readiness_matches_operation_predicates() {
+    use crate::services::MockClock;
+
+    let state = ServicesState::new(Arc::new(MockClock::new(0)));
+    {
+        let mut net = state.winsock.lock().expect("guest Winsock state");
+        net.sockets.insert(
+            10,
+            Socket {
+                stream: true,
+                stream_peer: Some(11),
+                ..Socket::default()
+            },
+        );
+        net.sockets.insert(
+            11,
+            Socket {
+                stream: true,
+                ..Socket::default()
+            },
+        );
+        net.sockets.insert(
+            12,
+            Socket {
+                stream: true,
+                listening: Some(1),
+                ..Socket::default()
+            },
+        );
+    }
+    assert!(!socket_wait_ready(&state, 10, WinsockWaitKind::Read));
+    {
+        let mut net = state.winsock.lock().expect("guest Winsock state");
+        net.sockets
+            .get_mut(&10)
+            .expect("stream socket")
+            .stream_read
+            .push_back(1);
+    }
+    assert!(socket_wait_ready(&state, 10, WinsockWaitKind::Read));
+    {
+        let mut net = state.winsock.lock().expect("guest Winsock state");
+        let socket = net.sockets.get_mut(&10).expect("stream socket");
+        socket.stream_read.clear();
+        socket.stream_eof = true;
+    }
+    assert!(socket_wait_ready(&state, 10, WinsockWaitKind::Read));
+
+    {
+        let mut net = state.winsock.lock().expect("guest Winsock state");
+        let peer = net.sockets.get_mut(&11).expect("peer socket");
+        peer.stream_read.extend([0; STREAM_WINDOW]);
+    }
+    assert!(!socket_wait_ready(&state, 10, WinsockWaitKind::Write));
+    {
+        let mut net = state.winsock.lock().expect("guest Winsock state");
+        peer_drain_one(&mut net, 11);
+    }
+    assert!(socket_wait_ready(&state, 10, WinsockWaitKind::Write));
+    {
+        let mut net = state.winsock.lock().expect("guest Winsock state");
+        let peer = net.sockets.get_mut(&11).expect("peer socket");
+        peer.stream_read.extend([0; STREAM_WINDOW - 1]);
+        peer.shutdown_receive = true;
+    }
+    assert!(socket_wait_ready(&state, 10, WinsockWaitKind::Write));
+
+    assert!(!socket_wait_ready(&state, 12, WinsockWaitKind::Accept));
+    {
+        let mut net = state.winsock.lock().expect("guest Winsock state");
+        net.sockets
+            .get_mut(&12)
+            .expect("listener")
+            .backlog
+            .push_back(13);
+    }
+    assert!(socket_wait_ready(&state, 12, WinsockWaitKind::Accept));
+    assert!(socket_wait_ready(&state, 99, WinsockWaitKind::Read));
+}
+
+#[cfg(test)]
+fn peer_drain_one(net: &mut Winsock, handle: u64) {
+    net.sockets
+        .get_mut(&handle)
+        .expect("peer socket")
+        .stream_read
+        .pop_front();
+}
+
+#[cfg(test)]
+#[test]
+fn parked_socket_waits_are_visible_to_parallel_progress_scan() {
+    use crate::cpu::CpuState;
+    use crate::services::MockClock;
+
+    let state = Arc::new(ServicesState::new(Arc::new(MockClock::new(0))));
+    let memory = GuestMemory::new();
+    let boot = CpuState {
+        gs_base: 0x91000,
+        ..Default::default()
+    };
+    let main_id = state.attach_scheduler(&boot, &memory).unwrap();
+    {
+        let mut net = state.winsock.lock().expect("guest Winsock state");
+        net.sockets.insert(
+            10,
+            Socket {
+                stream: true,
+                blocking: true,
+                ..Socket::default()
+            },
+        );
+    }
+    let would_block: Result<u64, u32> = Err(WSAEWOULDBLOCK);
+    assert!(park_socket(
+        &state,
+        boot.gs_base,
+        10,
+        WinsockWaitKind::Read,
+        true,
+        &would_block,
+    ));
+    assert!(state.parallel_progress_waiters().is_empty());
+    {
+        let mut net = state.winsock.lock().expect("guest Winsock state");
+        net.sockets
+            .get_mut(&10)
+            .expect("stream socket")
+            .stream_read
+            .push_back(7);
+    }
+    assert_eq!(state.parallel_progress_waiters(), vec![main_id]);
+    let complete = Ok(1_u64);
+    assert!(!park_socket(
+        &state,
+        boot.gs_base,
+        10,
+        WinsockWaitKind::Read,
+        true,
+        &complete,
+    ));
+    assert!(
+        !state
+            .threads
+            .lock()
+            .expect("guest thread table")
+            .waits
+            .contains_key(&boot.gs_base)
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn overlapped_result_readiness_tracks_exact_operation_state() {
+    use crate::services::MockClock;
+
+    let state = ServicesState::new(Arc::new(MockClock::new(0)));
+    let overlapped = 0x4444;
+    // An unknown operation is progress rather than a sleeper: the retried
+    // service must report its invalid state instead of disappearing forever.
+    assert!(overlapped_result_ready(&state, overlapped));
+    {
+        let mut net = state.winsock.lock().expect("guest Winsock state");
+        net.pending_io.insert(
+            overlapped,
+            PendingWsaIo {
+                socket: 7,
+                overlapped,
+                event: 0,
+                kind: PendingIoKind::Send {
+                    data: Vec::new(),
+                    completed: 0,
+                },
+                completion_reserved: false,
+                completion_routine: 0,
+                owner_teb: 0,
+                sequence: 0,
+            },
+        );
+    }
+    assert!(!overlapped_result_ready(&state, overlapped));
+    {
+        let mut net = state.winsock.lock().expect("guest Winsock state");
+        net.pending_io.remove(&overlapped);
+        record_completed(&mut net, overlapped, 0, 3, 0);
+    }
+    assert!(overlapped_result_ready(&state, overlapped));
+}
+
 #[test]
 fn overlapped_capacity_and_close_cleanup_are_bounded() {
     use crate::cpu::{CpuState, Register};

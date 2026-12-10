@@ -194,6 +194,7 @@ pub(super) fn run(options: &Options) -> Result<(), String> {
             imports,
             steps,
             Some((Arc::clone(&services), QUANTUM)),
+            None,
             |event| {
                 protocol.set_entry_teb(match event {
                     PackageEntryEvent::Entering { main_teb, .. } => Some(main_teb),

@@ -216,8 +216,18 @@ directory. It is opt-in: `DbtEngine::attach_persistent_cache` takes a cache and
 a `CacheIdentity`, and `DbtEngine::detach_persistent_cache` removes the seam.
 `CacheIdentity::new` binds a host architecture, a translator-configuration
 digest and a guest-code digest; `default_identity` uses the current portable
-translator for one guest image. Every cache operation first checks that the
-identity belongs to this host and translator revision.
+translator for one guest image. The translator digest covers a fingerprint of
+the host CPU capabilities the emitter consumes (CRC32, LSE, half precision,
+AES and polynomial multiply), because each changes the emitted ARM64 words.
+Every cache operation first checks that the identity belongs to this host and
+translator revision.
+
+The ordinary runner exposes the cache as `xenora run --jit-cache <directory>`;
+missing directories are created. Parallel workers each open their own verified
+handle on the same directory, so the file locks and atomic renames coordinate
+publication across workers and a translation one worker publishes becomes a
+validated hit for the others instead of a duplicate compilation. Workers in one
+process do not share in-memory translations directly.
 
 Only translations the emitter proved free of host code pointers and direct
 links may be written. Such a translation carries its guest source bytes, its
@@ -2271,13 +2281,14 @@ free it.
 GDK-era programs the runtime hosts; it is simulated, not measured.
 `GetWindowsDirectory` and `GetSystemDirectory` answer the synthetic drive's
 layout, the computer name is XENORA, and the processor topology is one core
-in one package in one group, coherent with the count `GetSystemInfo`
-reports. Numa, cache and group relationships are not modeled yet:
+in one package in one group whose mask is coherent with the active count
+`GetSystemInfo` reports. Numa, cache and group relationships are not modeled yet:
 enumerating them alone answers zero entries.
 
 `GetLogicalProcessorInformation` returns the legacy topology array for the
-same simulated one-processor machine: one NUMA node, one core and one package,
-each with a processor mask containing only processor zero. It writes the
+active simulated machine: one NUMA node, one core and one package. Each mask
+contains the active group-zero processors, normally only processor zero in the
+cooperative default topology. It writes the
 required 96-byte array length before reporting `ERROR_INSUFFICIENT_BUFFER`
 when the caller's buffer is too small. Cache records are absent because the
 fixed guest CPUID table publishes no cache data.
@@ -2338,6 +2349,26 @@ cooperative event waits, timer/wait extension forms, cleanup drain/cancellation,
 wait-timeout handling, runtime-library unload and negative cases on the ARM64 DBT
 and interpreter.
 No Windows comparison, game execution, or independent acceptance is claimed.
+
+The legacy pre-Vista timer-queue family is also registered through
+`kernel32.dll` as a bounded partial service. `CreateTimerQueue` creates an
+explicit queue handle, while a null queue in `CreateTimerQueueTimer` selects
+the default queue as documented. Timers carry relative guest-clock due times
+and periods, invoke the distinct legacy `WAITORTIMERCALLBACK(parameter, TRUE)`
+calling convention through the same cooperative pump, re-arm while their
+period is nonzero, and can be updated with `ChangeTimerQueueTimer`; changing
+an already expired one-shot timer is the documented successful no-op.
+`DeleteTimerQueue`, `DeleteTimerQueueEx` and `DeleteTimerQueueTimer` cancel
+future pending callbacks and invalidate their handles. A matured callback
+already outstanding at timer or queue deletion is retained, and notification-less
+deletion with outstanding callbacks fails with `ERROR_IO_PENDING` while the
+deletion remains irrevocable. A valid completion event is resolved by object
+reference when deletion is requested and is signaled after the final running
+callback; `INVALID_HANDLE_VALUE` waits cooperatively for that completion. The
+implementation does not create a persistent timer thread or parallel host
+workers, does not overlap callbacks of one timer, treats execution flags and
+encoded threadpool limits as bounded metadata, and provides cooperative rather
+than Windows-accurate expiration ordering.
 
 ### Guest modules
 
@@ -2518,6 +2549,15 @@ one-time initialization that another thread has pending.
   sleeper is not remembered. Sleeping with a section entered more than once
   stops the guest. Without a scheduler longer sleeps return
   `ERROR_NOT_SUPPORTED`.
+- `InitializeSynchronizationBarrier`, `EnterSynchronizationBarrier` and
+  `DeleteSynchronizationBarrier` implement bounded process-local generations of
+  the opaque 32-byte Win64 barrier cell. Valid entrants block through the
+  scheduler until the configured thread count arrives; exactly the last
+  arrival returns TRUE. Spin-count fidelity is not modelled: spin-only and
+  block-only are accepted as wait-shape flags but use the same cooperative
+  scheduler retry. Deleting a barrier is supported for the documented normal
+  phased-use shape after entrants have left; deletion while participants still
+  depend on deletion safety remains outside the model.
 - `InitOnceBeginInitialize` and `InitOnceComplete` support the synchronous
   mode, `INIT_ONCE_CHECK_ONLY` and `INIT_ONCE_INIT_FAILED`. The completed
   context is stored in the `INIT_ONCE` word, so later calls read it back.
@@ -2586,7 +2626,7 @@ The guest sees a simulated machine described by `GuestSystemProfile` on
 reports the Mac's logical processors, physical memory and page size
 separately, for diagnostics.
 
-- `GetCurrentProcessorNumber` reports virtual processor zero, consistent with the guest scheduler and affinity model (#1201).
+- `GetCurrentProcessorNumber` and `GetCurrentProcessorNumberEx` report the caller's current logical processor in group zero. Detached and cooperative execution observes processor zero; an opt-in parallel lease records its claiming logical worker before executing the slice.
 - `GetSystemInfo` and `GetNativeSystemInfo` report an AMD64 processor
   (`PROCESSOR_ARCHITECTURE_AMD64`, `PROCESSOR_AMD_X8664`), 4 KiB pages,
   64 KiB allocation granularity and the x64 user address range
@@ -2608,9 +2648,13 @@ separately, for diagnostics.
 - `Sleep` and `SleepEx` suspend the calling thread through the clock, so the
   mock clock advances instead of waiting. With a scheduler other guest threads
   run meanwhile, zero gives up the rest of the turn, and any duration is
-  accepted. No APCs exist, so an alertable sleep always returns zero. Without a
-  scheduler, `INFINITE` and sleeps longer than 10 seconds stop the guest with
-  the runtime-limit fault, because a single guest thread could not be woken.
+  accepted. Alertable `SleepEx` drains the bounded per-thread APC FIFO through
+  scheduler-injected callback frames and returns `WAIT_IO_COMPLETION` when at
+  least one routine ran. User APCs queued by an APC are drained before that
+  same alertable service returns, matching the documented FIFO rule; recursive
+  alertable waits nested inside an APC remain a boundary. Without a scheduler,
+  `INFINITE` and sleeps longer than 10 seconds stop the guest with the
+  runtime-limit fault, because a single guest thread could not be woken.
 
 ### Pointer encoding
 
@@ -3293,14 +3337,15 @@ is therefore a correctness-oriented memory model, not a page-granular or
 lock-free guest-memory model, and no throughput improvement is promised.
 
 Current parallel limitations are explicit: audio pumping is not integrated
-into native idle dispatch; thread priority and affinity requests are not yet
-modeled beyond admission eligibility; and the instruction budget is an opt-in
+into native idle dispatch; affinity migration is synchronized at slice boundaries rather than realtime preemption; and the instruction budget is an opt-in
 scheduling ceiling rather than the cooperative scheduler's exact deterministic
 cutoff. Workloads that rely on self-modifying executable memory must use the
 cooperative scheduler. Timed and event waits use
 host deadlines plus a monotonic service-signal generation, but their ordering
 remains a deliberate conservative integration boundary rather than a formally
-verified realtime synchronizer.
+verified realtime synchronizer. Signaled object, condition-variable, address,
+deadline and APC waits are retried selectively from authoritative service
+state; less-cheaply classified wait families still use conservative retries.
 
 Native direct block linking and indirect-branch prediction are disabled in
 worker engines, so every block boundary re-enters the dispatcher and validates
@@ -4441,17 +4486,49 @@ child termination. Scheduled CRT `P_NOWAIT` spawning and `_cwait` also support
 redirected producer/consumer pipelines. General Windows process creation remains
 unsupported. Nothing here was compared with Windows or an Xbox console.
 
+## Local mailslots
+
+`CreateMailslotA/W` create bounded session-local mailslot server queues under `\\.\mailslot\...` names. As Microsoft documents, the local name must be unique: a second independent live server receives `ERROR_ALREADY_EXISTS`; duplicated server handles share the same queue. After the last server handle closes, an old client remains bound to the deleted instance and cannot attach to a later server reusing the name. A client opens the local path through `CreateFileA/W` with `GENERIC_WRITE`, `OPEN_EXISTING` and `FILE_SHARE_READ`. Xenora admits at most 128 live local names, 1,024 queued datagrams per slot and 1 MiB per message or queue; those implementation quotas report `ERROR_NOT_ENOUGH_MEMORY` or parameter errors rather than unbounded host allocation.
+
+`WriteFile` on a client queues exactly one complete datagram atomically. `ReadFile` on a server consumes exactly one datagram in FIFO order, including an empty datagram. If the output buffer is too small the call fails with `ERROR_INSUFFICIENT_BUFFER` and leaves the datagram queued. `GetMailslotInfo` reports the maximum size, next size (`MAILSLOT_NO_MESSAGE` when empty), queued count and current read timeout; `SetMailslotInfo` changes that timeout. A zero timeout returns immediately, while finite and infinite empty reads use scheduler-backed waits that wake on a write or expire with `ERROR_SEM_TIMEOUT`. Detached unscheduled finite waits fail closed as unsupported rather than blocking a host thread. Runtime coverage exercises narrow and wide names, validation, short-buffer preservation, timeout expiry and a writer waking a blocked reader at cooperative quanta 1/64.
+
+Only local `\\.\mailslot\...` names are modeled. Remote machine, domain and `\\*` broadcast collection, overlapped mailslot I/O, security descriptors and inheritance behavior are not implemented. No Windows comparison, Xbox behavior or independent acceptance is claimed.
+
+## Pending overlapped named-pipe I/O
+
+Named pipes opened with `FILE_FLAG_OVERLAPPED` can now keep `ConnectNamedPipe`, `ReadFile` and `WriteFile` operations pending in a bounded process-local registry keyed by the guest `OVERLAPPED` address. Submission validates the transfer buffer and object access, writes `Internal = STATUS_PENDING` and `InternalHigh = 0`, resets a valid event when one is used, and plain `ReadFile`/`WriteFile` return false with `ERROR_IO_PENDING`. Scheduler boundaries pump the deterministic registry: connect completes when a client opens the pipe instance, reads complete when peer data or a terminal pipe state is available, and writes complete when directional queue space is available. Completion writes the final byte count, signals the event, posts a reserved IOCP packet unless the documented low bit of `hEvent` suppresses it, and records the result for `GetOverlappedResult` or `GetOverlappedResultEx`.
+
+`ReadFileEx` and `WriteFileEx` cover these overlapped named pipes and overlapped regular synthetic files. They return true once the request is accepted and deliver a non-null completion routine as an I/O-completion APC to the initiating thread; the routine receives the Win32 error, byte count and overlapped pointer at a later alertable boundary. Completion routines are rejected on IOCP-associated objects. Named pipes can remain genuinely pending. Regular synthetic files are not yet pending operations: their transfer completes immediately at the explicit overlapped offset before the completion APC is queued.
+
+`CancelIo` cancels matching operations submitted by the calling guest thread only. `CancelIoEx` may cancel one overlapped token or every pending operation on the pipe regardless of owner thread. Cancellation publishes `STATUS_CANCELLED` in `OVERLAPPED.Internal`, zero bytes, and the Win32 `ERROR_OPERATION_ABORTED` completion error. Local runtime tests cover pending connect/write completion, zero-timeout `ERROR_IO_INCOMPLETE`, owner-thread cancellation behavior, IOCP posting and low-bit suppression, and file-Ex completion routines at alertable waits. Thread exit cancels pending pipe operations initiated by that thread and publishes the normal aborted completion state. `CancelSynchronousIo` validates a live thread object and cancels a synchronous anonymous or named-pipe transfer currently blocked on that thread; the retried `ReadFile` or `WriteFile` fails with `ERROR_OPERATION_ABORTED`. Cancellation of other synchronous device classes, genuinely pending regular-file I/O, Windows comparison and independent acceptance remain explicit boundaries.
+
+## Transactional named pipes
+
+`TransactNamedPipe` is implemented for local named-pipe endpoints whose server created a message-type pipe and whose handle is in message-read mode. The endpoint must be readable and writable. The synchronous form writes exactly one complete request message before reading at most one response message. Scheduler-visible transaction state records whether the request write already succeeded, so a retried blocked response read cannot duplicate that request. A short response buffer copies the available prefix, reports `ERROR_MORE_DATA` and leaves the remainder available to the still-open handle as Microsoft documents for `TransactNamedPipe`. Invalid transfer memory is validated before the request is accepted. `CancelSynchronousIo` can abort a blocked synchronous transaction; the already-written request remains visible to the server, matching the underlying pipe semantics.
+
+When the endpoint was opened with `FILE_FLAG_OVERLAPPED`, a non-null `OVERLAPPED` arms a first-class transaction operation in the bounded pending-I/O registry. The input bytes and output memory range are validated at submission, `STATUS_PENDING` is published, and scheduler-boundary pumping first completes the request write and then the response read without duplicating either side. Completion participates in the existing event, IOCP, cancellation, thread-exit cancellation and `GetOverlappedResult` machinery. As with the other overlapped pipe operations, Xenora currently completes accepted operations through the asynchronous registry rather than reporting an immediate synchronous success.
+
+`CallNamedPipeA/W` implement the documented composition of open-or-wait, transaction and close for local message pipes. The temporary client uses generic read/write access, is not inheritable, is switched to message-read mode and is closed before every terminal return after a successful open. Availability uses `NMPWAIT_NOWAIT` (immediate `ERROR_PIPE_BUSY`), the server default for zero, finite deadlines or infinite waiting; once connected, the timeout no longer bounds the transaction. Byte-type pipes fail with `ERROR_INVALID_PARAMETER`. A short response reports `ERROR_MORE_DATA`, and closing the temporary client discards the remainder as documented. Runtime coverage includes a cross-thread round trip, request-once behavior, busy instances, byte-pipe rejection and overlapped transactions.
+
+Anonymous-pipe transaction handles, remote pipe servers and Windows/Xbox comparison are not implemented or verified. Independent acceptance is pending.
+
+## Threadpool I/O completion objects
+
+`CreateThreadpoolIo` binds a bounded threadpool I/O object to an overlapped local named-pipe endpoint or overlapped loopback Winsock socket after validating the callback and callback environment. `StartThreadpoolIo` increments the object's armed notification count before the caller initiates an asynchronous operation; `CancelThreadpoolIo` consumes one armed notification without canceling the underlying device operation. When the central pipe registry or Winsock engine completes an operation, the oldest armed object for that handle consumes one notification and queues exactly one callback containing the instance, callback context, original overlapped pointer, Win32 error and byte count. The Win64 callback receives its first four arguments in registers and `NumberOfBytesTransferred` plus the I/O object on the guest stack. `WaitForThreadpoolIoCallbacks` drains or cancels that object's queued completions through Xenora's documented cooperative callback pump, and `CloseThreadpoolIo` invalidates the object while preserving running callbacks until they finish.
+
+This slice intentionally does not bind regular files because their genuinely pending overlapped operations remain outside the current engine. It also does not create host worker threads or execute pool callbacks in parallel. Runtime coverage validates pipe and socket completion delivery, the six-argument callback ABI, cancellation of an armed notification, skip-on-immediate-success suppression and invalid handles. Multiple simultaneously armed I/O objects on one handle use deterministic oldest-object selection rather than a documented Windows distribution guarantee. Windows comparison and independent acceptance remain explicit boundaries.
+
 ## Winsock overlapped loopback I/O and completion ports
 
 `ws2_32.dll` supports the bounded overlapped form of its process-local IPv4 loopback sockets. `socket()` keeps the documented overlapped-capable legacy behavior, while `WSASocketA/W` accepts `WSA_FLAG_OVERLAPPED` and rejects other flag bits. `WSARecv`, `WSASend`, `WSARecvFrom` and `WSASendTo` validate their x64 `WSABUF` arrays and `WSAOVERLAPPED` storage before starting an operation. When loopback input or stream-window space is already available they complete synchronously, write the byte count, set `OVERLAPPED.Internal` and `InternalHigh`, signal a valid `hEvent`, and queue the associated completion-port packet unless `FILE_SKIP_COMPLETION_PORT_ON_SUCCESS` suppresses that synchronous-success packet. When a stream receive is empty or a stream send has no window space, a bounded per-socket and process-local pending table holds the operation, returns `WSA_IO_PENDING`, and completes it when the loopback peer writes, drains, shuts down or closes. Pending stream sends consume newly opened window space incrementally but publish completion only after their whole captured gather image has been consumed; same-socket send order is retained. Completion-port slots are reserved while an operation is pending, so a later manual-post flood cannot silently consume the capacity needed for that completion.
 
-`WSAGetOverlappedResult` reports successful byte counts and flags or the recorded socket error. A nonblocking query of a live pending operation reports `WSA_IO_INCOMPLETE`; a waiting query parks through the cooperative scheduler and is retried after socket progress. `CancelIo`, `CancelIoEx` and `closesocket` complete canceled operations with `WSA_OPERATION_ABORTED` and their normal event or IOCP notification. `CancelIo` is restricted to operations owned by the calling guest thread; `CancelIoEx` can cancel process-local operations regardless of their owner thread. Completion routines are not silently ignored: a non-null `lpCompletionRoutine` remains an explicit `WSAEOPNOTSUPP` refusal because Xenora has no user APC dispatcher.
+`WSAGetOverlappedResult` reports successful byte counts and flags or the recorded socket error. A nonblocking query of a live pending operation reports `WSA_IO_INCOMPLETE`; a waiting query parks through the cooperative scheduler and is retried after socket progress. `CancelIo`, `CancelIoEx` and `closesocket` complete canceled operations with `WSA_OPERATION_ABORTED` and their normal event or IOCP notification. `CancelIo` is restricted to operations owned by the calling guest thread; `CancelIoEx` can cancel process-local operations regardless of their owner thread. A non-null `lpCompletionRoutine` on an overlapped receive or send is queued as an I/O-completion APC for the initiating guest thread and runs at a later alertable boundary, including when the operation completes immediately. In that form `hEvent` is ignored as completion state, and an IOCP-associated socket rejects the mutually exclusive completion-routine form with `WSAEINVAL`. A null overlapped still ignores the routine and behaves synchronously.
 
 `CreateIoCompletionPort` now associates overlapped socket handles as well as overlapped synthetic-file handles. A socket uses the same permanent one-port association and completion-key rules even though its handle lives in the Winsock table rather than the kernel object table. `GetQueuedCompletionStatus` writes a null overlapped output on timeout, and `GetQueuedCompletionStatusEx` uses the documented Win64 `OVERLAPPED_ENTRY` field order: completion key, overlapped pointer, internal status, then byte count. Setting the low bit of `OVERLAPPED.hEvent` suppresses the completion-port packet as Microsoft documents.
 
 `WSAIoctl(SIO_GET_EXTENSION_FUNCTION_POINTER)` resolves the public `WSAID_ACCEPTEX`, `WSAID_CONNECTEX` and `WSAID_GETACCEPTEXSOCKADDRS` GUIDs to guest-callable service trampolines backed by a private Xenora fixture module rather than extra public `ws2_32.dll` imports. `ConnectEx` requires a bound stream socket, performs the deterministic loopback connection synchronously when it can, and copies the optional initial send payload; as documented, a null send buffer makes both the send length and byte-count output irrelevant. `AcceptEx` adopts the caller-created unbound accept socket, writes the receive prefix followed by local and remote address blocks, and waits for first data when `dwReceiveDataLength` is nonzero, including when the connection arrived before any data; a zero receive length completes as soon as a connection arrives. `GetAcceptExSockaddrs` parses those blocks. `SO_UPDATE_ACCEPT_CONTEXT` and `SO_UPDATE_CONNECT_CONTEXT` validate the relevant connected/listener state and are compatibility no-ops because the loopback transfer already installs that state atomically.
 
-The transport remains strictly process-local loopback: there is no host socket, DNS, external route, Internet reachability or Xbox network behavior. Raw completion routines/APCs, external addresses, quality-of-service, IPv6 and provider-specific extension functions other than the three named above remain unsupported. For the scheduled blocking-mode, polling and network-event subset, see [Secure WinHTTP and Winsock loopback readiness](runtime/winhttp-tls-winsock.md). Local verification uses original freestanding PE32+ witnesses through the cooperative scheduler under both the ARM64 DBT and the x86-64 interpreter at quanta 1 and 64, and through the explicitly opt-in native parallel DBT scheduler with two workers at the same quanta. Parallel execution remains experimental and is not schedule-deterministic; this is service compatibility evidence only, not production multicore networking. Independent acceptance and Windows comparison are pending.
+The transport remains strictly process-local loopback: there is no host socket, DNS, external route, Internet reachability or Xbox network behavior. External addresses, quality-of-service, IPv6 and provider-specific extension functions other than the three named above remain unsupported. For the scheduled blocking-mode, polling and network-event subset, see [Secure WinHTTP and Winsock loopback readiness](runtime/winhttp-tls-winsock.md). Local verification uses original freestanding PE32+ witnesses through the cooperative scheduler under both the ARM64 DBT and the x86-64 interpreter at quanta 1 and 64, and through the explicitly opt-in native parallel DBT scheduler with two workers at the same quanta. Parallel execution remains experimental and is not schedule-deterministic; this is service compatibility evidence only, not production multicore networking. Independent acceptance and Windows comparison are pending.
 
 Sources: Microsoft Learn documentation for [WSARecv](https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-wsarecv), [WSASend](https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-wsasend), [WSAGetOverlappedResult](https://learn.microsoft.com/en-us/windows/win32/api/winsock2/nf-winsock2-wsagetoverlappedresult), [CreateIoCompletionPort](https://learn.microsoft.com/en-us/windows/win32/api/ioapiset/nf-ioapiset-createiocompletionport), [GetQueuedCompletionStatus](https://learn.microsoft.com/en-us/windows/win32/api/ioapiset/nf-ioapiset-getqueuedcompletionstatus), [GetQueuedCompletionStatusEx](https://learn.microsoft.com/en-us/windows/win32/api/ioapiset/nf-ioapiset-getqueuedcompletionstatusex), [CancelIo](https://learn.microsoft.com/en-us/windows/win32/api/ioapiset/nf-ioapiset-cancelio), [CancelIoEx](https://learn.microsoft.com/en-us/windows/win32/api/ioapiset/nf-ioapiset-cancelioex), [AcceptEx](https://learn.microsoft.com/en-us/windows/win32/api/mswsock/nf-mswsock-acceptex), [ConnectEx](https://learn.microsoft.com/en-us/windows/win32/api/mswsock/nc-mswsock-lpfn_connectex), [GetAcceptExSockaddrs](https://learn.microsoft.com/en-us/windows/win32/api/mswsock/nf-mswsock-getacceptexsockaddrs), and [Winsock IOCTLs](https://learn.microsoft.com/en-us/windows/win32/winsock/winsock-ioctls).
 

@@ -12,16 +12,16 @@ independent acceptance or compatibility claims.
 
 | Measure | Count |
 | --- | --- |
-| Canonical services | 6276 |
-| Typed registry services | 2298 |
-| Manual code registrations | 3978 |
+| Canonical services | 6309 |
+| Typed registry services | 2330 |
+| Manual code registrations | 3979 |
 | Canonical libraries | 122 |
 | Implemented | 560 |
-| Partial | 5547 |
+| Partial | 5580 |
 | Stub | 169 |
 | Data-import services | 24 |
-| Aliases of every kind | 1518 |
-| API-set aliases | 1225 |
+| Aliases of every kind | 1535 |
+| API-set aliases | 1242 |
 | Ordinal aliases | 36 |
 | Statuses never explicitly set | 19 |
 | Duplicate canonical registrations | 0 |
@@ -61,7 +61,7 @@ independent acceptance or compatibility claims.
 | <code>gdi32.dll</code> | <code>other</code> | 98 | 98 | 0 | 0 | 0 | 98 | 0 | 0 |
 | <code>hid.dll</code> | <code>other</code> | 27 | 27 | 0 | 0 | 0 | 27 | 0 | 0 |
 | <code>iphlpapi.dll</code> | <code>other</code> | 27 | 27 | 0 | 0 | 20 | 7 | 0 | 0 |
-| <code>kernel32.dll</code> | <code>windows-system</code> | 580 | 502 | 78 | 0 | 36 | 538 | 6 | 4 |
+| <code>kernel32.dll</code> | <code>windows-system</code> | 611 | 532 | 79 | 0 | 36 | 569 | 6 | 4 |
 | <code>libgcc_s_seh-1.dll</code> | <code>c++-support</code> | 1 | 0 | 1 | 0 | 1 | 0 | 0 | 0 |
 | <code>libhttpclient.gdk.dll</code> | <code>other</code> | 58 | 0 | 58 | 0 | 0 | 58 | 0 | 0 |
 | <code>libstdc++-6.dll</code> | <code>c++-support</code> | 18 | 3 | 15 | 0 | 15 | 3 | 0 | 0 |
@@ -78,7 +78,7 @@ independent acceptance or compatibility claims.
 | <code>ncrypt.dll</code> | <code>other</code> | 23 | 23 | 0 | 0 | 0 | 22 | 1 | 0 |
 | <code>netapi32.dll</code> | <code>other</code> | 14 | 14 | 0 | 0 | 0 | 14 | 0 | 0 |
 | <code>normaliz.dll</code> | <code>other</code> | 5 | 5 | 0 | 0 | 0 | 5 | 0 | 0 |
-| <code>ntdll.dll</code> | <code>other</code> | 49 | 45 | 4 | 0 | 16 | 33 | 0 | 0 |
+| <code>ntdll.dll</code> | <code>other</code> | 51 | 47 | 4 | 0 | 16 | 35 | 0 | 0 |
 | <code>ole32.dll</code> | <code>other</code> | 15 | 15 | 0 | 0 | 0 | 15 | 0 | 0 |
 | <code>oleaut32.dll</code> | <code>other</code> | 45 | 45 | 0 | 0 | 30 | 15 | 0 | 0 |
 | <code>powrprof.dll</code> | <code>other</code> | 15 | 15 | 0 | 0 | 0 | 15 | 0 | 0 |
@@ -161,7 +161,7 @@ metadata, are in `inventory.json`.
 
 | Alias kind | Count |
 | --- | --- |
-| API-set | 1225 |
+| API-set | 1242 |
 | Ordinal | 36 |
 | Other module | 257 |
 

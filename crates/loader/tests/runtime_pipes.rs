@@ -11,7 +11,9 @@
 
 mod support;
 
-use support::{Guest, SCRATCH};
+use support::{Guest, SCRATCH, import_slot};
+use xenora_loader::cpu::Register;
+use xenora_loader::memory::MemoryPermissions;
 
 const KERNEL32: &str = "kernel32.dll";
 const UCRTBASE: &str = "ucrtbase.dll";
@@ -276,9 +278,15 @@ const PIPE_API: &[(&str, &str)] = &[
     (KERNEL32, "WaitNamedPipeA"),
     (KERNEL32, "WaitNamedPipeW"),
     (KERNEL32, "SetNamedPipeHandleState"),
+    (KERNEL32, "TransactNamedPipe"),
+    (KERNEL32, "CallNamedPipeA"),
+    (KERNEL32, "CallNamedPipeW"),
     (KERNEL32, "ReadFile"),
     (KERNEL32, "WriteFile"),
     (KERNEL32, "CloseHandle"),
+    (KERNEL32, "CreateThread"),
+    (KERNEL32, "WaitForSingleObject"),
+    (KERNEL32, "ExitThread"),
 ];
 
 const INVALID_HANDLE_VALUE: u64 = u64::MAX;
@@ -519,5 +527,289 @@ fn named_pipe_nonblocking_reconnect_reports_availability_once() {
     assert_eq!(guest.error(), 535);
     assert_eq!(guest.call("CloseHandle", &[client]), 1);
     assert_eq!(guest.call("CloseHandle", &[next_client]), 1);
+    assert_eq!(guest.call("CloseHandle", &[server]), 1);
+}
+
+#[test]
+fn transact_named_pipe_round_trip_and_more_data() {
+    const IN: u64 = SCRATCH + 0x120;
+    const OUT: u64 = SCRATCH + 0x180;
+    const READ_COUNT: u64 = SCRATCH + 0x308;
+    const MODE: u64 = SCRATCH + 0x310;
+    let mut guest = Guest::new(PIPE_API, &[]);
+    let name = narrow(&mut guest, SCRATCH + 0x500, r"\\.\pipe\xenora-transact");
+    let server = guest.call("CreateNamedPipeA", &[name, 3, 6, 1, 32, 32, 0, 0]);
+    assert_ne!(server, INVALID_HANDLE_VALUE);
+    let client = guest.call("CreateFileA", &[name, 0xc000_0000, 0, 0, 3, 0, 0]);
+    assert_ne!(client, INVALID_HANDLE_VALUE);
+    guest.memory.write_u32(MODE, 2).unwrap();
+    assert_eq!(
+        guest.call("SetNamedPipeHandleState", &[client, MODE, 0, 0]),
+        1
+    );
+
+    // The response is already in the server-to-client message queue. The
+    // transaction writes one complete request message and consumes exactly
+    // one response message.
+    assert_eq!(write(&mut guest, server, b"pong"), 1);
+    guest.memory.write_bytes(IN, b"ping").unwrap();
+    assert_eq!(
+        guest.call("TransactNamedPipe", &[client, IN, 4, OUT, 4, READ_COUNT, 0]),
+        1
+    );
+    assert_eq!(guest.u32_at(READ_COUNT), 4);
+    let mut bytes = [0; 4];
+    guest.memory.read_bytes(OUT, &mut bytes).unwrap();
+    assert_eq!(&bytes, b"pong");
+    assert_eq!(read(&mut guest, server, 4), 1);
+    guest.memory.read_bytes(BUFFER, &mut bytes).unwrap();
+    assert_eq!(&bytes, b"ping");
+
+    // A short transaction buffer reports ERROR_MORE_DATA, returns the bytes
+    // copied and leaves the remainder available for a following read.
+    assert_eq!(write(&mut guest, server, b"abcdef"), 1);
+    guest.memory.write_bytes(IN, b"next").unwrap();
+    assert_eq!(
+        guest.call("TransactNamedPipe", &[client, IN, 4, OUT, 2, READ_COUNT, 0]),
+        0
+    );
+    assert_eq!(guest.error(), 234);
+    assert_eq!(guest.u32_at(READ_COUNT), 2);
+    guest.memory.read_bytes(OUT, &mut bytes[..2]).unwrap();
+    assert_eq!(&bytes[..2], b"ab");
+    assert_eq!(read(&mut guest, client, 4), 1);
+    assert_eq!(guest.u32_at(COUNT), 4);
+    guest.memory.read_bytes(BUFFER, &mut bytes).unwrap();
+    assert_eq!(&bytes, b"cdef");
+
+    assert_eq!(guest.call("CloseHandle", &[client]), 1);
+    assert_eq!(guest.call("CloseHandle", &[server]), 1);
+}
+
+#[test]
+fn call_named_pipe_writes_one_request_and_closes_its_client() {
+    const IN: u64 = SCRATCH + 0x120;
+    const READ_COUNT: u64 = SCRATCH + 0x308;
+    let mut guest = Guest::new(PIPE_API, &[]);
+    let name = narrow(&mut guest, SCRATCH + 0x500, r"\\.\pipe\xenora-call");
+    let server = guest.call("CreateNamedPipeA", &[name, 3, 6, 1, 32, 32, 0, 0]);
+    assert_ne!(server, INVALID_HANDLE_VALUE);
+    guest.memory.write_bytes(IN, b"ping").unwrap();
+
+    // A zero-sized output buffer completes as soon as the request is written.
+    // The helper still has to open its own client, write one complete message
+    // and close that client before returning.
+    assert_eq!(
+        guest.call("CallNamedPipeA", &[name, IN, 4, 0, 0, READ_COUNT, 1_000]),
+        1
+    );
+    assert_eq!(guest.u32_at(READ_COUNT), 0);
+    assert_eq!(read(&mut guest, server, 4), 1);
+    assert_eq!(guest.u32_at(COUNT), 4);
+    let mut bytes = [0; 4];
+    guest.memory.read_bytes(BUFFER, &mut bytes).unwrap();
+    assert_eq!(&bytes, b"ping");
+    // The temporary client is gone. The server still has to complete its
+    // normal disconnect/reuse cycle before the instance is available again.
+    assert_eq!(guest.call("DisconnectNamedPipe", &[server]), 1);
+    assert_eq!(guest.call("WaitNamedPipeA", &[name, 0]), 1);
+    assert_eq!(guest.call("CloseHandle", &[server]), 1);
+}
+
+#[test]
+fn call_named_pipe_rejects_byte_pipes_and_busy_detached_waits() {
+    const IN: u64 = SCRATCH + 0x120;
+    const READ_COUNT: u64 = SCRATCH + 0x308;
+    let mut guest = Guest::new(PIPE_API, &[]);
+    let byte_name = wide(&mut guest, SCRATCH + 0x700, r"\\.\pipe\xenora-call-byte");
+    let byte_server = guest.call("CreateNamedPipeW", &[byte_name, 3, 0, 1, 32, 32, 0, 0]);
+    assert_ne!(byte_server, INVALID_HANDLE_VALUE);
+    assert_eq!(
+        guest.call("CallNamedPipeW", &[byte_name, IN, 0, 0, 0, READ_COUNT, 1]),
+        0
+    );
+    assert_eq!(guest.error(), ERROR_INVALID_PARAMETER);
+    assert_eq!(guest.call("DisconnectNamedPipe", &[byte_server]), 1);
+    assert_eq!(guest.call("WaitNamedPipeW", &[byte_name, 0]), 1);
+    assert_eq!(guest.call("CloseHandle", &[byte_server]), 1);
+
+    let busy_name = wide(&mut guest, SCRATCH + 0x900, r"\\.\pipe\xenora-call-busy");
+    let server = guest.call("CreateNamedPipeW", &[busy_name, 3, 6, 1, 32, 32, 0, 0]);
+    assert_ne!(server, INVALID_HANDLE_VALUE);
+    let client = guest.call("CreateFileW", &[busy_name, 0xc000_0000, 0, 0, 3, 0, 0]);
+    assert_ne!(client, INVALID_HANDLE_VALUE);
+    assert_eq!(
+        guest.call("CallNamedPipeW", &[busy_name, IN, 0, 0, 0, READ_COUNT, 1]),
+        0
+    );
+    assert_eq!(guest.error(), 231); // NMPWAIT_NOWAIT reports ERROR_PIPE_BUSY
+    assert_eq!(
+        guest.call("CallNamedPipeW", &[busy_name, IN, 0, 0, 0, READ_COUNT, 2]),
+        0
+    );
+    assert_eq!(guest.error(), 121); // detached finite wait fails closed as a timeout
+    assert_eq!(guest.call("CloseHandle", &[client]), 1);
+    assert_eq!(guest.call("CloseHandle", &[server]), 1);
+}
+
+#[test]
+fn call_named_pipe_round_trip_across_guest_threads() {
+    fn mov_rax(code: &mut Vec<u8>, value: u64) {
+        code.extend([0x48, 0xB8]);
+        code.extend(value.to_le_bytes());
+    }
+    fn mov_rcx(code: &mut Vec<u8>, value: u64) {
+        code.extend([0x48, 0xB9]);
+        code.extend(value.to_le_bytes());
+    }
+    fn mov_rdx(code: &mut Vec<u8>, value: u64) {
+        code.extend([0x48, 0xBA]);
+        code.extend(value.to_le_bytes());
+    }
+    fn mov_r8(code: &mut Vec<u8>, value: u64) {
+        code.extend([0x49, 0xB8]);
+        code.extend(value.to_le_bytes());
+    }
+    fn mov_r9(code: &mut Vec<u8>, value: u64) {
+        code.extend([0x49, 0xB9]);
+        code.extend(value.to_le_bytes());
+    }
+    fn call_import(code: &mut Vec<u8>, symbol: &str) {
+        let index = PIPE_API
+            .iter()
+            .position(|(_, name)| *name == symbol)
+            .unwrap();
+        mov_rax(code, import_slot(PIPE_API, index));
+        code.extend([0xFF, 0x10]); // call [rax]
+    }
+    fn load_handle(code: &mut Vec<u8>, slot: u64) {
+        mov_rax(code, slot);
+        code.extend([0x48, 0x8B, 0x08]); // mov rcx, [rax]
+    }
+    fn store_rax(code: &mut Vec<u8>, address: u64) {
+        code.extend([0x48, 0x89, 0xC1]); // mov rcx, rax
+        mov_rax(code, address);
+        code.extend([0x48, 0x89, 0x08]); // mov [rax], rcx
+    }
+    fn load_rax(code: &mut Vec<u8>, address: u64) {
+        mov_rax(code, address);
+        code.extend([0x48, 0x8B, 0x00]); // mov rax, [rax]
+    }
+    fn stack_u32(code: &mut Vec<u8>, offset: u8, value: u32) {
+        code.extend([0x48, 0xC7, 0x44, 0x24, offset]);
+        code.extend(value.to_le_bytes());
+    }
+
+    const IN: u64 = SCRATCH + 0x120;
+    const SERVER_IN: u64 = SCRATCH + 0x140;
+    const SERVER_OUT: u64 = SCRATCH + 0x160;
+    const OUT: u64 = SCRATCH + 0x180;
+    const READ_COUNT: u64 = SCRATCH + 0x308;
+    const SERVER_COUNT: u64 = SCRATCH + 0x310;
+    const RESULT: u64 = SCRATCH + 0x3C0;
+    const SERVER_READ_RESULT: u64 = SCRATCH + 0x3C8;
+    const SERVER_READ_ERROR: u64 = SCRATCH + 0x3D0;
+    const CALL_ERROR: u64 = SCRATCH + 0x3D8;
+    const SERVER_SLOT: u64 = SCRATCH + 0x398;
+    const THREAD_SLOT: u64 = SCRATCH + 0x3A0;
+
+    let mut guest = Guest::new(PIPE_API, &[]);
+    let name = narrow(
+        &mut guest,
+        SCRATCH + 0x500,
+        r"\\.\pipe\xenora-call-roundtrip",
+    );
+    let server = guest.call("CreateNamedPipeA", &[name, 3, 6, 1, 32, 32, 0, 0]);
+    assert_ne!(server, INVALID_HANDLE_VALUE);
+    guest.memory.write_u64(SERVER_SLOT, server).unwrap();
+    guest.memory.write_bytes(IN, b"ping").unwrap();
+    guest.memory.write_bytes(SERVER_OUT, b"pong").unwrap();
+
+    const EXEC: u64 = 0x9_0000;
+    const WORKER: u64 = EXEC + 0x200;
+    guest
+        .memory
+        .map_region(EXEC, 0x1000, MemoryPermissions::READ_WRITE_EXECUTE)
+        .unwrap();
+
+    // Server worker: read one request message, write one response message.
+    let mut worker = vec![0x48, 0x83, 0xEC, 0x38]; // sub rsp, 0x38
+    load_handle(&mut worker, SERVER_SLOT);
+    mov_rdx(&mut worker, 0);
+    call_import(&mut worker, "ConnectNamedPipe");
+    load_handle(&mut worker, SERVER_SLOT);
+    mov_rdx(&mut worker, SERVER_IN);
+    mov_r8(&mut worker, 4);
+    mov_r9(&mut worker, SERVER_COUNT);
+    stack_u32(&mut worker, 0x20, 0);
+    call_import(&mut worker, "ReadFile");
+    store_rax(&mut worker, SERVER_READ_RESULT);
+    call_import(&mut worker, "GetLastError");
+    store_rax(&mut worker, SERVER_READ_ERROR);
+    load_handle(&mut worker, SERVER_SLOT);
+    mov_rdx(&mut worker, SERVER_OUT);
+    mov_r8(&mut worker, 4);
+    mov_r9(&mut worker, SERVER_COUNT);
+    stack_u32(&mut worker, 0x20, 0);
+    call_import(&mut worker, "WriteFile");
+    mov_rcx(&mut worker, 0);
+    call_import(&mut worker, "ExitThread");
+    worker.push(0xF4);
+    guest.memory.write_bytes(WORKER, &worker).unwrap();
+
+    // Main thread: start the server worker and invoke the seven-argument
+    // CallNamedPipeA service with the final three arguments on the stack.
+    let mut main = vec![0x48, 0x83, 0xEC, 0x38];
+    mov_rcx(&mut main, 0);
+    mov_rdx(&mut main, 0);
+    mov_r8(&mut main, WORKER);
+    mov_r9(&mut main, 0);
+    stack_u32(&mut main, 0x20, 0);
+    stack_u32(&mut main, 0x28, 0);
+    call_import(&mut main, "CreateThread");
+    store_rax(&mut main, THREAD_SLOT);
+    mov_rcx(&mut main, name);
+    mov_rdx(&mut main, IN);
+    mov_r8(&mut main, 4);
+    mov_r9(&mut main, OUT);
+    stack_u32(&mut main, 0x20, 4);
+    stack_u32(&mut main, 0x28, READ_COUNT as u32);
+    stack_u32(&mut main, 0x30, 1_000);
+    call_import(&mut main, "CallNamedPipeA");
+    store_rax(&mut main, RESULT);
+    call_import(&mut main, "GetLastError");
+    store_rax(&mut main, CALL_ERROR);
+    load_handle(&mut main, THREAD_SLOT);
+    mov_rdx(&mut main, u64::from(u32::MAX));
+    call_import(&mut main, "WaitForSingleObject");
+    load_handle(&mut main, THREAD_SLOT);
+    call_import(&mut main, "CloseHandle");
+    load_rax(&mut main, RESULT);
+    main.extend([0x48, 0x83, 0xC4, 0x38, 0xF4]);
+    guest.memory.write_bytes(EXEC, &main).unwrap();
+
+    let report = guest.scheduled_entry(EXEC, 1, 30_000);
+    assert_eq!(
+        report.main.get(Register::Rax),
+        1,
+        "call error {}, server read result {}, server read error {}",
+        guest.u64_at(CALL_ERROR),
+        guest.u64_at(SERVER_READ_RESULT),
+        guest.u64_at(SERVER_READ_ERROR)
+    );
+    assert_eq!(guest.u32_at(READ_COUNT), 4);
+    assert_eq!(
+        guest.u64_at(SERVER_READ_RESULT),
+        1,
+        "server read error {}",
+        guest.u64_at(SERVER_READ_ERROR)
+    );
+    let mut bytes = [0; 4];
+    guest.memory.read_bytes(OUT, &mut bytes).unwrap();
+    assert_eq!(&bytes, b"pong");
+    guest.memory.read_bytes(SERVER_IN, &mut bytes).unwrap();
+    assert_eq!(&bytes, b"ping");
+
+    assert_eq!(guest.call("DisconnectNamedPipe", &[server]), 1);
     assert_eq!(guest.call("CloseHandle", &[server]), 1);
 }

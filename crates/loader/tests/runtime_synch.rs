@@ -14,7 +14,7 @@
 mod support;
 
 use support::*;
-use xenora_loader::cpu::ExitReason;
+use xenora_loader::cpu::{ExitReason, Register};
 use xenora_loader::memory::MemoryPermissions;
 
 const KERNEL32: &str = "kernel32.dll";
@@ -30,6 +30,8 @@ const IMPORTS: &[(&str, &str)] = &[
     (KERNEL32, "SetLastError"),
     (KERNEL32, "GetCurrentThreadId"),
     (KERNEL32, "CloseHandle"),
+    (KERNEL32, "CreateThread"),
+    (KERNEL32, "ExitThread"),
     (KERNEL32, "DuplicateHandle"),
     (KERNEL32, "SetEvent"),
     (KERNEL32, "CreateEventW"),
@@ -56,6 +58,9 @@ const IMPORTS: &[(&str, &str)] = &[
     (KERNEL32, "InitializeConditionVariable"),
     (KERNEL32, "WakeAllConditionVariable"),
     (SYNCH_2, "WakeConditionVariable"),
+    (KERNEL32, "InitializeSynchronizationBarrier"),
+    (KERNEL32, "EnterSynchronizationBarrier"),
+    (KERNEL32, "DeleteSynchronizationBarrier"),
     (KERNEL32, "SleepConditionVariableCS"),
     (SYNCH_2, "SleepConditionVariableSRW"),
     (SYNCH_2, "InitOnceInitialize"),
@@ -1069,4 +1074,132 @@ fn onexit_tables_run_registered_functions_in_reverse_order() {
     assert_eq!(guest.u64_at(LOG), 21);
     assert_eq!(guest.call("_cexit", &[]), 0);
     assert_eq!(guest.u64_at(LOG), 21);
+}
+
+#[test]
+fn synchronization_barrier_validates_and_releases_a_single_arrival_as_last() {
+    let mut guest = Guest::new(IMPORTS, &[]);
+    let barrier = SCRATCH + 0x100;
+    assert_eq!(
+        guest.call(
+            "InitializeSynchronizationBarrier",
+            &[barrier, 1, u32::MAX as u64]
+        ),
+        1
+    );
+    assert_eq!(
+        guest.call("EnterSynchronizationBarrier", &[barrier, 2 | 4]),
+        1
+    );
+    assert_eq!(guest.call("DeleteSynchronizationBarrier", &[barrier]), 1);
+
+    assert_eq!(
+        guest.call("InitializeSynchronizationBarrier", &[barrier, 1, 0]),
+        1
+    );
+    assert_eq!(guest.call("EnterSynchronizationBarrier", &[barrier, 8]), 0);
+    assert_eq!(guest.error(), ERROR_INVALID_PARAMETER);
+    assert_eq!(guest.call("DeleteSynchronizationBarrier", &[barrier]), 1);
+    assert_eq!(
+        guest.call("InitializeSynchronizationBarrier", &[barrier, 0, 0]),
+        0
+    );
+    assert_eq!(guest.error(), ERROR_INVALID_PARAMETER);
+}
+
+#[test]
+fn synchronization_barrier_releases_two_threads_with_exactly_one_last() {
+    fn mov_rax(code: &mut Vec<u8>, value: u64) {
+        code.extend([0x48, 0xB8]);
+        code.extend(value.to_le_bytes());
+    }
+    fn mov_rcx(code: &mut Vec<u8>, value: u64) {
+        code.extend([0x48, 0xB9]);
+        code.extend(value.to_le_bytes());
+    }
+    fn mov_rdx(code: &mut Vec<u8>, value: u64) {
+        code.extend([0x48, 0xBA]);
+        code.extend(value.to_le_bytes());
+    }
+    fn mov_r8(code: &mut Vec<u8>, value: u64) {
+        code.extend([0x49, 0xB8]);
+        code.extend(value.to_le_bytes());
+    }
+    fn mov_r9(code: &mut Vec<u8>, value: u64) {
+        code.extend([0x49, 0xB9]);
+        code.extend(value.to_le_bytes());
+    }
+    fn call_import(code: &mut Vec<u8>, symbol: &str) {
+        let index = IMPORTS
+            .iter()
+            .position(|(_, name)| *name == symbol)
+            .unwrap();
+        mov_rax(code, import_slot(IMPORTS, index));
+        code.extend([0xFF, 0x10]);
+    }
+    fn store_rax(code: &mut Vec<u8>, address: u64) {
+        code.extend([0x48, 0x89, 0xC1]);
+        mov_rax(code, address);
+        code.extend([0x48, 0x89, 0x08]);
+    }
+    fn zero_stack_qword(code: &mut Vec<u8>, offset: u8) {
+        code.extend([0x48, 0xC7, 0x44, 0x24, offset, 0, 0, 0, 0]);
+    }
+
+    let barrier = SCRATCH + 0x100;
+    let thread_slot = SCRATCH + 0x180;
+    let main_result = SCRATCH + 0x188;
+    let worker_result = SCRATCH + 0x190;
+    let mut guest = Guest::new(IMPORTS, &[]);
+    assert_eq!(
+        guest.call("InitializeSynchronizationBarrier", &[barrier, 2, 0]),
+        1
+    );
+
+    const EXEC: u64 = 0x9_0000;
+    const WORKER: u64 = EXEC + 0x200;
+    guest
+        .memory
+        .map_region(EXEC, 0x1000, MemoryPermissions::READ_WRITE_EXECUTE)
+        .unwrap();
+
+    let mut worker = vec![0x48, 0x83, 0xEC, 0x38];
+    mov_rcx(&mut worker, barrier);
+    mov_rdx(&mut worker, 2); // BLOCK_ONLY
+    call_import(&mut worker, "EnterSynchronizationBarrier");
+    store_rax(&mut worker, worker_result);
+    mov_rcx(&mut worker, 0);
+    call_import(&mut worker, "ExitThread");
+    worker.push(0xF4);
+    guest.memory.write_bytes(WORKER, &worker).unwrap();
+
+    let mut main = vec![0x48, 0x83, 0xEC, 0x38];
+    mov_rcx(&mut main, 0);
+    mov_rdx(&mut main, 0);
+    mov_r8(&mut main, WORKER);
+    mov_r9(&mut main, 0);
+    zero_stack_qword(&mut main, 0x20);
+    zero_stack_qword(&mut main, 0x28);
+    call_import(&mut main, "CreateThread");
+    store_rax(&mut main, thread_slot);
+    mov_rcx(&mut main, barrier);
+    mov_rdx(&mut main, 2); // BLOCK_ONLY
+    call_import(&mut main, "EnterSynchronizationBarrier");
+    store_rax(&mut main, main_result);
+    mov_rax(&mut main, thread_slot);
+    main.extend([0x48, 0x8B, 0x08]); // mov rcx, [rax]
+    mov_rdx(&mut main, u64::from(u32::MAX));
+    call_import(&mut main, "WaitForSingleObject");
+    main.extend([0x48, 0x83, 0xC4, 0x38, 0xF4]);
+    guest.memory.write_bytes(EXEC, &main).unwrap();
+
+    let report = guest.scheduled_entry(EXEC, 1, 30_000);
+    assert_eq!(report.main.get(Register::Rax), 0);
+    let main_last = guest.u64_at(main_result);
+    let worker_last = guest.u64_at(worker_result);
+    assert!(
+        matches!((main_last, worker_last), (0, 1) | (1, 0)),
+        "main={main_last} worker={worker_last}"
+    );
+    assert_eq!(guest.call("DeleteSynchronizationBarrier", &[barrier]), 1);
 }

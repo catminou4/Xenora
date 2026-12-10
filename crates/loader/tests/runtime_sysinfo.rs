@@ -377,7 +377,8 @@ fn version_directories_name_and_processors_describe_the_simulated_machine() {
     );
     assert_eq!(guest.u64_at(SCRATCH), 1);
     assert_eq!(guest.u64_at(SCRATCH + 8), 1);
-    assert_eq!(guest.call("SetThreadAffinityMask", &[0, 1]), 1);
+    assert_eq!(guest.call("SetThreadAffinityMask", &[0, 1]), 0);
+    assert_eq!(guest.call("GetLastError", &[]), 6);
     assert_eq!(guest.call("SetThreadAffinityMask", &[0, 0]), 0);
     assert_eq!(guest.call("GetLastError", &[]), 87);
     assert_eq!(guest.call("SetThreadAffinityMask", &[0, 2]), 0);

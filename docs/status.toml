@@ -361,10 +361,10 @@ correctness = "local-dbt-and-interpreter-witness-passed"
 hardware_verification = "not-applicable"
 claims = []
 architecture = "arm64 macOS, synthetic PE32+ x86-64 guest"
-semantics = "Bounded process-local Win32 threadpool pools, TP_CALLBACK_ENVIRON_V3 memory validation, cleanup-group drain/cancellation with cleanup destructor callbacks and member release, simple/work/timer/wait callbacks, transient callback instances, return finalizers and cooperative scheduler injection"
+semantics = "Bounded process-local Win32 threadpool pools, TP_CALLBACK_ENVIRON_V3 memory validation, cleanup-group drain/cancellation with cleanup destructor callbacks and member release, simple/work/timer/wait callbacks, legacy timer queues with WAITORTIMERCALLBACK ABI and deletion completion rules, transient callback instances, return finalizers and cooperative scheduler injection"
 metal_mapping = "Not applicable; guest CPU runtime services"
-limitations = "Cooperative single-threaded callback execution only. Pool priorities and thread limits are bounded metadata, callbacks do not run in parallel or preempt guest code, wait objects poll at scheduler boundaries, and no Windows scheduling, timer-console behavior, Xbox execution or commercial-title compatibility is claimed. Independent acceptance remains pending."
-test = "cargo test --locked -p xenora-loader --test runtime_threadpool --test guest_msvc_threadpool_work --test guest_threadpool_full"
+limitations = "Cooperative single-threaded callback execution only. Pool priorities, thread limits and legacy timer execution flags are bounded metadata, callbacks do not run in parallel, overlap themselves or preempt guest code, wait objects poll at scheduler boundaries, and no Windows scheduling, timer-console behavior, Xbox execution or commercial-title compatibility is claimed. Independent acceptance remains pending."
+test = "cargo test --locked -p xenora-loader --test runtime_threadpool --test runtime_timer_queues --test guest_msvc_threadpool_work --test guest_threadpool_full"
 
 [[feature]]
 id = "guest-tls-x509-sspi"

@@ -11,6 +11,7 @@
 //! queue packets on the same bounded FIFO. Pending operations, cancellation
 //! and event signaling remain explicit boundaries.
 
+use super::events::Waitable;
 use super::{
     ERROR_INVALID_HANDLE, ERROR_INVALID_PARAMETER, ERROR_NOACCESS, ERROR_NOT_ENOUGH_MEMORY,
     ERROR_NOT_SUPPORTED, GuestObject, KERNEL32, ServicesState, files,
@@ -140,7 +141,7 @@ pub(super) fn queue_file_completion(
 /// become ready after the initiating call, so capacity is reported rather
 /// than asserted.
 pub(super) fn queue_socket_completion(
-    state: &Arc<ServicesState>,
+    state: &ServicesState,
     port: &Arc<Mutex<CompletionPort>>,
     bytes: u32,
     key: u64,
@@ -172,7 +173,7 @@ pub(super) fn queue_socket_completion(
 /// was broken; the caller still publishes the operation result in overlapped
 /// memory so the guest is never left without a completion state.
 pub(super) fn queue_reserved_socket_completion(
-    state: &Arc<ServicesState>,
+    state: &ServicesState,
     port: &Arc<Mutex<CompletionPort>>,
     bytes: u32,
     key: u64,
@@ -278,6 +279,23 @@ fn create_port(
     }
 
     let mut objects = state.objects.lock().expect("guest object state");
+    if let Some(GuestObject::NamedPipe(endpoint)) = objects.handles.get(&file) {
+        if !endpoint.overlapped() || endpoint.completion().is_some() {
+            return state.fail(teb, ERROR_INVALID_PARAMETER, 0);
+        }
+        let port = existing_port.unwrap_or_else(|| Arc::new(Mutex::new(CompletionPort::new())));
+        if !endpoint.set_completion(FileCompletion {
+            port: Arc::clone(&port),
+            key: args.r8,
+        }) {
+            return state.fail(teb, ERROR_INVALID_PARAMETER, 0);
+        }
+        if let Some(handle) = new_handle {
+            objects.insert_handle(handle, GuestObject::CompletionPort(port));
+            return Ok(handle);
+        }
+        return Ok(existing);
+    }
     let Some(GuestObject::File(open)) = objects.handles.get_mut(&file) else {
         return state.fail(teb, ERROR_INVALID_HANDLE, 0);
     };
@@ -424,6 +442,59 @@ fn get_packets_ex(
     timeout: u32,
     alertable: u64,
 ) -> Result<u64, ExitReason> {
+    let alertable_wait = alertable != 0;
+    let Some(port) = port_for(state, handle) else {
+        return state.fail(teb, ERROR_INVALID_HANDLE, 0);
+    };
+    if count == 0 {
+        return state.fail(teb, ERROR_INVALID_PARAMETER, 0);
+    }
+    if !batch_output_valid(memory, entries, count, removed) {
+        return state.fail(teb, ERROR_NOACCESS, 0);
+    }
+    if alertable_wait && super::apc::take_delivered(state, teb) {
+        port.lock().expect("completion port").waiters.remove(&teb);
+        super::apc::set_alertable(state, teb, false);
+        memory
+            .write_u32(removed, 0)
+            .map_err(ExitReason::MemoryFault)?;
+        return state.fail(teb, super::apc::WAIT_IO_COMPLETION as u32, 0);
+    }
+    if alertable_wait {
+        super::apc::set_alertable(state, teb, true);
+        if super::apc::has_pending(state, teb) {
+            if !state.hooks.is_attached() {
+                return state.fail(teb, ERROR_NOT_SUPPORTED, 0);
+            }
+            let mut locked = port.lock().expect("completion port");
+            if locked.waiters.len() == MAX_WAITERS {
+                return state.fail(teb, ERROR_NOT_ENOUGH_MEMORY, 0);
+            }
+            locked.waiters.insert(teb, state.deadline(timeout));
+            return Err(ExitReason::GuestBlocked);
+        }
+    }
+    let result = get_packets_ex_inner(
+        state, memory, teb, handle, entries, count, removed, timeout, alertable,
+    );
+    if alertable_wait && !matches!(result, Err(ExitReason::GuestBlocked)) {
+        super::apc::set_alertable(state, teb, false);
+    }
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+fn get_packets_ex_inner(
+    state: &Arc<ServicesState>,
+    memory: &mut GuestMemory,
+    teb: u64,
+    handle: u64,
+    entries: u64,
+    count: u32,
+    removed: u64,
+    timeout: u32,
+    _alertable: u64,
+) -> Result<u64, ExitReason> {
     let Some(port) = port_for(state, handle) else {
         return state.fail(teb, ERROR_INVALID_HANDLE, 0);
     };
@@ -452,7 +523,7 @@ fn get_packets_ex(
                 .map_err(ExitReason::MemoryFault)?;
             return state.fail(teb, ERROR_WAIT_TIMEOUT, 0);
         }
-        if alertable != 0 || !state.hooks.is_attached() {
+        if !state.hooks.is_attached() {
             return state.fail(teb, ERROR_NOT_SUPPORTED, 0);
         }
         if port.waiters.len() == MAX_WAITERS {
@@ -590,18 +661,17 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
                 Err(error) => cancel.fail(cpu.gs_base, error, 0),
             };
         }
-        let is_file = matches!(
+        let valid_file_object = matches!(
             cancel
                 .objects
                 .lock()
                 .expect("guest object state")
                 .handles
                 .get(&handle),
-            Some(GuestObject::File(_))
+            Some(GuestObject::File(_) | GuestObject::NamedPipe(_))
         );
-        if is_file {
-            // File transfers in this machine finish inside their initiating
-            // call, so there is never a pending file operation left to cancel.
+        if valid_file_object {
+            let _ = super::async_io::cancel(&cancel, memory, handle, None, Some(cpu.gs_base));
             Ok(1)
         } else {
             cancel.fail(cpu.gs_base, ERROR_INVALID_HANDLE, 0)
@@ -634,21 +704,63 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
                 Err(error) => cancel_ex.fail(cpu.gs_base, error, 0),
             };
         }
-        let is_file = matches!(
-            cancel_ex
-                .objects
-                .lock()
-                .expect("guest object state")
-                .handles
-                .get(&handle),
-            Some(GuestObject::File(_))
-        );
-        if is_file {
+        let (is_file, is_pipe) = match cancel_ex
+            .objects
+            .lock()
+            .expect("guest object state")
+            .handles
+            .get(&handle)
+        {
+            Some(GuestObject::File(_)) => (true, false),
+            Some(GuestObject::NamedPipe(_)) => (false, true),
+            _ => (false, false),
+        };
+        if is_pipe {
+            let count = super::async_io::cancel(&cancel_ex, memory, handle, requested, None);
+            if count == 0 {
+                cancel_ex.fail(cpu.gs_base, ERROR_NOT_FOUND, 0)
+            } else {
+                Ok(1)
+            }
+        } else if is_file {
+            let _ = super::async_io::cancel(&cancel_ex, memory, handle, requested, None);
             Ok(1)
         } else {
             cancel_ex.fail(cpu.gs_base, ERROR_INVALID_HANDLE, 0)
         }
     });
+
+    let cancel_sync = Arc::clone(state);
+    registry.register(
+        KERNEL32,
+        "CancelSynchronousIo",
+        move |args, cpu, _memory| {
+            let target = match cancel_sync
+                .objects
+                .lock()
+                .expect("guest object state")
+                .handles
+                .get(&args.rcx)
+            {
+                Some(GuestObject::Waitable { state: object, .. }) => {
+                    let id = match *object.lock().expect("guest waitable") {
+                        Waitable::Thread { id, .. } => Some(id),
+                        _ => None,
+                    };
+                    id.and_then(|id| cancel_sync.teb_of_id(id))
+                }
+                _ => None,
+            };
+            let Some(target) = target else {
+                return cancel_sync.fail(cpu.gs_base, ERROR_INVALID_HANDLE, 0);
+            };
+            if super::async_io::cancel_sync_io(&cancel_sync, target) {
+                Ok(1)
+            } else {
+                cancel_sync.fail(cpu.gs_base, ERROR_NOT_FOUND, 0)
+            }
+        },
+    );
 
     for symbol in [
         "CreateIoCompletionPort",
@@ -662,6 +774,7 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
     for symbol in [
         "CancelIo",
         "CancelIoEx",
+        "CancelSynchronousIo",
         "SetFileCompletionNotificationModes",
     ] {
         registry.set_status(KERNEL32, symbol, ServiceStatus::Partial);
@@ -837,21 +950,24 @@ mod tests {
     }
 
     #[test]
-    fn batch_timeout_reports_zero_entries_and_alertable_blocking_is_refused() {
+    fn batch_timeout_reports_zero_entries_and_alertable_blocking_parks() {
         let (state, clock, mut memory, port) = attached();
         assert_eq!(get_ex(&state, &mut memory, port, 4, 0, 0), Ok(0));
         assert_eq!(state.last_error(TEB), ERROR_WAIT_TIMEOUT);
         assert_eq!(memory.read_u32(OUT), Ok(0));
 
-        assert_eq!(get_ex(&state, &mut memory, port, 4, 1, 1), Ok(0));
-        assert_eq!(state.last_error(TEB), ERROR_NOT_SUPPORTED);
-
         assert!(matches!(
-            get_ex(&state, &mut memory, port, 4, 1, 0),
+            get_ex(&state, &mut memory, port, 4, 1, 1),
+            Err(ExitReason::GuestBlocked)
+        ));
+        // Re-entering the same alertable finite wait continues that wait
+        // instead of timing out early.
+        assert!(matches!(
+            get_ex(&state, &mut memory, port, 4, 1, 1),
             Err(ExitReason::GuestBlocked)
         ));
         clock.advance(10_000);
-        assert_eq!(get_ex(&state, &mut memory, port, 4, 1, 0), Ok(0));
+        assert_eq!(get_ex(&state, &mut memory, port, 4, 1, 1), Ok(0));
         assert_eq!(state.last_error(TEB), ERROR_WAIT_TIMEOUT);
         assert_eq!(memory.read_u32(OUT), Ok(0));
     }

@@ -10,8 +10,9 @@
 
 use std::collections::BTreeMap;
 use xenora_loader::cpu::{CpuState, ExecutionResult, ExitReason, Interpreter, Mxcsr, RFlags};
-use xenora_loader::dbt::DbtEngine;
+use xenora_loader::dbt::{DbtEngine, is_guarded_native};
 use xenora_loader::memory::{GuestMemory, MemoryPermissions};
+use xenora_loader::x86_decode::decode;
 
 const ENTRY: u64 = 0x1000;
 const DATA: u64 = 0x2000;
@@ -193,6 +194,80 @@ fn outcome(vector: &Vector) -> (u32, bool) {
     (vector.flags, vector.flags & !masks != 0)
 }
 
+/// Exact finite conversions in the ordinary masked nearest domain execute
+/// without an interpreter fallback on hosts with ARMv8.2 half precision.
+#[test]
+fn exact_finite_forms_use_the_native_half_conversion_fast_path() {
+    let code = fixture();
+    let half_lanes = 0x3c00_3c00_3c00_3c00_3c00_3c00_3c00_3c00_u128;
+    let single_lanes = 0x3f80_0000_3f80_0000_3f80_0000_3f80_0000_u128;
+    for (text, vector) in [
+        (
+            "vcvtph2ps xmm3, xmm9",
+            ("vcvtph2ps", 0, half_lanes, half_lanes, 128),
+        ),
+        (
+            "vcvtph2ps xmm3, qword ptr [rsi + 4*rdi + 16]",
+            ("vcvtph2ps", 0, half_lanes, half_lanes, 128),
+        ),
+        (
+            "vcvtph2ps ymm3, xmm9",
+            ("vcvtph2ps", 0, half_lanes, half_lanes, 256),
+        ),
+        (
+            "vcvtph2ps ymm3, xmmword ptr [rsi + 4*rdi + 16]",
+            ("vcvtph2ps", 0, half_lanes, half_lanes, 256),
+        ),
+        (
+            "vcvtps2ph xmm3, xmm9, 0",
+            ("vcvtps2ph", 0, single_lanes, single_lanes, 128),
+        ),
+        (
+            "vcvtps2ph xmm3, ymm9, 0",
+            ("vcvtps2ph", 0, single_lanes, single_lanes, 256),
+        ),
+        (
+            "vcvtps2ph xmm3, xmm9, 1",
+            ("vcvtps2ph", 1, single_lanes, single_lanes, 128),
+        ),
+        (
+            "vcvtps2ph xmm3, xmm9, 2",
+            ("vcvtps2ph", 2, single_lanes, single_lanes, 128),
+        ),
+        (
+            "vcvtps2ph xmm3, xmm9, 3",
+            ("vcvtps2ph", 3, single_lanes, single_lanes, 128),
+        ),
+    ] {
+        let bytes = &code[text];
+        let insn = decode(ENTRY, |at| {
+            bytes.get((at - ENTRY) as usize).copied().ok_or(())
+        })
+        .unwrap();
+        assert!(is_guarded_native(&insn), "{text}");
+        let (name, imm, src0, src1, width) = vector;
+        let vector = Vector {
+            name,
+            imm,
+            mxcsr: 0x1F80,
+            src0,
+            src1,
+            result0: 0,
+            result1: 0,
+            flags: 0,
+            width,
+        };
+        let (cpu, mut memory) = load(bytes, &vector);
+        let reference = run(false, &cpu, &mut memory);
+        let (cpu, mut memory) = load(bytes, &vector);
+        let mut engine = DbtEngine::new(64 * 1024).unwrap();
+        let result = engine.run(&mut cpu.clone(), &mut memory, 1);
+        assert_eq!(result.exit_reason, ExitReason::StepLimitExceeded, "{text}");
+        assert_eq!(engine.metrics.interpreter_fallbacks, 0, "{text}");
+        assert_eq!(result.final_state, reference.final_state, "{text}");
+    }
+}
+
 #[test]
 fn every_f16c_vector_matches_in_both_engines_from_registers_and_memory() {
     let code = fixture();
@@ -303,11 +378,19 @@ fn the_rounding_mode_comes_from_the_immediate_or_mxcsr() {
             width: 128,
         };
         let (cpu, mut memory) = load(bytes, &vector);
-        for native in [false, true] {
-            let result = run(native, &cpu, &mut memory);
-            assert_eq!(result.exit_reason, ExitReason::StepLimitExceeded, "{text}");
-            assert_eq!(result.final_state.xmm[3] & 0xFFFF, wanted, "{text}");
-        }
+        let result = run(false, &cpu, &mut memory);
+        assert_eq!(result.exit_reason, ExitReason::StepLimitExceeded, "{text}");
+        assert_eq!(result.final_state.xmm[3] & 0xFFFF, wanted, "{text}");
+        let (mut cpu, mut memory) = load(bytes, &vector);
+        let mut engine = DbtEngine::new(64 * 1024).unwrap();
+        let result = engine.run(&mut cpu, &mut memory, 1);
+        assert_eq!(result.exit_reason, ExitReason::StepLimitExceeded, "{text}");
+        assert_eq!(result.final_state.xmm[3] & 0xFFFF, wanted, "{text}");
+        let expected_fallbacks = usize::from(matches!(imm, 4 | 7));
+        assert_eq!(
+            engine.metrics.interpreter_fallbacks, expected_fallbacks,
+            "{text}"
+        );
     }
 }
 

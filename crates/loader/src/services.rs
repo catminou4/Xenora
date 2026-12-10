@@ -11,7 +11,9 @@
 
 mod acm;
 mod advapi;
+pub(crate) mod apc;
 mod apu_memory;
+pub(crate) mod async_io;
 mod audio_hal_fixture;
 mod bink_allocator;
 mod bink_container;
@@ -86,6 +88,7 @@ mod iocp;
 pub(crate) mod jobs;
 mod legacy_audio;
 mod locale;
+mod mailslots;
 mod media_foundation;
 mod mf_attributes;
 mod mfreadwrite;
@@ -353,6 +356,7 @@ enum GuestObject {
         access: u32,
     },
     NamedPipe(Arc<named_pipes::Endpoint>),
+    Mailslot(Arc<mailslots::Endpoint>),
     CompletionPort(Arc<Mutex<iocp::CompletionPort>>),
     Pipe {
         state: Arc<Mutex<files::PipeState>>,
@@ -679,6 +683,12 @@ pub struct ServicesState {
     break_on_termination: AtomicBool,
     main_thread_priority: AtomicI32,
     priority_boost_disabled: AtomicBool,
+    /// Nonzero while the opt-in parallel runner exposes its logical workers
+    /// as the guest processor topology. Zero selects the static profile.
+    parallel_processors: AtomicU32,
+    /// Explicit process affinity, or zero for unrestricted use of the current
+    /// system topology. Zero is never a valid guest-visible mask.
+    process_affinity: AtomicU64,
     pub thread_id: u32,
     /// Characteristics the guest is told it runs on. These are simulated and
     /// independent of the host; see [`sysinfo::HostCapabilities`] for the host.
@@ -827,6 +837,10 @@ pub struct ServicesState {
     pub(crate) msvc_standard_ostreams: Arc<Mutex<[Option<u64>; 2]>>,
     crt_clock: Mutex<crt_clock::ClockServices>,
     pub(crate) threads: Mutex<threads::ThreadTable>,
+    /// Serializes the atomic compare-and-park transition of address waits
+    /// against WakeByAddress publication. The lock is private to the
+    /// synchronization services and is always acquired before the thread table.
+    pub(crate) address_wait_lock: Mutex<()>,
     pub(crate) hooks: Arc<threads::SchedulerHooks>,
     /// Functions registered with `atexit`, run in reverse order by `_cexit`.
     atexit: Mutex<Vec<u64>>,
@@ -897,6 +911,7 @@ pub struct ServicesState {
     hid: Mutex<hid::HidState>,
     dinput8: Mutex<dinput8::Shared>,
     winsock: Mutex<winsock::Winsock>,
+    async_io: Mutex<async_io::AsyncIoState>,
     task_fixture: Mutex<task_fixture::TaskFixture>,
     platform_fixture: Mutex<platform_fixture::PlatformFixture>,
     gdk_queues: Mutex<gdk_queue::QueueHandles>,
@@ -1021,6 +1036,10 @@ impl ServicesState {
         self.winsock.lock().expect("Winsock state")
     }
 
+    pub(crate) fn async_io(&self) -> std::sync::MutexGuard<'_, async_io::AsyncIoState> {
+        self.async_io.lock().expect("async overlapped I/O state")
+    }
+
     /// Record the static TLS templates of the initial package images.
     /// Replacing an earlier batch is correct because a state object belongs
     /// to one package run at a time.
@@ -1122,6 +1141,8 @@ impl ServicesState {
             peak_private_usage: AtomicU64::new(0),
             break_on_termination: AtomicBool::new(false),
             main_thread_priority: AtomicI32::new(0),
+            parallel_processors: AtomicU32::new(0),
+            process_affinity: AtomicU64::new(0),
             thread_id: 0x4104, // Synthetic main thread ID
             guest_profile: sysinfo::GuestSystemProfile::default(),
             objects: {
@@ -1215,6 +1236,7 @@ impl ServicesState {
             winrt: Mutex::default(),
             winrt_system: Mutex::default(),
             threads: Mutex::default(),
+            address_wait_lock: Mutex::new(()),
             hooks: Arc::default(),
             atexit: Mutex::default(),
             exe_tls_exit: Mutex::default(),
@@ -1245,6 +1267,7 @@ impl ServicesState {
             hid: Mutex::default(),
             dinput8: Mutex::default(),
             winsock: Mutex::default(),
+            async_io: Mutex::default(),
             task_fixture: Mutex::default(),
             platform_fixture: Mutex::default(),
             gdk_queues: Mutex::default(),
@@ -2243,6 +2266,9 @@ pub fn register_standard_services(registry: &mut ImportRegistry, state: Arc<Serv
                 Some(GuestObject::NamedPipe(endpoint)) => {
                     (0, GuestObject::NamedPipe(Arc::clone(endpoint)))
                 }
+                Some(GuestObject::Mailslot(endpoint)) => {
+                    (0, GuestObject::Mailslot(Arc::clone(endpoint)))
+                }
                 Some(GuestObject::CompletionPort(port)) => {
                     (0, GuestObject::CompletionPort(Arc::clone(port)))
                 }
@@ -2282,6 +2308,7 @@ pub fn register_standard_services(registry: &mut ImportRegistry, state: Arc<Serv
             // and readable however the handle is duplicated.
             GuestObject::Pipe { .. }
             | GuestObject::NamedPipe(_)
+            | GuestObject::Mailslot(_)
             | GuestObject::ChildProcess(_)
             | GuestObject::CompletionPort(_) => {}
             GuestObject::Search(_)
@@ -4358,6 +4385,90 @@ pub(crate) mod handlers {
         super::threadpool::close_timer_service(context.state, context.teb, timer)
     }
 
+    // Legacy timer-queue services share the cooperative threadpool pump but
+    // retain their distinct queue handles, WAITORTIMERCALLBACK ABI and
+    // deletion-completion rules.
+    pub(crate) fn create_timer_queue(context: &mut ServiceContext<'_>) -> Outcome<u64> {
+        super::threadpool::create_timer_queue_service(context.state, context.teb)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn create_timer_queue_timer(
+        context: &mut ServiceContext<'_>,
+        out_timer: u64,
+        queue: u64,
+        callback: u64,
+        parameter: u64,
+        due_ms: u32,
+        period_ms: u32,
+        flags: u32,
+    ) -> Outcome<bool> {
+        super::threadpool::create_timer_queue_timer_service(
+            context.state,
+            context.memory,
+            context.teb,
+            out_timer,
+            queue,
+            callback,
+            parameter,
+            due_ms,
+            period_ms,
+            flags,
+        )
+    }
+
+    pub(crate) fn change_timer_queue_timer(
+        context: &mut ServiceContext<'_>,
+        queue: u64,
+        timer: u64,
+        due_ms: u32,
+        period_ms: u32,
+    ) -> Outcome<bool> {
+        super::threadpool::change_timer_queue_timer_service(
+            context.state,
+            context.teb,
+            queue,
+            timer,
+            due_ms,
+            period_ms,
+        )
+    }
+
+    pub(crate) fn delete_timer_queue(
+        context: &mut ServiceContext<'_>,
+        queue: u64,
+    ) -> Outcome<bool> {
+        super::threadpool::delete_timer_queue_service(context.state, context.teb, queue)
+    }
+
+    pub(crate) fn delete_timer_queue_ex(
+        context: &mut ServiceContext<'_>,
+        queue: u64,
+        completion_event: u64,
+    ) -> Outcome<bool> {
+        super::threadpool::delete_timer_queue_ex_service(
+            context.state,
+            context.teb,
+            queue,
+            completion_event,
+        )
+    }
+
+    pub(crate) fn delete_timer_queue_timer(
+        context: &mut ServiceContext<'_>,
+        queue: u64,
+        timer: u64,
+        completion_event: u64,
+    ) -> Outcome<bool> {
+        super::threadpool::delete_timer_queue_timer_service(
+            context.state,
+            context.teb,
+            queue,
+            timer,
+            completion_event,
+        )
+    }
+
     pub(crate) fn create_threadpool_wait(
         context: &mut ServiceContext<'_>,
         callback: u64,
@@ -4424,6 +4535,47 @@ pub(crate) mod handlers {
         wait: u64,
     ) -> Outcome<()> {
         super::threadpool::close_wait_service(context.state, context.teb, wait)
+    }
+
+    pub(crate) fn create_threadpool_io(
+        context: &mut ServiceContext<'_>,
+        file: u64,
+        callback: u64,
+        callback_context: u64,
+        environment: u64,
+    ) -> Outcome<u64> {
+        super::threadpool::create_io_service(
+            context.state,
+            context.memory,
+            context.teb,
+            file,
+            callback,
+            callback_context,
+            environment,
+        )
+    }
+
+    pub(crate) fn start_threadpool_io(context: &mut ServiceContext<'_>, io: u64) -> Outcome<()> {
+        super::threadpool::start_io_service(context.state, context.teb, io)
+    }
+
+    pub(crate) fn cancel_threadpool_io(context: &mut ServiceContext<'_>, io: u64) -> Outcome<()> {
+        super::threadpool::cancel_io_service(context.state, context.teb, io)
+    }
+
+    pub(crate) fn wait_for_threadpool_io_callbacks(
+        state: &Arc<ServicesState>,
+        _memory: &mut GuestMemory,
+        teb: u64,
+        _scratch: u64,
+        io: u64,
+        cancel: bool,
+    ) -> Result<crate::imports::CallbackStart, ExitReason> {
+        super::threadpool::start_io_wait_typed(state, io, cancel, teb)
+    }
+
+    pub(crate) fn close_threadpool_io(context: &mut ServiceContext<'_>, io: u64) -> Outcome<()> {
+        super::threadpool::close_io_service(context.state, context.teb, io)
     }
 
     pub(crate) fn set_event_when_callback_returns(
@@ -5395,15 +5547,58 @@ pub(crate) mod handlers {
         super::sysinfo::sleep_typed(context.state, teb, millis)
     }
 
-    /// SleepEx is the alertable form; no APCs can be queued, so it always
-    /// runs to completion exactly as documented.
-    pub fn sleep_ex(
-        context: &mut ServiceContext<'_>,
-        millis: u32,
-        _alertable: u64,
-    ) -> Outcome<u64> {
+    /// SleepEx is the alertable form. A delivered user or I/O-completion APC
+    /// completes it with WAIT_IO_COMPLETION before the requested timeout.
+    pub fn sleep_ex(context: &mut ServiceContext<'_>, millis: u32, alertable: u64) -> Outcome<u64> {
         let teb = context.teb;
-        super::sysinfo::sleep_typed(context.state, teb, millis)
+        context.state.sleep_ex_thread(teb, millis, alertable != 0)
+    }
+
+    /// QueueUserAPC appends one ordinary user APC to the target thread's FIFO.
+    pub fn queue_user_apc(
+        context: &mut ServiceContext<'_>,
+        callback: u64,
+        thread: u64,
+        data: u64,
+    ) -> Outcome<u64> {
+        super::apc::queue_user_apc_typed(context.state, context.teb, callback, thread, data)
+    }
+
+    /// QueueUserAPC2 additionally accepts the documented special-user flag.
+    pub fn queue_user_apc2(
+        context: &mut ServiceContext<'_>,
+        callback: u64,
+        thread: u64,
+        data: u64,
+        flags: u64,
+    ) -> Outcome<u64> {
+        super::apc::queue_user_apc2_typed(context.state, context.teb, callback, thread, data, flags)
+    }
+
+    /// NtQueueApcThread carries the NT triple-argument user-APC form.
+    pub fn nt_queue_apc_thread(
+        context: &mut ServiceContext<'_>,
+        thread: u64,
+        callback: u64,
+        arg1: u64,
+        arg2: u64,
+        arg3: u64,
+    ) -> Outcome<u32> {
+        super::apc::nt_queue_apc_thread_typed(
+            context.state,
+            context.teb,
+            thread,
+            callback,
+            arg1,
+            arg2,
+            arg3,
+        )
+        .map(|status| status as u32)
+    }
+
+    /// NtTestAlert drains APCs already pending on the calling thread.
+    pub fn nt_test_alert(context: &mut ServiceContext<'_>) -> Outcome<u32> {
+        super::apc::nt_test_alert_typed(context.state, context.teb).map(|status| status as u32)
     }
 
     /// FlushProcessWriteBuffers records one synthetic barrier of hardware
@@ -6234,8 +6429,13 @@ pub(crate) mod handlers {
     /// Only the local `\\.\pipe\<name>` form is modeled; remote pipes have
     /// no second machine to reach.
     pub use super::named_pipes::{
-        connect_named_pipe, create_named_pipe_a, create_named_pipe_w, disconnect_named_pipe,
-        set_named_pipe_handle_state, wait_named_pipe_a, wait_named_pipe_w,
+        call_named_pipe_a, call_named_pipe_w, connect_named_pipe, create_named_pipe_a,
+        create_named_pipe_w, disconnect_named_pipe, set_named_pipe_handle_state,
+        transact_named_pipe, wait_named_pipe_a, wait_named_pipe_w,
+    };
+
+    pub use super::mailslots::{
+        create_mailslot_a, create_mailslot_w, get_mailslot_info, set_mailslot_info,
     };
 
     /// UnhandledExceptionFilter answers the fail-safe zero.
@@ -8104,6 +8304,103 @@ pub(crate) mod handlers {
             overlapped,
             true,
         )
+    }
+
+    /// ReadFileEx starts an overlapped pipe read with a completion routine.
+    pub fn read_file_ex(
+        context: &mut ServiceContext<'_>,
+        file: u64,
+        buffer: u64,
+        count: u32,
+        overlapped: u64,
+        completion_routine: u64,
+    ) -> Outcome<bool> {
+        match super::files::read_write_file_ex_typed(
+            context.state,
+            context.teb,
+            context.memory,
+            file,
+            buffer,
+            count,
+            overlapped,
+            completion_routine,
+            false,
+        ) {
+            Ok(value) => Ok(value != 0),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// WriteFileEx starts an overlapped pipe write with a completion routine.
+    pub fn write_file_ex(
+        context: &mut ServiceContext<'_>,
+        file: u64,
+        buffer: u64,
+        count: u32,
+        overlapped: u64,
+        completion_routine: u64,
+    ) -> Outcome<bool> {
+        match super::files::read_write_file_ex_typed(
+            context.state,
+            context.teb,
+            context.memory,
+            file,
+            buffer,
+            count,
+            overlapped,
+            completion_routine,
+            true,
+        ) {
+            Ok(value) => Ok(value != 0),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// GetOverlappedResult reports one completed overlapped file or pipe operation.
+    pub fn get_overlapped_result(
+        context: &mut ServiceContext<'_>,
+        file: u64,
+        overlapped: u64,
+        transferred: u64,
+        wait: bool,
+    ) -> Outcome<bool> {
+        match super::async_io::get_overlapped_result(
+            context.state,
+            context.teb,
+            context.memory,
+            file,
+            overlapped,
+            transferred,
+            if wait { u32::MAX } else { 0 },
+            false,
+        ) {
+            Ok(value) => Ok(value != 0),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// GetOverlappedResultEx reports one overlapped operation with timeout and alertable-wait semantics.
+    pub fn get_overlapped_result_ex(
+        context: &mut ServiceContext<'_>,
+        file: u64,
+        overlapped: u64,
+        transferred: u64,
+        timeout: u32,
+        alertable: bool,
+    ) -> Outcome<bool> {
+        match super::async_io::get_overlapped_result(
+            context.state,
+            context.teb,
+            context.memory,
+            file,
+            overlapped,
+            transferred,
+            timeout,
+            alertable,
+        ) {
+            Ok(value) => Ok(value != 0),
+            Err(error) => Err(error),
+        }
     }
 
     /// _fullpath resolves the narrow CRT form with the errno contract.
@@ -12583,6 +12880,46 @@ pub(crate) mod handlers {
         super::synch::set_critical_section_spin_count(context.state, context.memory, section, spin)
     }
 
+    pub fn initialize_synchronization_barrier(
+        context: &mut ServiceContext<'_>,
+        barrier: u64,
+        total: i32,
+        spin: i32,
+    ) -> Outcome<bool> {
+        super::synch::initialize_synchronization_barrier(
+            context.state,
+            context.memory,
+            context.teb,
+            barrier,
+            total as u32,
+            spin as u32,
+        )
+        .map(|value| value != 0)
+    }
+
+    pub fn enter_synchronization_barrier(
+        context: &mut ServiceContext<'_>,
+        barrier: u64,
+        flags: u32,
+    ) -> Outcome<bool> {
+        super::synch::enter_synchronization_barrier(
+            context.state,
+            context.memory,
+            context.teb,
+            barrier,
+            flags,
+        )
+        .map(|value| value != 0)
+    }
+
+    pub fn delete_synchronization_barrier(
+        context: &mut ServiceContext<'_>,
+        barrier: u64,
+    ) -> Outcome<bool> {
+        super::synch::delete_synchronization_barrier(context.state, context.memory, barrier)
+            .map(|value| value != 0)
+    }
+
     pub fn wait_for_single_object(
         context: &mut ServiceContext<'_>,
         handle: u64,
@@ -13302,10 +13639,10 @@ pub(crate) mod handlers {
     }
 
     pub fn get_active_processor_count(
-        _context: &mut ServiceContext<'_>,
+        context: &mut ServiceContext<'_>,
         group: u32,
     ) -> Outcome<u64> {
-        super::sysinfo::get_active_processor_count_typed(u64::from(group))
+        super::sysinfo::get_active_processor_count_typed(context.state, u64::from(group))
     }
 
     pub fn get_system_time_precise_as_file_time(
@@ -13323,8 +13660,20 @@ pub(crate) mod handlers {
         super::sysinfo::get_system_time_typed(context.state, context.memory, out)
     }
 
-    pub fn get_current_processor_number(_context: &mut ServiceContext<'_>) -> Outcome<u64> {
-        super::sysinfo::get_current_processor_number_typed()
+    pub fn get_current_processor_number(context: &mut ServiceContext<'_>) -> Outcome<u64> {
+        super::sysinfo::get_current_processor_number_typed(context.state, context.teb)
+    }
+
+    pub fn get_current_processor_number_ex(
+        context: &mut ServiceContext<'_>,
+        output: u64,
+    ) -> Outcome<()> {
+        super::sysinfo::get_current_processor_number_ex_typed(
+            context.state,
+            context.memory,
+            context.teb,
+            output,
+        )
     }
 
     pub fn get_logical_processor_information_ex(
@@ -13370,11 +13719,31 @@ pub(crate) mod handlers {
 
     pub fn set_thread_affinity_mask(
         context: &mut ServiceContext<'_>,
-        _thread: u64,
+        thread: u64,
         mask: u64,
     ) -> Outcome<u64> {
-        let teb = context.teb;
-        super::sysinfo::set_thread_affinity_mask_typed(context.state, teb, mask)
+        super::sysinfo::set_thread_affinity_mask_typed(context.state, context.teb, thread, mask)
+    }
+
+    pub fn set_thread_ideal_processor(
+        context: &mut ServiceContext<'_>,
+        thread: u64,
+        ideal: u32,
+    ) -> Outcome<u64> {
+        super::sysinfo::set_thread_ideal_processor_typed(
+            context.state,
+            context.teb,
+            thread,
+            u64::from(ideal),
+        )
+    }
+
+    pub fn set_process_affinity_mask(
+        context: &mut ServiceContext<'_>,
+        process: u64,
+        mask: u64,
+    ) -> Outcome<u64> {
+        super::sysinfo::set_process_affinity_mask_typed(context.state, context.teb, process, mask)
     }
 
     pub fn get_windows_directory_a(

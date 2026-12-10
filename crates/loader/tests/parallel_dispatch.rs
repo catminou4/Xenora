@@ -103,6 +103,48 @@ fn priority_fifo_and_worker_affinity_select_only_eligible_guests() {
 }
 
 #[test]
+fn ideal_processor_breaks_only_equal_priority_ties() {
+    let dispatch = Dispatch::new(2).unwrap();
+    dispatch.submit_with_ideal(1, 5, 0b11, Some(0)).unwrap();
+    dispatch.submit_with_ideal(2, 5, 0b11, Some(1)).unwrap();
+    // Guest one entered the equal-priority FIFO first, but guest two prefers
+    // this worker. Ideal placement is the tie-break within one priority class.
+    let preferred = take(&dispatch, 1);
+    assert_eq!(preferred.id(), 2);
+    preferred.complete().unwrap();
+    let ordinary = take(&dispatch, 1);
+    assert_eq!(ordinary.id(), 1);
+    ordinary.complete().unwrap();
+
+    let priority = Dispatch::new(2).unwrap();
+    priority.submit_with_ideal(1, 0, 0b11, Some(1)).unwrap();
+    priority.submit_with_ideal(2, 10, 0b11, Some(0)).unwrap();
+    let high = take(&priority, 1);
+    assert_eq!(high.id(), 2);
+    high.complete().unwrap();
+}
+
+#[test]
+fn synchronized_affinity_redirects_a_woken_guest_to_an_eligible_worker() {
+    let dispatch = Dispatch::new(2).unwrap();
+    dispatch.submit(7, 0, 0b01).unwrap();
+    take(&dispatch, 0).block(None).unwrap();
+    assert!(dispatch.synchronize(7, 0, 0b10, Some(1)).unwrap());
+    assert_eq!(
+        dispatch.synchronize(7, 0, 0b100, None),
+        Err(DispatchError::InvalidAffinity)
+    );
+    dispatch.wake(7).unwrap();
+    assert!(matches!(
+        dispatch.claim(0, Instant::now()).unwrap(),
+        Claim::Timeout
+    ));
+    let retry = take(&dispatch, 1);
+    assert_eq!(retry.id(), 7);
+    retry.complete().unwrap();
+}
+
+#[test]
 fn native_workers_hold_distinct_guest_leases_at_the_same_time() {
     let dispatch = Arc::new(Dispatch::new(2).unwrap());
     for id in [10, 11] {

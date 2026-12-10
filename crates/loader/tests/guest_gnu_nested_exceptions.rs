@@ -97,6 +97,7 @@ fn gnu_nested_catch_rethrows_the_same_outer_object() {
                 imports,
                 20_000_000,
                 None,
+                None,
                 |event| events.push(event),
             );
 

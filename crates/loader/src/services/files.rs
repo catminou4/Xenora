@@ -1483,8 +1483,18 @@ pub(super) fn create_file_typed(
         );
         return Ok(handle);
     }
-    if let Some(path) = raw_path.filter(|path| path.starts_with("\\\\.\\pipe\\")) {
-        return super::named_pipes::open(state, teb, &path, access, disposition, flags);
+    if let Some(path) = raw_path
+        .as_deref()
+        .filter(|path| path.starts_with("\\\\.\\pipe\\"))
+    {
+        return super::named_pipes::open(state, teb, path, access, disposition, flags);
+    }
+    if let Some(path) = raw_path.filter(|path| {
+        const PREFIX: &str = "\\\\.\\mailslot\\";
+        path.get(..PREFIX.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(PREFIX))
+    }) {
+        return super::mailslots::open(state, teb, &path, access, share, disposition, flags);
     }
     if let Some(name) =
         package_name(state, memory, path_ptr, narrow).map_err(ExitReason::MemoryFault)?
@@ -1827,7 +1837,28 @@ pub(super) fn read_write_file_typed(
             state,
             teb,
             memory,
-            &endpoint,
+            handle,
+            endpoint,
+            buffer,
+            count,
+            transferred_out,
+            overlapped,
+            writing,
+        );
+    }
+    let mailslot_end = {
+        let objects = state.objects.lock().expect("guest object state");
+        match objects.owned_handle(handle, state.process_id) {
+            Some(GuestObject::Mailslot(endpoint)) => Some(Arc::clone(endpoint)),
+            _ => None,
+        }
+    };
+    if let Some(endpoint) = mailslot_end {
+        return super::mailslots::transfer(
+            state,
+            teb,
+            memory,
+            endpoint,
             buffer,
             count,
             transferred_out,
@@ -1846,6 +1877,27 @@ pub(super) fn read_write_file_typed(
         }
     };
     if let Some((pipe_state, is_write_end)) = pipe_end {
+        struct ClearSyncIo<'a> {
+            state: &'a ServicesState,
+            teb: u64,
+            clear: bool,
+        }
+        impl Drop for ClearSyncIo<'_> {
+            fn drop(&mut self) {
+                if self.clear {
+                    super::async_io::clear_sync_io_wait(self.state, self.teb);
+                }
+            }
+        }
+
+        if super::async_io::take_sync_io_cancellation(state, teb) {
+            return state.fail(teb, super::async_io::ERROR_OPERATION_ABORTED, 0);
+        }
+        let mut clear_sync_io = ClearSyncIo {
+            state,
+            teb,
+            clear: true,
+        };
         if overlapped != 0 {
             return state.fail(teb, ERROR_NOT_SUPPORTED, 0);
         }
@@ -1870,6 +1922,8 @@ pub(super) fn read_write_file_typed(
             }
             if pipe.buffer.len() + count > MAX_BYTES {
                 return if state.hooks.is_attached() {
+                    super::async_io::note_sync_io_wait(state, teb);
+                    clear_sync_io.clear = false;
                     Err(ExitReason::GuestBlocked)
                 } else {
                     state.fail(teb, ERROR_NOT_SUPPORTED, 0)
@@ -1892,6 +1946,8 @@ pub(super) fn read_write_file_typed(
                     return state.fail(teb, 232, 0);
                 }
                 return if state.hooks.is_attached() {
+                    super::async_io::note_sync_io_wait(state, teb);
+                    clear_sync_io.clear = false;
                     Err(ExitReason::GuestBlocked)
                 } else {
                     state.fail(teb, ERROR_NOT_SUPPORTED, 0)
@@ -2113,6 +2169,220 @@ pub(super) fn read_write_file_typed(
     } else {
         file.position
             .store(position + transferred as u64, Ordering::Relaxed);
+    }
+    Ok(1)
+}
+
+/// Move bytes through the synthetic regular-file backing store at one exact
+/// position. The caller owns overlapped-position selection and publication;
+/// this helper reports the Win32 error separately from fatal guest-memory
+/// faults so immediate and completion-routine forms share the same storage
+/// rules without sharing their notification semantics.
+fn regular_file_transfer_at(
+    state: &Arc<ServicesState>,
+    memory: &mut GuestMemory,
+    handle: u64,
+    buffer: u64,
+    count: usize,
+    position: u64,
+    writing: bool,
+) -> Result<Result<usize, u32>, ExitReason> {
+    let now = {
+        let objects = state.objects.lock().expect("guest object state");
+        objects.stamp_now()
+    };
+    let mut objects = state.objects.lock().expect("guest object state");
+    let super::ObjectState {
+        handles,
+        files,
+        file_times,
+        hardlinks,
+        package,
+        ..
+    } = &mut *objects;
+    let Some(GuestObject::File(file)) = handles.get(&handle) else {
+        return Ok(Err(ERROR_INVALID_HANDLE));
+    };
+    let required = if writing { WRITE } else { READ };
+    if file.access & required == 0 || file.directory || file.reparse {
+        return Ok(Err(ERROR_ACCESS_DENIED));
+    }
+    if is_nul_path(&file.path) {
+        return Ok(Ok(if writing { count } else { 0 }));
+    }
+    let packaged = is_package_key(&file.path);
+    let used = if writing && !packaged {
+        files_used_bytes(files)
+    } else {
+        0
+    };
+    let data = if packaged {
+        let Some(package) = package.as_ref() else {
+            return Ok(Err(ERROR_INVALID_HANDLE));
+        };
+        let content = if writing && count != 0 {
+            match position.checked_add(count as u64) {
+                Some(end) => package.reserve(&file.path, end),
+                None => Err(DISK_FULL),
+            }
+        } else {
+            package.storage(&file.path)
+        };
+        match content {
+            Ok(content) => content,
+            Err(error) => return Ok(Err(error)),
+        }
+    } else {
+        let Some(existing) = files.get(&file.path) else {
+            return Ok(Err(FILE_NOT_FOUND));
+        };
+        Arc::clone(existing)
+    };
+    let mut file_data = data.lock().expect("synthetic file");
+    let transferred = if writing {
+        if count == 0 {
+            0
+        } else {
+            let Some(end) = position
+                .checked_add(count as u64)
+                .filter(|end| *end <= MAX_LOGICAL_FILE_SIZE)
+            else {
+                return Ok(Err(DISK_FULL));
+            };
+            let _ = end;
+            let mut input = vec![0; count];
+            if buffer == 0 || memory.read_bytes(buffer, &mut input).is_err() {
+                return Ok(Err(ERROR_NOACCESS));
+            }
+            if !packaged
+                && storage_write_growth(&file_data, position, &input)
+                    > MAX_BYTES.saturating_sub(used)
+            {
+                return Ok(Err(DISK_FULL));
+            }
+            file_data
+                .write_at(position, &input)
+                .map_err(ExitReason::MemoryFault)?;
+            if !packaged {
+                let canonical = hardlinks
+                    .get(&file.path)
+                    .map_or(file.path.as_str(), String::as_str);
+                let times = file_times.entry(canonical.to_owned()).or_insert([now; 3]);
+                times[2] = now;
+            }
+            count
+        }
+    } else {
+        let available = file_data.len().saturating_sub(position);
+        let transferred = usize::try_from(available).unwrap_or(usize::MAX).min(count);
+        if transferred != 0 {
+            let mut output = vec![0; transferred];
+            file_data.read_at(position, &mut output);
+            if buffer == 0 || memory.write_bytes(buffer, &output).is_err() {
+                return Ok(Err(ERROR_NOACCESS));
+            }
+        }
+        transferred
+    };
+    drop(file_data);
+    Ok(Ok(transferred))
+}
+
+/// ReadFileEx/WriteFileEx. Named pipes retain genuinely pending operations;
+/// regular synthetic files transfer immediately at the explicit overlapped
+/// offset. Both forms deliver a non-null completion routine as an
+/// I/O-completion APC to the initiating thread.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn read_write_file_ex_typed(
+    state: &Arc<ServicesState>,
+    teb: u64,
+    memory: &mut GuestMemory,
+    handle: u64,
+    buffer: u64,
+    count: u32,
+    overlapped: u64,
+    completion_routine: u64,
+    writing: bool,
+) -> Result<u64, ExitReason> {
+    let count = count as usize;
+    if count > MAX_TRANSFER {
+        return state.fail(teb, ERROR_NOT_SUPPORTED, 0);
+    }
+    let named_end = {
+        let objects = state.objects.lock().expect("guest object state");
+        if matches!(
+            objects.handles.get(&handle),
+            Some(GuestObject::Pipe { .. } | GuestObject::NamedPipe(_))
+        ) && !objects.has_pipe_reference(handle, state.process_id)
+        {
+            return state.fail(teb, ERROR_INVALID_HANDLE, 0);
+        }
+        match objects.handles.get(&handle) {
+            Some(GuestObject::NamedPipe(endpoint)) => Some(Arc::clone(endpoint)),
+            _ => None,
+        }
+    };
+    if let Some(endpoint) = named_end {
+        return super::named_pipes::transfer_ex(
+            state,
+            teb,
+            memory,
+            handle,
+            endpoint,
+            buffer,
+            count,
+            overlapped,
+            completion_routine,
+            writing,
+        );
+    }
+    if overlapped == 0 || memory.check_write(overlapped, 32).is_err() {
+        return state.fail(teb, ERROR_NOACCESS, 0);
+    }
+    let (is_file, overlapped_file, has_iocp) = {
+        let objects = state.objects.lock().expect("guest object state");
+        match objects.handles.get(&handle) {
+            Some(GuestObject::File(file)) => (true, file.overlapped, file.completion.is_some()),
+            _ => (false, false, false),
+        }
+    };
+    if !is_file {
+        return state.fail(teb, ERROR_INVALID_HANDLE, 0);
+    }
+    if !overlapped_file || has_iocp {
+        return state.fail(teb, ERROR_INVALID_PARAMETER, 0);
+    }
+    if completion_routine != 0 && !super::apc::can_queue_io_completion(state, teb) {
+        return state.fail(teb, ERROR_NOT_ENOUGH_MEMORY, 0);
+    }
+    let position = memory
+        .read_u64(overlapped + 16)
+        .map_err(ExitReason::MemoryFault)?;
+    let transferred =
+        match regular_file_transfer_at(state, memory, handle, buffer, count, position, writing)? {
+            Ok(transferred) => transferred,
+            Err(error) => return state.fail(teb, error, 0),
+        };
+    memory
+        .write_u64(overlapped, 0)
+        .map_err(ExitReason::MemoryFault)?;
+    memory
+        .write_u64(overlapped + 8, transferred as u64)
+        .map_err(ExitReason::MemoryFault)?;
+    if completion_routine != 0 {
+        let queued = super::apc::queue_io_completion(
+            state,
+            teb,
+            completion_routine,
+            0,
+            transferred as u64,
+            overlapped,
+            0,
+        );
+        debug_assert!(
+            queued,
+            "the initiating thread exists and capacity was preflighted"
+        );
     }
     Ok(1)
 }
@@ -2721,7 +2991,12 @@ pub(super) fn get_file_type_typed(
         {
             Ok(3)
         } // FILE_TYPE_PIPE
-        Some(_) => Ok(0),                                                  // FILE_TYPE_UNKNOWN
+        Some(GuestObject::Mailslot(_))
+            if objects.owned_handle(handle, state.process_id).is_some() =>
+        {
+            Ok(3)
+        }
+        Some(_) => Ok(0), // FILE_TYPE_UNKNOWN
         None => state.fail(teb, ERROR_INVALID_HANDLE, 0),
     }
 }

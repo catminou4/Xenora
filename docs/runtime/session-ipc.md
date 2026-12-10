@@ -101,9 +101,44 @@ waiting, inspection and read-mode changes. When a client arrives before the
 server calls `ConnectNamedPipe`, the server receives `ERROR_PIPE_CONNECTED`
 (535). In nonblocking mode the first connect after disconnect succeeds;
 later calls while awaiting a client return `ERROR_PIPE_LISTENING` (536).
-Partial message reads report `ERROR_MORE_DATA` (234). Overlapped named-pipe connect and remote pipe collection options are
-unsupported. The model uses local memory and scheduler progress, without
-host sockets or remote pipe servers.
+Partial message reads report `ERROR_MORE_DATA` (234). `TransactNamedPipe`
+combines one message write and response read without duplicating the request
+across scheduler retries; `CallNamedPipeA/W` perform the documented
+wait/open/transact/close sequence for message pipes, including the numeric
+`NMPWAIT_NOWAIT`, default, finite and infinite availability modes. Overlapped
+connect, read, write and transaction operations are represented by the bounded
+pending-I/O registry described in `docs/interfaces.md`; remote pipe collection
+options remain unsupported. The model uses local memory and scheduler progress,
+without host sockets or remote pipe servers.
+
+## Mailslots
+
+Local mailslots use the `\\.\mailslot\...` namespace. Names are compared
+case-insensitively, limited to 256 UTF-16 code units and may contain pseudo
+directories. A live local name has one server queue, as documented for
+`CreateMailslot`; duplicated server handles share that queue, while a second
+independent server fails with `ERROR_ALREADY_EXISTS` (183). After final server
+closure an old client remains bound to the deleted instance rather than a later
+server reusing the name. Clients open the
+same local name through `CreateFileA/W` using `GENERIC_WRITE`, `OPEN_EXISTING`
+and `FILE_SHARE_READ`.
+
+Client `WriteFile` calls queue complete datagrams atomically in FIFO order,
+including empty datagrams. Server `ReadFile` calls consume one datagram at a
+time. A short read fails with `ERROR_INSUFFICIENT_BUFFER` (122) without
+consuming the datagram. `GetMailslotInfo` exposes the maximum message size,
+next size, queued count and current timeout; `SetMailslotInfo` updates the
+timeout. Empty reads use the scheduler for finite and infinite waits and wake
+when a datagram is written; finite expiry reports `ERROR_SEM_TIMEOUT` (121)
+and a zero timeout returns immediately. Detached unscheduled finite waits fail
+closed as unsupported.
+
+The implementation admits 128 live local names, 1,024 messages per slot and
+1 MiB per message or queue. Remote machine, domain and `\\*` broadcast
+collection are not modeled. Overlapped mailslot I/O, security descriptors and
+inheritance fidelity remain unsupported. Runtime integration coverage passed
+locally for narrow and wide round trips, validation failures, finite timeout
+expiry and writer wakeup at cooperative scheduler quanta 1 and 64.
 
 Anonymous and named pipe endpoint lifetime includes retained guest handle and
 CRT descriptor references, including redirected child standard handles.
@@ -149,5 +184,9 @@ Public API references used for the model:
 - [Job object information classes](https://learn.microsoft.com/en-us/windows/win32/api/jobapi2/nf-jobapi2-setinformationjobobject)
 - [`JOBOBJECT_BASIC_ACCOUNTING_INFORMATION`](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-jobobject_basic_accounting_information)
 - [Named pipes](https://learn.microsoft.com/en-us/windows/win32/ipc/named-pipes)
+- [Mailslots](https://learn.microsoft.com/en-us/windows/win32/ipc/mailslots)
+- [`CreateMailslotW`](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-createmailslotw)
+- [`GetMailslotInfo`](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-getmailslotinfo)
+- [`SetMailslotInfo`](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-setmailslotinfo)
 - [`ConnectNamedPipe`](https://learn.microsoft.com/en-us/windows/win32/api/namedpipeapi/nf-namedpipeapi-connectnamedpipe)
 - [`TerminateProcess`](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-terminateprocess)
