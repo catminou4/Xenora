@@ -463,25 +463,22 @@ fn create_reading(
     shared: &Arc<Mutex<Shared>>,
     memory: &mut GameMemory,
     reading: xenora_gameinput::InputReading,
-) -> Result<u64, ExitReason> {
-    let existing = {
+) -> Result<Option<u64>, ExitReason> {
+    {
         let shared = lock(shared);
-        shared
-            .reading_objects
-            .get(&reading.sequence.0)
-            .copied()
-            .filter(|address| shared.objects.contains_key(address))
-    };
-    if let Some(address) = existing {
-        return Ok({
-            addref(shared, address);
-            address
-        });
+        let live = shared
+            .objects
+            .values()
+            .filter(|object| matches!(object.kind, ObjectKind::Reading(_)))
+            .count();
+        if live >= 128 {
+            return Ok(None);
+        }
     }
     let sequence = reading.sequence.0;
     let address = allocate_object(shared, memory, 1, ObjectKind::Reading(reading), 0)?;
     lock(shared).reading_objects.insert(sequence, address);
-    Ok(address)
+    Ok(Some(address))
 }
 
 fn choose_reading(
@@ -582,7 +579,7 @@ fn input_method(
                 } else {
                     let Some(device) = is_device(&shared, device_address) else {
                         zero(memory, output, 0);
-                        return Ok(INVALID);
+                        return Ok(DISCONNECTED);
                     };
                     if device_status(&state.gameinput, device) == 0 {
                         zero(memory, output, 0);
@@ -590,6 +587,10 @@ fn input_method(
                     }
                     Some(device)
                 };
+                if kinds == 0 {
+                    zero(memory, output, 0);
+                    return Ok(INVALID);
+                }
                 let relation = match slot {
                     4 => 0,
                     5 => 1,
@@ -601,7 +602,10 @@ fn input_method(
                     zero(memory, output, 0);
                     return Ok(READING_NOT_FOUND);
                 };
-                let reading_object = create_reading(&shared, memory, reading)?;
+                let Some(reading_object) = create_reading(&shared, memory, reading)? else {
+                    zero(memory, output, 0);
+                    return Ok(OOM);
+                };
                 out(memory, output, reading_object)?;
                 Ok(0)
             }
@@ -1204,7 +1208,7 @@ impl DispatchTask {
                 entry,
                 reading,
             } => {
-                let object = create_reading(&self.shared, memory, reading)?;
+                let object = create_reading(&self.shared, memory, reading)?.unwrap_or(0);
                 self.active_object = Some(object);
                 self.active = Some(next);
                 Ok(CallbackStep::Call {
