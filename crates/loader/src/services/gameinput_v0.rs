@@ -342,13 +342,7 @@ fn device_status(host: &xenora_gameinput::GameInputHost, id: xenora_gameinput::D
     if !device.connected {
         return 0;
     }
-    STATUS_CONNECTED
-        | STATUS_INPUT_ENABLED
-        | if device.kind == xenora_gameinput::DeviceKind::Gamepad {
-            STATUS_OUTPUT_ENABLED
-        } else {
-            0
-        }
+    STATUS_CONNECTED | STATUS_INPUT_ENABLED
 }
 
 fn write_device_info(

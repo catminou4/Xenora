@@ -360,7 +360,7 @@ fn reading_devices_expose_bounded_info_and_find_device_from_id() {
     assert_ne!(device, 0);
     assert_eq!(
         input(&mut h, "DeviceGetDeviceStatus", [device, 0, 0, 0]),
-        1 | 2 | 4
+        1 | 2
     );
     let info = input(&mut h, "DeviceGetDeviceInfo", [device, 0, 0, 0]);
     assert_ne!(info, 0);
@@ -382,7 +382,7 @@ fn reading_devices_expose_bounded_info_and_find_device_from_id() {
     assert_ne!(found, 0);
     assert_eq!(
         input(&mut h, "DeviceGetDeviceStatus", [found, 0, 0, 0]),
-        1 | 2 | 4
+        1 | 2
     );
     h.memory
         .write_u64(OUT, 0)
