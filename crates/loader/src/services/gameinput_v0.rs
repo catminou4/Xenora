@@ -652,6 +652,7 @@ fn input_method(
                     return Ok(POINTER);
                 }
                 validate_output_overlap(&shared, output, 8)?;
+                memory.validate_access(output, 8, "write").map_err(fault)?;
                 if slot != 4 && slot != 7 && validate_reading_object(&shared, a.rdx).is_none() {
                     zero(memory, output, 0);
                     return Ok(INVALID);
@@ -990,6 +991,7 @@ fn reading_method(
                     return Err(LIMIT);
                 }
                 validate_output_overlap(&shared, a.rdx, 8)?;
+                memory.validate_access(a.rdx, 8, "write").map_err(fault)?;
                 let device = create_device(&shared, &state, memory, reading.device)?;
                 out(memory, a.rdx, device)?;
                 Ok(0)
