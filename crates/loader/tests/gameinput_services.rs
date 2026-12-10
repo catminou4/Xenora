@@ -121,7 +121,7 @@ fn gamepad_keyboard_and_mouse_readings_reach_the_guest_abi() {
     assert_ne!(reading, 0);
     assert_eq!(
         input(&mut h, "ReadingGetInputKind", [reading, 0, 0, 0]) as u32,
-        0x4000e
+        0x40000
     );
     assert_eq!(
         input(

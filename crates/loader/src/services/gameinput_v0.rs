@@ -166,8 +166,12 @@ fn input_kind(kind: xenora_gameinput::DeviceKind) -> u32 {
 }
 
 fn reading_kind(reading: &xenora_gameinput::InputReading) -> u32 {
+    // A reading reports exactly one kind — the device union composition
+    // belongs to supportedInput, not to the reading itself. The wave lineage
+    // returned the bare kind here; the composite was a merge-repair artifact
+    // that broke the witness contract.
     match reading.state {
-        xenora_gameinput::InputState::Gamepad(_) => KIND_GAMEPAD | KIND_CONTROLLER,
+        xenora_gameinput::InputState::Gamepad(_) => KIND_GAMEPAD,
         xenora_gameinput::InputState::Keyboard(_) => KIND_KEYBOARD,
         xenora_gameinput::InputState::Mouse(_) => KIND_MOUSE,
     }
