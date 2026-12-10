@@ -48,7 +48,7 @@ pub(crate) struct TokenState {
     sequence: u32,
     primary: Option<SharedToken>,
     handles: BTreeMap<u64, Entry>,
-    impersonation: BTreeMap<u32, SharedToken>,
+    impersonation: BTreeMap<u64, SharedToken>,
 }
 
 impl TokenState {
@@ -77,8 +77,8 @@ impl TokenState {
         Ok(entry.clone())
     }
 
-    fn effective(&mut self, pid: u32, thread: u32) -> Result<SharedToken, u32> {
-        match self.impersonation.get(&thread) {
+    fn effective(&mut self, pid: u32, teb: u64) -> Result<SharedToken, u32> {
+        match self.impersonation.get(&teb) {
             Some(token) => Ok(token.clone()),
             None => self.primary(pid),
         }
@@ -126,8 +126,8 @@ impl TokenState {
         self.handles.remove(&handle).is_some()
     }
 
-    pub(crate) fn retire_thread(&mut self, thread: u32) {
-        self.impersonation.remove(&thread);
+    pub(crate) fn retire_thread(&mut self, teb: u64) {
+        self.impersonation.remove(&teb);
     }
 }
 
@@ -206,13 +206,13 @@ fn thread_for_handle(
     teb: u64,
     handle: u64,
     rights: u32,
-) -> Result<u32, u32> {
+) -> Result<u64, u32> {
     if handle == CURRENT_THREAD {
-        return Ok(state.thread_id_of(teb));
+        return Ok(teb);
     }
     let objects = state.objects.lock().expect("guest objects");
     match objects.owned_handle(handle, state.process_id) {
-        Some(GuestObject::Thread(access)) if access & rights != 0 => Ok(state.thread_id),
+        Some(GuestObject::Thread(access)) if access & rights != 0 => Ok(teb),
         Some(GuestObject::Waitable {
             state: object,
             access,
@@ -223,7 +223,14 @@ fn thread_for_handle(
                     id,
                     exit_code: None,
                     ..
-                } => Ok(*id),
+                } => state
+                    .threads
+                    .lock()
+                    .expect("guest thread table")
+                    .threads
+                    .get(id)
+                    .map(|thread| thread.teb)
+                    .ok_or(INVALID_HANDLE),
                 _ => Err(INVALID_HANDLE),
             }
         }
@@ -298,7 +305,7 @@ pub(crate) fn open_thread_token(
         return failure(context, 1347);
     }
     if open_as_self == 0 {
-        let caller = context.state.thread_id_of(context.teb);
+        let caller = context.teb;
         let current = context
             .state
             .security_tokens
@@ -662,13 +669,12 @@ pub(crate) fn check_token_membership(
         return failure(context, NOACCESS);
     }
     let value = if handle == 0 {
-        let thread = context.state.thread_id_of(context.teb);
         context
             .state
             .security_tokens
             .lock()
             .expect("guest tokens")
-            .effective(context.state.process_id, thread)
+            .effective(context.state.process_id, context.teb)
     } else {
         entry(context, handle, QUERY).map(|entry| entry.value)
     };
@@ -726,7 +732,7 @@ pub(crate) fn revert_to_self(context: &mut ServiceContext<'_>) -> Outcome {
 }
 
 pub(crate) fn impersonate_self(context: &mut ServiceContext<'_>, impersonation: u64) -> Outcome {
-    let thread = context.state.thread_id_of(context.teb);
+    let thread = context.teb;
     let result = (|| {
         let level = level(impersonation)?;
         let mut table = context.state.security_tokens.lock().expect("guest tokens");
@@ -749,7 +755,7 @@ pub(crate) fn impersonate_self(context: &mut ServiceContext<'_>, impersonation: 
 }
 
 pub(crate) fn impersonate_logged_on_user(context: &mut ServiceContext<'_>, handle: u64) -> Outcome {
-    let thread = context.state.thread_id_of(context.teb);
+    let thread = context.teb;
     let result = (|| {
         let mut table = context.state.security_tokens.lock().expect("guest tokens");
         let entry = table.get(handle, QUERY)?;

@@ -827,7 +827,7 @@ impl ServicesState {
         self.security_tokens
             .lock()
             .expect("guest tokens")
-            .retire_thread(id);
+            .retire_thread(thread.teb);
         self.retire_thread_last_error(thread.teb);
         self.com().retire_thread(thread.teb);
         self.tokens208
