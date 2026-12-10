@@ -124,9 +124,14 @@ fn address_cases(build: &mut Build) {
     for length in [1, 3, 5, 32, 33, 64] {
         let input = buffer(length);
         for &(offset, soffset) in offsets {
-            for width in [1, 2, 4] {
+            // Widths 8 and 16 exist on gfx1030 (guide Tables 73/74 assign
+            // opcodes 11/12); the alignment rule of table 27 caps at a
+            // multiple of four for four or more words, so 12 and 20 exercise
+            // the guide's exact boundary. Destinations stay inside s105 for
+            // the width they test.
+            for (width, destinations) in [(1, [8, 100]), (2, [8, 100]), (4, [8, 100]), (8, [12, 96]), (16, [28, 88])] {
                 for observed in 0..width {
-                    for dst in [8, 100] {
+                    for dst in destinations {
                         let mut code = Vec::new();
                         for index in 0..width {
                             code.extend(s_mov(dst + index, old_value(index)));
@@ -411,8 +416,6 @@ fn rejections() -> Vec<Rejection> {
         ("x2 odd", load(2, 9, 0, NULL)),
         ("x4 pair", load(4, 10, 0, NULL)),
         ("x4 past s105", load(4, 104, 0, NULL)),
-        ("x8", [0x3d << 26 | 11 << 18 | 8 << 6, w1]),
-        ("x16", [0x3d << 26 | 12 << 18 | 8 << 6, w1]),
         ("s_load_dword", [0x3d << 26 | 8 << 6, w1]),
         ("s_load_dwordx2", [0x3d << 26 | 1 << 18 | 8 << 6, w1]),
         ("the output binding", [w0 | 2, w1]),

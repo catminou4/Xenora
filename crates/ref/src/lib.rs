@@ -3721,7 +3721,7 @@ pub fn decode(code: &[u8]) -> Result<Vec<DecodedInstruction>, ReferenceError> {
             }
             [0x70, 0x3f, 0x8c, 0xbf, ..] => (Op::WaitRead, 4),
             [0x7f, 0xc0, 0x8c, 0xbf, ..] => (Op::WaitScalar, 4),
-            [_, _, 0x20 | 0x24 | 0x28, 0xf4] => {
+            [_, _, 0x20 | 0x24 | 0x28 | 0x2c | 0x30, 0xf4] => {
                 return Err(error(offset, "truncated scalar load"));
             }
             // SMEM (guide 13.2.1): byte 3 is the encoding and opcode bits 6-7,
@@ -3730,7 +3730,7 @@ pub fn decode(code: &[u8]) -> Result<Vec<DecodedInstruction>, ReferenceError> {
             [
                 low,
                 middle @ 0..=0x1f,
-                opcode @ (0x20 | 0x24 | 0x28),
+                opcode @ (0x20 | 0x24 | 0x28 | 0x2c | 0x30),
                 0xf4,
                 first,
                 second,
@@ -3738,10 +3738,14 @@ pub fn decode(code: &[u8]) -> Result<Vec<DecodedInstruction>, ReferenceError> {
                 selector,
                 ..,
             ] if low & 1 == 0 && selector & 1 == 0 => {
-                let dwords = 1 << ((opcode >> 2) & 3);
+                // Opcode byte bits 2-7 are the SMEM op: 8, 9, 10, 11, 12 map
+                // to widths 1, 2, 4, 8, 16 (guide Tables 73/74).
+                let dwords = 1u8 << ((opcode >> 2) - 8);
                 let data = (middle << 2) | (low >> 6);
                 let resource = (low & 0x3f) * 2;
-                if data % dwords != 0 || data + dwords > 106 || resource > 100 {
+                // Guide table 27: two dwords need an even register, four or
+                // more need a multiple of four — never a multiple of width.
+                if data % dwords.min(4) != 0 || data + dwords > 106 || resource > 100 {
                     return Err(error(offset, "unsupported scalar load registers"));
                 }
                 let register = match selector >> 1 {
