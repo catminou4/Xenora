@@ -2259,6 +2259,19 @@ pub fn disable_thread_library_calls(
 }
 
 pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
+    // PHOENIX 186: The closed-world runtime has no host shell broker.
+    // Reject external launches with the documented ShellExecute error, not
+    // a fake HINSTANCE or an attempt to execute arbitrary host applications.
+    if !registry.has_binding("shell32.dll", "ShellExecuteW") {
+        let shell_state = Arc::clone(state);
+        registry.register_with_status(
+            "shell32.dll",
+            "ShellExecuteW",
+            ServiceStatus::Partial,
+            move |_, cpu, _| shell_state.fail(cpu.gs_base, 5, 5u64),
+        );
+    }
+
     let modules = registry.module_catalog.clone();
     state.set_thread_module_catalog(modules.clone());
     let catalog = |modules: &ModuleCatalog| modules.clone();
