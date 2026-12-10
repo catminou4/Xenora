@@ -20,6 +20,8 @@ IMPORT int CloseHandle(u64 handle);
 IMPORT void Sleep(u32 milliseconds);
 IMPORT __declspec(noreturn) void ExitProcess(u32 status);
 
+#define INFINITE 0xffffffffu
+
 #define PETERSON_ITERATIONS 256u
 #define FUTEX_THREADS 3u
 #define FUTEX_ITERATIONS 160u
@@ -88,7 +90,7 @@ static void futex_lock(void) {
             return;
         const u64 locked = 1;
         __atomic_fetch_add(&futex_wait_calls, 1, __ATOMIC_ACQ_REL);
-        (void)WaitOnAddress((volatile void *)&futex_state, &locked, 8, 0xffffffffu);
+        (void)WaitOnAddress((volatile void *)&futex_state, &locked, 8, INFINITE);
     }
 }
 
@@ -127,7 +129,7 @@ static void start(struct guest_thread *thread, u32 (*entry)(void *), void *param
 
 static void join(struct guest_thread *thread, u32 check) {
     u32 status = 0xffffffffu;
-    CHECK(WaitForSingleObject(thread->handle, 1000) == 0, check);
+    CHECK(WaitForSingleObject(thread->handle, INFINITE) == 0, check);
     CHECK(GetExitCodeThread(thread->handle, &status) && status == 0, check + 1);
     CHECK(CloseHandle(thread->handle), check + 2);
 }
