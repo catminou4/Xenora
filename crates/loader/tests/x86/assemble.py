@@ -166,6 +166,7 @@ def cases():
             "cbw", "cwde", "cdqe", "cwd", "cdq", "cqo", "clc", "stc", "cmc", "lahf", "sahf",
             "nop", "endbr32", "endbr64", "cpuid", "rdtsc", "rdtscp", "nop dword ptr [rax + 8]", "pause", "lfence", "mfence", "sfence", "fninit",
             *[f"{name} {mem(8)}" for name in ("prefetchnta", "prefetcht0", "prefetcht1", "prefetcht2")],
+            *[f"{name} {mem(8)}" for name in ("clwb", "clflushopt")],
             f"movnti {mem(32)}, ebx", f"movnti {mem(64)}, rbx",
             f"movnti {mem(32)}, r9d", f"movnti {mem(64)}, r14", "push r9", "push rbx", "push -5", "push 0x12345678",
             f"push {mem(64)}", "pop rbx", "pop r12", f"pop {mem(64)}", "leave",
