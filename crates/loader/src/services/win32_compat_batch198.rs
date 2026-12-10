@@ -356,25 +356,15 @@ pub(super) fn register(r: &mut ImportRegistry, state: &Arc<ServicesState>) {
         "api-ms-win-core-processthreads-l1-1-0.dll",
         "OpenThreadToken",
         move |a, c, m| {
-            if a.rcx == CURRENT_THREAD {
-                return super::win32_compat_batch208::open_current(&st, a, c.gs_base, m);
-            }
-            if a.r9 == 0 || !m.can_write(a.r9, 8) {
-                return st.fail(c.gs_base, 998, 0);
-            }
-            let valid = a.rcx == CURRENT_THREAD
-                || matches!(
-                    st.objects
-                        .lock()
-                        .expect("guest object state")
-                        .handles
-                        .get(&a.rcx),
-                    Some(GuestObject::Thread(_))
-                );
-            if !valid {
-                return st.fail(c.gs_base, 6, 0);
-            } // This model has no impersonation tokens; never mint one here.
-            st.fail(c.gs_base, 1008, 0)
+            // The batch198 model predated impersonation and refused here; the
+            // canonical token table implements the full contract, including
+            // impersonation surviving the source handle's close.
+            let mut context = crate::runtime::ServiceContext {
+                state: &st,
+                teb: c.gs_base,
+                memory: m,
+            };
+            super::advapi::token_state::open_thread_token(&mut context, a.rcx, a.rdx, a.r8, a.r9)
         }
     );
     let st = Arc::clone(state);
