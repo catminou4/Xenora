@@ -324,7 +324,7 @@ fn build_chain_core208(
     );
     Ok(p)
 }
-fn free_context(
+pub(super) fn free_context(
     s: &ServicesState,
     teb: u64,
     m: &mut GuestMemory,
@@ -715,17 +715,7 @@ pub(super) fn register_batch198(r: &mut ImportRegistry, s: &Arc<ServicesState>) 
             "crypt32.dll",
             "CertDuplicateCertificateContext",
             ServiceStatus::Partial,
-            move |a, c, m| {
-                let mut t = st.phoenix_certificates.lock().expect("guest certificates");
-                let Some(cert) = t.certs.get_mut(&a.rcx) else {
-                    return st.fail(c.gs_base, 87, 0);
-                };
-                if !intact(m, a.rcx, cert) || cert.refs == u32::MAX {
-                    return st.fail(c.gs_base, 87, 0);
-                }
-                cert.refs += 1;
-                Ok(a.rcx)
-            },
+            move |a, c, m| duplicate_context200(&st, c.gs_base, m, a.rcx),
         );
     }
     // CertCompareCertificate compares issuer and serial, not certificate trust.
@@ -799,6 +789,120 @@ impl ServicesState {
         true
     }
 }
+pub(super) fn is_phoenix_cert(st: &ServicesState, p: u64) -> bool {
+    st.phoenix_certificates
+        .lock()
+        .expect("guest certificates")
+        .certs
+        .contains_key(&p)
+}
+
+pub(super) fn duplicate_context200(
+    st: &ServicesState,
+    teb: u64,
+    m: &GuestMemory,
+    p: u64,
+) -> Result<u64, ExitReason> {
+    let mut t = st.phoenix_certificates.lock().expect("guest certificates");
+    let Some(cert) = t.certs.get_mut(&p) else {
+        return st.fail(teb, 87, 0);
+    };
+    if !intact(m, p, cert) || cert.refs == u32::MAX {
+        return st.fail(teb, 87, 0);
+    }
+    cert.refs += 1;
+    Ok(p)
+}
+
+pub(super) fn cert_close_store200(
+    st: &ServicesState,
+    teb: u64,
+    store: u64,
+    flags: u64,
+) -> Result<u64, ExitReason> {
+    if flags != 0 {
+        return st.fail(teb, 50, 0);
+    }
+    if st
+        .phoenix_certificates
+        .lock()
+        .expect("guest certificates")
+        .store_handles200
+        .remove(&store)
+        .is_some()
+    {
+        Ok(1)
+    } else {
+        st.fail(teb, 6, 0)
+    }
+}
+
+pub(super) fn is_store200(st: &ServicesState, handle: u64) -> bool {
+    st.phoenix_certificates
+        .lock()
+        .expect("guest certificates")
+        .store_handles200
+        .contains_key(&handle)
+}
+
+pub(super) fn cert_find_in_store200(
+    st: &ServicesState,
+    teb: u64,
+    m: &mut GuestMemory,
+    store: u64,
+    encoding: u64,
+    find_flags: u64,
+    find_type: u64,
+    para: u64,
+    prev: u64,
+) -> Result<u64, ExitReason> {
+    let mut t = st.phoenix_certificates.lock().expect("guest certificates");
+    let Some(name) = t.store_handles200.get(&store).cloned() else {
+        return st.fail(teb, 6, 0);
+    };
+    let members = t.stores200.get(&name).cloned().unwrap_or_default();
+    if prev != 0 {
+        if !members.contains(&prev)
+            || !t
+                .certs
+                .get(&prev)
+                .is_some_and(|v| v.refs > 0 && intact(m, prev, v))
+        {
+            return st.fail(teb, 87, 0);
+        }
+        t.certs.get_mut(&prev).unwrap().refs -= 1;
+        release_if_unused(&mut t, m, prev)?;
+    }
+    if encoding as u32 & 1 == 0 || find_flags != 0 {
+        return st.fail(teb, 87, 0);
+    }
+    let hash = match find_type as u32 {
+        0 => None,
+        0x10000 => {
+            if para == 0 || m.read_u32(para).map_err(fault)? != 20 {
+                return st.fail(teb, 87, 0);
+            }
+            let ptr = m.read_u64(at(para, 8)?).map_err(fault)?;
+            let mut b = [0; 20];
+            m.read_bytes(ptr, &mut b).map_err(fault)?;
+            Some(b)
+        }
+        _ => return st.fail(teb, 50, 0),
+    };
+    let found = members.into_iter().filter(|p| *p > prev).find(|p| {
+        t.certs.get(p).is_some_and(|v| {
+            intact(m, *p, v)
+                && v.refs < u32::MAX
+                && hash.is_none_or(|h| sha1::Sha1::digest(&v.der)[..] == h[..])
+        })
+    });
+    let Some(p) = found else {
+        return st.fail(teb, 0x80092004, 0);
+    };
+    t.certs.get_mut(&p).unwrap().refs += 1;
+    Ok(p)
+}
+
 pub(super) fn register_stores200(r: &mut ImportRegistry, s: &Arc<ServicesState>) {
     macro_rules! bind {
         ($n:expr,$f:expr) => {
@@ -848,71 +952,13 @@ pub(super) fn register_stores200(r: &mut ImportRegistry, s: &Arc<ServicesState>)
     });
     let st = Arc::clone(s);
     bind!("CertCloseStore", move |a, c, _| {
-        if a.rdx != 0 {
-            return st.fail(c.gs_base, 50, 0);
-        }
-        if st
-            .phoenix_certificates
-            .lock()
-            .expect("guest certificates")
-            .store_handles200
-            .remove(&a.rcx)
-            .is_some()
-        {
-            Ok(1)
-        } else {
-            st.fail(c.gs_base, 6, 0)
-        }
+        cert_close_store200(&st, c.gs_base, a.rcx, a.rdx)
     });
     let st = Arc::clone(s);
     bind!("CertFindCertificateInStore", move |a, c, m| {
         let para = a.get(4, m).map_err(fault)?;
         let prev = a.get(5, m).map_err(fault)?;
-        let mut t = st.phoenix_certificates.lock().expect("guest certificates");
-        let Some(name) = t.store_handles200.get(&a.rcx).cloned() else {
-            return st.fail(c.gs_base, 6, 0);
-        };
-        let members = t.stores200.get(&name).cloned().unwrap_or_default();
-        if prev != 0 {
-            if !members.contains(&prev)
-                || !t
-                    .certs
-                    .get(&prev)
-                    .is_some_and(|v| v.refs > 0 && intact(m, prev, v))
-            {
-                return st.fail(c.gs_base, 87, 0);
-            }
-            t.certs.get_mut(&prev).unwrap().refs -= 1;
-            release_if_unused(&mut t, m, prev)?;
-        }
-        if a.rdx as u32 & 1 == 0 || a.r8 != 0 {
-            return st.fail(c.gs_base, 87, 0);
-        }
-        let hash = match a.r9 as u32 {
-            0 => None,
-            0x10000 => {
-                if para == 0 || m.read_u32(para).map_err(fault)? != 20 {
-                    return st.fail(c.gs_base, 87, 0);
-                }
-                let ptr = m.read_u64(at(para, 8)?).map_err(fault)?;
-                let mut b = [0; 20];
-                m.read_bytes(ptr, &mut b).map_err(fault)?;
-                Some(b)
-            }
-            _ => return st.fail(c.gs_base, 50, 0),
-        };
-        let found = members.into_iter().filter(|p| *p > prev).find(|p| {
-            t.certs.get(p).is_some_and(|v| {
-                intact(m, *p, v)
-                    && v.refs < u32::MAX
-                    && hash.is_none_or(|h| sha1::Sha1::digest(&v.der)[..] == h[..])
-            })
-        });
-        let Some(p) = found else {
-            return st.fail(c.gs_base, 0x80092004, 0);
-        };
-        t.certs.get_mut(&p).unwrap().refs += 1;
-        Ok(p)
+        cert_find_in_store200(&st, c.gs_base, m, a.rcx, a.rdx, a.r8, a.r9, para, prev)
     });
 }
 

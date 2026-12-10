@@ -5533,6 +5533,16 @@ pub(crate) mod handlers {
         store: u64,
         flags: u32,
     ) -> Outcome<bool> {
+        // Batch200 system-store handles close through their own table.
+        if super::phoenix_cert_wnf::is_store200(context.state, store) {
+            return super::phoenix_cert_wnf::cert_close_store200(
+                context.state,
+                context.teb,
+                store,
+                u64::from(flags),
+            )
+            .map(|v| v != 0);
+        }
         super::crypt32::cert_close_store_typed(
             context.state,
             context.memory,
@@ -5592,6 +5602,22 @@ pub(crate) mod handlers {
         find_para: u64,
         prev: u64,
     ) -> Outcome<u64> {
+        // System stores opened through the batch200 surface live in their
+        // own certificate tables; answer those handles there and leave the
+        // typed store implementation to the handles it created.
+        if super::phoenix_cert_wnf::is_store200(context.state, store) {
+            return super::phoenix_cert_wnf::cert_find_in_store200(
+                context.state,
+                context.teb,
+                context.memory,
+                store,
+                u64::from(encoding),
+                u64::from(find_flags),
+                u64::from(find_type),
+                find_para,
+                prev,
+            );
+        }
         super::crypt32::cert_find_certificate_in_store_typed(
             context.state,
             context.memory,
@@ -5610,6 +5636,14 @@ pub(crate) mod handlers {
         context: &mut ServiceContext<'_>,
         cert_context: u64,
     ) -> Outcome<u64> {
+        if super::phoenix_cert_wnf::is_phoenix_cert(context.state, cert_context) {
+            return super::phoenix_cert_wnf::duplicate_context200(
+                context.state,
+                context.teb,
+                context.memory,
+                cert_context,
+            );
+        }
         super::crypt32::cert_duplicate_certificate_context_typed(
             context.state,
             context.teb,
@@ -5622,6 +5656,17 @@ pub(crate) mod handlers {
         context: &mut ServiceContext<'_>,
         cert_context: u64,
     ) -> Outcome<bool> {
+        // Certificates provisioned or opened through the phoenix surface are
+        // reference-counted in their own table, never in the crypt32 one.
+        if super::phoenix_cert_wnf::is_phoenix_cert(context.state, cert_context) {
+            return super::phoenix_cert_wnf::free_context(
+                context.state,
+                context.teb,
+                context.memory,
+                cert_context,
+            )
+            .map(|v| v != 0);
+        }
         super::crypt32::cert_free_certificate_context_typed(
             context.state,
             context.memory,
@@ -9307,19 +9352,22 @@ pub(crate) mod handlers {
             return Ok(true);
         }
         let mut objects = context.state.objects.lock().expect("guest object state");
-        if !matches!(handle, CURRENT_PROCESS | CURRENT_THREAD)
-            && objects
-                .owned_handle(handle, context.state.process_id)
-                .is_none()
-        {
-            return context.state.fail(context.teb, ERROR_INVALID_HANDLE, false);
-        }
+        // Power-request handles live only in their own table, never in the
+        // generic handle maps, so they must be answered before the generic
+        // ownership gate; the branch performs its own ownership check.
         if let Some((owner, _)) = objects.power_requests200.get(&handle) {
             if *owner != context.state.process_id {
                 return context.state.fail(context.teb, ERROR_INVALID_HANDLE, false);
             }
             objects.power_requests200.remove(&handle);
             return Ok(true);
+        }
+        if !matches!(handle, CURRENT_PROCESS | CURRENT_THREAD)
+            && objects
+                .owned_handle(handle, context.state.process_id)
+                .is_none()
+        {
+            return context.state.fail(context.teb, ERROR_INVALID_HANDLE, false);
         }
         if matches!(objects.handles.get(&handle), Some(GuestObject::Search(_))) {
             return context.state.fail(context.teb, ERROR_INVALID_HANDLE, false);
