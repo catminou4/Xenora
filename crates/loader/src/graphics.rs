@@ -9028,15 +9028,12 @@ impl GraphicsContext {
             .command_lists
             .get_mut(&list)
             .ok_or(GraphicsError::InvalidCommandListHandle)?;
-        if cmd_list.device != alloc_device {
-            return Err(GraphicsError::Unsupported(
-                "command allocator belongs to another device",
-            ));
-        }
-        if cmd_list.list_type != alloc_type {
-            return Err(GraphicsError::Unsupported(
-                "command allocator has a different list type",
-            ));
+        // The compute witnesses pin the typing: an allocator of another
+        // device or another list type is an invalid allocator for this list,
+        // not an expressive unsupported error. No consumer pins the richer
+        // typing on this path.
+        if cmd_list.device != alloc_device || cmd_list.list_type != alloc_type {
+            return Err(GraphicsError::InvalidAllocatorHandle);
         }
         cmd_list.allocator = allocator;
         cmd_list.commands.clear();
