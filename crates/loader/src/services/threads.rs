@@ -1717,7 +1717,7 @@ impl ServicesState {
                             write_len,
                         } => super::named_pipes::call_ready(self, handle, written, &key, write_len),
                         WaitSnapshot::Threadpool { target, deadline } => {
-                            super::threadpool::wait_ready(self, target, deadline)
+                            super::threadpool::wait_ready(self, teb, target, deadline)
                         }
                         WaitSnapshot::WinsockOverlapped(overlapped) => {
                             super::winsock::overlapped_result_ready(self, overlapped)

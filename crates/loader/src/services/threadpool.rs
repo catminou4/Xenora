@@ -38,6 +38,7 @@ const ENVIRON_VERSION: u32 = 3;
 const TP_CALLBACK_PRIORITY_NORMAL: u32 = 1;
 const TP_WAIT_TARGET_TIMER: u8 = 1;
 const TP_WAIT_TARGET_IO: u8 = 2;
+const TP_WAIT_TARGET_WAIT: u8 = 3;
 
 #[derive(Clone, Copy, Debug)]
 struct Environment {
@@ -1970,8 +1971,39 @@ fn start_timer_wait(
     }
 }
 
+/// Non-consuming readiness of one wait-object drain. This mirrors the
+/// zero-time object probe and timeout branch of `pop_wait_ready`; mutation to
+/// a different timeout is also progress because the drain must reevaluate the
+/// object it is draining.
+fn wait_object_drain_ready(
+    tp: &ThreadpoolState,
+    state: &ServicesState,
+    teb: u64,
+    target: u64,
+    expected_deadline: Option<u64>,
+    now: u64,
+) -> bool {
+    let Some(wait) = tp.waits.get(&target) else {
+        return true;
+    };
+    if wait.pending == 0 || wait.timeout_deadline != expected_deadline {
+        return true;
+    }
+    let Some(handle) = wait.wait_handle else {
+        return true;
+    };
+    let Some(ready) = super::events::peek_wait_handle_ready(state, teb, handle) else {
+        return false;
+    };
+    ready
+        || wait
+            .timeout_deadline
+            .is_some_and(|deadline| deadline <= now)
+}
+
 pub(super) fn wait_ready(
     state: &ServicesState,
+    teb: u64,
     target: Option<(u8, u64)>,
     deadline: Option<u64>,
 ) -> bool {
@@ -1988,6 +2020,9 @@ pub(super) fn wait_ready(
             .ios
             .get(&io)
             .is_none_or(|io| io.pending > 0 || io.running == 0),
+        Some((TP_WAIT_TARGET_WAIT, wait)) => {
+            wait_object_drain_ready(&tp, state, teb, wait, deadline, now)
+        }
         _ => true,
     }
 }
@@ -2107,6 +2142,7 @@ fn start_wait_wait(
             .expect("guest thread table")
             .waits
             .remove(&teb);
+        state.hooks.signal();
         return Ok(CallbackStart::Return(0));
     }
     let now = state.clock.performance_count();
@@ -2127,7 +2163,6 @@ fn start_wait_wait(
     let has_pending = tp.waits.get(&wait).is_some_and(|w| w.pending > 0);
     drop(tp);
     if has_pending {
-        let poll_deadline = deadline.or_else(|| Some(now.saturating_add(TICKS_PER_MILLI)));
         state
             .threads
             .lock()
@@ -2136,11 +2171,25 @@ fn start_wait_wait(
             .insert(
                 teb,
                 super::threads::Pending::Threadpool {
-                    deadline: poll_deadline,
-                    target: None,
+                    deadline,
+                    target: Some((TP_WAIT_TARGET_WAIT, wait)),
                 },
             );
-        return Err(ExitReason::GuestBlocked);
+        let recheck_now = state.clock.performance_count();
+        let still_blocked = {
+            let tp = state.threadpool().lock().expect("threadpool state");
+            !wait_object_drain_ready(&tp, state, teb, wait, deadline, recheck_now)
+        };
+        if still_blocked {
+            return Err(ExitReason::GuestBlocked);
+        }
+        state
+            .threads
+            .lock()
+            .expect("guest thread table")
+            .waits
+            .remove(&teb);
+        return start_wait_wait(state, wait, cancel, teb);
     }
     state
         .threads
@@ -2508,10 +2557,14 @@ pub(crate) fn set_wait_service(
         return state.fail(teb, ERROR_INVALID_PARAMETER, ());
     }
     let deadline = read_filetime_due(state, memory, timeout_filetime)?;
-    let mut tp = state.threadpool().lock().expect("threadpool state");
-    if tp.set_wait(wait, handle, deadline).is_none() {
+    let valid = {
+        let mut tp = state.threadpool().lock().expect("threadpool state");
+        tp.set_wait(wait, handle, deadline).is_some()
+    };
+    if !valid {
         return state.fail(teb, ERROR_INVALID_PARAMETER, ());
     }
+    state.hooks.signal();
     Ok(())
 }
 
@@ -2528,10 +2581,14 @@ pub(crate) fn set_wait_ex_service(
         return state.fail(teb, ERROR_INVALID_PARAMETER, false);
     }
     let deadline = read_filetime_due(state, memory, timeout_filetime)?;
-    let mut tp = state.threadpool().lock().expect("threadpool state");
-    let Some(cancelled) = tp.set_wait(wait, handle, deadline) else {
+    let cancelled = {
+        let mut tp = state.threadpool().lock().expect("threadpool state");
+        tp.set_wait(wait, handle, deadline)
+    };
+    let Some(cancelled) = cancelled else {
         return state.fail(teb, ERROR_INVALID_PARAMETER, false);
     };
+    state.hooks.signal();
     Ok(cancelled)
 }
 
@@ -2540,12 +2597,19 @@ pub(crate) fn close_wait_service(
     teb: u64,
     wait: u64,
 ) -> Result<(), ExitReason> {
-    let mut tp = state.threadpool().lock().expect("threadpool state");
-    if wait == 0 || !tp.waits.contains_key(&wait) {
+    let valid = {
+        let mut tp = state.threadpool().lock().expect("threadpool state");
+        if wait != 0 && tp.waits.contains_key(&wait) {
+            tp.close_wait(wait);
+            true
+        } else {
+            false
+        }
+    };
+    if !valid {
         state.fail(teb, ERROR_INVALID_PARAMETER, ())?;
-    } else {
-        tp.close_wait(wait);
     }
+    state.hooks.signal();
     Ok(())
 }
 
@@ -3280,6 +3344,95 @@ mod tests {
     }
 
     #[test]
+    fn wait_wait_target_tracks_object_readiness_timeout_and_mutation() {
+        let state = test_state();
+        let event = super::super::events::create_runtime_event(&state, 7).unwrap();
+        let wait = {
+            let mut tp = state.threadpool().lock().expect("threadpool state");
+            let wait = tp
+                .create_wait(0x1000, 0x2000, Environment::default())
+                .expect("wait capacity");
+            tp.set_wait(wait, event, None).unwrap();
+            wait
+        };
+        assert!(!wait_ready(
+            &state,
+            7,
+            Some((TP_WAIT_TARGET_WAIT, wait)),
+            None
+        ));
+
+        let resolved = super::super::events::resolve_event_handle(&state, event).unwrap();
+        assert!(resolved.signal(&state.hooks));
+        assert!(wait_ready(
+            &state,
+            7,
+            Some((TP_WAIT_TARGET_WAIT, wait)),
+            None
+        ));
+        assert!(resolved.reset());
+        assert!(!wait_ready(
+            &state,
+            7,
+            Some((TP_WAIT_TARGET_WAIT, wait)),
+            None
+        ));
+
+        {
+            let mut tp = state.threadpool().lock().expect("threadpool state");
+            tp.set_wait(wait, event, Some(100)).unwrap();
+        }
+        assert!(!wait_ready(
+            &state,
+            7,
+            Some((TP_WAIT_TARGET_WAIT, wait)),
+            Some(100)
+        ));
+        assert!(wait_ready(
+            &state,
+            7,
+            Some((TP_WAIT_TARGET_WAIT, wait)),
+            None
+        ));
+        {
+            let mut tp = state.threadpool().lock().expect("threadpool state");
+            tp.set_wait(wait, event, Some(0)).unwrap();
+        }
+        assert!(wait_ready(
+            &state,
+            7,
+            Some((TP_WAIT_TARGET_WAIT, wait)),
+            Some(0)
+        ));
+    }
+
+    #[test]
+    fn wait_wait_drain_publishes_exact_target_without_poll_deadline() {
+        let state = Arc::new(test_state());
+        let event = super::super::events::create_runtime_event(&state, 7).unwrap();
+        let wait = {
+            let mut tp = state.threadpool().lock().expect("threadpool state");
+            let wait = tp
+                .create_wait(0x1000, 0x2000, Environment::default())
+                .expect("wait capacity");
+            tp.set_wait(wait, event, None).unwrap();
+            wait
+        };
+        let blocked = start_wait_wait(&state, wait, false, 7);
+        assert!(matches!(blocked, Err(ExitReason::GuestBlocked)));
+        {
+            let table = state.threads.lock().expect("guest thread table");
+            assert!(matches!(
+                table.waits.get(&7),
+                Some(super::super::threads::Pending::Threadpool {
+                    deadline: None,
+                    target: Some((TP_WAIT_TARGET_WAIT, _))
+                })
+            ));
+        }
+    }
+
+    #[test]
     fn timer_wait_target_distinguishes_due_pending_and_running_work() {
         let state = test_state();
         let timer = {
@@ -3289,6 +3442,7 @@ mod tests {
         };
         assert!(wait_ready(
             &state,
+            7,
             Some((TP_WAIT_TARGET_TIMER, timer)),
             None
         ));
@@ -3299,6 +3453,7 @@ mod tests {
         }
         assert!(!wait_ready(
             &state,
+            7,
             Some((TP_WAIT_TARGET_TIMER, timer)),
             Some(100)
         ));
@@ -3309,6 +3464,7 @@ mod tests {
         }
         assert!(wait_ready(
             &state,
+            7,
             Some((TP_WAIT_TARGET_TIMER, timer)),
             None
         ));
@@ -3319,6 +3475,7 @@ mod tests {
         }
         assert!(!wait_ready(
             &state,
+            7,
             Some((TP_WAIT_TARGET_TIMER, timer)),
             None
         ));
@@ -3328,6 +3485,7 @@ mod tests {
         }
         assert!(wait_ready(
             &state,
+            7,
             Some((TP_WAIT_TARGET_TIMER, timer)),
             None
         ));
@@ -3419,6 +3577,7 @@ mod tests {
         assert!(state.hooks.wake_generation() > before);
         assert!(wait_ready(
             &state,
+            7,
             Some((TP_WAIT_TARGET_TIMER, timer)),
             None
         ));

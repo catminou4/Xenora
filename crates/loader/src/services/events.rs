@@ -518,6 +518,21 @@ pub(super) fn run_pending_children_for_wait(
     }
 }
 
+/// Inspect one wait handle without consuming its signal. `None` means the
+/// handle cannot participate in a wait at all; `Some` is the exact readiness
+/// a consuming zero-time wait would observe first.
+pub(super) fn peek_wait_handle_ready(state: &ServicesState, teb: u64, handle: u64) -> Option<bool> {
+    let objects = state.objects.lock().expect("guest object state");
+    let object =
+        waitable_for_handle(objects.owned_handle(handle, state.process_id), handle).ok()?;
+    Some(
+        object
+            .lock()
+            .expect("guest waitable state")
+            .is_ready(owner_key(state, teb)),
+    )
+}
+
 pub(super) fn wait_for_objects(
     state: &ServicesState,
     teb: u64,
