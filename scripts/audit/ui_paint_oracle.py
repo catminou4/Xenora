@@ -65,6 +65,10 @@ EDIT_PASSWORD_SURFACE_NAME = "edit-password-scene.rgba"
 EDIT_PASSWORD_GEOMETRY_NAME = "edit-password-scene.json"
 EDIT_MULTILINE_SURFACE_NAME = "edit-multiline-scene.rgba"
 EDIT_MULTILINE_GEOMETRY_NAME = "edit-multiline-scene.json"
+EDIT_BLUR_SURFACE_NAME = "edit-blur-scene.rgba"
+EDIT_BLUR_GEOMETRY_NAME = "edit-blur-scene.json"
+EDIT_NOHIDESEL_SURFACE_NAME = "edit-nohidesel-scene.rgba"
+EDIT_NOHIDESEL_GEOMETRY_NAME = "edit-nohidesel-scene.json"
 FONT_NAME = "font-chart.txt"
 
 WIDTH = 160
@@ -95,6 +99,7 @@ ES_MULTILINE = 0x0004
 ES_PASSWORD = 0x0020
 ES_AUTOVSCROLL = 0x0040
 ES_AUTOHSCROLL = 0x0080
+ES_NOHIDESEL = 0x0100
 EDIT_LINE_HEIGHT = 8
 EDIT_CELL_WIDTH = 4
 PASSWORD_MASK = (0x02, 0x07, 0x02)
@@ -436,11 +441,12 @@ def draw_edit_control(
 ):
     """White client, shadow border, eight-pixel lines and four-pixel cells.
 
-    An enabled control draws selection bands with the documented cell geometry;
-    this model has no host focus transition that would hide them. Password text
-    masks one unit per cell (an ES_PASSWORD control starts with an asterisk). A
-    focused control with no selection draws a one-pixel caret at the caret
-    cell. The renderer clips text to the inner width. There is no wrapping.
+    An enabled, focused control draws selection bands with the documented cell
+    geometry; ES_NOHIDESEL keeps the band after focus loss, and without it a
+    blur hides the selection. Password text masks one unit per cell (an
+    ES_PASSWORD control starts with an asterisk). A focused control draws a
+    one-pixel caret at the caret cell, even with a selection. The renderer
+    clips text to the inner width. There is no wrapping.
     """
     canvas.fill(x, y, width, height, WHITE)
     canvas.stroke(x, y, width, height, SHADOW)
@@ -460,8 +466,8 @@ def draw_edit_control(
         offset += len(line) + 1
     selection_start, selection_end = selection if selection else (0, 0)
     has_selection = selection_start != selection_end
-    show_selection = enabled
-    show_caret = enabled and focused and not has_selection
+    show_selection = enabled and (focused or bool(style & ES_NOHIDESEL))
+    show_caret = enabled and focused
     mask = None
     if not style & ES_MULTILINE:
         mask = (
@@ -714,7 +720,9 @@ def build_edit_selection_scene():
     canvas = Canvas(width, height)
     canvas.fill(0, 0, width, height, WHITE)
     x, y, w, h = 4, 4, 100, 20
-    draw_edit_control(canvas, x, y, w, h, "HELLO", selection=(1, 4))
+    draw_edit_control(
+        canvas, x, y, w, h, "HELLO", selection=(1, 4), caret=4, focused=True
+    )
     geometry = {
         "surface": {"width": width, "height": height},
         "window": {"background": list(WHITE) + [255]},
@@ -723,16 +731,18 @@ def build_edit_selection_scene():
             "text": "HELLO",
             "style": "ES_LEFT",
             "selection": [1, 4],
-            "caret": None,
-            "focused": False,
+            "caret": 4,
+            "focused": True,
             "top_line": 0,
             "left_cell": 0,
             "text_origin": [x + 3, y + 3],
+            "caret_rect": [x + 3 + 4 * EDIT_CELL_WIDTH, y + 3, 1, GLYPH_HEIGHT],
             "key_pixels": [
                 {"point": [x, y], "color": list(SHADOW) + [255]},
                 {"point": [x + 3, y + 3], "color": list(BLACK) + [255]},
                 {"point": [x + 10, y + 3], "color": list(HIGHLIGHT) + [255]},
                 {"point": [x + 7, y + 4], "color": list(HIGHLIGHT_TEXT) + [255]},
+                {"point": [x + 19, y + 3], "color": list(BLACK) + [255]},
                 {"point": [x + 20, y + 3], "color": list(BLACK) + [255]},
             ],
         },
@@ -830,6 +840,8 @@ def build_edit_multiline_scene():
         text,
         style=ES_MULTILINE | ES_AUTOVSCROLL,
         selection=(4, 8),
+        caret=8,
+        focused=True,
     )
     geometry = {
         "surface": {"width": width, "height": height},
@@ -839,17 +851,93 @@ def build_edit_multiline_scene():
             "text": text.split("\n"),
             "style": "ES_MULTILINE|ES_AUTOVSCROLL",
             "selection": [4, 8],
-            "caret": None,
-            "focused": False,
+            "caret": 8,
+            "focused": True,
             "top_line": 0,
             "left_cell": 0,
             "text_origin": [x + 3, y + 3],
+            "caret_rect": [x + 3, y + 3 + 2 * EDIT_LINE_HEIGHT, 1, GLYPH_HEIGHT],
             "key_pixels": [
                 {"point": [x, y], "color": list(SHADOW) + [255]},
                 {"point": [x + 4, y + 3], "color": list(BLACK) + [255]},
                 {"point": [x + 3, y + 3 + EDIT_LINE_HEIGHT], "color": list(HIGHLIGHT_TEXT) + [255]},
                 {"point": [x + 6, y + 3 + EDIT_LINE_HEIGHT], "color": list(HIGHLIGHT) + [255]},
                 {"point": [x + 3, y + 3 + 2 * EDIT_LINE_HEIGHT], "color": list(BLACK) + [255]},
+                {"point": [x + 3, y + 3 + 2 * EDIT_LINE_HEIGHT + 1], "color": list(BLACK) + [255]},
+            ],
+        },
+    }
+    return bytes(canvas.pixels), geometry
+
+
+def build_edit_blur_scene():
+    """An unfocused edit hides its selection and its caret."""
+    width, height = 120, 32
+    canvas = Canvas(width, height)
+    canvas.fill(0, 0, width, height, WHITE)
+    x, y, w, h = 4, 4, 100, 20
+    draw_edit_control(canvas, x, y, w, h, "HELLO", selection=(1, 4), caret=4)
+    geometry = {
+        "surface": {"width": width, "height": height},
+        "window": {"background": list(WHITE) + [255]},
+        "edit": {
+            "rect": [x, y, w, h],
+            "text": "HELLO",
+            "style": "ES_LEFT",
+            "selection": [1, 4],
+            "caret": 4,
+            "focused": False,
+            "top_line": 0,
+            "left_cell": 0,
+            "text_origin": [x + 3, y + 3],
+            "key_pixels": [
+                {"point": [x, y], "color": list(SHADOW) + [255]},
+                {"point": [x + 3, y + 3], "color": list(BLACK) + [255]},
+                {"point": [x + 10, y + 3], "color": list(WHITE) + [255]},
+                {"point": [x + 7, y + 4], "color": list(BLACK) + [255]},
+                {"point": [x + 19, y + 3], "color": list(WHITE) + [255]},
+            ],
+        },
+    }
+    return bytes(canvas.pixels), geometry
+
+
+def build_edit_nohidesel_scene():
+    """ES_NOHIDESEL keeps the selection after focus loss, without a caret."""
+    width, height = 120, 32
+    canvas = Canvas(width, height)
+    canvas.fill(0, 0, width, height, WHITE)
+    x, y, w, h = 4, 4, 100, 20
+    draw_edit_control(
+        canvas,
+        x,
+        y,
+        w,
+        h,
+        "HELLO",
+        style=ES_NOHIDESEL,
+        selection=(1, 4),
+        caret=4,
+    )
+    geometry = {
+        "surface": {"width": width, "height": height},
+        "window": {"background": list(WHITE) + [255]},
+        "edit": {
+            "rect": [x, y, w, h],
+            "text": "HELLO",
+            "style": "ES_NOHIDESEL",
+            "selection": [1, 4],
+            "caret": 4,
+            "focused": False,
+            "top_line": 0,
+            "left_cell": 0,
+            "text_origin": [x + 3, y + 3],
+            "key_pixels": [
+                {"point": [x, y], "color": list(SHADOW) + [255]},
+                {"point": [x + 3, y + 3], "color": list(BLACK) + [255]},
+                {"point": [x + 10, y + 3], "color": list(HIGHLIGHT) + [255]},
+                {"point": [x + 7, y + 4], "color": list(HIGHLIGHT_TEXT) + [255]},
+                {"point": [x + 19, y + 3], "color": list(WHITE) + [255]},
             ],
         },
     }
@@ -875,6 +963,8 @@ def expected_files():
     edit_scroll, edit_scroll_geometry = build_edit_scroll_scene()
     edit_password, edit_password_geometry = build_edit_password_scene()
     edit_multiline, edit_multiline_geometry = build_edit_multiline_scene()
+    edit_blur, edit_blur_geometry = build_edit_blur_scene()
+    edit_nohidesel, edit_nohidesel_geometry = build_edit_nohidesel_scene()
     return {
         SURFACE_NAME: pixels,
         GEOMETRY_NAME: (json.dumps(geometry, indent=2, sort_keys=True) + "\n").encode(),
@@ -910,6 +1000,14 @@ def expected_files():
         EDIT_MULTILINE_GEOMETRY_NAME: (
             json.dumps(edit_multiline_geometry, indent=2, sort_keys=True) + "\n"
         ).encode(),
+        EDIT_BLUR_SURFACE_NAME: edit_blur,
+        EDIT_BLUR_GEOMETRY_NAME: (
+            json.dumps(edit_blur_geometry, indent=2, sort_keys=True) + "\n"
+        ).encode(),
+        EDIT_NOHIDESEL_SURFACE_NAME: edit_nohidesel,
+        EDIT_NOHIDESEL_GEOMETRY_NAME: (
+            json.dumps(edit_nohidesel_geometry, indent=2, sort_keys=True) + "\n"
+        ).encode(),
         FONT_NAME: font_chart(),
     }
 
@@ -935,6 +1033,8 @@ def main() -> int:
         print(json.dumps(build_edit_scroll_scene()[1], indent=2, sort_keys=True))
         print(json.dumps(build_edit_password_scene()[1], indent=2, sort_keys=True))
         print(json.dumps(build_edit_multiline_scene()[1], indent=2, sort_keys=True))
+        print(json.dumps(build_edit_blur_scene()[1], indent=2, sort_keys=True))
+        print(json.dumps(build_edit_nohidesel_scene()[1], indent=2, sort_keys=True))
         return 0
 
     errors = []

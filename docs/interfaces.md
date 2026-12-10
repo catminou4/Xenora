@@ -3446,3 +3446,24 @@ anchor. The default-button border is not repainted, and there is no host input,
 keyboard translation, IME or Windows comparison in this contract. The
 repo-wide fmt check still fails in inherited files outside this change; the
 changed files pass `rustfmt --check`.
+
+## Headless Win32 edit focus and selection
+
+`SetFocus` and `SetActiveWindow` update the thread focus map, then send
+`WM_KILLFOCUS` to the previously focused edit followed by `WM_SETFOCUS` to the
+new one. Those messages update the edit model, so the painter state follows the
+same transition rather than the map alone. Each message queues its `EN_*`
+notice, and the same dispatch posts it to the parent queue as `WM_COMMAND`, so
+the parent sees `EN_KILLFOCUS` before `EN_SETFOCUS`. A direct `WM_KILLFOCUS` or
+`WM_SETFOCUS` to a system edit takes the same path, and `DefWindowProcA` posts
+the notices of an edit message it applies before it returns.
+
+An enabled edit draws its selection band only while it has focus, or always
+with `ES_NOHIDESEL`. A focused edit draws its one-pixel caret at the caret cell
+even while a selection exists. A disabled edit draws neither. The model keeps
+the selection offsets across focus changes; only the paint visibility changes.
+
+The class is headless: there is no host focus event, activation, caret blink or
+Windows comparison in this contract. The pixel scenes are checked by the
+independent Python oracle in `scripts/audit/ui_paint_oracle.py`, which keeps its
+own geometry and font tables.

@@ -185,15 +185,17 @@ Client rendering per class:
 - **Edit**: white fill, one-pixel shadow border, text at (3, 3) on
   eight-pixel lines and four-pixel cells. `ES_LEFT`, `ES_CENTER` and
   `ES_RIGHT` align each line in the inner width; a multiline control starts at
-  its stored top line and a single-line control shows line zero. Selected
-  cells fill with the highlight colour and draw white glyphs. A focused,
-  enabled control with no selection, or with `ES_NOHIDESEL`, draws a one-pixel
-  caret at the caret cell. A password control draws one mask per stored unit
-  (the `EM_SETPASSWORDCHAR` glyph when the chart has it, otherwise a star); a
-  disabled control uses `COLOR_GRAYTEXT` and draws no caret. The model clamps
-  `EM_SETSEL` offsets and orders the pair, so a wrong selection shows wrong
-  pixels. Five independent scenes cover caret, selection, scroll, password and
-  multiline (19 paint fixtures in total).
+  its stored top line and a single-line control shows line zero. A focused
+  control fills selected cells with the highlight colour and draws white
+  glyphs; a blur hides that fill unless `ES_NOHIDESEL` is set. A focused,
+  enabled control draws a one-pixel caret at the caret cell, even while a
+  selection exists. A password control draws one mask per stored unit (the
+  `EM_SETPASSWORDCHAR` glyph when the chart has it, otherwise a star); a
+  disabled control uses `COLOR_GRAYTEXT` and draws no selection or caret. The
+  model clamps `EM_SETSEL` offsets and orders the pair, so a wrong selection
+  shows wrong pixels. Seven independent scenes cover caret, focused selection,
+  blur, `ES_NOHIDESEL`, scroll, password and multiline (23 paint fixtures in
+  total).
 - **ListBox**: white fill, one-pixel shadow border and one eight-pixel row per
   visible item, from the clamped top index, with the band starting one pixel
   inside the border. Every selected row gets a seven-pixel highlight band with

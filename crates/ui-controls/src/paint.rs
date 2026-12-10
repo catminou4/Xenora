@@ -393,11 +393,13 @@ fn draw_mask(surface: &mut Surface, x: i32, y: i32, mask: char, color: Color) {
 /// Draw an edit control from its model: white client, one-pixel shadow border,
 /// eight-pixel lines and four-pixel cells.
 ///
-/// An enabled control draws a selected range as filled cells with highlight
-/// text. Text is clipped to the client and to the horizontal cell window; a
-/// disabled control uses `COLOR_GRAYTEXT`, draws no selection and no caret.
-/// Password text draws one mask per stored unit. A focused control with no
-/// selection draws a one-pixel caret at the caret cell.
+/// An enabled, focused control draws a selected range as filled cells with
+/// highlight text; `ES_NOHIDESEL` keeps that fill when the control loses
+/// focus, and without it a blur hides the selection. Text is clipped to the
+/// client and to the horizontal cell window; a disabled control uses
+/// `COLOR_GRAYTEXT`, draws no selection and no caret. Password text draws one
+/// mask per stored unit. A focused control draws a one-pixel caret at the
+/// caret cell, even while a selection exists.
 ///
 /// `ES_LEFT`, `ES_CENTER` and `ES_RIGHT` align each line in the inner width.
 /// A single-line control shows line zero; a multi-line control starts at its
@@ -415,12 +417,11 @@ pub fn draw_edit_control(surface: &mut Surface, rect: Rect, edit: &Edit, enabled
     let content_width = (rect.width - 6).max(0);
     let columns = usize::try_from(content_width / EDIT_CELL_WIDTH).unwrap_or(0);
     let (selection_start, selection_end) = edit.selection();
-    // The selection stays visible whenever the control paints; this model has
-    // no host focus transition that would hide it, so ES_NOHIDESEL has no
-    // visible difference. The caret is visible only in a focused control with
-    // no selection.
-    let show_selection = enabled;
-    let show_caret = enabled && edit.focused() && !edit.has_selection();
+    // Microsoft documents that the selection hides when the control loses
+    // focus unless ES_NOHIDESEL is set, and a focused control shows its caret
+    // even while a selection exists.
+    let show_selection = enabled && (edit.focused() || edit.style().no_hide_selection);
+    let show_caret = enabled && edit.focused();
     let password = if edit.style().multiline {
         None
     } else {

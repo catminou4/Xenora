@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use xenora_ui_controls::edit::{ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_PASSWORD, Edit};
+use xenora_ui_controls::edit::{
+    ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_NOHIDESEL, ES_PASSWORD, Edit,
+};
 use xenora_ui_controls::listbox::{
     LBS_DISABLENOSCROLL, LBS_MULTIPLESEL, LBS_NOINTEGRALHEIGHT, ListBox, SelectionMode, WS_VSCROLL,
 };
@@ -329,6 +331,7 @@ fn edit_paint_scenes_match_the_independent_oracle() {
     let mut edit = Edit::new(0);
     edit.set_text("HELLO");
     edit.set_selection(1, 4);
+    edit.set_focus(true);
     draw_edit_control(&mut chosen, Rect::new(4, 4, 100, 20), &edit, true);
     assert_eq!(
         chosen.pixels(),
@@ -360,10 +363,31 @@ fn edit_paint_scenes_match_the_independent_oracle() {
     let mut edit = Edit::new(ES_MULTILINE | ES_AUTOVSCROLL);
     edit.set_text("ONE\nTWO\nTHREE");
     edit.set_selection(4, 8);
+    edit.set_focus(true);
     draw_edit_control(&mut multiline, Rect::new(4, 4, 100, 48), &edit, true);
     assert_eq!(
         multiline.pixels(),
         include_bytes!("fixtures/edit-multiline-scene.rgba")
+    );
+
+    let mut blurred = surface(120, 32);
+    let mut edit = Edit::new(0);
+    edit.set_text("HELLO");
+    edit.set_selection(1, 4);
+    draw_edit_control(&mut blurred, Rect::new(4, 4, 100, 20), &edit, true);
+    assert_eq!(
+        blurred.pixels(),
+        include_bytes!("fixtures/edit-blur-scene.rgba")
+    );
+
+    let mut no_hide = surface(120, 32);
+    let mut edit = Edit::new(ES_NOHIDESEL);
+    edit.set_text("HELLO");
+    edit.set_selection(1, 4);
+    draw_edit_control(&mut no_hide, Rect::new(4, 4, 100, 20), &edit, true);
+    assert_eq!(
+        no_hide.pixels(),
+        include_bytes!("fixtures/edit-nohidesel-scene.rgba")
     );
 }
 

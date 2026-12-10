@@ -1071,42 +1071,37 @@ pub(super) struct Desktop {
 
 impl Desktop {
     /// Move the edit model's focus with the thread focus map. A system edit
-    /// records the matching `EN_SETFOCUS` or `EN_KILLFOCUS`, and its parent
-    /// receives the posted `WM_COMMAND`.
-    pub(super) fn sync_edit_focus(&self, thread: u32, previous: u64, target: u64) {
+    /// receives `WM_KILLFOCUS` before `WM_SETFOCUS`, so its model focus is set
+    /// by the same transition that queues `EN_KILLFOCUS` then `EN_SETFOCUS`,
+    /// and the parent receives each posted `WM_COMMAND` in that order.
+    pub(super) fn sync_edit_focus(
+        &self,
+        memory: &mut GuestMemory,
+        thread: u32,
+        previous: u64,
+        target: u64,
+    ) {
         if previous == target {
             return;
         }
-        for (hwnd, focused) in [(previous, false), (target, true)] {
+        for (hwnd, message) in [(previous, WM_KILLFOCUS), (target, WM_SETFOCUS)] {
             if hwnd == 0 {
                 continue;
             }
-            let changed = {
-                let mut windows = self.windows.lock().expect("guest windows");
-                let Some(window) = windows.windows.get_mut(&hwnd) else {
-                    continue;
-                };
-                if window.owner != thread
-                    || !matches!(window.kind, WindowKind::System(SystemClass::Edit))
-                {
-                    continue;
-                }
-                window.prepare_edit();
-                let changed = window
-                    .edit
-                    .as_ref()
-                    .is_some_and(|edit| edit.focused() != focused);
-                if let Some(edit) = &mut window.edit {
-                    edit.set_focus(focused);
-                }
-                window.flush_edit_notifications();
-                window.sync_edit_legacy();
-                changed
+            let is_edit = {
+                let windows = self.windows.lock().expect("guest windows");
+                windows.windows.get(&hwnd).is_some_and(|window| {
+                    window.owner == thread
+                        && matches!(window.kind, WindowKind::System(SystemClass::Edit))
+                })
             };
-            if changed {
-                let _ =
-                    super::paint::render(&mut self.windows.lock().expect("guest windows"), hwnd);
+            if !is_edit {
+                continue;
             }
+            // The edit message sets the model focus and queues its notice; the
+            // same dispatch posts it, so the parent sees EN_KILLFOCUS before
+            // the EN_SETFOCUS of the new control.
+            let _ = dispatch_system_message(&self.windows, hwnd, message, 0, 0, memory);
             deliver_edit_notifications(self, hwnd);
         }
     }

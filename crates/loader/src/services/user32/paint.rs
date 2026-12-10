@@ -26,8 +26,10 @@ use crate::imports::{ImportRegistry, ServiceStatus};
 use crate::memory::GuestMemory;
 use crate::services::{ERROR_NOT_ENOUGH_MEMORY, ServicesState};
 use std::sync::{Arc, Mutex};
+use xenora_ui_controls::clipboard::wide_from_ansi;
+use xenora_ui_controls::edit::EditBuffer;
 use xenora_ui_controls::paint::{
-    BUTTON_FACE, Rect, Surface, WINDOW, draw_button, draw_combo_box, draw_edit_control,
+    BUTTON_FACE, Rect, Surface, WINDOW, draw_button, draw_combo_box, draw_edit, draw_edit_control,
     draw_list_box, draw_scrollbar, draw_static,
 };
 
@@ -99,8 +101,27 @@ pub(super) fn render(windows: &mut WindowState, hwnd: u64) -> bool {
                 );
             }
             WindowKind::System(SystemClass::Edit) => {
-                if let Some(edit) = child.edit_for_render() {
-                    draw_edit_control(&mut surface, rect, &edit, child.enabled);
+                if child.edit.is_some() {
+                    if let Some(edit) = child.edit_for_render() {
+                        draw_edit_control(&mut surface, rect, &edit, child.enabled);
+                    }
+                } else {
+                    // A window that was inserted without the edit creation path
+                    // carries only the legacy text and selection fields. It
+                    // keeps the pre-model painter so the original synthetic
+                    // scenes stay byte-identical; a real control always has a
+                    // model and follows the documented focus rules.
+                    let text = ansi_text(&child.text);
+                    let mut buffer = EditBuffer::new(text.encode_utf16().count().max(1));
+                    buffer.set_text(&text);
+                    buffer.set_selection(child.selection.0 as usize, child.selection.1 as usize);
+                    draw_edit(
+                        &mut surface,
+                        rect,
+                        &child.text,
+                        buffer.selection(),
+                        child.enabled,
+                    );
                 }
             }
             WindowKind::System(SystemClass::ListBox) => {
@@ -129,6 +150,14 @@ pub(super) fn render(windows: &mut WindowState, hwnd: u64) -> bool {
         window.dirty = false;
     }
     true
+}
+
+/// Decode Windows-1252 text as one character per byte.
+fn ansi_text(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .map(|&byte| char::from_u32(u32::from(wide_from_ansi(byte))).unwrap_or('\u{fffd}'))
+        .collect()
 }
 
 /// Read a guest `SCROLLINFO`: the structure size and mask at offsets 0 and 4.

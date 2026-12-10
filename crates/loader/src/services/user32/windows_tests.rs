@@ -930,9 +930,11 @@ fn create_system_child(
         shared: Arc::new(Mutex::new(super::super::desktop::DesktopState::default())),
     };
     // A class name pointer must be outside the atom range (1..=0xffff).
-    memory
-        .map_region(0x10000, 0x1000, MemoryPermissions::READ_WRITE)
-        .unwrap();
+    if !memory.can_write(0x10000, class.len()) {
+        memory
+            .map_region(0x10000, 0x1000, MemoryPermissions::READ_WRITE)
+            .unwrap();
+    }
     memory.write_bytes(0x10000, class).unwrap();
     let mut cpu = CpuState::default();
     cpu.set(Register::Rcx, 0);
@@ -1741,9 +1743,11 @@ fn create_system_child_titled(
         state: Arc::clone(state),
         shared: Arc::new(Mutex::new(super::super::desktop::DesktopState::default())),
     };
-    memory
-        .map_region(0x10000, 0x1000, MemoryPermissions::READ_WRITE)
-        .unwrap();
+    if !memory.can_write(0x10000, class.len()) {
+        memory
+            .map_region(0x10000, 0x1000, MemoryPermissions::READ_WRITE)
+            .unwrap();
+    }
     memory.write_bytes(0x10000, class).unwrap();
     let mut cpu = CpuState::default();
     cpu.set(Register::Rcx, 0);
@@ -1823,7 +1827,7 @@ fn create_window_ex_a_keeps_the_title_and_set_focus_reaches_the_model() {
         state: Arc::clone(&state),
         shared,
     };
-    desktop.sync_edit_focus(state.thread_id, 0, edit);
+    desktop.sync_edit_focus(&mut memory, state.thread_id, 0, edit);
     assert!(
         windows.lock().expect("guest windows").windows[&edit]
             .edit
@@ -1832,7 +1836,7 @@ fn create_window_ex_a_keeps_the_title_and_set_focus_reaches_the_model() {
             .focused()
     );
     assert_eq!(take_command_codes(&queues, state.thread_id), vec![0x0100]);
-    desktop.sync_edit_focus(state.thread_id, edit, 0);
+    desktop.sync_edit_focus(&mut memory, state.thread_id, edit, 0);
     assert!(
         !windows.lock().expect("guest windows").windows[&edit]
             .edit
@@ -1931,4 +1935,273 @@ fn edit_clipboard_messages_and_shift_navigation_use_the_model() {
         dispatch_system_message(&windows, edit, 0x00b0, 0, 0, &mut memory),
         Some(4 | (5 << 16))
     );
+}
+
+/// Drain queued `WM_COMMAND` records as (code, control id, lParam, window).
+fn take_command_records(
+    queues: &Arc<Mutex<MessageQueues>>,
+    thread: u32,
+) -> Vec<(u32, u64, u64, u64)> {
+    let mut queues = queues.lock().expect("guest message queues");
+    let Some(queue) = queues.get_mut(&thread) else {
+        return Vec::new();
+    };
+    queue
+        .drain(..)
+        .map(|message| {
+            (
+                (message.wparam >> 16) as u32,
+                message.wparam & 0xffff,
+                message.lparam,
+                message.hwnd,
+            )
+        })
+        .collect()
+}
+
+fn edit_is_focused(windows: &Arc<Mutex<WindowState>>, hwnd: u64) -> bool {
+    windows.lock().expect("guest windows").windows[&hwnd]
+        .edit
+        .as_ref()
+        .expect("edit model")
+        .focused()
+}
+
+#[test]
+fn edit_focus_transitions_post_kill_then_set_in_order() {
+    let (_, state, windows, mut memory) = setup();
+    let parent = insert_window(&windows, &state, 1001);
+    {
+        let mut table = windows.lock().expect("guest windows");
+        let window = table.windows.get_mut(&parent).unwrap();
+        window.rect = WindowRect {
+            x: 0,
+            y: 0,
+            width: 120,
+            height: 64,
+        };
+        window.visible = true;
+    }
+    let queues = Arc::new(Mutex::new(MessageQueues::new()));
+    let shared = Arc::new(Mutex::new(super::super::desktop::DesktopState::default()));
+    let desktop = Desktop {
+        windows: Arc::clone(&windows),
+        queues: Arc::clone(&queues),
+        state: Arc::clone(&state),
+        shared,
+    };
+    let first = create_system_child(
+        &state,
+        &windows,
+        &mut memory,
+        b"Edit\0",
+        WS_CHILD | WS_VISIBLE,
+        parent,
+        (4, 4, 40, 20),
+    );
+    let second = create_system_child(
+        &state,
+        &windows,
+        &mut memory,
+        b"Edit\0",
+        WS_CHILD | WS_VISIBLE,
+        parent,
+        (50, 4, 40, 20),
+    );
+    {
+        let mut table = windows.lock().expect("guest windows");
+        table.windows.get_mut(&first).unwrap().id = 101;
+        table.windows.get_mut(&second).unwrap().id = 102;
+    }
+    desktop.sync_edit_focus(&mut memory, state.thread_id, 0, first);
+    assert!(edit_is_focused(&windows, first));
+    assert_eq!(
+        take_command_records(&queues, state.thread_id),
+        vec![(0x0100, 101, first, parent)]
+    );
+    desktop.sync_edit_focus(&mut memory, state.thread_id, first, second);
+    assert!(!edit_is_focused(&windows, first));
+    assert!(edit_is_focused(&windows, second));
+    // The old control reports first, then the new one.
+    assert_eq!(
+        take_command_records(&queues, state.thread_id),
+        vec![(0x0200, 101, first, parent), (0x0100, 102, second, parent)]
+    );
+}
+
+#[test]
+fn edit_selection_follows_focus_and_es_nohidesel_keeps_it() {
+    let (_, state, windows, mut memory) = setup();
+    let parent = insert_window(&windows, &state, 1001);
+    {
+        let mut table = windows.lock().expect("guest windows");
+        let window = table.windows.get_mut(&parent).unwrap();
+        window.rect = WindowRect {
+            x: 0,
+            y: 0,
+            width: 120,
+            height: 64,
+        };
+        window.visible = true;
+    }
+    let queues = Arc::new(Mutex::new(MessageQueues::new()));
+    let shared = Arc::new(Mutex::new(super::super::desktop::DesktopState::default()));
+    let desktop = Desktop {
+        windows: Arc::clone(&windows),
+        queues: Arc::clone(&queues),
+        state: Arc::clone(&state),
+        shared,
+    };
+    let edit = create_system_child(
+        &state,
+        &windows,
+        &mut memory,
+        b"Edit\0",
+        WS_CHILD | WS_VISIBLE,
+        parent,
+        (4, 4, 92, 20),
+    );
+    memory.write_bytes(0x1100, b"HELLO\0").unwrap();
+    assert!(matches!(
+        dispatch_to_window(&desktop, &state, 0, edit, 0x000c, 0, 0x1100, &mut memory).unwrap(),
+        CallbackStart::Return(1)
+    ));
+    assert!(matches!(
+        dispatch_to_window(&desktop, &state, 0, edit, 0x00b1, 1, 4, &mut memory).unwrap(),
+        CallbackStart::Return(1)
+    ));
+    // Focus shows the band and the caret at the active end.
+    desktop.sync_edit_focus(&mut memory, state.thread_id, 0, edit);
+    assert_eq!(
+        dispatch_system_message(&windows, parent, 0x000f, 0, 0, &mut memory),
+        Some(0)
+    );
+    {
+        let table = windows.lock().expect("guest windows");
+        let surface = table.windows[&parent].paint.as_ref().unwrap();
+        assert_eq!(surface.pixel(14, 7), Some([0, 120, 215, 255]));
+        assert_eq!(surface.pixel(23, 7), Some([0, 0, 0, 255]));
+        assert_eq!(surface.pixel(11, 8), Some([255, 255, 255, 255]));
+    }
+    // Focus loss hides the band and the caret.
+    desktop.sync_edit_focus(&mut memory, state.thread_id, edit, 0);
+    assert_eq!(
+        dispatch_system_message(&windows, parent, 0x000f, 0, 0, &mut memory),
+        Some(0)
+    );
+    {
+        let table = windows.lock().expect("guest windows");
+        let surface = table.windows[&parent].paint.as_ref().unwrap();
+        assert_eq!(surface.pixel(14, 7), Some([255, 255, 255, 255]));
+        assert_eq!(surface.pixel(23, 7), Some([255, 255, 255, 255]));
+        assert_eq!(surface.pixel(11, 8), Some([0, 0, 0, 255]));
+    }
+    // ES_NOHIDESEL keeps the band without a focus and without a caret.
+    let kept = create_system_child(
+        &state,
+        &windows,
+        &mut memory,
+        b"Edit\0",
+        WS_CHILD | WS_VISIBLE | 0x0100,
+        parent,
+        (4, 30, 92, 20),
+    );
+    memory.write_bytes(0x1200, b"HELLO\0").unwrap();
+    assert!(matches!(
+        dispatch_to_window(&desktop, &state, 0, kept, 0x000c, 0, 0x1200, &mut memory).unwrap(),
+        CallbackStart::Return(1)
+    ));
+    assert!(matches!(
+        dispatch_to_window(&desktop, &state, 0, kept, 0x00b1, 1, 4, &mut memory).unwrap(),
+        CallbackStart::Return(1)
+    ));
+    assert_eq!(
+        dispatch_system_message(&windows, parent, 0x000f, 0, 0, &mut memory),
+        Some(0)
+    );
+    {
+        let table = windows.lock().expect("guest windows");
+        let surface = table.windows[&parent].paint.as_ref().unwrap();
+        assert_eq!(surface.pixel(14, 33), Some([0, 120, 215, 255]));
+        assert_eq!(surface.pixel(23, 33), Some([255, 255, 255, 255]));
+    }
+}
+
+#[test]
+fn def_window_proc_drains_edit_notifications_in_the_same_call() {
+    let state = Arc::new(ServicesState::new(Arc::new(MockClock::new(0))));
+    let windows = Arc::new(Mutex::new(WindowState::default()));
+    let queues = Arc::new(Mutex::new(MessageQueues::new()));
+    let shared = Arc::new(Mutex::new(super::super::desktop::DesktopState::default()));
+    let mut registry = ImportRegistry::new();
+    register(&mut registry, &state, &windows, &queues, &shared);
+    let mut memory = GuestMemory::new();
+    memory
+        .map_region(0x1000, 0x4000, MemoryPermissions::READ_WRITE)
+        .unwrap();
+    let parent = insert_window(&windows, &state, 1001);
+    {
+        let mut table = windows.lock().expect("guest windows");
+        let window = table.windows.get_mut(&parent).unwrap();
+        window.rect = WindowRect {
+            x: 0,
+            y: 0,
+            width: 120,
+            height: 64,
+        };
+        window.visible = true;
+    }
+    let edit = create_system_child(
+        &state,
+        &windows,
+        &mut memory,
+        b"Edit\0",
+        WS_CHILD | WS_VISIBLE,
+        parent,
+        (4, 4, 92, 20),
+    );
+    memory.write_bytes(0x1100, b"A\0").unwrap();
+    assert_eq!(
+        dispatch_system_message(&windows, edit, 0x000c, 0, 0x1100, &mut memory),
+        Some(1)
+    );
+    // The direct dispatcher leaves notices pending by design; start clean so
+    // the next records prove DefWindowProcA drained its own dispatch.
+    windows
+        .lock()
+        .expect("guest windows")
+        .windows
+        .get_mut(&edit)
+        .unwrap()
+        .pending_notifications
+        .clear();
+    let mut cpu = CpuState::default();
+    cpu.set(Register::Rcx, edit);
+    cpu.set(Register::Rdx, 0x0102);
+    cpu.set(Register::R8, u64::from(b'B'));
+    cpu.set(Register::R9, 0);
+    let started = registry
+        .start_callback_task(
+            MODULE,
+            &ImportName::Name("DefWindowProcA".into()),
+            &Win64Args::new(&cpu),
+            0,
+            &mut memory,
+            0,
+        )
+        .unwrap();
+    assert!(matches!(started, CallbackStart::Return(0)));
+    // The WM_CHAR happened inside DefWindowProcA, and its notices are already
+    // in the parent queue when the call returns.
+    assert_eq!(
+        take_command_codes(&queues, state.thread_id),
+        vec![0x0400, 0x0300]
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, edit, 0x000d, 8, 0x1110, &mut memory),
+        Some(2)
+    );
+    let mut text = [0; 8];
+    memory.read_bytes(0x1110, &mut text).unwrap();
+    assert_eq!(&text[..3], b"AB\0");
 }

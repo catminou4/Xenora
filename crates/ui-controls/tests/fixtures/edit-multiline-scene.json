@@ -1,7 +1,13 @@
 {
   "edit": {
-    "caret": null,
-    "focused": false,
+    "caret": 8,
+    "caret_rect": [
+      7,
+      23,
+      1,
+      5
+    ],
+    "focused": true,
     "key_pixels": [
       {
         "color": [
@@ -61,6 +67,18 @@
         "point": [
           7,
           23
+        ]
+      },
+      {
+        "color": [
+          0,
+          0,
+          0,
+          255
+        ],
+        "point": [
+          7,
+          24
         ]
       }
     ],

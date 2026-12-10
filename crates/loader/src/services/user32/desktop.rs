@@ -219,7 +219,7 @@ fn register_focus(
             };
             // A system edit records the documented focus change and queues
             // its EN_SETFOCUS or EN_KILLFOCUS for the parent.
-            focus_desktop.sync_edit_focus(thread, previous, target);
+            focus_desktop.sync_edit_focus(memory, thread, previous, target);
             Ok(previous)
         },
     );
@@ -276,7 +276,7 @@ fn register_focus(
                 (previous, previous_focus)
             };
             if target != 0 {
-                active_desktop.sync_edit_focus(thread, previous_focus, target);
+                active_desktop.sync_edit_focus(memory, thread, previous_focus, target);
             }
             Ok(previous)
         },

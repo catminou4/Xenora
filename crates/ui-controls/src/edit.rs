@@ -1066,6 +1066,28 @@ mod tests {
     }
 
     #[test]
+    fn focus_transitions_keep_the_selection_and_report_in_order() {
+        let mut edit = Edit::new(ES_NOHIDESEL);
+        assert!(edit.style().no_hide_selection);
+        edit.set_text("abc");
+        // WM_SETTEXT reports its own change before any focus notice.
+        assert_eq!(
+            edit.take_notifications(),
+            vec![EditNotification::Update, EditNotification::Change]
+        );
+        edit.set_selection(1, 2);
+        edit.set_focus(true);
+        // Focus does not move either end of the selection.
+        assert_eq!(edit.selection(), (1, 2));
+        assert_eq!(edit.anchor(), 1);
+        assert_eq!(edit.caret(), 2);
+        assert_eq!(edit.take_notifications(), vec![EditNotification::SetFocus]);
+        edit.set_focus(false);
+        assert_eq!(edit.selection(), (1, 2));
+        assert_eq!(edit.take_notifications(), vec![EditNotification::KillFocus]);
+    }
+
+    #[test]
     fn edit_password_mask_and_read_only_follow_the_messages() {
         let mut edit = Edit::new(ES_PASSWORD | ES_READONLY);
         assert!(edit.read_only());

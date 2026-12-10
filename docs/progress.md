@@ -93,12 +93,14 @@ code to the parent queue as `WM_COMMAND`, and answers Ctrl+A/C/X/V,
 `WM_COPY`/`WM_CUT`/`WM_PASTE`/`WM_CLEAR` and Shift+arrow selection through
 the desktop clipboard and key state. `SetFocus`, `SetActiveWindow`,
 `SetWindowTextA`, `SetDlgItemTextA` and the `CreateWindowExA` title now reach
-the same model, so a focused edit paints its caret and reports the documented
-focus notices. Five independent Python scenes
-rebuild caret, selection, scroll, password and multiline controls pixel by
-pixel; loader tests create the child through the real creation path and drive
-the message path end to end. Wrapping, an undo stack and a Windows comparison
-remain missing.
+the same model. A focus move sends `WM_KILLFOCUS` to the old edit and
+`WM_SETFOCUS` to the new one, so the parent sees `EN_KILLFOCUS` before
+`EN_SETFOCUS`. A focused edit paints its caret even with a selection, and a
+blur hides the selection unless `ES_NOHIDESEL` keeps it. Seven independent
+Python scenes rebuild caret, focused selection, blur, `ES_NOHIDESEL`, scroll,
+password and multiline controls pixel by pixel; loader tests create the child
+through the real creation path and drive the message path end to end. Wrapping,
+an undo stack and a Windows comparison remain missing.
 
 The desktop still has no host window or input, no IME, no compositor and no
 common-control classes; `comctl32`, `uxtheme`, `dwmapi` and `imm32` are bounded
