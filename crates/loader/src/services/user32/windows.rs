@@ -781,6 +781,51 @@ impl CallbackTask for ShowTask {
     }
 }
 
+// A stable snapshot avoids holding the desktop lock across guest callbacks.
+struct EnumTask {
+    windows: Arc<Mutex<WindowState>>,
+    handles: Vec<u64>,
+    next: usize,
+    callback: u64,
+    parameter: u64,
+}
+
+impl EnumTask {
+    fn advance(&mut self) -> CallbackStep {
+        while let Some(&hwnd) = self.handles.get(self.next) {
+            self.next += 1;
+            if self
+                .windows
+                .lock()
+                .expect("guest windows")
+                .windows
+                .contains_key(&hwnd)
+            {
+                return CallbackStep::Call {
+                    entry: self.callback,
+                    args: [hwnd, self.parameter, 0, 0],
+                };
+            }
+        }
+        CallbackStep::Return(1)
+    }
+}
+
+impl CallbackTask for EnumTask {
+    fn resume(
+        &mut self,
+        result: u64,
+        _: u64,
+        _: &mut GuestMemory,
+    ) -> Result<CallbackStep, ExitReason> {
+        if result as u32 == 0 {
+            Ok(CallbackStep::Return(0))
+        } else {
+            Ok(self.advance())
+        }
+    }
+}
+
 pub(super) fn register(
     registry: &mut ImportRegistry,
     state: &Arc<ServicesState>,
@@ -792,6 +837,107 @@ pub(super) fn register(
         messages: Arc::clone(messages),
         state: Arc::clone(state),
     };
+
+    let query = desktop.clone();
+    let query_state = Arc::clone(state);
+    registry.register_with_status(
+        MODULE,
+        "GetWindowThreadProcessId",
+        ServiceStatus::Partial,
+        move |args, cpu, memory| {
+            query.reap_exited_windows(&query_state, memory);
+            let Some(owner) = query
+                .windows
+                .lock()
+                .expect("guest windows")
+                .owner_of(args.rcx)
+            else {
+                return query_state.fail(cpu.gs_base, ERROR_INVALID_WINDOW_HANDLE, 0);
+            };
+            if args.rdx != 0 && memory.write_u32(args.rdx, query_state.process_id).is_err() {
+                return query_state.fail(cpu.gs_base, ERROR_NOACCESS, 0);
+            }
+            Ok(u64::from(owner))
+        },
+    );
+
+    let enum_desktop = desktop.clone();
+    let enum_state = Arc::clone(state);
+    registry.register_callback_task(
+        MODULE,
+        "EnumWindows",
+        ServiceStatus::Partial,
+        move |args, teb, memory, _| {
+            if args.rcx == 0 {
+                return Ok(refuse(&enum_state, teb, ERROR_INVALID_PARAMETER));
+            }
+            enum_desktop.reap_exited_windows(&enum_state, memory);
+            let handles = enum_desktop
+                .windows
+                .lock()
+                .expect("guest windows")
+                .windows
+                .keys()
+                .copied()
+                .collect();
+            let mut task = EnumTask {
+                windows: Arc::clone(&enum_desktop.windows),
+                handles,
+                next: 0,
+                callback: args.rcx,
+                parameter: args.rdx,
+            };
+            match task.advance() {
+                CallbackStep::Return(value) => Ok(CallbackStart::Return(value)),
+                CallbackStep::Call { entry, args } => Ok(CallbackStart::Call {
+                    task: Box::new(task),
+                    entry,
+                    args,
+                }),
+            }
+        },
+    );
+
+    let placement = desktop.clone();
+    let placement_state = Arc::clone(state);
+    registry.register_with_status(
+        MODULE,
+        "GetWindowPlacement",
+        ServiceStatus::Partial,
+        move |args, cpu, memory| {
+            placement.reap_exited_windows(&placement_state, memory);
+            let windows = placement.windows.lock().expect("guest windows");
+            let Some(window) = windows.windows.get(&args.rcx) else {
+                return placement_state.fail(cpu.gs_base, ERROR_INVALID_WINDOW_HANDLE, 0);
+            };
+            if args.rdx == 0 || memory.read_u32(args.rdx).ok() != Some(44) {
+                return placement_state.fail(cpu.gs_base, ERROR_INVALID_PARAMETER, 0);
+            }
+            let rect = window.rect;
+            // No minimized or maximized windows are admitted by the model.
+            let fields = [
+                44i32,
+                0,
+                1,
+                -1,
+                -1,
+                -1,
+                -1,
+                rect.left,
+                rect.top,
+                rect.right,
+                rect.bottom,
+            ];
+            let mut bytes = Vec::with_capacity(44);
+            for field in fields {
+                bytes.extend_from_slice(&field.to_le_bytes());
+            }
+            if !memory.can_write(args.rdx, 44) || memory.write_bytes(args.rdx, &bytes).is_err() {
+                return placement_state.fail(cpu.gs_base, ERROR_NOACCESS, 0);
+            }
+            Ok(1)
+        },
+    );
 
     for (symbol, unicode) in [("RegisterClassExA", false), ("RegisterClassExW", true)] {
         let class_windows = Arc::clone(windows);
