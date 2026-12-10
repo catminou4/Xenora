@@ -4708,7 +4708,6 @@ pub(crate) mod handlers {
         d3dperf_set_options, direct3d_create9, direct3d_create9_ex,
     };
     pub(crate) use super::d3d11::{d3d11_create_device, d3d11_create_device_and_swapchain};
-    pub(crate) use super::d3d12::{d3d12_create_device, d3d12_get_debug_interface};
     pub(crate) use super::gdi32::api::*;
     pub(crate) use super::user32::paint::{
         begin_paint, end_paint, get_dc, get_dc_ex, get_update_rect, get_update_rgn, get_window_dc,

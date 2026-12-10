@@ -86,6 +86,12 @@ const UCRT_HANDLE: u64 = MODULE_BASE + 0x10000;
 const KERNELBASE_HANDLE: u64 = MODULE_BASE + 0x20000;
 const NTDLL_HANDLE: u64 = MODULE_BASE + 0x30000;
 
+fn private_runtime_export(name: &ImportName) -> bool {
+    matches!(name, ImportName::Name(symbol) if matches!(symbol.as_str(),
+        "QueryApiImpl" | "InitializeApiImpl" | "InitializeApiImplEx" |
+        "InitializeApiImplEx2" | "XErrorReport" | "UninitializeApiImpl"))
+}
+
 /// `GET_MODULE_HANDLE_EX_FLAG_*`.
 const PIN: u32 = 1;
 const UNCHANGED_REFCOUNT: u32 = 2;
@@ -705,6 +711,15 @@ impl Modules {
 
     /// Transitioning modules remain visible to their own callbacks, but may
     /// not acquire a new owning reference from a nested load or pin.
+    fn is_runtime_image(&self, base: u64) -> bool {
+        let dynamic = self.dynamic.lock().expect("dynamic module catalog");
+        dynamic.by_base.get(&base).is_some_and(|&index| {
+            dynamic.modules[index]
+                .name
+                .eq_ignore_ascii_case("xgameruntime.dll")
+        })
+    }
+
     pub(crate) fn can_acquire_dynamic_reference(&self, base: u64) -> bool {
         let dynamic = self.dynamic.lock().expect("dynamic module catalog");
         !dynamic.cycle_batch_members.contains(&base)
@@ -1197,7 +1212,12 @@ pub(crate) fn begin_runtime_load(
         &other_tls_bases,
         memory,
     )
-    .map_err(|error| RuntimeLoadFailure::Code(load_error_code(&error)))?;
+    .map_err(|error| {
+        if std::env::var_os("XENORA_MODULE_TRACE").is_some() {
+            eprintln!("[module-load] prepare-failed: {error:?}");
+        }
+        RuntimeLoadFailure::Code(load_error_code(&error))
+    })?;
     // Registration publishes each image in the catalog before its initializer
     // runs, matching the visibility a `DllMain` expects of its own module.
     // Ownership is reference-counted, but another load cannot acquire the
@@ -1802,6 +1822,9 @@ pub fn get_proc_address(
         references.is_loaded(memory, module)
     };
     if !loaded {
+        if std::env::var_os("XENORA_MODULE_TRACE").is_some() {
+            eprintln!("[proc-lookup] module={module:#x} result=invalid-handle last-error={ERROR_INVALID_HANDLE}");
+        }
         return state.fail(teb, ERROR_INVALID_HANDLE, 0);
     }
     let export = if let Ok(ordinal) = u16::try_from(name) {
@@ -1815,9 +1838,37 @@ pub fn get_proc_address(
     // The program's own export table is not read. Dynamic guest exports
     // resolve to image addresses; only a chain ending in a built-in service
     // produces a service trampoline.
+    if std::env::var_os("XENORA_MODULE_TRACE").is_some() {
+        eprintln!("[proc-lookup] module={module:#x} export={export:?}");
+    }
     match modules.procedure_address(memory, module, &export, &registry.trampolines) {
-        Some(address) => Ok(address),
-        None => state.fail(teb, PROCEDURE_NOT_FOUND, 0),
+        Some(address) => {
+            if std::env::var_os("XENORA_MODULE_TRACE").is_some() {
+                eprintln!("[proc-lookup] result=resolved guest-address={address:#x}");
+            }
+            Ok(address)
+        }
+        None => {
+            if std::env::var_os("XENORA_MODULE_TRACE").is_some() {
+                eprintln!("[proc-lookup] result=missing-export last-error={PROCEDURE_NOT_FOUND}");
+                if private_runtime_export(&export)
+                    && (module == SYNTHETIC_GDK_HANDLE || modules.is_runtime_image(module))
+                {
+                    let provider = if module == SYNTHETIC_GDK_HANDLE {
+                        "synthetic"
+                    } else {
+                        "provisioned-image"
+                    };
+                    let reason = if provider == "synthetic" {
+                        "private-abi-unavailable"
+                    } else {
+                        "image-export-absent"
+                    };
+                    eprintln!("[runtime-interface] provider={provider} result={reason} export={export:?} last-error={PROCEDURE_NOT_FOUND}");
+                }
+            }
+            state.fail(teb, PROCEDURE_NOT_FOUND, 0)
+        }
     }
 }
 
@@ -2264,13 +2315,23 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
                     return state.fail(teb, MODULE_NOT_FOUND, CallbackStart::Return(0));
                 };
                 let canonical = crate::module_graph::normalize_module_reference(&name);
+                let diagnostic = std::env::var_os("XENORA_MODULE_TRACE").is_some();
                 let Some(store) = load_state.provisioned_modules() else {
+                    if diagnostic { eprintln!("[module-load] result=missing-store"); }
                     return state.fail(teb, MODULE_NOT_FOUND, CallbackStart::Return(0));
                 };
+                if diagnostic {
+                    eprintln!("[module-load] requested={canonical:?} flags={flags:#x} provisioned={:?}",
+                        store.modules().map(|m| (m.canonical_name(), m.location())).collect::<Vec<_>>());
+                }
                 let Some(snapshot) = store
                     .get(&canonical)
                     .filter(|module| matches_search(module.location(), flags))
                 else {
+                    if diagnostic {
+                        let reason = if store.get(&canonical).is_some() { "search-location-rejected" } else { "module-not-provisioned" };
+                        eprintln!("[module-load] result={reason}");
+                    }
                     return state.fail(teb, MODULE_NOT_FOUND, CallbackStart::Return(0));
                 };
                 if data_load {

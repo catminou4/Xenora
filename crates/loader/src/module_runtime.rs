@@ -400,6 +400,7 @@ pub(crate) fn prepare_runtime_module_load(
             && !resident_inputs
                 .iter()
                 .any(|(name, _)| name.eq_ignore_ascii_case(&module.canonical_file_name))
+            && !store.is_runtime_image(&module.canonical_file_name)
         {
             return Err(RuntimeLoadError::Registration {
                 detail: format!(
