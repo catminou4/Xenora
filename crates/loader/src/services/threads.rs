@@ -332,6 +332,8 @@ pub(super) enum Pending {
     Sleep(Option<u64>),
     /// A task-queue dispatch waits for work, queue termination or its timeout.
     TaskQueue {
+        handle: u64,
+        selector: u32,
         timeout_deadline: Option<u64>,
         deadline: Option<u64>,
     },
@@ -1508,8 +1510,9 @@ impl ServicesState {
     /// Blocked threads whose source-of-truth wait state can make progress now.
     /// Parallel dispatch uses this after a service signal instead of retrying
     /// every waiter. Types without a cheap exact readiness marker remain
-    /// conservative; object, SRW, barrier, mailslot, named-pipe/connect/transaction/call, condition,
-    /// address, sleep and APC waits are exact.
+    /// conservative; object, SRW, barrier, task-queue, mailslot,
+    /// named-pipe/connect/transaction/call, condition, address, sleep and APC
+    /// waits are exact.
     pub(crate) fn parallel_progress_waiters(&self) -> Vec<u32> {
         enum WaitSnapshot {
             Objects {
@@ -1520,6 +1523,10 @@ impl ServicesState {
             Address(bool),
             Sleep,
             Mailslot(u64),
+            TaskQueue {
+                handle: u64,
+                selector: u32,
+            },
             NamedPipe(String),
             PipeConnect(u64),
             PipeTransfer {
@@ -1557,7 +1564,6 @@ impl ServicesState {
                 writer_ahead: bool,
             },
             Barrier,
-            Conservative,
         }
 
         let now = self.clock.performance_count();
@@ -1585,6 +1591,12 @@ impl ServicesState {
                         Pending::Address(wait) => WaitSnapshot::Address(wait.woken),
                         Pending::Sleep(_) => WaitSnapshot::Sleep,
                         Pending::Mailslot { slot, .. } => WaitSnapshot::Mailslot(*slot),
+                        Pending::TaskQueue {
+                            handle, selector, ..
+                        } => WaitSnapshot::TaskQueue {
+                            handle: *handle,
+                            selector: *selector,
+                        },
                         Pending::NamedPipe { key, .. } => WaitSnapshot::NamedPipe(key.clone()),
                         Pending::PipeConnect { instance } => WaitSnapshot::PipeConnect(*instance),
                         Pending::PipeTransfer {
@@ -1641,7 +1653,6 @@ impl ServicesState {
                             kind: *kind,
                         },
                         Pending::SynchronizationBarrier => WaitSnapshot::Barrier,
-                        Pending::TaskQueue { .. } => WaitSnapshot::Conservative,
                         Pending::Threadpool { target, deadline } => WaitSnapshot::Threadpool {
                             target: *target,
                             deadline: *deadline,
@@ -1671,6 +1682,9 @@ impl ServicesState {
                         WaitSnapshot::Address(woken) => woken,
                         WaitSnapshot::Sleep => false,
                         WaitSnapshot::Mailslot(slot) => super::mailslots::read_ready(self, slot),
+                        WaitSnapshot::TaskQueue { handle, selector } => {
+                            super::gdk_queue::dispatch_ready(self, handle, selector)
+                        }
                         WaitSnapshot::NamedPipe(key) => super::named_pipes::wait_ready(self, &key),
                         WaitSnapshot::PipeConnect(instance) => {
                             super::named_pipes::connect_ready(self, instance)
@@ -1719,7 +1733,6 @@ impl ServicesState {
                         WaitSnapshot::Barrier => {
                             super::synch::synchronization_barrier_released(self, teb)
                         }
-                        WaitSnapshot::Conservative => true,
                     };
                 ready.then_some(id)
             })

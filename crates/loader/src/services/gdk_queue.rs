@@ -651,6 +651,48 @@ fn poll_dispatch(
     }
 }
 
+/// Whether a scheduler-blocked manual queue dispatch can make progress now.
+/// This mirrors the non-consuming readiness portion of `poll_dispatch`: an
+/// invalid or finished dispatch is progress because the service can return,
+/// while a matured matching callback is progress because it can be consumed.
+pub(crate) fn dispatch_ready(state: &ServicesState, handle: u64, selector: u32) -> bool {
+    let now_ticks = state.clock.performance_count();
+    let mut queues = state.gdk_queues.lock().expect("GDK queue handle table");
+    let Some(&queue) = queues.queues.get(&handle) else {
+        return true;
+    };
+    let Some(&port) = queue.ports.get(selector as usize) else {
+        return true;
+    };
+    queues.refresh_pool_workers(Instant::now(), Some(now_ticks));
+    let terminated = queues.terminated.contains(&queue.id);
+    let work_remaining = queues
+        .terminations
+        .get(&queue.id)
+        .map_or(0, |termination| termination.work_remaining);
+    if let Some(pending) = queues.pending.get(&port)
+        && let Some(item) = pending.iter().find(|item| {
+            !(terminated && item.owner == queue.id)
+                || item.termination
+                || selector == 0
+                || work_remaining == 0
+        })
+    {
+        return match item.ready_ticks {
+            Some(ready) => ready <= now_ticks,
+            None => item.ready_at <= Instant::now(),
+        };
+    }
+    if !terminated {
+        return false;
+    }
+    let complete = queues
+        .terminations
+        .get(&queue.id)
+        .is_some_and(|termination| termination.complete);
+    complete || selector == 0
+}
+
 fn clear_task_wait(state: &ServicesState, teb: u64) {
     let mut table = state.threads.lock().expect("guest thread table");
     if matches!(table.waits.get(&teb), Some(Pending::TaskQueue { .. })) {
@@ -680,6 +722,8 @@ fn initial_timeout_deadline(state: &ServicesState, timeout: u32) -> Option<u64> 
 fn update_task_wait(
     state: &ServicesState,
     teb: u64,
+    handle: u64,
+    selector: u32,
     timeout_deadline: Option<u64>,
     callback_deadline: Option<u64>,
 ) {
@@ -696,6 +740,8 @@ fn update_task_wait(
         .insert(
             teb,
             Pending::TaskQueue {
+                handle,
+                selector,
                 timeout_deadline,
                 deadline,
             },
@@ -745,7 +791,14 @@ fn dispatch_scheduled(
         DispatchPoll::Wait { wake_ticks, .. } => {
             let timeout_deadline =
                 prior_wait.unwrap_or_else(|| initial_timeout_deadline(state, timeout));
-            update_task_wait(state, teb, timeout_deadline, wake_ticks);
+            update_task_wait(
+                state,
+                teb,
+                args.rcx,
+                args.rdx as u32,
+                timeout_deadline,
+                wake_ticks,
+            );
             Err(ExitReason::GuestBlocked)
         }
     }
@@ -1344,7 +1397,7 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
                     clear_task_wait(&terminate, cpu.gs_base);
                     return Ok(0);
                 }
-                update_task_wait(&terminate, cpu.gs_base, None, None);
+                update_task_wait(&terminate, cpu.gs_base, args.rcx, 1, None, None);
                 return Err(ExitReason::GuestBlocked);
             }
             let mut queues = terminate.gdk_queues.lock().expect("GDK queue handle table");
@@ -1374,6 +1427,33 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
 mod wave73_tests {
     use super::*;
     use crate::memory::MemoryPermissions;
+
+    #[test]
+    fn task_queue_dispatch_readiness_uses_the_exact_handle_and_port() {
+        let state = ServicesState::new(Arc::new(crate::services::MockClock::new(0)));
+        let mut memory = GuestMemory::new();
+        memory
+            .map_region(0x1000, 0x1000, MemoryPermissions::READ_WRITE)
+            .unwrap();
+        let handle = {
+            let mut queues = state.gdk_queues.lock().expect("GDK queue handle table");
+            queues
+                .open(None, None, [MANUAL, MANUAL], 0x1000, &mut memory)
+                .unwrap();
+            memory.read_u64(0x1000).unwrap()
+        };
+        assert!(!dispatch_ready(&state, handle, 0));
+        assert!(dispatch_ready(&state, handle, 7));
+        assert!(dispatch_ready(&state, 0xDEAD, 0));
+        {
+            let mut queues = state.gdk_queues.lock().expect("GDK queue handle table");
+            queues
+                .schedule_provider(0, handle, 0x2000, 0, 0, 0)
+                .unwrap();
+        }
+        assert!(dispatch_ready(&state, handle, 0));
+        assert!(!dispatch_ready(&state, handle, 1));
+    }
 
     #[test]
     fn wave73_process_queue_owns_independent_handles() {
