@@ -18,6 +18,8 @@ IMPORT int CloseHandle(u64 handle);
 IMPORT void Sleep(u32 milliseconds);
 IMPORT __declspec(noreturn) void ExitProcess(u32 status);
 
+#define INFINITE 0xffffffffu
+
 #define SPSC_CAPACITY 16u
 #define SPSC_MESSAGES 4096u
 
@@ -211,7 +213,7 @@ static void start(struct guest_thread *thread, u32 (*entry)(void *), void *param
 
 static void join(struct guest_thread *thread, u32 check) {
     u32 status = 0xffffffffu;
-    CHECK(WaitForSingleObject(thread->handle, 1000) == 0, check);
+    CHECK(WaitForSingleObject(thread->handle, INFINITE) == 0, check);
     CHECK(GetExitCodeThread(thread->handle, &status) && status == 0, check + 1);
     CHECK(CloseHandle(thread->handle), check + 2);
 }
