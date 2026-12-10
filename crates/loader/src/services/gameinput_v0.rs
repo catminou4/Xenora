@@ -88,6 +88,7 @@ enum ObjectKind {
 struct Object {
     kind: ObjectKind,
     refs: u32,
+    size: usize,
 }
 
 #[derive(Clone)]
@@ -220,8 +221,31 @@ fn allocate_object(
         return Err(fault(error));
     }
     let mut shared = lock(shared);
-    shared.objects.insert(address, Object { kind, refs: 1 });
+    shared.objects.insert(
+        address,
+        Object {
+            kind,
+            refs: 1,
+            size,
+        },
+    );
     Ok(address)
+}
+
+fn validate_output_overlap(
+    shared: &Arc<Mutex<Shared>>,
+    p: u64,
+    size: u64,
+) -> Result<(), ExitReason> {
+    let shared = lock(shared);
+    for (address, object) in &shared.objects {
+        let start = *address;
+        let end = start + object.size as u64;
+        if p < end && p + size > start {
+            return Err(LIMIT);
+        }
+    }
+    Ok(())
 }
 
 fn release_object(
@@ -570,6 +594,7 @@ fn input_method(
                 if output == 0 {
                     return Ok(POINTER);
                 }
+                validate_output_overlap(&shared, output, 8)?;
                 if slot != 4 && slot != 7 && validate_reading_object(&shared, a.rdx).is_none() {
                     zero(memory, output, 0);
                     return Ok(INVALID);
@@ -1509,6 +1534,7 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
             if a.rcx == 0 {
                 return Ok(POINTER);
             }
+            validate_output_overlap(&create_shared, a.rcx, 8)?;
             let existing = lock(&create_shared).input_address;
             if existing != 0 {
                 addref(&create_shared, existing);
