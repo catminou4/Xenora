@@ -9929,6 +9929,15 @@ impl GraphicsContext {
     ) -> Result<ExecutionOutcome, GraphicsError> {
         let backend_closure = self.backend.clone();
         let backend_id = self.backend_id;
+        // Compute-bearing lists execute through the compute executor: a
+        // compute-type list, or a direct list that recorded compute commands.
+        if self
+            .command_lists
+            .get(&list)
+            .is_some_and(compute::is_compute_list)
+        {
+            return self.execute_compute_list(queue, list, backend_id);
+        }
         let renderer_ref: Option<&BackendRenderer<'_>> = match &backend_closure {
             Some(arc) => {
                 let r: &BackendRenderer<'_> = arc.as_ref();
@@ -9954,6 +9963,13 @@ impl GraphicsContext {
         memory: &GuestMemory,
         metal_renderer: &BackendRenderer<'_>,
     ) -> Result<ExecutionOutcome, GraphicsError> {
+        if self
+            .command_lists
+            .get(&list)
+            .is_some_and(compute::is_compute_list)
+        {
+            return self.execute_compute_list(queue, list, GraphicsBackendId::MetalNative);
+        }
         self.execute_command_list_internal(
             queue,
             list,
