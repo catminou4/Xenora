@@ -2404,12 +2404,19 @@ pub(crate) fn close_work_service(
     teb: u64,
     work: u64,
 ) -> Result<(), ExitReason> {
-    let mut tp = state.threadpool().lock().expect("threadpool state");
-    if work == 0 || !tp.works.contains_key(&work) {
+    let valid = {
+        let mut tp = state.threadpool().lock().expect("threadpool state");
+        if work != 0 && tp.works.contains_key(&work) {
+            tp.close_work(work);
+            true
+        } else {
+            false
+        }
+    };
+    if !valid {
         state.fail(teb, ERROR_INVALID_PARAMETER, ())?;
-    } else {
-        tp.close_work(work);
     }
+    state.hooks.signal();
     Ok(())
 }
 
