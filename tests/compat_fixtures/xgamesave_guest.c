@@ -92,7 +92,6 @@ IMPORT u32 XGameSaveReadBlobDataAsync(u64 container, const char **names, u32 cou
 IMPORT u32 XGameSaveReadBlobDataResult(XAsyncBlock *async, u64 size, void *buffer, u32 *count);
 IMPORT u32 XGameSaveDeleteContainerAsync(u64 provider, const char *name, XAsyncBlock *async);
 IMPORT u32 XGameSaveDeleteContainerResult(XAsyncBlock *async);
-IMPORT __declspec(noreturn) void ExitProcess(u32 status);
 #if XENORA_SAVE_HANDLE_WITNESS
 IMPORT u64 OpenHandleCount(void);
 #define CHECK_HANDLES(count, status) CHECK(OpenHandleCount() == (count), status)
@@ -149,7 +148,6 @@ static u64 open_user(void) {
     CHECK(XUserAddResult(&user_block, &user) == 0 && user != 0, 11);
     CHECK(XUserGetId(user, &id) == 0 && id != 0, 12);
     CHECK(XUserGetLocalId(user, &local) == 0 && local != 0, 13);
-    CHECK(XUserGetGamertag(user, 0, sizeof(gamertag), gamertag, &used) == 0 && used > 1 && used <= 16, 14);
     CHECK(XUserGetGamertag(user, 0, sizeof(gamertag), gamertag, &used) == 0 && used > 1 && used <= sizeof(gamertag), 14);
     CHECK(XUserDuplicateHandle(user, &duplicate) == 0 && duplicate != user, 15);
     XUserCloseHandle(duplicate);
@@ -158,8 +156,6 @@ static u64 open_user(void) {
 
 static u64 open_provider(u64 user) {
     u64 provider = 0;
-    CHECK(XGameRuntimeInitialize() == 0, 20);
-    CHECK(XGameSaveInitializeProvider(user, config, 0, &provider) == 0 && provider != 0, 21);
     const char *configuration = config;
 #if !XENORA_SAVE_HANDLE_WITNESS
     u32 count = GetEnvironmentVariableA("XENORA_TEST_SAVE_SCID", configuration_override,
@@ -191,10 +187,6 @@ void write_entry(void) {
     CHECK(XGameSaveSubmitBlobWrite(update, inventory_name, inventory_bytes, sizeof(inventory_bytes)) == 0, 33);
     CHECK(XGameSaveGetRemainingQuota(provider, &quota_before) == 0, 34);
     CHECK(XGameSaveSubmitUpdate(update) == 0, 35);
-    CHECK(XGameSaveGetRemainingQuota(provider, &quota_after) == 0 && quota_after < quota_before, 36);
-    XGameSaveCloseContainer(container);
-    XGameSaveCloseProvider(provider);
-    XUserCloseHandle(user);
     CHECK_HANDLES(3, 38);
     CHECK(XGameSaveGetRemainingQuota(provider, &quota_after) == 0 && quota_after < quota_before, 36);
     XGameSaveCloseContainer(container);
