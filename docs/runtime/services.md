@@ -6,24 +6,15 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 
 | Measure | Count |
 | --- | ---: |
-| Services with a declared ABI | 2042 |
+| Services with a declared ABI | 2048 |
 | Data exports (variables, not functions) | 15 |
-| Generated adapters | 2027 |
-| Unique handler implementations | 1920 |
-| Implemented | 377 |
-| Partial | 1658 |
-| Stub | 7 |
-| Conformance-tested through guest dispatch | 2042 |
-| API-set aliases (not services) | 1281 |
-| Services with a declared ABI | 1156 |
-| Data exports (variables, not functions) | 15 |
-| Generated adapters | 1141 |
-| Unique handler implementations | 1066 |
-| Implemented | 296 |
-| Partial | 855 |
-| Stub | 5 |
-| Conformance-tested through guest dispatch | 1156 |
-| API-set aliases (not services) | 975 |
+| Generated adapters | 2033 |
+| Unique handler implementations | 1927 |
+| Implemented | 378 |
+| Partial | 1664 |
+| Stub | 6 |
+| Conformance-tested through guest dispatch | 2048 |
+| API-set aliases (not services) | 1293 |
 | Independently accepted | 0 |
 
 | Service | Signature | Status | Failure |
@@ -333,11 +324,10 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 | `combase.dll!CoCreateInstance` | `(clsid: ptr, outer: ptr, class_context: u32, iid: ptr, object: ptr) -> i32` | partial | E_POINTER for a null out pointer, E_INVALIDARG for a null CLSID or IID, CO_E_NOTINITIALIZED for an uninitialized thread, and REGDB_E_CLASSNOTREG for unregistered classes; the out pointer is nulled first; MMDeviceEnumerator supports local activation; a synthetic class exists only with explicit fixture registration |
 | `combase.dll!CoGetClassObject` | `(clsid: ptr, class_context: u32, server_info: ptr, iid: ptr, object: ptr) -> i32` | partial | uninitialized threads return CO_E_NOTINITIALIZED; ordinary runtime has no registered classes; remote activation is unsupported |
 | `combase.dll!CoCreateInstanceEx` | `(clsid: ptr, outer: ptr, class_context: u32, server_info: ptr, count: u32, results: ptr) -> i32` | partial | validates up to 64 MULTI_QI records; refuses remote or larger requests; ordinary runtime has no registered classes and output records remain unchanged on class lookup failure |
-| `combase.dll!PropVariantClear` | `(variant: ptr) -> i32` | partial | stops the guest for a null pointer, array and by-reference forms, vectors of element types outside the CA* set Xenora models, VT_UNKNOWN and VT_DISPATCH; faults the guest for a BSTR, string or element block the matching allocator does not own; E_INVALIDARG for a descriptor stored inside its own element block |
-| `combase.dll!PropVariantCopy` | `(destination: ptr, source: ptr) -> i32` | partial | E_INVALIDARG for a null pointer or a null string, GUID or element pointer; E_OUTOFMEMORY when an allocation fails, with the destination set to VT_EMPTY; stops the guest for array, by-reference and interface-valued forms and vectors of element types outside the CA* set; strings longer than 1048576 units and vectors longer than 1048576 elements stop the guest |
 | `combase.dll!CoRegisterPSClsid` | `(iid: ptr, clsid: ptr) -> i32` | partial | E_INVALIDARG for a null IID or CLSID pointer or E_OUTOFMEMORY beyond 1024 process-local registrations; unmapped input memory faults the guest |
 | `combase.dll!CoGetPSClsid` | `(iid: ptr, clsid: out<16>) -> i32` | partial | E_INVALIDARG for a null IID or output pointer and REGDB_E_IIDNOTREG when no process-local registration exists; host registry and type-library lookup are unsupported |
-| `combase.dll!PropVariantClear` | `(variant: ptr) -> i32` | partial | stops the guest for a null pointer, array, vector and by-reference forms, VT_BSTR, VT_UNKNOWN and VT_DISPATCH; their results or release paths are not modelled |
+| `combase.dll!PropVariantClear` | `(variant: ptr) -> i32` | partial | stops the guest for a null pointer, array and by-reference forms, vectors of element types outside the CA* set Xenora models, VT_UNKNOWN and VT_DISPATCH; faults the guest for a BSTR, string or element block the matching allocator does not own; E_INVALIDARG for a descriptor stored inside its own element block |
+| `combase.dll!PropVariantCopy` | `(destination: ptr, source: ptr) -> i32` | partial | E_INVALIDARG for a null pointer or a null string, GUID or element pointer; E_OUTOFMEMORY when an allocation fails, with the destination set to VT_EMPTY; stops the guest for array, by-reference and interface-valued forms and vectors of element types outside the CA* set; strings longer than 1048576 units and vectors longer than 1048576 elements stop the guest |
 | `libstdc++-6.dll!__cxa_guard_acquire` | `(guard: ptr) -> i32` | partial | stops the guest with the runtime-limit fault for a null, unaligned, unmapped, contended or reentrant guard |
 | `libstdc++-6.dll!__cxa_guard_release` | `(guard: ptr) -> void` | partial | stops the guest for a guard the calling thread did not acquire |
 | `libstdc++-6.dll!__cxa_guard_abort` | `(guard: ptr) -> void` | partial | stops the guest for a guard the calling thread did not acquire |

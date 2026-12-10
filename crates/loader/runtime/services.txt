@@ -6,6 +6,9 @@
 #
 #   service <library> <symbol>(<name>: <type>, ...) -> <type>
 #       handler <Rust function in crates/loader/src/services.rs or crt.rs>
+#       registration glue | module   (default glue; module means a runtime
+#                  module registers the service itself and the generated table
+#                  carries only its typed metadata, never a second registration)
 #       status  implemented | partial | stub
 #       alias   <documented API set that forwards this symbol>
 #       fails   <failure contract>
@@ -13039,6 +13042,7 @@ service ws2_32.dll WSAWaitForMultipleEvents(count: u32, events: ptr, wait_all: u
 
 service d3d12.dll D3D12CreateDevice(adapter: ptr, minimum_feature_level: u32, riid: ptr, device: ptr) -> i32
     handler d3d12_create_device
+    registration module
     status partial
     fails HRESULT for unsupported feature levels, unknown interface identifiers or invalid output; creates the synthetic device whose command, resource and synchronization objects run through the COM vtables
     ref d3d12.h D3D12CreateDevice
@@ -13047,6 +13051,7 @@ service d3d12.dll D3D12CreateDevice(adapter: ptr, minimum_feature_level: u32, ri
 
 service d3d12.dll D3D12GetDebugInterface(riid: ptr, debug: ptr) -> i32
     handler d3d12_get_debug_interface
+    registration module
     status partial
     fails HRESULT for unknown interface identifiers or invalid output; admits the bounded debug interface whose EnableDebugLayer is tracked on devices
     ref d3d12.h D3D12GetDebugInterface

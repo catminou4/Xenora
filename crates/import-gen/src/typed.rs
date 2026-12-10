@@ -40,6 +40,10 @@ pub struct Service {
     pub variadic: bool,
     /// Ordinary module query carrying the owning registry’s module handles.
     pub module_service: bool,
+    /// A runtime module registers this service itself; the generated glue
+    /// emits the typed metadata but no registration, so the module stays the
+    /// single registrar. Documented in services.txt as `registration module`.
+    pub module_registered: bool,
     pub before: Option<String>,
     pub status: String,
     pub aliases: Vec<String>,
@@ -180,6 +184,12 @@ pub fn parse_with_test_suites(
         }
         match keyword {
             "handler" => service.handler = rest.to_owned(),
+            "registration" => match rest {
+                "glue" if !service.module_registered => {}
+                "module" if !service.module_registered => service.module_registered = true,
+                "glue" | "module" => return Err(at("repeated field registration")),
+                _ => return Err(at("registration must be glue or module")),
+            },
             "provider" => service.provider = Some(rest.to_owned()),
             "before" => service.before = Some(rest.to_owned()),
             "status" => service.status = rest.to_owned(),
@@ -231,6 +241,7 @@ fn parse_signature(text: &str) -> Result<Service, String> {
         callback: false,
         variadic: false,
         module_service: false,
+        module_registered: false,
         notes: Vec::new(),
         before: None,
         status: String::new(),
@@ -259,6 +270,7 @@ fn parse_data_signature(text: &str) -> Result<Service, String> {
         callback: false,
         variadic: false,
         module_service: false,
+        module_registered: false,
         notes: Vec::new(),
         before: None,
         status: String::new(),
@@ -296,6 +308,12 @@ fn validate(
             if !ordinals.insert((&service.library, ordinal)) {
                 return fail(format!("ordinal {ordinal} already resolves in this module"));
             }
+        }
+        if service.module_registered && (!service.aliases.is_empty() || service.ordinal.is_some()) {
+            return fail(
+                "a module-registered service declares no aliases or ordinals: the module                  publishes them itself"
+                    .into(),
+            );
         }
         let is_data = service.result == "data";
         if is_data {
@@ -466,6 +484,11 @@ pub fn generate_rust(services: &[Service]) -> String {
          pub fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {\n",
     );
     for service in services {
+        if service.module_registered {
+            // A runtime module is the single registrar; only the typed
+            // metadata above carries this service.
+            continue;
+        }
         let fixture_guard = service.library == "xenora_fixture.dll";
         if fixture_guard {
             out.push_str("    if !registry.is_image_provider(\"xenora_fixture.dll\") {\n");
