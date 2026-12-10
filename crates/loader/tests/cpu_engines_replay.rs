@@ -25,8 +25,22 @@ const HEADER: usize = 2 + 16;
 const MAX_CODE: usize = 4096 - HEADER;
 const STACK: u64 = DATA + PAGE as u64 - 0x100;
 const EDGES: [u64; 16] = [
-    0, 1, 2, 7, 0x1f, 0x3f, 0x40, 0x7f, 0x80, 0xff, 0x7fff_ffff, 0x8000_0000, 0xffff_ffff,
-    0x7fff_ffff_ffff_ffff, 0x8000_0000_0000_0000, u64::MAX,
+    0,
+    1,
+    2,
+    7,
+    0x1f,
+    0x3f,
+    0x40,
+    0x7f,
+    0x80,
+    0xff,
+    0x7fff_ffff,
+    0x8000_0000,
+    0xffff_ffff,
+    0x7fff_ffff_ffff_ffff,
+    0x8000_0000_0000_0000,
+    u64::MAX,
 ];
 const BUDGET: usize = 256;
 const JIT_CAPACITY: usize = 1 << 20;
@@ -64,7 +78,9 @@ impl<'a> Input<'a> {
         memory
             .map_region_with_data(CODE, code.len(), permissions, &code)
             .unwrap();
-        let data: Vec<u8> = (0..PAGE).map(|i| (i as u8).wrapping_mul(37) ^ 0x5a).collect();
+        let data: Vec<u8> = (0..PAGE)
+            .map(|i| (i as u8).wrapping_mul(37) ^ 0x5a)
+            .collect();
         memory
             .map_region_with_data(DATA, PAGE, MemoryPermissions::READ_WRITE, &data)
             .unwrap();
@@ -190,7 +206,12 @@ fn translate(engine: &mut DbtEngine, input: &Input, budgets: &[usize]) -> Option
             break;
         }
     }
-    Some(Outcome::new(retired, last.unwrap(), &memory, input.code.len()))
+    Some(Outcome::new(
+        retired,
+        last.unwrap(),
+        &memory,
+        input.code.len(),
+    ))
 }
 
 /// One input through the exact fuzz-target comparison; error text on divergence.
@@ -242,13 +263,19 @@ fn corpus_replay_and_random_campaign() {
     let mut failures = Vec::new();
     let mut total = 0usize;
     let dir = std::env::var("REPLAY_DIR").unwrap_or_else(|_| {
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../artifacts/fuzz/cpu_engines").into()
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../artifacts/fuzz/cpu_engines"
+        )
+        .into()
     });
     if let Ok(entries) = std::fs::read_dir(&dir) {
         let mut paths: Vec<_> = entries.flatten().map(|e| e.path()).collect();
         paths.sort();
         for path in paths {
-            let Ok(bytes) = std::fs::read(&path) else { continue };
+            let Ok(bytes) = std::fs::read(&path) else {
+                continue;
+            };
             total += 1;
             if let Err(error) = run_one(&bytes) {
                 failures.push(format!("{}: {error}", path.display()));
@@ -257,8 +284,14 @@ fn corpus_replay_and_random_campaign() {
     }
     eprintln!("corpus replay: {total} inputs, {} failures", failures.len());
 
-    let count = std::env::var("REPLAY_COUNT").ok().and_then(|v| v.parse().ok()).unwrap_or(0usize);
-    let mut state = std::env::var("REPLAY_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(0x5eed_u64);
+    let count = std::env::var("REPLAY_COUNT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0usize);
+    let mut state = std::env::var("REPLAY_SEED")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0x5eed_u64);
     let mut random_failures = 0;
     for index in 0..count {
         let len = 1 + (splitmix64(&mut state) % 200) as usize;
@@ -269,5 +302,10 @@ fn corpus_replay_and_random_campaign() {
         }
     }
     eprintln!("random campaign: {count} inputs, {random_failures} failures");
-    assert!(failures.is_empty(), "{} divergences:\n{}", failures.len(), failures[..failures.len().min(4)].join("\n"));
+    assert!(
+        failures.is_empty(),
+        "{} divergences:\n{}",
+        failures.len(),
+        failures[..failures.len().min(4)].join("\n")
+    );
 }
