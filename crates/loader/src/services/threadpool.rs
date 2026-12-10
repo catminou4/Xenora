@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Partial Win32 thread-pool pools, callback environments, work/timer/wait
-//! objects, cleanup groups and transient callback instances.
+//! objects, cleanup groups, transient callback instances and legacy timer
+//! queues.
 //!
 //! Xenora models this as a synthetic cooperative queue: callbacks run on the
 //! scheduler's guest thread at explicit threadpool waits or service wait/yield
@@ -11,9 +12,18 @@
 //! their target handle at cooperative boundaries; finite timeouts are fixed
 //! when the wait is armed. This is enough for bounded import resolution and
 //! callback sequencing, but it is not a Windows thread-pool implementation.
+//! Legacy queue/timer handles and their WAITORTIMERCALLBACK ABI remain
+//! distinct from the modern objects even though both use this cooperative
+//! pump.
 
 use super::events::{TICKS_PER_MILLI, WAIT_TIMEOUT};
-use super::{ERROR_INVALID_PARAMETER, ERROR_NOT_ENOUGH_MEMORY, ServicesState};
+use super::{
+    ERROR_ACCESS_DENIED, ERROR_INVALID_HANDLE, ERROR_INVALID_PARAMETER, ERROR_NOACCESS,
+    ERROR_NOT_ENOUGH_MEMORY, ServicesState,
+};
+
+/// Win32 ERROR_IO_PENDING; the merged tree has no async_io module yet.
+const ERROR_IO_PENDING: u32 = 997;
 use crate::cpu::{CpuState, ExitReason};
 use crate::imports::{CallbackStart, CallbackStep, CallbackTask, ImportRegistry};
 use crate::memory::{GuestMemory, MemoryError};
@@ -98,6 +108,26 @@ struct WaitObject {
     environment: Environment,
 }
 
+struct LegacyTimerQueueObject {
+    deleting: bool,
+    completion: Option<super::events::GuestEvent>,
+    deletion_complete: bool,
+}
+
+struct LegacyTimerObject {
+    queue: u64,
+    callback: u64,
+    parameter: u64,
+    due: Option<u64>,
+    period_ms: u32,
+    pending: u32,
+    running: u32,
+    closed: bool,
+    completion_events: Vec<super::events::GuestEvent>,
+    deletion_wait: bool,
+    deletion_complete: bool,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct SimpleObject {
     callback: u64,
@@ -127,6 +157,7 @@ pub(crate) enum InvocationKind {
     Work,
     Simple,
     Timer,
+    LegacyTimer,
     Wait,
 }
 
@@ -153,6 +184,10 @@ pub(crate) struct ThreadpoolState {
     simple_queue: VecDeque<SimpleObject>,
     timers: BTreeMap<u64, TimerObject>,
     timer_queue: VecDeque<u64>,
+    legacy_queues: BTreeMap<u64, LegacyTimerQueueObject>,
+    legacy_timers: BTreeMap<u64, LegacyTimerObject>,
+    legacy_timer_queue: VecDeque<u64>,
+    legacy_signals: VecDeque<super::events::GuestEvent>,
     waits: BTreeMap<u64, WaitObject>,
     wait_queue: VecDeque<u64>,
     next_instance: u64,
@@ -163,7 +198,7 @@ pub(crate) struct ThreadpoolState {
 
 impl ThreadpoolState {
     fn object_count(&self) -> usize {
-        self.works.len() + self.timers.len() + self.waits.len()
+        self.works.len() + self.timers.len() + self.legacy_timers.len() + self.waits.len()
     }
 
     fn create_work(
@@ -544,6 +579,224 @@ impl ThreadpoolState {
         self.maybe_remove_wait(id);
     }
 
+    fn create_legacy_queue(&mut self) -> Option<u64> {
+        if self.legacy_queues.len() >= MAX_POOLS {
+            return None;
+        }
+        let id = self.next_id.checked_add(1)?;
+        self.next_id = id;
+        self.legacy_queues.insert(
+            id,
+            LegacyTimerQueueObject {
+                deleting: false,
+                completion: None,
+                deletion_complete: false,
+            },
+        );
+        Some(id)
+    }
+
+    fn legacy_queue_valid(&self, queue: u64) -> bool {
+        queue == 0
+            || self
+                .legacy_queues
+                .get(&queue)
+                .is_some_and(|queue| !queue.deleting)
+    }
+
+    fn create_legacy_timer(
+        &mut self,
+        queue: u64,
+        callback: u64,
+        parameter: u64,
+        due: u64,
+        period_ms: u32,
+    ) -> Option<u64> {
+        if self.object_count() >= MAX_OBJECTS || !self.legacy_queue_valid(queue) {
+            return None;
+        }
+        let id = self.next_id.checked_add(1)?;
+        self.next_id = id;
+        self.legacy_timers.insert(
+            id,
+            LegacyTimerObject {
+                queue,
+                callback,
+                parameter,
+                due: Some(due),
+                period_ms,
+                pending: 1,
+                running: 0,
+                closed: false,
+                completion_events: Vec::new(),
+                deletion_wait: false,
+                deletion_complete: false,
+            },
+        );
+        self.legacy_timer_queue.push_back(id);
+        Some(id)
+    }
+
+    /// Re-arm a legacy timer. The boolean is false for the documented no-op
+    /// case of a one-shot timer which already expired; the service still
+    /// reports success in that case.
+    fn change_legacy_timer(&mut self, id: u64, due: u64, period_ms: u32) -> Option<bool> {
+        let timer = self.legacy_timers.get_mut(&id)?;
+        if timer.closed {
+            return None;
+        }
+        if timer.period_ms == 0 && timer.pending == 0 && timer.running == 0 && timer.due.is_none() {
+            return Some(false);
+        }
+        timer.due = Some(due);
+        timer.period_ms = period_ms;
+        if timer.pending == 0 {
+            timer.pending = 1;
+            self.legacy_timer_queue.push_back(id);
+        }
+        Some(true)
+    }
+
+    fn cancel_legacy_timer(&mut self, id: u64) {
+        let Some(timer) = self.legacy_timers.get_mut(&id) else {
+            return;
+        };
+        timer.closed = true;
+        timer.pending = 0;
+        timer.due = None;
+        self.legacy_timer_queue.retain(|queued| *queued != id);
+        self.maybe_remove_legacy_timer(id);
+    }
+
+    fn cancel_legacy_queue_timers(&mut self, queue: u64, now: u64) {
+        let ids: Vec<u64> = self
+            .legacy_timers
+            .iter()
+            .filter_map(|(&id, timer)| (timer.queue == queue).then_some(id))
+            .collect();
+        for id in ids {
+            if let Some(timer) = self.legacy_timers.get_mut(&id) {
+                // Expiration conceptually moves a legacy timer out of the
+                // pending state even when the cooperative pump has not yet
+                // selected its callback. Queue deletion cancels future
+                // pending timers, but cannot erase that outstanding callback.
+                let expired_pending = timer.pending > 0 && timer.due.is_some_and(|due| due <= now);
+                timer.closed = true;
+                if !expired_pending {
+                    timer.pending = 0;
+                    timer.due = None;
+                }
+            }
+        }
+        self.legacy_timer_queue.retain(|id| {
+            self.legacy_timers
+                .get(id)
+                .is_some_and(|timer| timer.queue != queue || timer.pending > 0)
+        });
+        for id in self.legacy_timers.keys().copied().collect::<Vec<_>>() {
+            self.maybe_remove_legacy_timer(id);
+        }
+    }
+
+    fn maybe_remove_legacy_timer(&mut self, id: u64) {
+        let remove = self.legacy_timers.get(&id).is_some_and(|timer| {
+            timer.closed
+                && timer.pending == 0
+                && timer.running == 0
+                && !timer.deletion_wait
+                && timer.completion_events.is_empty()
+        });
+        if remove {
+            self.legacy_timers.remove(&id);
+        }
+    }
+
+    /// Running callbacks plus matured callbacks retained through deletion.
+    /// Ordinary future pending entries have already been canceled at that
+    /// point, so any remaining pending entry is outstanding work rather than
+    /// a cancelable future timer.
+    fn legacy_queue_busy(&self, queue: u64) -> bool {
+        self.legacy_timers
+            .values()
+            .any(|timer| timer.queue == queue && (timer.running > 0 || timer.pending > 0))
+    }
+
+    fn complete_legacy_queue_if_idle(&mut self, queue: u64) {
+        if self.legacy_queue_busy(queue) {
+            return;
+        }
+        let mut remove_queue = false;
+        if let Some(state) = self.legacy_queues.get_mut(&queue)
+            && state.deleting
+            && !state.deletion_complete
+        {
+            if let Some(event) = state.completion.take() {
+                self.legacy_signals.push_back(event);
+                remove_queue = true;
+            } else {
+                state.deletion_complete = true;
+            }
+        }
+        if remove_queue {
+            self.legacy_queues.remove(&queue);
+        }
+    }
+
+    fn pop_first_legacy_timer(&mut self, now: u64) -> Option<Invocation> {
+        let index = self.legacy_timer_queue.iter().position(|id| {
+            self.legacy_timers.get(id).is_some_and(|timer| {
+                timer.pending > 0
+                    && timer.due.is_some_and(|due| due <= now)
+                    && (timer.closed || self.legacy_queue_valid(timer.queue))
+            })
+        })?;
+        let id = self.legacy_timer_queue.remove(index)?;
+        let timer = self.legacy_timers.get_mut(&id)?;
+        timer.pending = 0;
+        timer.running = timer.running.saturating_add(1);
+        Some(Invocation {
+            kind: InvocationKind::LegacyTimer,
+            object: id,
+            callback: timer.callback,
+            context: timer.parameter,
+            wait_result: 1,
+            long_function: false,
+            cleanup_group: 0,
+        })
+    }
+
+    fn finish_legacy_timer(&mut self, id: u64, now: u64) {
+        let Some(queue) = self.legacy_timers.get(&id).map(|timer| timer.queue) else {
+            return;
+        };
+        let queue_live = self.legacy_queue_valid(queue);
+        {
+            let Some(timer) = self.legacy_timers.get_mut(&id) else {
+                return;
+            };
+            timer.running = timer.running.saturating_sub(1);
+            if !timer.closed && queue_live && timer.period_ms > 0 && timer.due.is_some() {
+                let period_ticks = u64::from(timer.period_ms).saturating_mul(TICKS_PER_MILLI);
+                timer.due = Some(now.saturating_add(period_ticks.max(1)));
+                timer.pending = 1;
+                self.legacy_timer_queue.push_back(id);
+            } else if timer.pending == 0 {
+                timer.due = None;
+            }
+            if timer.running == 0 {
+                if !timer.completion_events.is_empty() {
+                    self.legacy_signals
+                        .extend(timer.completion_events.drain(..));
+                }
+                if timer.closed && timer.deletion_wait {
+                    timer.deletion_complete = true;
+                }
+            }
+        }
+        self.maybe_remove_legacy_timer(id);
+        self.complete_legacy_queue_if_idle(queue);
+    }
+
     fn create_pool(&mut self) -> Option<u64> {
         if self.pools.len() >= MAX_POOLS {
             return None;
@@ -705,6 +958,13 @@ impl ThreadpoolState {
             .filter(|timer| timer.pending > 0)
             .filter_map(|timer| timer.due)
             .min();
+        let legacy_timer = self
+            .legacy_timer_queue
+            .iter()
+            .filter_map(|id| self.legacy_timers.get(id))
+            .filter(|timer| timer.pending > 0 && !timer.closed)
+            .filter_map(|timer| timer.due)
+            .min();
         let wait = self
             .wait_queue
             .iter()
@@ -712,7 +972,7 @@ impl ThreadpoolState {
             .filter(|wait| wait.pending > 0)
             .filter_map(|wait| wait.timeout_deadline)
             .min();
-        timer.into_iter().chain(wait).min()
+        timer.into_iter().chain(legacy_timer).chain(wait).min()
     }
 
     /// Pop one globally ready callback. The order is deterministic: simple
@@ -725,6 +985,9 @@ impl ThreadpoolState {
         teb: u64,
         now: u64,
     ) -> Option<Invocation> {
+        while let Some(event) = self.legacy_signals.pop_front() {
+            event.signal(&state.hooks);
+        }
         let simple_index = self
             .simple_queue
             .iter()
@@ -744,6 +1007,7 @@ impl ThreadpoolState {
         }
         self.pop_first_work()
             .or_else(|| self.pop_first_timer(now))
+            .or_else(|| self.pop_first_legacy_timer(now))
             .or_else(|| self.pop_first_wait(state, teb, now))
     }
 
@@ -776,6 +1040,7 @@ impl ThreadpoolState {
         match invocation.kind {
             InvocationKind::Work => self.finish_work(invocation.object),
             InvocationKind::Timer => self.finish_timer(invocation.object, now),
+            InvocationKind::LegacyTimer => self.finish_legacy_timer(invocation.object, now),
             InvocationKind::Wait => self.finish_wait(invocation.object),
             InvocationKind::Simple => {}
         }
@@ -1104,6 +1369,11 @@ fn pop_drain(state: &Arc<ServicesState>, drain: Drain, teb: u64) -> Option<Invoc
 }
 
 fn invocation_args(instance: u64, invocation: Invocation) -> [u64; 4] {
+    if invocation.kind == InvocationKind::LegacyTimer {
+        // WAITORTIMERCALLBACK receives the caller-supplied parameter first
+        // and TRUE in TimerOrWaitFired for every legacy timer-queue callback.
+        return [invocation.context, 1, 0, 0];
+    }
     [
         instance,
         invocation.context,
@@ -1843,6 +2113,353 @@ pub(crate) fn close_wait_service(
     Ok(())
 }
 
+const WT_EXECUTE_ONLY_ONCE: u32 = 0x0000_0008;
+const WT_SUPPORTED_LOW_FLAGS: u32 = 0x0000_01b9;
+const INVALID_HANDLE_VALUE: u64 = u64::MAX;
+
+enum DeleteCompletion {
+    None,
+    Wait,
+    Event(super::events::GuestEvent),
+}
+
+fn delete_completion(
+    state: &ServicesState,
+    event: u64,
+) -> Result<Result<DeleteCompletion, u32>, ExitReason> {
+    if event == 0 {
+        return Ok(Ok(DeleteCompletion::None));
+    }
+    if event == INVALID_HANDLE_VALUE {
+        return Ok(Ok(DeleteCompletion::Wait));
+    }
+    match super::events::resolve_event_handle(state, event) {
+        Ok(event) if event.can_modify() => Ok(Ok(DeleteCompletion::Event(event))),
+        Ok(_) => Ok(Err(ERROR_ACCESS_DENIED)),
+        Err(error) => Ok(Err(error)),
+    }
+}
+
+fn clear_legacy_poll(state: &ServicesState, teb: u64) {
+    state
+        .threads
+        .lock()
+        .expect("guest thread table")
+        .waits
+        .remove(&teb);
+}
+
+fn block_legacy_poll(state: &ServicesState, teb: u64) -> Result<bool, ExitReason> {
+    let deadline = Some(
+        state
+            .clock
+            .performance_count()
+            .saturating_add(TICKS_PER_MILLI),
+    );
+    state
+        .threads
+        .lock()
+        .expect("guest thread table")
+        .waits
+        .insert(teb, super::threads::Pending::Threadpool { deadline });
+    Err(ExitReason::GuestBlocked)
+}
+
+pub(crate) fn create_timer_queue_service(
+    state: &ServicesState,
+    teb: u64,
+) -> Result<u64, ExitReason> {
+    let mut tp = state.threadpool().lock().expect("threadpool state");
+    let Some(queue) = tp.create_legacy_queue() else {
+        return state.fail(teb, ERROR_NOT_ENOUGH_MEMORY, 0);
+    };
+    Ok(queue)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn create_timer_queue_timer_service(
+    state: &ServicesState,
+    memory: &mut GuestMemory,
+    teb: u64,
+    out_timer: u64,
+    queue: u64,
+    callback: u64,
+    parameter: u64,
+    due_ms: u32,
+    period_ms: u32,
+    flags: u32,
+) -> Result<bool, ExitReason> {
+    if out_timer == 0 || memory.check_write(out_timer, 8).is_err() {
+        return state.fail(teb, ERROR_NOACCESS, false);
+    }
+    if callback == 0
+        || (flags & 0xffff) & !WT_SUPPORTED_LOW_FLAGS != 0
+        || (flags & WT_EXECUTE_ONLY_ONCE != 0 && period_ms != 0)
+    {
+        return state.fail(teb, ERROR_INVALID_PARAMETER, false);
+    }
+    let now = state.clock.performance_count();
+    let due = now.saturating_add(u64::from(due_ms).saturating_mul(TICKS_PER_MILLI));
+    let id = {
+        let mut tp = state.threadpool().lock().expect("threadpool state");
+        if !tp.legacy_queue_valid(queue) {
+            return state.fail(teb, ERROR_INVALID_HANDLE, false);
+        }
+        tp.create_legacy_timer(queue, callback, parameter, due, period_ms)
+    };
+    let Some(id) = id else {
+        return state.fail(teb, ERROR_NOT_ENOUGH_MEMORY, false);
+    };
+    if let Err(error) = memory.write_u64(out_timer, id) {
+        let mut tp = state.threadpool().lock().expect("threadpool state");
+        tp.cancel_legacy_timer(id);
+        return Err(ExitReason::MemoryFault(error));
+    }
+    state.hooks.signal();
+    Ok(true)
+}
+
+pub(crate) fn change_timer_queue_timer_service(
+    state: &ServicesState,
+    teb: u64,
+    queue: u64,
+    timer: u64,
+    due_ms: u32,
+    period_ms: u32,
+) -> Result<bool, ExitReason> {
+    if timer == 0 {
+        return state.fail(teb, ERROR_INVALID_HANDLE, false);
+    }
+    let now = state.clock.performance_count();
+    let due = now.saturating_add(u64::from(due_ms).saturating_mul(TICKS_PER_MILLI));
+    let changed = {
+        let mut tp = state.threadpool().lock().expect("threadpool state");
+        if !tp.legacy_queue_valid(queue) {
+            return state.fail(teb, ERROR_INVALID_HANDLE, false);
+        }
+        let valid = tp
+            .legacy_timers
+            .get(&timer)
+            .is_some_and(|timer| timer.queue == queue);
+        if !valid {
+            return state.fail(teb, ERROR_INVALID_HANDLE, false);
+        }
+        tp.change_legacy_timer(timer, due, period_ms)
+    };
+    if changed.is_none() {
+        return state.fail(teb, ERROR_INVALID_HANDLE, false);
+    }
+    state.hooks.signal();
+    // `false` here denotes only the documented already-expired one-shot
+    // no-op inside `change_legacy_timer`; the Win32 call itself succeeds.
+    Ok(true)
+}
+
+pub(crate) fn delete_timer_queue_ex_service(
+    state: &ServicesState,
+    teb: u64,
+    queue: u64,
+    event: u64,
+) -> Result<bool, ExitReason> {
+    if queue == 0 {
+        return state.fail(teb, ERROR_INVALID_HANDLE, false);
+    }
+    let completion = match delete_completion(state, event)? {
+        Ok(completion) => completion,
+        Err(error) => return state.fail(teb, error, false),
+    };
+    clear_legacy_poll(state, teb);
+    enum Action {
+        Success,
+        Block,
+        Signal(super::events::GuestEvent),
+    }
+    let action = {
+        let now = state.clock.performance_count();
+        let mut tp = state.threadpool().lock().expect("threadpool state");
+        let Some(queue_state) = tp.legacy_queues.get_mut(&queue) else {
+            return state.fail(teb, ERROR_INVALID_HANDLE, false);
+        };
+        if !queue_state.deleting {
+            queue_state.deleting = true;
+            queue_state.deletion_complete = false;
+            queue_state.completion = None;
+            tp.cancel_legacy_queue_timers(queue, now);
+        }
+        let busy = tp.legacy_queue_busy(queue);
+        match completion {
+            DeleteCompletion::None => {
+                tp.legacy_queues.remove(&queue);
+                Action::Success
+            }
+            DeleteCompletion::Event(event) => {
+                if busy {
+                    if let Some(queue_state) = tp.legacy_queues.get_mut(&queue) {
+                        queue_state.completion = Some(event);
+                    }
+                    Action::Success
+                } else {
+                    tp.legacy_queues.remove(&queue);
+                    Action::Signal(event)
+                }
+            }
+            DeleteCompletion::Wait => {
+                if busy
+                    && !tp
+                        .legacy_queues
+                        .get(&queue)
+                        .is_some_and(|queue| queue.deletion_complete)
+                {
+                    Action::Block
+                } else {
+                    tp.legacy_queues.remove(&queue);
+                    Action::Success
+                }
+            }
+        }
+    };
+    match action {
+        Action::Success => Ok(true),
+        Action::Block => block_legacy_poll(state, teb),
+        Action::Signal(event) => {
+            event.signal(&state.hooks);
+            Ok(true)
+        }
+    }
+}
+
+pub(crate) fn delete_timer_queue_service(
+    state: &ServicesState,
+    teb: u64,
+    queue: u64,
+) -> Result<bool, ExitReason> {
+    delete_timer_queue_ex_service(state, teb, queue, 0)
+}
+
+pub(crate) fn delete_timer_queue_timer_service(
+    state: &ServicesState,
+    teb: u64,
+    queue: u64,
+    timer: u64,
+    event: u64,
+) -> Result<bool, ExitReason> {
+    if timer == 0 {
+        return state.fail(teb, ERROR_INVALID_HANDLE, false);
+    }
+    let completion = match delete_completion(state, event)? {
+        Ok(completion) => completion,
+        Err(error) => return state.fail(teb, error, false),
+    };
+    clear_legacy_poll(state, teb);
+    enum Action {
+        Success,
+        IoPending,
+        Block,
+        Signal(super::events::GuestEvent),
+    }
+    let action = {
+        let now = state.clock.performance_count();
+        let mut tp = state.threadpool().lock().expect("threadpool state");
+        let valid = tp
+            .legacy_timers
+            .get(&timer)
+            .is_some_and(|object| object.queue == queue);
+        if !valid {
+            return state.fail(teb, ERROR_INVALID_HANDLE, false);
+        }
+
+        let already_closed = tp
+            .legacy_timers
+            .get(&timer)
+            .is_some_and(|object| object.closed);
+        let running = tp
+            .legacy_timers
+            .get(&timer)
+            .is_some_and(|object| object.running > 0);
+        // A matured timer whose callback has not yet been selected is already
+        // an outstanding callback in the legacy contract. Deletion prevents
+        // re-arming but does not erase that callback. A future pending timer
+        // is cancelled outright.
+        let expired_pending = tp
+            .legacy_timers
+            .get(&timer)
+            .is_some_and(|object| object.pending > 0 && object.due.is_some_and(|due| due <= now));
+        let outstanding = running || expired_pending;
+        if !already_closed {
+            // Capacity is bounded before deletion becomes irreversible.
+            if matches!(completion, DeleteCompletion::Event(_))
+                && outstanding
+                && tp
+                    .legacy_timers
+                    .get(&timer)
+                    .is_some_and(|object| object.completion_events.len() >= MAX_FINALIZERS)
+            {
+                return state.fail(teb, ERROR_NOT_ENOUGH_MEMORY, false);
+            }
+            if let Some(object) = tp.legacy_timers.get_mut(&timer) {
+                object.closed = true;
+                if !expired_pending {
+                    object.pending = 0;
+                    object.due = None;
+                }
+            }
+            if !expired_pending {
+                tp.legacy_timer_queue.retain(|queued| *queued != timer);
+            }
+        }
+
+        match completion {
+            DeleteCompletion::None => {
+                if !outstanding {
+                    tp.legacy_timers.remove(&timer);
+                    Action::Success
+                } else {
+                    // The deletion itself is irrevocable, but Win32 reports
+                    // ERROR_IO_PENDING when callbacks are still outstanding
+                    // and the caller supplied no completion notification.
+                    Action::IoPending
+                }
+            }
+            DeleteCompletion::Event(event) => {
+                if outstanding {
+                    if let Some(object) = tp.legacy_timers.get_mut(&timer) {
+                        object.completion_events.push(event);
+                    }
+                    Action::Success
+                } else {
+                    tp.legacy_timers.remove(&timer);
+                    Action::Signal(event)
+                }
+            }
+            DeleteCompletion::Wait => {
+                let complete = tp
+                    .legacy_timers
+                    .get(&timer)
+                    .is_some_and(|object| object.deletion_complete);
+                if complete || !outstanding {
+                    tp.legacy_timers.remove(&timer);
+                    Action::Success
+                } else {
+                    if let Some(object) = tp.legacy_timers.get_mut(&timer) {
+                        object.deletion_wait = true;
+                        object.deletion_complete = false;
+                    }
+                    Action::Block
+                }
+            }
+        }
+    };
+    match action {
+        Action::Success => Ok(true),
+        Action::IoPending => state.fail(teb, ERROR_IO_PENDING, false),
+        Action::Block => block_legacy_poll(state, teb),
+        Action::Signal(event) => {
+            event.signal(&state.hooks);
+            Ok(true)
+        }
+    }
+}
+
 pub(crate) fn create_pool_service(
     state: &ServicesState,
     teb: u64,
@@ -2102,4 +2719,113 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
     let mut tp = state.threadpool().lock().expect("threadpool state");
     tp.module_catalog = registry.module_catalog.clone();
     tp.trampolines = registry.dynamic_trampolines();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::services::MockClock;
+
+    fn test_state() -> ServicesState {
+        ServicesState::new(Arc::new(MockClock::new(0)))
+    }
+
+    fn running_legacy_timer(state: &ServicesState, queue: u64) -> u64 {
+        let id = {
+            let mut tp = state.threadpool().lock().expect("threadpool state");
+            tp.create_legacy_timer(queue, 0x1000, 0x2000, 0, 0)
+                .expect("legacy timer capacity")
+        };
+        let invocation = {
+            let mut tp = state.threadpool().lock().expect("threadpool state");
+            tp.pop_first_legacy_timer(0).expect("due legacy timer")
+        };
+        assert_eq!(invocation.kind, InvocationKind::LegacyTimer);
+        assert_eq!(invocation.object, id);
+        id
+    }
+
+    fn finish_legacy_timer(state: &ServicesState, id: u64) {
+        let mut tp = state.threadpool().lock().expect("threadpool state");
+        tp.finish_legacy_timer(id, 0);
+    }
+
+    #[test]
+    fn synchronous_timer_deletion_waits_for_a_running_callback() {
+        let state = test_state();
+        let timer = running_legacy_timer(&state, 0);
+
+        let blocked = delete_timer_queue_timer_service(&state, 7, 0, timer, u64::MAX);
+        assert!(matches!(blocked, Err(ExitReason::GuestBlocked)));
+        assert!(
+            state
+                .threads
+                .lock()
+                .expect("guest thread table")
+                .waits
+                .contains_key(&7)
+        );
+
+        finish_legacy_timer(&state, timer);
+        assert!(delete_timer_queue_timer_service(&state, 7, 0, timer, u64::MAX).unwrap());
+        assert!(
+            !state
+                .threadpool()
+                .lock()
+                .expect("threadpool state")
+                .legacy_timers
+                .contains_key(&timer)
+        );
+    }
+
+    #[test]
+    fn timer_completion_event_is_signaled_after_a_running_callback() {
+        let state = test_state();
+        let timer = running_legacy_timer(&state, 0);
+        let event = super::super::events::create_runtime_event(&state, 7).unwrap();
+        assert_eq!(
+            super::super::events::wait_for_objects(&state, 7, &[event], false, 0).unwrap(),
+            WAIT_TIMEOUT
+        );
+
+        assert!(delete_timer_queue_timer_service(&state, 7, 0, timer, event).unwrap());
+        assert_eq!(
+            super::super::events::wait_for_objects(&state, 7, &[event], false, 0).unwrap(),
+            WAIT_TIMEOUT
+        );
+
+        finish_legacy_timer(&state, timer);
+        {
+            let mut tp = state.threadpool().lock().expect("threadpool state");
+            assert!(tp.pop_ready(&state, 7, 0).is_none());
+        }
+        assert_eq!(
+            super::super::events::wait_for_objects(&state, 7, &[event], false, 0).unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn synchronous_queue_deletion_waits_for_the_last_running_callback() {
+        let state = test_state();
+        let queue = {
+            let mut tp = state.threadpool().lock().expect("threadpool state");
+            tp.create_legacy_queue().expect("legacy queue capacity")
+        };
+        let timer = running_legacy_timer(&state, queue);
+
+        let blocked = delete_timer_queue_ex_service(&state, 7, queue, u64::MAX);
+        assert!(matches!(blocked, Err(ExitReason::GuestBlocked)));
+        finish_legacy_timer(&state, timer);
+
+        assert!(delete_timer_queue_ex_service(&state, 7, queue, u64::MAX).unwrap());
+        assert!(
+            !state
+                .threadpool()
+                .lock()
+                .expect("threadpool state")
+                .legacy_queues
+                .contains_key(&queue)
+        );
+    }
 }

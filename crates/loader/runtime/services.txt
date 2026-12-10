@@ -3302,6 +3302,54 @@ service kernel32.dll SetThreadpoolWaitEx(wait: ptr, handle: handle, timeout: ptr
     ref threadpoolapiset.h SetThreadpoolWaitEx
     test guest_threadpool_full::threadpool_environment_finalizers_and_cleanup_run_in_the_dbt_quantum_64
 
+# Legacy timer queues. These retain the pre-Vista queue and timer handle
+# model while sharing Xenora's documented cooperative callback pump.
+service kernel32.dll CreateTimerQueue() -> ptr
+    handler create_timer_queue
+    status partial
+    fails null with ERROR_NOT_ENOUGH_MEMORY at the bounded queue capacity
+    ref threadpoollegacyapiset.h CreateTimerQueue
+    test runtime_timer_queues::one_shot_timer_uses_the_legacy_callback_abi
+
+service kernel32.dll CreateTimerQueueTimer(out_timer: ptr, queue: handle, callback: ptr, parameter: ptr, due_ms: u32, period_ms: u32, flags: u32) -> bool32
+    handler create_timer_queue_timer
+    status partial
+    fails FALSE with ERROR_NOACCESS for an invalid output pointer, ERROR_INVALID_PARAMETER for a null callback or unsupported flag combination, ERROR_INVALID_HANDLE for an unknown queue and ERROR_NOT_ENOUGH_MEMORY at the bounded object capacity
+    ref threadpoollegacyapiset.h CreateTimerQueueTimer
+    test runtime_timer_queues::one_shot_timer_uses_the_legacy_callback_abi
+    test runtime_timer_queues::invalid_arguments_and_unsupported_flag_combinations_are_rejected
+
+service kernel32.dll ChangeTimerQueueTimer(queue: handle, timer: handle, due_ms: u32, period_ms: u32) -> bool32
+    handler change_timer_queue_timer
+    status partial
+    fails FALSE with ERROR_INVALID_HANDLE for a null or unknown timer or a mismatched queue; an already expired one-shot is the documented successful no-op
+    ref threadpoollegacyapiset.h ChangeTimerQueueTimer
+    test runtime_timer_queues::change_timer_rearms_live_timers_but_not_expired_one_shots
+
+service kernel32.dll DeleteTimerQueue(queue: handle) -> bool32
+    handler delete_timer_queue
+    status partial
+    fails FALSE with ERROR_INVALID_HANDLE for a null or unknown queue
+    ref threadpoollegacyapiset.h DeleteTimerQueue
+    test runtime_timer_queues::queue_deletion_cancels_timers_and_signals_immediate_completion_events
+
+service kernel32.dll DeleteTimerQueueEx(queue: handle, completion_event: handle) -> bool32
+    handler delete_timer_queue_ex
+    status partial
+    fails FALSE with ERROR_INVALID_HANDLE for a null or unknown queue or completion event and ERROR_ACCESS_DENIED when the event cannot be modified
+    ref threadpoollegacyapiset.h DeleteTimerQueueEx
+    test runtime_timer_queues::queue_deletion_cancels_timers_and_signals_immediate_completion_events
+    test runtime_timer_queues::queue_deletion_retains_a_matured_callback_until_it_finishes
+
+service kernel32.dll DeleteTimerQueueTimer(queue: handle, timer: handle, completion_event: handle) -> bool32
+    handler delete_timer_queue_timer
+    status partial
+    fails FALSE with ERROR_INVALID_HANDLE for a null or unknown timer or completion event, ERROR_ACCESS_DENIED when the event cannot be modified and ERROR_IO_PENDING when notification-less deletion leaves an outstanding callback
+    ref threadpoollegacyapiset.h DeleteTimerQueueTimer
+    test runtime_timer_queues::periodic_timers_rearm_and_delete_cancels_pending_callbacks
+    test runtime_timer_queues::deleting_a_matured_timer_reports_io_pending_but_still_runs_its_callback
+    test runtime_timer_queues::queue_deletion_cancels_timers_and_signals_immediate_completion_events
+
 service kernel32.dll SetEventWhenCallbackReturns(instance: ptr, event: handle) -> void
     handler set_event_when_callback_returns
     status partial

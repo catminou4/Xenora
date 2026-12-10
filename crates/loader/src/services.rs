@@ -3891,6 +3891,90 @@ pub(crate) mod handlers {
         super::crt_legacy::getpid_typed(context.state)
     }
 
+    // Legacy timer-queue services share the cooperative threadpool pump but
+    // retain their distinct queue handles, WAITORTIMERCALLBACK ABI and
+    // deletion-completion rules.
+    pub(crate) fn create_timer_queue(context: &mut ServiceContext<'_>) -> Outcome<u64> {
+        super::threadpool::create_timer_queue_service(context.state, context.teb)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn create_timer_queue_timer(
+        context: &mut ServiceContext<'_>,
+        out_timer: u64,
+        queue: u64,
+        callback: u64,
+        parameter: u64,
+        due_ms: u32,
+        period_ms: u32,
+        flags: u32,
+    ) -> Outcome<bool> {
+        super::threadpool::create_timer_queue_timer_service(
+            context.state,
+            context.memory,
+            context.teb,
+            out_timer,
+            queue,
+            callback,
+            parameter,
+            due_ms,
+            period_ms,
+            flags,
+        )
+    }
+
+    pub(crate) fn change_timer_queue_timer(
+        context: &mut ServiceContext<'_>,
+        queue: u64,
+        timer: u64,
+        due_ms: u32,
+        period_ms: u32,
+    ) -> Outcome<bool> {
+        super::threadpool::change_timer_queue_timer_service(
+            context.state,
+            context.teb,
+            queue,
+            timer,
+            due_ms,
+            period_ms,
+        )
+    }
+
+    pub(crate) fn delete_timer_queue(
+        context: &mut ServiceContext<'_>,
+        queue: u64,
+    ) -> Outcome<bool> {
+        super::threadpool::delete_timer_queue_service(context.state, context.teb, queue)
+    }
+
+    pub(crate) fn delete_timer_queue_ex(
+        context: &mut ServiceContext<'_>,
+        queue: u64,
+        completion_event: u64,
+    ) -> Outcome<bool> {
+        super::threadpool::delete_timer_queue_ex_service(
+            context.state,
+            context.teb,
+            queue,
+            completion_event,
+        )
+    }
+
+    pub(crate) fn delete_timer_queue_timer(
+        context: &mut ServiceContext<'_>,
+        queue: u64,
+        timer: u64,
+        completion_event: u64,
+    ) -> Outcome<bool> {
+        super::threadpool::delete_timer_queue_timer_service(
+            context.state,
+            context.teb,
+            queue,
+            timer,
+            completion_event,
+        )
+    }
+
     pub(crate) fn std_create_threadpool_work(
         context: &mut ServiceContext<'_>,
         callback: u64,

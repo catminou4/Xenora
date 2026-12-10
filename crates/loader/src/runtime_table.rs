@@ -8,7 +8,7 @@ use crate::runtime::{Call, Parameter, Return, ServiceContext, ServiceMetadata};
 use crate::services::{ServicesState, handlers};
 use std::sync::Arc;
 
-pub static SERVICES: [ServiceMetadata; 2048] = [
+pub static SERVICES: [ServiceMetadata; 2054] = [
     ServiceMetadata {
         library: "kernel32.dll",
         symbol: "SetProcessPriorityBoost",
@@ -4073,6 +4073,72 @@ pub static SERVICES: [ServiceMetadata; 2048] = [
         failure: "FALSE with ERROR_INVALID_PARAMETER for a null or unknown object or non-null reserved argument; otherwise the recall result follows the documented previous state",
         reference: "threadpoolapiset.h SetThreadpoolWaitEx",
         tests: &["guest_threadpool_full::threadpool_environment_finalizers_and_cleanup_run_in_the_dbt_quantum_64"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "CreateTimerQueue",
+        parameters: &[],
+        result: "ptr",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "null with ERROR_NOT_ENOUGH_MEMORY at the bounded queue capacity",
+        reference: "threadpoollegacyapiset.h CreateTimerQueue",
+        tests: &["runtime_timer_queues::one_shot_timer_uses_the_legacy_callback_abi"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "CreateTimerQueueTimer",
+        parameters: &[Parameter { name: "out_timer", kind: "ptr" }, Parameter { name: "queue", kind: "handle" }, Parameter { name: "callback", kind: "ptr" }, Parameter { name: "parameter", kind: "ptr" }, Parameter { name: "due_ms", kind: "u32" }, Parameter { name: "period_ms", kind: "u32" }, Parameter { name: "flags", kind: "u32" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "FALSE with ERROR_NOACCESS for an invalid output pointer, ERROR_INVALID_PARAMETER for a null callback or unsupported flag combination, ERROR_INVALID_HANDLE for an unknown queue and ERROR_NOT_ENOUGH_MEMORY at the bounded object capacity",
+        reference: "threadpoollegacyapiset.h CreateTimerQueueTimer",
+        tests: &["runtime_timer_queues::one_shot_timer_uses_the_legacy_callback_abi", "runtime_timer_queues::invalid_arguments_and_unsupported_flag_combinations_are_rejected"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "ChangeTimerQueueTimer",
+        parameters: &[Parameter { name: "queue", kind: "handle" }, Parameter { name: "timer", kind: "handle" }, Parameter { name: "due_ms", kind: "u32" }, Parameter { name: "period_ms", kind: "u32" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "FALSE with ERROR_INVALID_HANDLE for a null or unknown timer or a mismatched queue; an already expired one-shot is the documented successful no-op",
+        reference: "threadpoollegacyapiset.h ChangeTimerQueueTimer",
+        tests: &["runtime_timer_queues::change_timer_rearms_live_timers_but_not_expired_one_shots"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "DeleteTimerQueue",
+        parameters: &[Parameter { name: "queue", kind: "handle" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "FALSE with ERROR_INVALID_HANDLE for a null or unknown queue",
+        reference: "threadpoollegacyapiset.h DeleteTimerQueue",
+        tests: &["runtime_timer_queues::queue_deletion_cancels_timers_and_signals_immediate_completion_events"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "DeleteTimerQueueEx",
+        parameters: &[Parameter { name: "queue", kind: "handle" }, Parameter { name: "completion_event", kind: "handle" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "FALSE with ERROR_INVALID_HANDLE for a null or unknown queue or completion event and ERROR_ACCESS_DENIED when the event cannot be modified",
+        reference: "threadpoollegacyapiset.h DeleteTimerQueueEx",
+        tests: &["runtime_timer_queues::queue_deletion_cancels_timers_and_signals_immediate_completion_events", "runtime_timer_queues::queue_deletion_retains_a_matured_callback_until_it_finishes"],
+    },
+    ServiceMetadata {
+        library: "kernel32.dll",
+        symbol: "DeleteTimerQueueTimer",
+        parameters: &[Parameter { name: "queue", kind: "handle" }, Parameter { name: "timer", kind: "handle" }, Parameter { name: "completion_event", kind: "handle" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "FALSE with ERROR_INVALID_HANDLE for a null or unknown timer or completion event, ERROR_ACCESS_DENIED when the event cannot be modified and ERROR_IO_PENDING when notification-less deletion leaves an outstanding callback",
+        reference: "threadpoollegacyapiset.h DeleteTimerQueueTimer",
+        tests: &["runtime_timer_queues::periodic_timers_rearm_and_delete_cancels_pending_callbacks", "runtime_timer_queues::deleting_a_matured_timer_reports_io_pending_but_still_runs_its_callback", "runtime_timer_queues::queue_deletion_cancels_timers_and_signals_immediate_completion_events"],
     },
     ServiceMetadata {
         library: "kernel32.dll",
@@ -25793,6 +25859,65 @@ pub fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
         let a3 = call.u64(3)?;
         let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
         let result: bool = handlers::set_threadpool_wait_ex(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "CreateTimerQueue", ServiceStatus::Partial, move |args, cpu, memory| {
+        let _ = args;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::create_timer_queue(&mut context)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "CreateTimerQueueTimer", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let a4 = call.u32(4)?;
+        let a5 = call.u32(5)?;
+        let a6 = call.u32(6)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::create_timer_queue_timer(&mut context, a0, a1, a2, a3, a4, a5, a6)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "ChangeTimerQueueTimer", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let a3 = call.u32(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::change_timer_queue_timer(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "DeleteTimerQueue", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::delete_timer_queue(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "DeleteTimerQueueEx", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::delete_timer_queue_ex(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("kernel32.dll", "DeleteTimerQueueTimer", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::delete_timer_queue_timer(&mut context, a0, a1, a2)?;
         Ok(result.place(cpu))
     });
     let s = state.clone();
