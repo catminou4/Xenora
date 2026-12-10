@@ -481,7 +481,7 @@ fn create_device(
     state: &Arc<ServicesState>,
     memory: &mut GameMemory,
     id: xenora_gameinput::DeviceId,
-) -> Result<u64, ExitReason> {
+) -> Result<Option<u64>, ExitReason> {
     create_device_as(shared, state, memory, id, true)
 }
 
@@ -491,7 +491,7 @@ fn create_device_as(
     memory: &mut GameMemory,
     id: xenora_gameinput::DeviceId,
     guest: bool,
-) -> Result<u64, ExitReason> {
+) -> Result<Option<u64>, ExitReason> {
     let existing = {
         let shared = lock(shared);
         shared
@@ -501,14 +501,25 @@ fn create_device_as(
             .filter(|address| shared.objects.contains_key(address))
     };
     if let Some(address) = existing {
-        return Ok({
+        return Ok(Some({
             if guest {
                 addref(shared, address);
             } else {
                 retain_internal(shared, address);
             }
             address
-        });
+        }));
+    }
+    {
+        let shared = lock(shared);
+        let live_devices = shared
+            .objects
+            .values()
+            .filter(|object| matches!(object.kind, ObjectKind::Device(_)))
+            .count();
+        if live_devices >= 128 {
+            return Ok(None);
+        }
     }
     let address = allocate_object(
         shared,
@@ -531,7 +542,7 @@ fn create_device_as(
         let _ = release_object_as(shared, memory, address, false);
         return Err(error);
     }
-    Ok(address)
+    Ok(Some(address))
 }
 
 fn create_reading(
@@ -554,9 +565,16 @@ fn create_reading(
     let sequence = reading.sequence.0;
     let device_id = reading.device;
     let address = allocate_object(shared, memory, 1, ObjectKind::Reading(reading), 0)?;
-    if let Err(error) = create_device_as(shared, state, memory, device_id, false) {
-        release_object(shared, memory, address)?;
-        return Err(error);
+    match create_device_as(shared, state, memory, device_id, false) {
+        Err(error) => {
+            release_object(shared, memory, address)?;
+            return Err(error);
+        }
+        Ok(None) => {
+            release_object_as(shared, memory, address, false)?;
+            return Ok(None);
+        }
+        Ok(Some(_)) => {}
     }
     lock(shared).reading_objects.insert(sequence, address);
     Ok(Some(address))
@@ -861,8 +879,10 @@ fn input_method(
                 zero(memory, output, 0);
                 if slot == 17 {
                     if let Some(device) = is_device(&shared, a.rdx) {
-                        return create_device(&shared, &state, memory, device)
-                            .and_then(|new| out(memory, output, new).map(|()| 0));
+                        let Some(object) = create_device(&shared, &state, memory, device)? else {
+                            return Ok(OOM);
+                        };
+                        return out(memory, output, object).map(|()| 0);
                     }
                     return Ok(DEVICE_NOT_FOUND);
                 }
@@ -888,7 +908,9 @@ fn input_method(
                 if !device.connected {
                     return Ok(DISCONNECTED);
                 }
-                let object = create_device(&shared, &state, memory, device.id)?;
+                let Some(object) = create_device(&shared, &state, memory, device.id)? else {
+                    return Ok(OOM);
+                };
                 out(memory, output, object)?;
                 Ok(0)
             }
@@ -992,7 +1014,9 @@ fn reading_method(
                 }
                 validate_output_overlap(&shared, a.rdx, 8)?;
                 memory.validate_access(a.rdx, 8, "write").map_err(fault)?;
-                let device = create_device(&shared, &state, memory, reading.device)?;
+                let Some(device) = create_device(&shared, &state, memory, reading.device)? else {
+                    return Ok(OOM);
+                };
                 out(memory, a.rdx, device)?;
                 Ok(0)
             }
@@ -1309,7 +1333,8 @@ impl DispatchTask {
                 entry,
                 change,
             } => {
-                let object = create_device(&self.shared, &self.state, memory, change.device)?;
+                let object =
+                    create_device(&self.shared, &self.state, memory, change.device)?.unwrap_or(0);
                 self.active_object = Some(object);
                 memory
                     .write_u64(self.scratch, u64::from(change.current))
