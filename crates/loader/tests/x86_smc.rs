@@ -184,7 +184,7 @@ fn terminator_in_writable_memory_is_not_closed_over() {
     //   mov byte [rcx], 0     (3 bytes — rewrites the jmp displacement)
     // then padding up to the boundary.
     // RWX page: eb fe (jmp -2, a spin) ; f4 (hlt) at +2.
-    let mut rx_code: Vec<u8> = std::iter::repeat(0x90).take(0x1000 - 10).collect();
+    let mut rx_code: Vec<u8> = std::iter::repeat_n(0x90, 0x1000 - 10).collect();
     rx_code.extend_from_slice(&[
         0x48, 0xc7, 0xc1, 0x01, 0x10, 0x40, 0x00, // mov rcx, RWX_PAGE+1
         0xc6, 0x01, 0x00, // mov byte [rcx], 0
