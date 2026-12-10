@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use xenora_ui_controls::edit::{ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_PASSWORD, Edit};
 use xenora_ui_controls::listbox::{
     LBS_DISABLENOSCROLL, LBS_MULTIPLESEL, LBS_NOINTEGRALHEIGHT, ListBox, SelectionMode, WS_VSCROLL,
 };
 use xenora_ui_controls::paint::{
     BUTTON_FACE, BUTTON_SHADOW, CELL_WIDTH, DARK_SHADOW, GRAY_TEXT, HIGHLIGHT, HIGHLIGHT_TEXT,
     Rect, SCROLL_TRACK, Surface, WINDOW, WINDOW_TEXT, draw_button, draw_combo_box, draw_edit,
-    draw_list_box, draw_scrollbar, draw_static, glyph, text_width,
+    draw_edit_control, draw_list_box, draw_scrollbar, draw_static, glyph, text_width,
 };
 use xenora_ui_controls::scroll::{Orientation, ScrollBar};
 
@@ -309,6 +310,61 @@ fn a_combo_box_centres_its_text_before_the_arrow_field() {
     assert_eq!(thin.pixel(0, 3), Some(BUTTON_SHADOW.rgba()));
     assert_eq!(thin.pixel(1, 3), Some(DARK_SHADOW.rgba()));
     assert_eq!(thin.pixel(2, 3), Some(BUTTON_SHADOW.rgba()));
+}
+
+#[test]
+fn edit_paint_scenes_match_the_independent_oracle() {
+    let mut caret = surface(100, 32);
+    let mut edit = Edit::new(0);
+    edit.set_text("AB");
+    edit.set_selection(2, 2);
+    edit.set_focus(true);
+    draw_edit_control(&mut caret, Rect::new(4, 4, 80, 20), &edit, true);
+    assert_eq!(
+        caret.pixels(),
+        include_bytes!("fixtures/edit-caret-scene.rgba")
+    );
+
+    let mut chosen = surface(120, 32);
+    let mut edit = Edit::new(0);
+    edit.set_text("HELLO");
+    edit.set_selection(1, 4);
+    draw_edit_control(&mut chosen, Rect::new(4, 4, 100, 20), &edit, true);
+    assert_eq!(
+        chosen.pixels(),
+        include_bytes!("fixtures/edit-selection-scene.rgba")
+    );
+
+    let mut scrolled = surface(120, 64);
+    let mut edit = Edit::new(ES_MULTILINE | ES_AUTOVSCROLL | ES_AUTOHSCROLL);
+    edit.set_text("ALPHA\nBRAVO\nCHARLIE\nDELTA");
+    edit.set_top_line(2);
+    edit.set_left_cell(1);
+    draw_edit_control(&mut scrolled, Rect::new(4, 4, 80, 48), &edit, true);
+    assert_eq!(
+        scrolled.pixels(),
+        include_bytes!("fixtures/edit-scroll-scene.rgba")
+    );
+
+    let mut masked = surface(100, 32);
+    let mut edit = Edit::new(ES_PASSWORD);
+    edit.set_text("SECRET");
+    edit.set_focus(true);
+    draw_edit_control(&mut masked, Rect::new(4, 4, 80, 20), &edit, true);
+    assert_eq!(
+        masked.pixels(),
+        include_bytes!("fixtures/edit-password-scene.rgba")
+    );
+
+    let mut multiline = surface(120, 64);
+    let mut edit = Edit::new(ES_MULTILINE | ES_AUTOVSCROLL);
+    edit.set_text("ONE\nTWO\nTHREE");
+    edit.set_selection(4, 8);
+    draw_edit_control(&mut multiline, Rect::new(4, 4, 100, 48), &edit, true);
+    assert_eq!(
+        multiline.pixels(),
+        include_bytes!("fixtures/edit-multiline-scene.rgba")
+    );
 }
 
 #[test]

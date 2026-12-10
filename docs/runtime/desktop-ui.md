@@ -31,9 +31,11 @@ rules:
 - **Accelerators** (`accel.rs`): six-byte `ACCEL` records, the documented
   `FVIRTKEY`/`FNOINVERT`/`FSHIFT`/`FCONTROL`/`FALT` flags and the matching rule,
   including character-only entries that cannot match without a keyboard layout.
-- **Edit and scrollbar helpers** (`edit.rs`, `scroll.rs`): a bounded edit buffer
-  with `EM_*` editing rules, scrollbar range arithmetic and `TrackRect`
-  geometry.
+- **Edit control** (`edit.rs`, `scroll.rs`): an `EditBuffer` with the caret,
+  selection, surrogate and limit rules, and an `Edit` model that adds the
+  `ES_*` properties, line layout, scrolling, focus, the password mask, the
+  modified flag and the `EN_*` notifications. A `ScrollBar` holds the range
+  arithmetic and `TrackRect` geometry.
 - **Clipboard conversion** (`clipboard.rs`): the standard format identifiers,
   Windows-1252 text conversion and UTF-16 conversions.
 
@@ -71,8 +73,9 @@ regenerated for this change.
   `GetDlgItemTextA`, `EnableWindow`, `IsWindowEnabled`, `IsWindow`.
 - State per control: text, id, parent, children, rectangle, style, menu,
   enabled/visible flags, check state, list-box or combo-box items and
-  selection, `EM_SETSEL` selection, and a `ScrollBar` with range, page and
-  position.
+  selection, an `Edit` model for the edit class (the legacy `text` and
+  `selection` fields stay in step with it), and a `ScrollBar` with range, page
+  and position.
 - Item messages: a list box answers `LB_ADDSTRING`, `LB_INSERTSTRING`,
   `LB_DELETESTRING`, `LB_RESETCONTENT`, `LB_GETCOUNT`, `LB_GETTEXT`,
   `LB_GETTEXTLEN`, `LB_FINDSTRING`, `LB_FINDSTRINGEXACT`, `LB_GETTOPINDEX`,
@@ -93,6 +96,24 @@ regenerated for this change.
   owner drawing, item data, tab stops, columns, horizontal scrolling and
   variable item heights are not modelled. `CBS_SORT`, the drop-down list and
   the editable field are not modelled either.
+- Edit messages: an edit control answers `WM_SETTEXT`, `WM_SETFOCUS`,
+  `WM_KILLFOCUS`, `WM_CHAR`, `WM_KEYDOWN`, `EM_SETSEL`, `EM_GETSEL`,
+  `EM_REPLACESEL`, `EM_LIMITTEXT` (the same value as `EM_SETLIMITTEXT`),
+  `EM_GETLIMITTEXT`, `EM_GETMODIFY`, `EM_SETMODIFY`, `EM_GETLINECOUNT`,
+  `EM_LINEINDEX`, `EM_LINELENGTH`, `EM_LINEFROMCHAR`,
+  `EM_GETFIRSTVISIBLELINE`, `EM_LINESCROLL`, `EM_SCROLLCARET`, `EM_GETLINE`,
+  `EM_SETPASSWORDCHAR`, `EM_GETPASSWORDCHAR` and `EM_SETREADONLY`. A start of
+  -1 in `EM_SETSEL` deselects and keeps the caret; an end of -1 means the end
+  of the text. `EM_CANUNDO`, `EM_UNDO` and `EM_EMPTYUNDOBUFFER` answer zero
+  because there is no undo stack. A text change queues `EN_UPDATE` and
+  `EN_CHANGE`, a limit that cuts the text adds `EN_MAXTEXT`, and a focus
+  change queues `EN_SETFOCUS` or `EN_KILLFOCUS`; the parent receives each code
+  as a posted `WM_COMMAND` with the control identifier in the low word and the
+  handle in `lParam`. `WM_KEYDOWN` with the thread's Ctrl state down on A, C,
+  X or V, or the matching `WM_CHAR` control code, selects all, copies, cuts or
+  pastes through the desktop clipboard. `ES_MULTILINE` with `ES_WANTRETURN`
+  keeps Enter as a newline; the arrow, Home, End, Backspace and Delete keys
+  move or edit through the model.
 
 ## Messages
 
@@ -150,9 +171,18 @@ Client rendering per class:
   `(width - text_width) / 2` and `(height - 5) / 2`. Only the checked state is
   reachable from a guest message; a test sends `BM_SETCHECK` and asserts the
   sunken top and left edge appear and disappear.
-- **Edit**: white fill, one-pixel shadow border, `EditBuffer` text at (3, 3);
-  selected cells fill with the highlight colour and draw white glyphs. The
-  buffer clamps `EM_SETSEL` offsets, so a wrong selection shows wrong pixels.
+- **Edit**: white fill, one-pixel shadow border, text at (3, 3) on
+  eight-pixel lines and four-pixel cells. `ES_LEFT`, `ES_CENTER` and
+  `ES_RIGHT` align each line in the inner width; a multiline control starts at
+  its stored top line and a single-line control shows line zero. Selected
+  cells fill with the highlight colour and draw white glyphs. A focused,
+  enabled control with no selection, or with `ES_NOHIDESEL`, draws a one-pixel
+  caret at the caret cell. A password control draws one mask per stored unit
+  (the `EM_SETPASSWORDCHAR` glyph when the chart has it, otherwise a star); a
+  disabled control uses `COLOR_GRAYTEXT` and draws no caret. The model clamps
+  `EM_SETSEL` offsets and orders the pair, so a wrong selection shows wrong
+  pixels. Five independent scenes cover caret, selection, scroll, password and
+  multiline (19 paint fixtures in total).
 - **ListBox**: white fill, one-pixel shadow border and one eight-pixel row per
   visible item, from the clamped top index, with the band starting one pixel
   inside the border. Every selected row gets a seven-pixel highlight band with

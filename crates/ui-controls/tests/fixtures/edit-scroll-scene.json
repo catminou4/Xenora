@@ -1,0 +1,88 @@
+{
+  "edit": {
+    "caret": null,
+    "focused": false,
+    "key_pixels": [
+      {
+        "color": [
+          160,
+          160,
+          160,
+          255
+        ],
+        "point": [
+          4,
+          4
+        ]
+      },
+      {
+        "color": [
+          0,
+          0,
+          0,
+          255
+        ],
+        "point": [
+          7,
+          7
+        ]
+      },
+      {
+        "color": [
+          0,
+          0,
+          0,
+          255
+        ],
+        "point": [
+          7,
+          15
+        ]
+      },
+      {
+        "color": [
+          255,
+          255,
+          255,
+          255
+        ],
+        "point": [
+          7,
+          23
+        ]
+      }
+    ],
+    "left_cell": 1,
+    "rect": [
+      4,
+      4,
+      80,
+      48
+    ],
+    "selection": null,
+    "style": "ES_MULTILINE|ES_AUTOVSCROLL|ES_AUTOHSCROLL",
+    "text": [
+      "ALPHA",
+      "BRAVO",
+      "CHARLIE",
+      "DELTA"
+    ],
+    "text_origin": [
+      7,
+      7
+    ],
+    "top_line": 2
+  },
+  "surface": {
+    "height": 64,
+    "width": 120
+  },
+  "window": {
+    "background": [
+      255,
+      255,
+      255,
+      255
+    ]
+  }
+}

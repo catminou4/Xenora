@@ -10,7 +10,8 @@
 //!   dialog units to pixels with the documented `MulDiv` rounding.
 //! - [`menu`] reads classic and extended menu templates and holds a menu tree.
 //! - [`accel`] reads `ACCEL` tables and matches an accelerator message.
-//! - [`edit`] is a bounded single-line edit buffer with a caret and selection.
+//! - [`edit`] is an edit control: `ES_*` properties, a bounded UTF-16 buffer,
+//!   caret, selection, line layout, scrolling, focus, mask and `EN_*` notices.
 //! - [`listbox`] is list-box state: items, single or multiple selection and
 //!   the top index.
 //! - [`scroll`] is a vertical or horizontal scrollbar with track geometry.

@@ -18,6 +18,7 @@
 //! [`SetSysColors`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setsyscolors)
 //! and the static, button and edit control references.
 
+use crate::edit::{EDIT_CELL_WIDTH, EDIT_LINE_HEIGHT, Edit, EditAlignment};
 use crate::listbox::{
     ITEM_HEIGHT, LBS_DISABLENOSCROLL, LBS_NOINTEGRALHEIGHT, ListBox, SCROLLBAR_WIDTH, WS_VSCROLL,
 };
@@ -367,6 +368,131 @@ pub fn draw_edit(
             WINDOW_TEXT
         };
         surface.draw_glyph(cell.x, cell.y, *byte, color);
+    }
+}
+
+const PASSWORD_MASK_GLYPH: [u8; 3] = [0x02, 0x07, 0x02];
+
+/// Draw one password mask cell. A custom `EM_SETPASSWORDCHAR` uses its own
+/// glyph when the chart has one; otherwise the control draws the star.
+fn draw_mask(surface: &mut Surface, x: i32, y: i32, mask: char, color: Color) {
+    let columns = glyph(mask).unwrap_or(PASSWORD_MASK_GLYPH);
+    for (column, bits) in columns.iter().enumerate() {
+        for row in 0..GLYPH_HEIGHT {
+            if bits & (1 << row) != 0 {
+                surface.set_pixel(
+                    x.saturating_add(column as i32),
+                    y.saturating_add(row),
+                    color,
+                );
+            }
+        }
+    }
+}
+
+/// Draw an edit control from its model: white client, one-pixel shadow border,
+/// eight-pixel lines and four-pixel cells.
+///
+/// A selected range fills its cells and uses highlight text. Text is clipped
+/// to the client and to the horizontal cell window; a disabled control uses
+/// `COLOR_GRAYTEXT` and draws no caret. Password text draws one mask per stored
+/// unit. A focused control with no visible selection draws a one-pixel caret
+/// at the caret cell; `ES_NOHIDESEL` keeps it visible with a selection.
+///
+/// `ES_LEFT`, `ES_CENTER` and `ES_RIGHT` align each line in the inner width.
+/// A single-line control shows line zero; a multi-line control starts at its
+/// stored top line. No wrapping is modelled: each `\n` starts a new row.
+pub fn draw_edit_control(surface: &mut Surface, rect: Rect, edit: &Edit, enabled: bool) {
+    surface.fill_rect(rect, WINDOW);
+    surface.stroke_rect(rect, BUTTON_SHADOW);
+    if rect.width <= 2 || rect.height <= 2 {
+        return;
+    }
+    let left = rect.x.saturating_add(3);
+    let top = rect.y.saturating_add(3);
+    let inner_right = rect.x.saturating_add(rect.width).saturating_sub(2);
+    let inner_bottom = rect.y.saturating_add(rect.height).saturating_sub(1);
+    let content_width = (rect.width - 6).max(0);
+    let columns = usize::try_from(content_width / EDIT_CELL_WIDTH).unwrap_or(0);
+    let (selection_start, selection_end) = edit.selection();
+    let show_caret =
+        enabled && edit.focused() && (!edit.has_selection() || edit.style().no_hide_selection);
+    let password = edit.password_char().or(if edit.style().password {
+        Some('*')
+    } else {
+        None
+    });
+    let alignment = edit.style().alignment;
+    let line_count = edit.line_count();
+    let top_line = edit.top_line().min(line_count.saturating_sub(1));
+    for line in top_line..line_count {
+        let line_top = top.saturating_add((line - top_line) as i32 * EDIT_LINE_HEIGHT);
+        if line_top.saturating_add(GLYPH_HEIGHT) > inner_bottom {
+            break;
+        }
+        let line_start = edit.line_start(line);
+        let line_end = edit.line_end(line);
+        let line_length = line_end.saturating_sub(line_start);
+        let skipped = edit.left_cell().min(line_length);
+        let visible = line_length.saturating_sub(skipped).min(columns);
+        let text_width = if visible == 0 {
+            0
+        } else {
+            (visible as i32 * EDIT_CELL_WIDTH).saturating_sub(1)
+        };
+        let base = match alignment {
+            EditAlignment::Left => left,
+            EditAlignment::Center => left.saturating_add((content_width - text_width).max(0) / 2),
+            EditAlignment::Right => left.saturating_add((content_width - text_width).max(0)),
+        };
+        for index in line_start + skipped..line_end {
+            let column = index.saturating_sub(line_start).saturating_sub(skipped);
+            if column >= columns {
+                break;
+            }
+            let cell_x = base.saturating_add((column as i32).saturating_mul(EDIT_CELL_WIDTH));
+            if cell_x.saturating_add(EDIT_CELL_WIDTH) > inner_right {
+                break;
+            }
+            let selected = index >= selection_start && index < selection_end;
+            if selected && enabled {
+                surface.fill_rect(
+                    Rect::new(cell_x, line_top, EDIT_CELL_WIDTH, GLYPH_HEIGHT),
+                    HIGHLIGHT,
+                );
+            }
+            let ink = if !enabled {
+                GRAY_TEXT
+            } else if selected {
+                HIGHLIGHT_TEXT
+            } else {
+                WINDOW_TEXT
+            };
+            if let Some(mask) = password {
+                draw_mask(surface, cell_x, line_top, mask, ink);
+            } else {
+                let unit = edit.units()[index];
+                let character = char::from_u32(u32::from(unit)).unwrap_or('?');
+                let byte = if u32::from(character) <= u32::from(u8::MAX) {
+                    character as u8
+                } else {
+                    b'?'
+                };
+                surface.draw_glyph(cell_x, line_top, byte, ink);
+            }
+        }
+        if show_caret && edit.line_of(edit.caret()) == line {
+            let column = edit
+                .caret()
+                .saturating_sub(line_start)
+                .saturating_sub(skipped);
+            if column <= columns {
+                let caret_x = base.saturating_add((column as i32).saturating_mul(EDIT_CELL_WIDTH));
+                if caret_x < inner_right {
+                    surface.fill_rect(Rect::new(caret_x, line_top, 1, GLYPH_HEIGHT), WINDOW_TEXT);
+                }
+            }
+        }
     }
 }
 

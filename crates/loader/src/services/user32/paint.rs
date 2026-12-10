@@ -26,11 +26,9 @@ use crate::imports::{ImportRegistry, ServiceStatus};
 use crate::memory::GuestMemory;
 use crate::services::{ERROR_NOT_ENOUGH_MEMORY, ServicesState};
 use std::sync::{Arc, Mutex};
-use xenora_ui_controls::clipboard::wide_from_ansi;
-use xenora_ui_controls::edit::EditBuffer;
 use xenora_ui_controls::paint::{
-    BUTTON_FACE, Rect, Surface, WINDOW, draw_button, draw_combo_box, draw_edit, draw_list_box,
-    draw_scrollbar, draw_static,
+    BUTTON_FACE, Rect, Surface, WINDOW, draw_button, draw_combo_box, draw_edit_control,
+    draw_list_box, draw_scrollbar, draw_static,
 };
 
 const FIRST_DC: u64 = 0x4443_0000_0000;
@@ -101,20 +99,9 @@ pub(super) fn render(windows: &mut WindowState, hwnd: u64) -> bool {
                 );
             }
             WindowKind::System(SystemClass::Edit) => {
-                // Windows-1252 text keeps one byte per cell. The edit buffer
-                // clamps the stored selection and orders its two ends, exactly
-                // as `EM_SETSEL` documents; the glyphs use the original bytes.
-                let text = ansi_text(&child.text);
-                let mut buffer = EditBuffer::new(text.encode_utf16().count().max(1));
-                buffer.set_text(&text);
-                buffer.set_selection(child.selection.0 as usize, child.selection.1 as usize);
-                draw_edit(
-                    &mut surface,
-                    rect,
-                    &child.text,
-                    buffer.selection(),
-                    child.enabled,
-                );
+                if let Some(edit) = child.edit_for_render() {
+                    draw_edit_control(&mut surface, rect, &edit, child.enabled);
+                }
             }
             WindowKind::System(SystemClass::ListBox) => {
                 draw_list_box(&mut surface, rect, &child.list, child.enabled, child.style);
@@ -142,14 +129,6 @@ pub(super) fn render(windows: &mut WindowState, hwnd: u64) -> bool {
         window.dirty = false;
     }
     true
-}
-
-/// Decode ANSI text as Windows-1252, one character per byte.
-fn ansi_text(bytes: &[u8]) -> String {
-    bytes
-        .iter()
-        .map(|&byte| char::from_u32(u32::from(wide_from_ansi(byte))).unwrap_or('\u{fffd}'))
-        .collect()
 }
 
 /// Read a guest `SCROLLINFO`: the structure size and mask at offsets 0 and 4.

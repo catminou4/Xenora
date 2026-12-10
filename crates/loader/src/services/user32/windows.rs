@@ -10,7 +10,10 @@
 //! box, combo box and scrollbar controls into an in-memory surface; there is
 //! no host device context, activation or hardware input.
 
-use super::{MODULE, MSG_SIZE, MessageQueues, WM_CLOSE, discard_window_messages};
+use super::{
+    MAX_POSTED_MESSAGES, MODULE, MSG_SIZE, MessageQueues, PostedMessage, WM_CLOSE,
+    discard_window_messages,
+};
 use crate::cpu::ExitReason;
 use crate::imports::{
     CallbackStart, CallbackStep, CallbackTask, ImportRegistry, ServiceStatus, Win64Args,
@@ -22,6 +25,8 @@ use crate::services::{
 };
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+use xenora_ui_controls::clipboard::{ansi_from_wide, wide_from_ansi};
+use xenora_ui_controls::edit::Edit;
 use xenora_ui_controls::listbox::{ITEM_HEIGHT, LBS_NOINTEGRALHEIGHT, ListBox, SelectionMode};
 use xenora_ui_controls::paint::Surface;
 use xenora_ui_controls::scroll::ScrollBar;
@@ -83,6 +88,39 @@ const BS_AUTORADIOBUTTON: u32 = 0x0000_0009;
 const WS_GROUP: u32 = 0x0002_0000;
 const EM_GETSEL: u64 = 0x00b0;
 const EM_SETSEL: u64 = 0x00b1;
+const EM_LINESCROLL: u64 = 0x00b6;
+const EM_SCROLLCARET: u64 = 0x00b7;
+const EM_GETMODIFY: u64 = 0x00b8;
+const EM_SETMODIFY: u64 = 0x00b9;
+const EM_GETLINECOUNT: u64 = 0x00ba;
+const EM_LINEINDEX: u64 = 0x00bb;
+const EM_LINELENGTH: u64 = 0x00c1;
+const EM_REPLACESEL: u64 = 0x00c2;
+const EM_GETLINE: u64 = 0x00c4;
+const EM_LIMITTEXT: u64 = 0x00c5;
+const EM_CANUNDO: u64 = 0x00c6;
+const EM_UNDO: u64 = 0x00c7;
+const EM_LINEFROMCHAR: u64 = 0x00c9;
+const EM_SETPASSWORDCHAR: u64 = 0x00cc;
+const EM_EMPTYUNDOBUFFER: u64 = 0x00cd;
+const EM_GETFIRSTVISIBLELINE: u64 = 0x00ce;
+const EM_SETREADONLY: u64 = 0x00cf;
+const EM_GETPASSWORDCHAR: u64 = 0x00d2;
+const EM_GETLIMITTEXT: u64 = 0x00d5;
+
+const WM_SETFOCUS: u64 = 0x0007;
+const WM_KILLFOCUS: u64 = 0x0008;
+const WM_KEYDOWN: u64 = 0x0100;
+const VK_BACK: u64 = 0x08;
+const VK_RETURN: u64 = 0x0d;
+const VK_CONTROL: u64 = 0x11;
+const VK_HOME: u64 = 0x24;
+const VK_END: u64 = 0x23;
+const VK_LEFT: u64 = 0x25;
+const VK_UP: u64 = 0x26;
+const VK_RIGHT: u64 = 0x27;
+const VK_DOWN: u64 = 0x28;
+const VK_DELETE: u64 = 0x2e;
 const LB_ADDSTRING: u64 = 0x0180;
 const LB_INSERTSTRING: u64 = 0x0181;
 const LB_DELETESTRING: u64 = 0x0182;
@@ -208,6 +246,12 @@ pub(super) struct Window {
     pub list: ListBox,
     /// `EM_SETSEL` state: anchor first, then caret.
     pub selection: (u32, u32),
+    /// The full edit model for a system edit control. Legacy callers may
+    /// still write `text` and `selection`; `prepare_edit` rebuilds the model
+    /// when those fields change directly.
+    pub edit: Option<Edit>,
+    /// `EN_*` codes recorded by the model and queued to the parent.
+    pub pending_notifications: Vec<u32>,
     /// The vertical scrollbar of a `SCROLLBAR` control.
     pub scroll: ScrollBar,
     /// The last client surface this window painted, kept for tests and for a
@@ -241,6 +285,8 @@ impl Window {
             check: 0,
             list: ListBox::new(SelectionMode::Single),
             selection: (0, 0),
+            edit: None,
+            pending_notifications: Vec::new(),
             scroll: ScrollBar::new(),
             paint: None,
             dirty: false,
@@ -252,6 +298,271 @@ impl Window {
             WindowKind::Guest(atom) => state.classes.get(&atom).map(|class| class.entry),
             WindowKind::System(_) => None,
         }
+    }
+
+    fn edit_units(&self) -> Vec<u16> {
+        self.text.iter().map(|&byte| wide_from_ansi(byte)).collect()
+    }
+
+    fn edit_string(&self) -> String {
+        String::from_utf16_lossy(&self.edit_units())
+    }
+
+    /// Rebuild the edit model when a caller writes the legacy text or
+    /// selection fields directly. A model that already agrees keeps its
+    /// focus, caret and scroll state.
+    fn rebuild_edit_if_stale(&self) -> Edit {
+        let units = self.edit_units();
+        let selection = (
+            self.selection.0.min(units.len() as u32),
+            self.selection.1.min(units.len() as u32),
+        );
+        let ordered = if selection.0 <= selection.1 {
+            (selection.0 as usize, selection.1 as usize)
+        } else {
+            (selection.1 as usize, selection.0 as usize)
+        };
+        if let Some(edit) = &self.edit
+            && edit.units() == units.as_slice()
+            && edit.selection() == ordered
+        {
+            return edit.clone();
+        }
+        let mut edit = Edit::new(self.style);
+        edit.set_text(&self.edit_string());
+        edit.set_selection(selection.0 as i32, selection.1 as i32);
+        edit.clear_notifications();
+        edit
+    }
+
+    /// Build the model a paint pass uses. The paint loop itself contains no
+    /// edit state rules.
+    pub(super) fn edit_for_render(&self) -> Option<Edit> {
+        matches!(self.kind, WindowKind::System(SystemClass::Edit))
+            .then(|| self.rebuild_edit_if_stale())
+    }
+
+    /// Prepare the mutable model at the start of an edit message.
+    fn prepare_edit(&mut self) {
+        if matches!(self.kind, WindowKind::System(SystemClass::Edit)) {
+            let edit = self.rebuild_edit_if_stale();
+            self.edit = Some(edit);
+        }
+    }
+
+    /// Move the `EN_*` notices the model recorded into the pending list that
+    /// `deliver_edit_notifications` posts to the parent.
+    fn flush_edit_notifications(&mut self) {
+        if let Some(edit) = &mut self.edit {
+            self.pending_notifications.extend(
+                edit.take_notifications()
+                    .into_iter()
+                    .map(|notice| notice.code()),
+            );
+        }
+    }
+
+    /// Apply one edit-control message to the model. Returns the message result
+    /// and whether the control must repaint, or `None` for a message that is
+    /// not part of the edit contract.
+    fn handle_edit_message(
+        &mut self,
+        message: u64,
+        wparam: u64,
+        lparam: u64,
+        memory: &mut GuestMemory,
+    ) -> Option<(u64, bool)> {
+        let editable = self.enabled;
+        let edit = self.edit.as_mut()?;
+        match message {
+            WM_SETTEXT => {
+                let text = match read_ansi_text(memory, lparam, MAX_WINDOW_TEXT_BYTES) {
+                    Ok(text) => text,
+                    Err(_) => return Some((0, false)),
+                };
+                edit.set_text(&ansi_string(&text));
+                Some((1, true))
+            }
+            WM_SETFOCUS => {
+                edit.set_focus(true);
+                Some((0, true))
+            }
+            WM_KILLFOCUS => {
+                edit.set_focus(false);
+                Some((0, true))
+            }
+            WM_CHAR => {
+                if !editable {
+                    return Some((0, false));
+                }
+                let unit = wide_from_ansi(wparam as u8);
+                let character = char::from_u32(u32::from(unit)).unwrap_or('\u{fffd}');
+                let changed = edit.insert_char(character) > 0;
+                Some((0, changed))
+            }
+            WM_KEYDOWN => {
+                if !editable {
+                    return Some((0, false));
+                }
+                let changed = match wparam {
+                    VK_BACK => edit.backspace(),
+                    VK_DELETE => edit.delete(),
+                    VK_LEFT => edit.move_left(false),
+                    VK_RIGHT => edit.move_right(false),
+                    VK_UP => edit.move_up(false),
+                    VK_DOWN => edit.move_down(false),
+                    VK_HOME => edit.move_home(false),
+                    VK_END => edit.move_end(false),
+                    VK_RETURN if edit.style().multiline && edit.style().want_return => {
+                        edit.insert_char('\n') > 0
+                    }
+                    _ => false,
+                };
+                Some((0, changed))
+            }
+            EM_SETSEL => {
+                let start = wparam as i32;
+                let end = lparam as i32;
+                if start == -1 {
+                    // Documented: a start of -1 deselects and keeps the caret.
+                    let caret = edit.caret() as i32;
+                    edit.set_selection(caret, caret);
+                } else {
+                    edit.set_selection(start, end);
+                }
+                Some((1, true))
+            }
+            EM_GETSEL => {
+                let (start, end) = edit.selection();
+                Some((start as u64 | ((end as u64) << 16), false))
+            }
+            EM_REPLACESEL => {
+                let text = match read_ansi_text(memory, lparam, MAX_WINDOW_TEXT_BYTES) {
+                    Ok(text) => text,
+                    Err(_) => return Some((0, false)),
+                };
+                let accepted = edit.replace_str(&ansi_string(&text));
+                Some((1, accepted > 0))
+            }
+            EM_LIMITTEXT => {
+                edit.set_limit(wparam as usize);
+                Some((0, false))
+            }
+            EM_GETLIMITTEXT => Some((edit.limit() as u64, false)),
+            EM_GETMODIFY => Some((u64::from(edit.modified()), false)),
+            EM_SETMODIFY => {
+                edit.set_modified(wparam != 0);
+                Some((0, false))
+            }
+            EM_GETLINECOUNT => Some((edit.line_count() as u64, false)),
+            EM_LINEINDEX => {
+                let line = wparam as i32;
+                let line = if line < 0 {
+                    edit.line_of_caret()
+                } else {
+                    line as usize
+                };
+                if line >= edit.line_count() {
+                    Some((u64::MAX, false))
+                } else {
+                    Some((edit.line_start(line) as u64, false))
+                }
+            }
+            EM_LINELENGTH => {
+                let raw = wparam as i32;
+                if raw > edit.len() as i32 {
+                    return Some((0, false));
+                }
+                let index = if raw < 0 { edit.caret() } else { raw as usize };
+                Some((edit.line_length(edit.line_of(index)) as u64, false))
+            }
+            EM_LINEFROMCHAR => {
+                let raw = wparam as i32;
+                let index = if raw < 0 {
+                    edit.caret()
+                } else {
+                    (raw as usize).min(edit.len())
+                };
+                Some((edit.line_of(index) as u64, false))
+            }
+            EM_GETFIRSTVISIBLELINE => Some((edit.top_line() as u64, false)),
+            EM_LINESCROLL => {
+                // Documented order: the horizontal cell count in wParam, the
+                // line count in lParam.
+                edit.scroll_lines(wparam as i32, lparam as i32);
+                Some((1, true))
+            }
+            EM_SCROLLCARET => {
+                let inner_width = self.rect.width.saturating_sub(6).max(0);
+                let inner_height = self.rect.height.saturating_sub(4).max(0);
+                edit.ensure_caret_visible(inner_height, inner_width);
+                Some((0, true))
+            }
+            EM_GETLINE => {
+                let line = wparam as usize;
+                if line >= edit.line_count() {
+                    return Some((0, false));
+                }
+                let text = edit.units()[edit.line_start(line)..edit.line_end(line)].to_vec();
+                let mut header = [0u8; 2];
+                if memory.read_bytes(lparam, &mut header).is_err() {
+                    return Some((0, false));
+                }
+                let capacity = usize::from(u16::from_le_bytes(header));
+                if capacity == 0 {
+                    return Some((0, false));
+                }
+                let copied = text.len().min(capacity);
+                let mut bytes = Vec::with_capacity(copied * 2 + 2);
+                for unit in &text[..copied] {
+                    bytes.extend_from_slice(&unit.to_le_bytes());
+                }
+                if copied < capacity {
+                    bytes.extend_from_slice(&0u16.to_le_bytes());
+                }
+                if memory.write_bytes(lparam, &bytes).is_err() {
+                    return Some((0, false));
+                }
+                Some((copied as u64, false))
+            }
+            EM_SETPASSWORDCHAR => {
+                let password = if wparam == 0 {
+                    None
+                } else {
+                    char::from_u32(u32::from(wide_from_ansi(wparam as u8)))
+                };
+                edit.set_password_char(password);
+                Some((0, true))
+            }
+            EM_GETPASSWORDCHAR => Some((
+                edit.password_char()
+                    .map_or(0, |character| u64::from(u32::from(character))),
+                false,
+            )),
+            EM_SETREADONLY => {
+                edit.set_read_only(wparam != 0);
+                Some((1, false))
+            }
+            EM_CANUNDO | EM_UNDO | EM_EMPTYUNDOBUFFER => Some((0, false)),
+            _ => None,
+        }
+    }
+
+    /// Copy model text and selection back to the legacy fields other services
+    /// and older callers read.
+    fn sync_edit_legacy(&mut self) {
+        let Some(edit) = &self.edit else {
+            return;
+        };
+        self.text = edit
+            .units()
+            .iter()
+            .map(|&unit| ansi_from_wide(char::from_u32(u32::from(unit)).unwrap_or('?')))
+            .collect();
+        self.selection = (
+            edit.anchor().min(u32::MAX as usize) as u32,
+            edit.caret().min(u32::MAX as usize) as u32,
+        );
     }
 
     /// Whole rows a list box can show, from its inner height and style.
@@ -415,6 +726,15 @@ fn read_u64(bytes: &[u8], offset: usize) -> u64 {
     u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap())
 }
 
+/// Decode Windows-1252 bytes as one character per byte, as the ANSI text
+/// messages do.
+fn ansi_string(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .map(|&byte| char::from_u32(u32::from(wide_from_ansi(byte))).unwrap_or('\u{fffd}'))
+        .collect()
+}
+
 pub(super) fn refuse(state: &ServicesState, teb: u64, error: u32) -> CallbackStart {
     state.set_last_error(teb, error);
     CallbackStart::Return(0)
@@ -552,6 +872,9 @@ pub(super) fn create_dialog(
             };
             control.style = item.style;
             control.ex_style = item.extended_style;
+            if matches!(kind, WindowKind::System(SystemClass::Edit)) {
+                control.edit = Some(Edit::new(item.style));
+            }
             control.creation_data = item.creation_data.clone();
             control.text = match &item.title {
                 TemplateReference::Name(name) => name.chars().map(ansi_from_wide).collect(),
@@ -935,6 +1258,9 @@ fn start_creation(
     };
     window.style = style;
     window.ex_style = exstyle;
+    if matches!(kind, WindowKind::System(SystemClass::Edit)) {
+        window.edit = Some(Edit::new(style));
+    }
     window.visible = style & WS_VISIBLE != 0;
     window.enabled = style & WS_DISABLED == 0;
     windows.windows.insert(hwnd, window);
@@ -1125,6 +1451,7 @@ impl CallbackTask for MessageTask {
                 self.lparam,
                 memory,
             ) {
+                deliver_edit_notifications(&self.desktop, self.hwnd);
                 return Ok(CallbackStep::Return(system));
             }
             if self.message == WM_NCCREATE {
@@ -1180,6 +1507,26 @@ pub(super) fn dispatch_to_window(
         };
         return dispatch_to_window(desktop, state, teb, parent, WM_COMMAND, id, hwnd, memory);
     }
+    // The edit control answers the documented selection and clipboard
+    // shortcuts itself. A runtime with no host keyboard reads the control
+    // state the guest stores; a `WM_CHAR` control code covers a guest that
+    // sends the translated character instead.
+    if matches!(kind, WindowKind::System(SystemClass::Edit)) {
+        let control_down = {
+            let shared = desktop.shared.lock().expect("desktop state");
+            shared.key_state(window_owner, VK_CONTROL as u32) & 0x80 != 0
+        };
+        let shortcut = match message {
+            WM_KEYDOWN if control_down => matches!(wparam, 0x41 | 0x43 | 0x58 | 0x56),
+            WM_CHAR => matches!(wparam, 0x01 | 0x03 | 0x16 | 0x18),
+            _ => false,
+        };
+        if shortcut {
+            edit_key_shortcut(desktop, window_owner, hwnd, wparam);
+            deliver_edit_notifications(desktop, hwnd);
+            return Ok(CallbackStart::Return(0));
+        }
+    }
     let procedure = if dialog_proc != 0 {
         Some(dialog_proc)
     } else if matches!(kind, WindowKind::Guest(_)) {
@@ -1204,6 +1551,7 @@ pub(super) fn dispatch_to_window(
     if let Some(result) =
         dispatch_system_message(&desktop.windows, hwnd, message, wparam, lparam, memory)
     {
+        deliver_edit_notifications(desktop, hwnd);
         return Ok(CallbackStart::Return(result));
     }
     Ok(CallbackStart::Return(u64::from(message == WM_NCCREATE)))
@@ -1373,6 +1721,21 @@ pub(super) fn dispatch_system_message(
     }
     let window = windows.windows.get_mut(&hwnd)?;
     let mut repaint = false;
+    let is_edit = matches!(window.kind, WindowKind::System(SystemClass::Edit));
+    if is_edit {
+        // The edit model owns the message contract; the generic control match
+        // below stays for the other classes.
+        window.prepare_edit();
+        if let Some((result, paint)) = window.handle_edit_message(message, wparam, lparam, memory) {
+            window.flush_edit_notifications();
+            window.sync_edit_legacy();
+            let parent = window.parent;
+            if paint {
+                super::paint::render(&mut windows, if parent != 0 { parent } else { hwnd });
+            }
+            return Some(result);
+        }
+    }
     let is_list_box = matches!(window.kind, WindowKind::System(SystemClass::ListBox));
     let is_combo_box = matches!(window.kind, WindowKind::System(SystemClass::ComboBox));
     if is_list_box {
@@ -1695,6 +2058,83 @@ pub(super) fn dispatch_system_message(
 
 fn list_answer(value: i32) -> u64 {
     value as i64 as u64
+}
+
+/// Post the `EN_*` notices an edit control recorded to its parent's queue as
+/// `WM_COMMAND` messages, in order. A child with no parent keeps no queue.
+fn deliver_edit_notifications(desktop: &Desktop, hwnd: u64) {
+    let (codes, parent, owner, id) = {
+        let mut windows = desktop.windows.lock().expect("guest windows");
+        let Some(window) = windows.windows.get_mut(&hwnd) else {
+            return;
+        };
+        (
+            std::mem::take(&mut window.pending_notifications),
+            window.parent,
+            window.owner,
+            window.id,
+        )
+    };
+    if parent == 0 || codes.is_empty() {
+        return;
+    }
+    let mut queues = desktop.queues.lock().expect("guest message queues");
+    let queue = queues.entry(owner).or_default();
+    for code in codes {
+        if queue.len() >= MAX_POSTED_MESSAGES {
+            break;
+        }
+        queue.push_back(PostedMessage {
+            hwnd: parent,
+            message: WM_COMMAND as u32,
+            wparam: (u64::from(code) << 16) | u64::from(id),
+            lparam: hwnd,
+            time: 0,
+        });
+    }
+}
+
+/// Apply one selection or clipboard shortcut to an edit control. `key` is a
+/// virtual key name or the control character its `WM_CHAR` carries. Returns
+/// whether the key belonged to the control.
+fn edit_key_shortcut(desktop: &Desktop, owner: u32, hwnd: u64, key: u64) -> bool {
+    let shortcut = match key {
+        0x01 | 0x41 => 1, // Ctrl+A
+        0x03 | 0x43 => 2, // Ctrl+C
+        0x18 | 0x58 => 3, // Ctrl+X
+        0x16 | 0x56 => 4, // Ctrl+V
+        _ => return false,
+    };
+    let mut windows = desktop.windows.lock().expect("guest windows");
+    let Some(window) = windows.windows.get_mut(&hwnd) else {
+        return false;
+    };
+    if !matches!(window.kind, WindowKind::System(SystemClass::Edit)) {
+        return false;
+    }
+    window.prepare_edit();
+    {
+        let mut shared = desktop.shared.lock().expect("desktop state");
+        let Some(edit) = window.edit.as_mut() else {
+            return false;
+        };
+        match shortcut {
+            1 => edit.select_all(),
+            2 => {
+                let _ = edit.copy_to_clipboard(&mut shared.clipboard, owner);
+            }
+            3 => {
+                let _ = edit.cut_to_clipboard(&mut shared.clipboard, owner);
+            }
+            _ => {
+                edit.paste_from_clipboard(&shared.clipboard);
+            }
+        }
+    }
+    window.flush_edit_notifications();
+    window.sync_edit_legacy();
+    super::paint::render(&mut windows, hwnd);
+    true
 }
 
 fn ordered_selection(selection: (u32, u32)) -> (u32, u32) {

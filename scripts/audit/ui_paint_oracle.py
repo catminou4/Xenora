@@ -55,6 +55,16 @@ LIST_SCROLL_SURFACE_NAME = "list-scroll-scene.rgba"
 LIST_SCROLL_GEOMETRY_NAME = "list-scroll-scene.json"
 LIST_MULTI_SURFACE_NAME = "list-multi-scene.rgba"
 LIST_MULTI_GEOMETRY_NAME = "list-multi-scene.json"
+EDIT_CARET_SURFACE_NAME = "edit-caret-scene.rgba"
+EDIT_CARET_GEOMETRY_NAME = "edit-caret-scene.json"
+EDIT_SELECTION_SURFACE_NAME = "edit-selection-scene.rgba"
+EDIT_SELECTION_GEOMETRY_NAME = "edit-selection-scene.json"
+EDIT_SCROLL_SURFACE_NAME = "edit-scroll-scene.rgba"
+EDIT_SCROLL_GEOMETRY_NAME = "edit-scroll-scene.json"
+EDIT_PASSWORD_SURFACE_NAME = "edit-password-scene.rgba"
+EDIT_PASSWORD_GEOMETRY_NAME = "edit-password-scene.json"
+EDIT_MULTILINE_SURFACE_NAME = "edit-multiline-scene.rgba"
+EDIT_MULTILINE_GEOMETRY_NAME = "edit-multiline-scene.json"
 FONT_NAME = "font-chart.txt"
 
 WIDTH = 160
@@ -80,6 +90,14 @@ WS_VSCROLL = 0x0020_0000
 LBS_NOINTEGRALHEIGHT = 0x0100
 LBS_DISABLENOSCROLL = 0x1000
 LBS_MULTIPLESEL = 0x0008
+
+ES_MULTILINE = 0x0004
+ES_PASSWORD = 0x0020
+ES_AUTOVSCROLL = 0x0040
+ES_AUTOHSCROLL = 0x0080
+EDIT_LINE_HEIGHT = 8
+EDIT_CELL_WIDTH = 4
+PASSWORD_MASK = (0x02, 0x07, 0x02)
 
 # The 3x5 font chart from docs/runtime/desktop-ui.md: three columns per
 # glyph, bit 0 is the top row. Lower-case letters use the upper-case shape.
@@ -400,6 +418,99 @@ def draw_list_box(
     return {"visible": visible, "top": top, "bar": bar}
 
 
+def draw_edit_control(
+    canvas,
+    x,
+    y,
+    width,
+    height,
+    text,
+    style=0,
+    selection=None,
+    caret=None,
+    focused=False,
+    top_line=0,
+    left_cell=0,
+    password_char=None,
+    enabled=True,
+):
+    """White client, shadow border, eight-pixel lines and four-pixel cells.
+
+    Selection bands and glyphs use the same cell geometry as the documented
+    edit chrome. Password text masks one unit per cell; a focused control with
+    no visible selection draws a one-pixel caret at the caret cell. The
+    renderer clips text to the inner width. There is no wrapping.
+    """
+    canvas.fill(x, y, width, height, WHITE)
+    canvas.stroke(x, y, width, height, SHADOW)
+    if width <= 2 or height <= 2:
+        return
+    left = x + 3
+    top = y + 3
+    inner_right = x + width - 2
+    inner_bottom = y + height - 1
+    content_width = max(width - 6, 0)
+    columns = content_width // EDIT_CELL_WIDTH
+    lines = text.split("\n")
+    line_starts = []
+    offset = 0
+    for line in lines:
+        line_starts.append(offset)
+        offset += len(line) + 1
+    selection_start, selection_end = selection if selection else (0, 0)
+    has_selection = selection_start != selection_end
+    show_caret = enabled and focused and (
+        not has_selection or bool(style & 0x0100)
+    )
+    mask = password_char if password_char is not None else ("*" if style & ES_PASSWORD else None)
+    top_line = min(max(top_line, 0), max(len(lines) - 1, 0))
+    for line_index in range(top_line, len(lines)):
+        line = lines[line_index]
+        line_top = top + (line_index - top_line) * EDIT_LINE_HEIGHT
+        if line_top + GLYPH_HEIGHT > inner_bottom:
+            break
+        line_start = line_starts[line_index]
+        skipped = min(max(left_cell, 0), len(line))
+        visible = min(len(line) - skipped, columns)
+        text_width = max(visible * EDIT_CELL_WIDTH - 1, 0) if visible else 0
+        alignment = style & 0x0003
+        if alignment == 1:
+            base = left + max(content_width - text_width, 0) // 2
+        elif alignment == 2:
+            base = left + max(content_width - text_width, 0)
+        else:
+            base = left
+        for column, character in enumerate(line[skipped:]):
+            if column >= columns:
+                break
+            cell_x = base + column * EDIT_CELL_WIDTH
+            if cell_x + EDIT_CELL_WIDTH > inner_right:
+                break
+            index = line_start + skipped + column
+            selected = selection_start <= index < selection_end
+            if selected and enabled:
+                canvas.fill(cell_x, line_top, EDIT_CELL_WIDTH, GLYPH_HEIGHT, HIGHLIGHT)
+            if not enabled:
+                ink = GRAY
+            elif selected:
+                ink = HIGHLIGHT_TEXT
+            else:
+                ink = BLACK
+            if mask is not None:
+                for mask_column, bits in enumerate(FONT.get(mask.upper(), PASSWORD_MASK)):
+                    for row in range(GLYPH_HEIGHT):
+                        if bits & (1 << row):
+                            canvas.put(cell_x + mask_column, line_top + row, ink)
+            else:
+                canvas.text(cell_x, line_top, [character], ink)
+        if show_caret and caret is not None and line_start <= caret <= line_start + len(line):
+            column = caret - line_start - skipped
+            if 0 <= column <= columns:
+                caret_x = base + column * EDIT_CELL_WIDTH
+                if caret_x < inner_right:
+                    canvas.fill(caret_x, line_top, 1, GLYPH_HEIGHT, BLACK)
+
+
 def draw_combo_box(canvas, x, y, width, height, text, enabled=True):
     """Face client, shadow border, a sixteen-pixel arrow field at the right,
     vertically centred selected text at x + 3, and a 3x3 mark in the arrow.
@@ -558,6 +669,186 @@ def build_list_multi_scene():
     return bytes(canvas.pixels), geometry
 
 
+def build_edit_caret_scene():
+    width, height = 100, 32
+    canvas = Canvas(width, height)
+    canvas.fill(0, 0, width, height, WHITE)
+    x, y, w, h = 4, 4, 80, 20
+    draw_edit_control(canvas, x, y, w, h, "AB", caret=2, focused=True)
+    geometry = {
+        "surface": {"width": width, "height": height},
+        "window": {"background": list(WHITE) + [255]},
+        "edit": {
+            "rect": [x, y, w, h],
+            "text": "AB",
+            "style": "ES_LEFT",
+            "selection": None,
+            "caret": 2,
+            "focused": True,
+            "top_line": 0,
+            "left_cell": 0,
+            "text_origin": [x + 3, y + 3],
+            "caret_rect": [x + 3 + 2 * EDIT_CELL_WIDTH, y + 3, 1, GLYPH_HEIGHT],
+            "key_pixels": [
+                {"point": [x, y], "color": list(SHADOW) + [255]},
+                {"point": [x + 3, y + 3], "color": list(WHITE) + [255]},
+                {"point": [x + 4, y + 3], "color": list(BLACK) + [255]},
+                {"point": [x + 7, y + 3], "color": list(BLACK) + [255]},
+                {"point": [x + 11, y + 3], "color": list(BLACK) + [255]},
+                {"point": [x + 14, y + 3], "color": list(WHITE) + [255]},
+            ],
+        },
+    }
+    return bytes(canvas.pixels), geometry
+
+
+def build_edit_selection_scene():
+    width, height = 120, 32
+    canvas = Canvas(width, height)
+    canvas.fill(0, 0, width, height, WHITE)
+    x, y, w, h = 4, 4, 100, 20
+    draw_edit_control(canvas, x, y, w, h, "HELLO", selection=(1, 4))
+    geometry = {
+        "surface": {"width": width, "height": height},
+        "window": {"background": list(WHITE) + [255]},
+        "edit": {
+            "rect": [x, y, w, h],
+            "text": "HELLO",
+            "style": "ES_LEFT",
+            "selection": [1, 4],
+            "caret": None,
+            "focused": False,
+            "top_line": 0,
+            "left_cell": 0,
+            "text_origin": [x + 3, y + 3],
+            "key_pixels": [
+                {"point": [x, y], "color": list(SHADOW) + [255]},
+                {"point": [x + 3, y + 3], "color": list(BLACK) + [255]},
+                {"point": [x + 10, y + 3], "color": list(HIGHLIGHT) + [255]},
+                {"point": [x + 7, y + 4], "color": list(HIGHLIGHT_TEXT) + [255]},
+                {"point": [x + 20, y + 3], "color": list(BLACK) + [255]},
+            ],
+        },
+    }
+    return bytes(canvas.pixels), geometry
+
+
+def build_edit_scroll_scene():
+    width, height = 120, 64
+    canvas = Canvas(width, height)
+    canvas.fill(0, 0, width, height, WHITE)
+    x, y, w, h = 4, 4, 80, 48
+    text = "ALPHA\nBRAVO\nCHARLIE\nDELTA"
+    draw_edit_control(
+        canvas,
+        x,
+        y,
+        w,
+        h,
+        text,
+        style=ES_MULTILINE | ES_AUTOVSCROLL | ES_AUTOHSCROLL,
+        top_line=2,
+        left_cell=1,
+    )
+    geometry = {
+        "surface": {"width": width, "height": height},
+        "window": {"background": list(WHITE) + [255]},
+        "edit": {
+            "rect": [x, y, w, h],
+            "text": text.split("\n"),
+            "style": "ES_MULTILINE|ES_AUTOVSCROLL|ES_AUTOHSCROLL",
+            "selection": None,
+            "caret": None,
+            "focused": False,
+            "top_line": 2,
+            "left_cell": 1,
+            "text_origin": [x + 3, y + 3],
+            "key_pixels": [
+                {"point": [x, y], "color": list(SHADOW) + [255]},
+                {"point": [x + 3, y + 3], "color": list(BLACK) + [255]},
+                {"point": [x + 3, y + 3 + EDIT_LINE_HEIGHT], "color": list(BLACK) + [255]},
+                {"point": [x + 3, y + 3 + 2 * EDIT_LINE_HEIGHT], "color": list(WHITE) + [255]},
+            ],
+        },
+    }
+    return bytes(canvas.pixels), geometry
+
+
+def build_edit_password_scene():
+    width, height = 100, 32
+    canvas = Canvas(width, height)
+    canvas.fill(0, 0, width, height, WHITE)
+    x, y, w, h = 4, 4, 80, 20
+    draw_edit_control(
+        canvas, x, y, w, h, "SECRET", style=ES_PASSWORD, caret=6, focused=True
+    )
+    geometry = {
+        "surface": {"width": width, "height": height},
+        "window": {"background": list(WHITE) + [255]},
+        "edit": {
+            "rect": [x, y, w, h],
+            "text": "SECRET",
+            "style": "ES_PASSWORD",
+            "selection": None,
+            "caret": 6,
+            "focused": True,
+            "top_line": 0,
+            "left_cell": 0,
+            "text_origin": [x + 3, y + 3],
+            "caret_rect": [x + 3 + 6 * EDIT_CELL_WIDTH, y + 3, 1, GLYPH_HEIGHT],
+            "key_pixels": [
+                {"point": [x, y], "color": list(SHADOW) + [255]},
+                {"point": [x + 4, y + 4], "color": list(BLACK) + [255]},
+                {"point": [x + 7, y + 4], "color": list(BLACK) + [255]},
+                {"point": [x + 27, y + 3], "color": list(BLACK) + [255]},
+                {"point": [x + 28, y + 3], "color": list(WHITE) + [255]},
+            ],
+        },
+    }
+    return bytes(canvas.pixels), geometry
+
+
+def build_edit_multiline_scene():
+    width, height = 120, 64
+    canvas = Canvas(width, height)
+    canvas.fill(0, 0, width, height, WHITE)
+    x, y, w, h = 4, 4, 100, 48
+    text = "ONE\nTWO\nTHREE"
+    draw_edit_control(
+        canvas,
+        x,
+        y,
+        w,
+        h,
+        text,
+        style=ES_MULTILINE | ES_AUTOVSCROLL,
+        selection=(4, 8),
+    )
+    geometry = {
+        "surface": {"width": width, "height": height},
+        "window": {"background": list(WHITE) + [255]},
+        "edit": {
+            "rect": [x, y, w, h],
+            "text": text.split("\n"),
+            "style": "ES_MULTILINE|ES_AUTOVSCROLL",
+            "selection": [4, 8],
+            "caret": None,
+            "focused": False,
+            "top_line": 0,
+            "left_cell": 0,
+            "text_origin": [x + 3, y + 3],
+            "key_pixels": [
+                {"point": [x, y], "color": list(SHADOW) + [255]},
+                {"point": [x + 4, y + 3], "color": list(BLACK) + [255]},
+                {"point": [x + 3, y + 3 + EDIT_LINE_HEIGHT], "color": list(HIGHLIGHT_TEXT) + [255]},
+                {"point": [x + 6, y + 3 + EDIT_LINE_HEIGHT], "color": list(HIGHLIGHT) + [255]},
+                {"point": [x + 3, y + 3 + 2 * EDIT_LINE_HEIGHT], "color": list(BLACK) + [255]},
+            ],
+        },
+    }
+    return bytes(canvas.pixels), geometry
+
+
 def font_chart() -> bytes:
     """One line per documented glyph: code point and three column bytes."""
     lines = [
@@ -572,6 +863,11 @@ def expected_files():
     controls, controls_geometry = build_controls_scene()
     scroll, scroll_geometry = build_list_scroll_scene()
     multi, multi_geometry = build_list_multi_scene()
+    edit_caret, edit_caret_geometry = build_edit_caret_scene()
+    edit_selection, edit_selection_geometry = build_edit_selection_scene()
+    edit_scroll, edit_scroll_geometry = build_edit_scroll_scene()
+    edit_password, edit_password_geometry = build_edit_password_scene()
+    edit_multiline, edit_multiline_geometry = build_edit_multiline_scene()
     return {
         SURFACE_NAME: pixels,
         GEOMETRY_NAME: (json.dumps(geometry, indent=2, sort_keys=True) + "\n").encode(),
@@ -586,6 +882,26 @@ def expected_files():
         LIST_MULTI_SURFACE_NAME: multi,
         LIST_MULTI_GEOMETRY_NAME: (
             json.dumps(multi_geometry, indent=2, sort_keys=True) + "\n"
+        ).encode(),
+        EDIT_CARET_SURFACE_NAME: edit_caret,
+        EDIT_CARET_GEOMETRY_NAME: (
+            json.dumps(edit_caret_geometry, indent=2, sort_keys=True) + "\n"
+        ).encode(),
+        EDIT_SELECTION_SURFACE_NAME: edit_selection,
+        EDIT_SELECTION_GEOMETRY_NAME: (
+            json.dumps(edit_selection_geometry, indent=2, sort_keys=True) + "\n"
+        ).encode(),
+        EDIT_SCROLL_SURFACE_NAME: edit_scroll,
+        EDIT_SCROLL_GEOMETRY_NAME: (
+            json.dumps(edit_scroll_geometry, indent=2, sort_keys=True) + "\n"
+        ).encode(),
+        EDIT_PASSWORD_SURFACE_NAME: edit_password,
+        EDIT_PASSWORD_GEOMETRY_NAME: (
+            json.dumps(edit_password_geometry, indent=2, sort_keys=True) + "\n"
+        ).encode(),
+        EDIT_MULTILINE_SURFACE_NAME: edit_multiline,
+        EDIT_MULTILINE_GEOMETRY_NAME: (
+            json.dumps(edit_multiline_geometry, indent=2, sort_keys=True) + "\n"
         ).encode(),
         FONT_NAME: font_chart(),
     }
@@ -607,6 +923,11 @@ def main() -> int:
         print(json.dumps(build_controls_scene()[1], indent=2, sort_keys=True))
         print(json.dumps(build_list_scroll_scene()[1], indent=2, sort_keys=True))
         print(json.dumps(build_list_multi_scene()[1], indent=2, sort_keys=True))
+        print(json.dumps(build_edit_caret_scene()[1], indent=2, sort_keys=True))
+        print(json.dumps(build_edit_selection_scene()[1], indent=2, sort_keys=True))
+        print(json.dumps(build_edit_scroll_scene()[1], indent=2, sort_keys=True))
+        print(json.dumps(build_edit_password_scene()[1], indent=2, sort_keys=True))
+        print(json.dumps(build_edit_multiline_scene()[1], indent=2, sort_keys=True))
         return 0
 
     errors = []

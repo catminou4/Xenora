@@ -80,6 +80,22 @@ re-read the JSON key pixels. The combo box never opens and list boxes have no
 sorting, owner drawing, item data, tab stops, columns, horizontal scrolling or
 variable row heights; both still need a Windows comparison.
 
+The edit control now runs through a full model. `Edit` keeps the `ES_*`
+properties, caret and selection in UTF-16 units, the insertion limit, the
+surrogate rule, the `ES_UPPERCASE`/`ES_LOWERCASE`/`ES_NUMBER` filters, the
+modified flag and the `EN_*` notices. A multiline control lays out `\n`
+lines, moves vertically, scrolls by cells and lines and keeps the caret in
+view; `EM_SETPASSWORDCHAR` sets the mask and `WM_SETTEXT` still works on a
+read-only control. The loader applies `WM_SETTEXT`, `WM_CHAR`, `WM_KEYDOWN`,
+`WM_SETFOCUS`, `WM_KILLFOCUS` and the `EM_*` messages through the model,
+posts each `EN_*` code to the parent queue as `WM_COMMAND`, and answers the
+Ctrl+A/C/X/V shortcuts from the thread key state or the translated `WM_CHAR`
+control code through the desktop clipboard. Five independent Python scenes
+rebuild caret, selection, scroll, password and multiline controls pixel by
+pixel; loader tests create the child through the real creation path and drive
+the message path end to end. Wrapping, an undo stack and a Windows comparison
+remain missing.
+
 The desktop still has no host window or input, no IME, no compositor and no
 common-control classes; `comctl32`, `uxtheme`, `dwmapi` and `imm32` are bounded
 documented stubs. `WM_NEXTDLGCTL` does not change the default identifier or

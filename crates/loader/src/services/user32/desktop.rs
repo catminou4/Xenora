@@ -63,7 +63,7 @@ pub(super) struct DesktopState {
     capture: BTreeMap<u32, u64>,
     caret: BTreeMap<u32, CaretState>,
     cursor: CursorState,
-    clipboard: Clipboard,
+    pub(super) clipboard: Clipboard,
     /// The 256-byte key state of each thread's input queue. No host key ever
     /// enters it; `SetKeyboardState` and posted input are the only writers.
     key_state: BTreeMap<u32, [u8; 256]>,

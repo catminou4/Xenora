@@ -1419,3 +1419,307 @@ fn check_json_key_pixels(json: &str, surface: &xenora_ui_controls::paint::Surfac
     }
     assert!(checked >= 4, "the JSON lists key pixels");
 }
+
+/// Drain the `WM_COMMAND` notification codes queued for one thread.
+fn take_command_codes(queues: &Arc<Mutex<MessageQueues>>, thread: u32) -> Vec<u32> {
+    let mut queues = queues.lock().expect("guest message queues");
+    let Some(queue) = queues.get_mut(&thread) else {
+        return Vec::new();
+    };
+    queue
+        .drain(..)
+        .map(|message| (message.wparam >> 16) as u32)
+        .collect()
+}
+
+#[test]
+fn edit_control_messages_update_the_model_and_legacy_fields() {
+    let (_, state, windows, mut memory) = setup();
+    let parent = insert_window(&windows, &state, 1001);
+    {
+        let mut table = windows.lock().expect("guest windows");
+        let window = table.windows.get_mut(&parent).unwrap();
+        window.rect = WindowRect {
+            x: 0,
+            y: 0,
+            width: 120,
+            height: 64,
+        };
+        window.visible = true;
+    }
+    let edit = create_system_child(
+        &state,
+        &windows,
+        &mut memory,
+        b"Edit\0",
+        WS_CHILD | WS_VISIBLE | 0x0080, // ES_AUTOHSCROLL
+        parent,
+        (4, 4, 92, 20),
+    );
+    memory.write_bytes(0x1100, b"HELLO\0").unwrap();
+    assert_eq!(
+        dispatch_system_message(&windows, edit, 0x000c, 0, 0x1100, &mut memory),
+        Some(1)
+    );
+    // WM_SETTEXT moves the caret to the end.
+    assert_eq!(
+        dispatch_system_message(&windows, edit, 0x00b0, 0, 0, &mut memory),
+        Some(5 | (5 << 16))
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, edit, 0x00b1, 1, 3, &mut memory),
+        Some(1)
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, edit, 0x00b0, 0, 0, &mut memory),
+        Some(1 | (3 << 16))
+    );
+    // Typing replaces the selection.
+    assert_eq!(
+        dispatch_system_message(&windows, edit, 0x0102, u64::from(b'X'), 0, &mut memory),
+        Some(0)
+    );
+    let mut text = [0; 8];
+    assert_eq!(
+        dispatch_system_message(&windows, edit, 0x000d, 8, 0x1110, &mut memory),
+        Some(4)
+    );
+    memory.read_bytes(0x1110, &mut text).unwrap();
+    assert_eq!(&text[..5], b"HXLO\0");
+    // The keyboard edits through the same buffer.
+    assert_eq!(
+        dispatch_system_message(&windows, edit, 0x0100, 0x08, 0, &mut memory),
+        Some(0)
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, edit, 0x0100, 0x24, 0, &mut memory),
+        Some(0)
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, edit, 0x0100, 0x2e, 0, &mut memory),
+        Some(0)
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, edit, 0x00b0, 0, 0, &mut memory),
+        Some(0)
+    );
+    // Line and modification answers.
+    assert_eq!(
+        dispatch_system_message(&windows, edit, 0x00ba, 0, 0, &mut memory),
+        Some(1)
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, edit, 0x00bb, 0, 0, &mut memory),
+        Some(0)
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, edit, 0x00c1, 1, 0, &mut memory),
+        Some(2)
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, edit, 0x00b8, 0, 0, &mut memory),
+        Some(1)
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, edit, 0x00b9, 0, 0, &mut memory),
+        Some(0)
+    );
+    // There is no undo stack.
+    assert_eq!(
+        dispatch_system_message(&windows, edit, 0x00c6, 0, 0, &mut memory),
+        Some(0)
+    );
+    // Limits, password mask and read-only state.
+    assert_eq!(
+        dispatch_system_message(&windows, edit, 0x00c5, 4, 0, &mut memory),
+        Some(0)
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, edit, 0x00d5, 0, 0, &mut memory),
+        Some(4)
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, edit, 0x00cc, 0x2a, 0, &mut memory),
+        Some(0)
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, edit, 0x00d2, 0, 0, &mut memory),
+        Some(0x2a)
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, edit, 0x00cf, 1, 0, &mut memory),
+        Some(1)
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, edit, 0x0007, 0, 0, &mut memory),
+        Some(0)
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, edit, 0x0008, 0, 0, &mut memory),
+        Some(0)
+    );
+    let table = windows.lock().expect("guest windows");
+    let window = &table.windows[&edit];
+    assert!(window.edit.as_ref().unwrap().read_only());
+    assert_eq!(window.text, b"LO");
+    assert_eq!(window.selection, (0, 0));
+    // The focus changes and text edits queued EN_* codes for the parent.
+    assert!(window.pending_notifications.contains(&0x0100)); // EN_SETFOCUS
+    assert!(window.pending_notifications.contains(&0x0200)); // EN_KILLFOCUS
+    assert!(window.pending_notifications.contains(&0x0300)); // EN_CHANGE
+}
+
+#[test]
+fn multiline_edit_lines_scroll_and_paint() {
+    let (_, state, windows, mut memory) = setup();
+    let parent = insert_window(&windows, &state, 1001);
+    {
+        let mut table = windows.lock().expect("guest windows");
+        let window = table.windows.get_mut(&parent).unwrap();
+        window.rect = WindowRect {
+            x: 0,
+            y: 0,
+            width: 120,
+            height: 64,
+        };
+        window.visible = true;
+    }
+    let edit = create_system_child(
+        &state,
+        &windows,
+        &mut memory,
+        b"Edit\0",
+        WS_CHILD | WS_VISIBLE | 0x0004 | 0x1000, // ES_MULTILINE | ES_WANTRETURN
+        parent,
+        (4, 4, 100, 40),
+    );
+    memory.write_bytes(0x1100, b"ONE\nTWO\0").unwrap();
+    assert_eq!(
+        dispatch_system_message(&windows, edit, 0x000c, 0, 0x1100, &mut memory),
+        Some(1)
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, edit, 0x00ba, 0, 0, &mut memory),
+        Some(2)
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, edit, 0x00bb, 1, 0, &mut memory),
+        Some(4)
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, edit, 0x00c1, 0, 0, &mut memory),
+        Some(3)
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, edit, 0x00c9, 5, 0, &mut memory),
+        Some(1)
+    );
+    // ES_WANTRETURN keeps Enter as a newline.
+    assert_eq!(
+        dispatch_system_message(&windows, edit, 0x0100, 0x0d, 0, &mut memory),
+        Some(0)
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, edit, 0x00ba, 0, 0, &mut memory),
+        Some(3)
+    );
+    // EM_LINESCROLL takes the horizontal cells first and the lines second.
+    assert_eq!(
+        dispatch_system_message(&windows, edit, 0x00b6, 0, 1, &mut memory),
+        Some(1)
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, edit, 0x00ce, 0, 0, &mut memory),
+        Some(1)
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, edit, 0x00b7, 0, 0, &mut memory),
+        Some(0)
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, parent, 0x000f, 0, 0, &mut memory),
+        Some(0)
+    );
+    let table = windows.lock().expect("guest windows");
+    assert!(table.windows[&parent].paint.is_some());
+    assert_eq!(table.windows[&edit].edit.as_ref().unwrap().line_count(), 3);
+}
+
+#[test]
+fn edit_notifications_and_clipboard_shortcuts_use_the_desktop() {
+    let (_, state, windows, mut memory) = setup();
+    let parent = insert_window(&windows, &state, 1001);
+    let queues = Arc::new(Mutex::new(MessageQueues::new()));
+    let shared = Arc::new(Mutex::new(super::super::desktop::DesktopState::default()));
+    let desktop = Desktop {
+        windows: Arc::clone(&windows),
+        queues: Arc::clone(&queues),
+        state: Arc::clone(&state),
+        shared: Arc::clone(&shared),
+    };
+    let edit = create_system_child(
+        &state,
+        &windows,
+        &mut memory,
+        b"Edit\0",
+        WS_CHILD | WS_VISIBLE,
+        parent,
+        (4, 4, 92, 20),
+    );
+    assert!(matches!(
+        dispatch_to_window(&desktop, &state, 0, edit, 0x0007, 0, 0, &mut memory).unwrap(),
+        CallbackStart::Return(0)
+    ));
+    memory.write_bytes(0x1100, b"HELLO\0").unwrap();
+    assert!(matches!(
+        dispatch_to_window(&desktop, &state, 0, edit, 0x000c, 0, 0x1100, &mut memory).unwrap(),
+        CallbackStart::Return(1)
+    ));
+    assert_eq!(
+        take_command_codes(&queues, state.thread_id),
+        vec![0x0100, 0x0400, 0x0300]
+    );
+    // The control reads the guest key state for the Ctrl shortcuts.
+    {
+        let mut shared = shared.lock().expect("desktop state");
+        let mut keys = [0u8; 256];
+        keys[0x11] = 0x80;
+        shared.set_key_state(state.thread_id, keys);
+    }
+    for key in [0x41u64, 0x43] {
+        assert!(matches!(
+            dispatch_to_window(&desktop, &state, 0, edit, 0x0100, key, 0, &mut memory).unwrap(),
+            CallbackStart::Return(0)
+        ));
+    }
+    assert!(take_command_codes(&queues, state.thread_id).is_empty());
+    assert_eq!(
+        shared
+            .lock()
+            .expect("desktop state")
+            .clipboard
+            .wide_text()
+            .as_deref(),
+        Some("HELLO")
+    );
+    // The End key clears the selection; a WM_CHAR Ctrl+V then pastes.
+    assert!(matches!(
+        dispatch_to_window(&desktop, &state, 0, edit, 0x0100, 0x23, 0, &mut memory).unwrap(),
+        CallbackStart::Return(0)
+    ));
+    assert!(matches!(
+        dispatch_to_window(&desktop, &state, 0, edit, 0x0102, 0x16, 0, &mut memory).unwrap(),
+        CallbackStart::Return(0)
+    ));
+    assert_eq!(
+        take_command_codes(&queues, state.thread_id),
+        vec![0x0400, 0x0300]
+    );
+    assert_eq!(
+        dispatch_system_message(&windows, edit, 0x000d, 16, 0x1110, &mut memory),
+        Some(10)
+    );
+    let mut text = [0; 16];
+    memory.read_bytes(0x1110, &mut text).unwrap();
+    assert_eq!(&text[..11], b"HELLOHELLO\0");
+}
