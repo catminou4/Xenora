@@ -111,8 +111,13 @@ const EM_GETLIMITTEXT: u64 = 0x00d5;
 const WM_SETFOCUS: u64 = 0x0007;
 const WM_KILLFOCUS: u64 = 0x0008;
 const WM_KEYDOWN: u64 = 0x0100;
+const WM_CUT: u64 = 0x0300;
+const WM_COPY: u64 = 0x0301;
+const WM_PASTE: u64 = 0x0302;
+const WM_CLEAR: u64 = 0x0303;
 const VK_BACK: u64 = 0x08;
 const VK_RETURN: u64 = 0x0d;
+const VK_SHIFT: u64 = 0x10;
 const VK_CONTROL: u64 = 0x11;
 const VK_HOME: u64 = 0x24;
 const VK_END: u64 = 0x23;
@@ -526,6 +531,11 @@ impl Window {
                 Some((copied as u64, false))
             }
             EM_SETPASSWORDCHAR => {
+                // Microsoft documents that a multiline edit does not support
+                // the password style or its messages.
+                if edit.style().multiline {
+                    return Some((0, false));
+                }
                 let password = if wparam == 0 {
                     None
                 } else {
@@ -534,11 +544,16 @@ impl Window {
                 edit.set_password_char(password);
                 Some((0, true))
             }
-            EM_GETPASSWORDCHAR => Some((
-                edit.password_char()
-                    .map_or(0, |character| u64::from(u32::from(character))),
-                false,
-            )),
+            EM_GETPASSWORDCHAR => {
+                if edit.style().multiline {
+                    return Some((0, false));
+                }
+                Some((
+                    edit.password_char()
+                        .map_or(0, |character| u64::from(u32::from(character))),
+                    false,
+                ))
+            }
             EM_SETREADONLY => {
                 edit.set_read_only(wparam != 0);
                 Some((1, false))
@@ -1055,6 +1070,78 @@ pub(super) struct Desktop {
 }
 
 impl Desktop {
+    /// Move the edit model's focus with the thread focus map. A system edit
+    /// records the matching `EN_SETFOCUS` or `EN_KILLFOCUS`, and its parent
+    /// receives the posted `WM_COMMAND`.
+    pub(super) fn sync_edit_focus(&self, thread: u32, previous: u64, target: u64) {
+        if previous == target {
+            return;
+        }
+        for (hwnd, focused) in [(previous, false), (target, true)] {
+            if hwnd == 0 {
+                continue;
+            }
+            let changed = {
+                let mut windows = self.windows.lock().expect("guest windows");
+                let Some(window) = windows.windows.get_mut(&hwnd) else {
+                    continue;
+                };
+                if window.owner != thread
+                    || !matches!(window.kind, WindowKind::System(SystemClass::Edit))
+                {
+                    continue;
+                }
+                window.prepare_edit();
+                let changed = window
+                    .edit
+                    .as_ref()
+                    .is_some_and(|edit| edit.focused() != focused);
+                if let Some(edit) = &mut window.edit {
+                    edit.set_focus(focused);
+                }
+                window.flush_edit_notifications();
+                window.sync_edit_legacy();
+                changed
+            };
+            if changed {
+                let _ =
+                    super::paint::render(&mut self.windows.lock().expect("guest windows"), hwnd);
+            }
+            deliver_edit_notifications(self, hwnd);
+        }
+    }
+
+    /// Replace the text of one window and keep an edit model, its parent and
+    /// its notifications in step. Returns `false` for an unknown handle.
+    pub(super) fn set_window_text(&self, hwnd: u64, text: Vec<u8>) -> bool {
+        let (parent, is_edit) = {
+            let mut windows = self.windows.lock().expect("guest windows");
+            let Some(window) = windows.windows.get_mut(&hwnd) else {
+                return false;
+            };
+            window.text = text;
+            let is_edit = matches!(window.kind, WindowKind::System(SystemClass::Edit));
+            if is_edit {
+                if let Some(edit) = &mut window.edit {
+                    edit.set_text(&ansi_string(&window.text));
+                }
+                window.flush_edit_notifications();
+                window.sync_edit_legacy();
+            } else {
+                window.selection = (window.text.len() as u32, window.text.len() as u32);
+            }
+            (window.parent, is_edit)
+        };
+        if is_edit {
+            let _ = super::paint::render(
+                &mut self.windows.lock().expect("guest windows"),
+                if parent != 0 { parent } else { hwnd },
+            );
+            deliver_edit_notifications(self, hwnd);
+        }
+        true
+    }
+
     pub(super) fn reap_exited_windows(&self, state: &ServicesState, memory: &mut GuestMemory) {
         let mut windows = self.windows.lock().expect("guest windows");
         for scratch in windows.retired_scratch.drain(..) {
@@ -1260,6 +1347,20 @@ fn start_creation(
     window.ex_style = exstyle;
     if matches!(kind, WindowKind::System(SystemClass::Edit)) {
         window.edit = Some(Edit::new(style));
+    }
+    // A system control starts with the title the caller passed to
+    // CreateWindowExA; the creation callback never receives it otherwise.
+    if args.r8 != 0
+        && let Ok(text) = read_ansi_text(memory, args.r8, MAX_WINDOW_TEXT_BYTES)
+    {
+        window.text = text;
+        if let Some(edit) = &mut window.edit {
+            edit.set_text(&ansi_string(&window.text));
+            // The control does not exist for a parent yet, so this creation
+            // text records no EN_* notice.
+            edit.clear_notifications();
+        }
+        window.selection = (window.text.len() as u32, window.text.len() as u32);
     }
     window.visible = style & WS_VISIBLE != 0;
     window.enabled = style & WS_DISABLED == 0;
@@ -1512,17 +1613,51 @@ pub(super) fn dispatch_to_window(
     // state the guest stores; a `WM_CHAR` control code covers a guest that
     // sends the translated character instead.
     if matches!(kind, WindowKind::System(SystemClass::Edit)) {
-        let control_down = {
+        let (control_down, shift_down) = {
             let shared = desktop.shared.lock().expect("desktop state");
-            shared.key_state(window_owner, VK_CONTROL as u32) & 0x80 != 0
+            (
+                shared.key_state(window_owner, VK_CONTROL as u32) & 0x80 != 0,
+                shared.key_state(window_owner, VK_SHIFT as u32) & 0x80 != 0,
+            )
         };
-        let shortcut = match message {
-            WM_KEYDOWN if control_down => matches!(wparam, 0x41 | 0x43 | 0x58 | 0x56),
-            WM_CHAR => matches!(wparam, 0x01 | 0x03 | 0x16 | 0x18),
-            _ => false,
+        // One action code per shortcut: 1 select all, 2 copy, 3 cut,
+        // 4 paste and 5 clear. The clipboard messages and the translated
+        // WM_CHAR control codes cover a guest that sends no key state.
+        let action = match message {
+            WM_KEYDOWN if control_down => match wparam {
+                0x41 => 1,
+                0x43 => 2,
+                0x58 => 3,
+                0x56 => 4,
+                _ => 0,
+            },
+            WM_CHAR => match wparam {
+                0x01 => 1,
+                0x03 => 2,
+                0x18 => 3,
+                0x16 => 4,
+                _ => 0,
+            },
+            WM_COPY => 2,
+            WM_CUT => 3,
+            WM_PASTE => 4,
+            WM_CLEAR => 5,
+            _ => 0,
         };
-        if shortcut {
-            edit_key_shortcut(desktop, window_owner, hwnd, wparam);
+        if action != 0 {
+            edit_apply_action(desktop, window_owner, hwnd, action);
+            deliver_edit_notifications(desktop, hwnd);
+            return Ok(CallbackStart::Return(0));
+        }
+        // Shift with a navigation key extends the selection from its anchor.
+        if message == WM_KEYDOWN
+            && shift_down
+            && matches!(
+                wparam,
+                VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN | VK_HOME | VK_END
+            )
+        {
+            edit_extend_selection(desktop, hwnd, wparam);
             deliver_edit_notifications(desktop, hwnd);
             return Ok(CallbackStart::Return(0));
         }
@@ -2094,17 +2229,10 @@ fn deliver_edit_notifications(desktop: &Desktop, hwnd: u64) {
     }
 }
 
-/// Apply one selection or clipboard shortcut to an edit control. `key` is a
-/// virtual key name or the control character its `WM_CHAR` carries. Returns
-/// whether the key belonged to the control.
-fn edit_key_shortcut(desktop: &Desktop, owner: u32, hwnd: u64, key: u64) -> bool {
-    let shortcut = match key {
-        0x01 | 0x41 => 1, // Ctrl+A
-        0x03 | 0x43 => 2, // Ctrl+C
-        0x18 | 0x58 => 3, // Ctrl+X
-        0x16 | 0x56 => 4, // Ctrl+V
-        _ => return false,
-    };
+/// Apply one selection or clipboard action to an edit control: 1 selects all,
+/// 2 copies, 3 cuts, 4 pastes and 5 clears the selection. Returns whether the
+/// window is an edit control.
+fn edit_apply_action(desktop: &Desktop, owner: u32, hwnd: u64, action: u32) -> bool {
     let mut windows = desktop.windows.lock().expect("guest windows");
     let Some(window) = windows.windows.get_mut(&hwnd) else {
         return false;
@@ -2118,7 +2246,7 @@ fn edit_key_shortcut(desktop: &Desktop, owner: u32, hwnd: u64, key: u64) -> bool
         let Some(edit) = window.edit.as_mut() else {
             return false;
         };
-        match shortcut {
+        match action {
             1 => edit.select_all(),
             2 => {
                 let _ = edit.copy_to_clipboard(&mut shared.clipboard, owner);
@@ -2126,15 +2254,49 @@ fn edit_key_shortcut(desktop: &Desktop, owner: u32, hwnd: u64, key: u64) -> bool
             3 => {
                 let _ = edit.cut_to_clipboard(&mut shared.clipboard, owner);
             }
-            _ => {
+            4 => {
                 edit.paste_from_clipboard(&shared.clipboard);
+            }
+            _ => {
+                edit.delete();
             }
         }
     }
     window.flush_edit_notifications();
     window.sync_edit_legacy();
-    super::paint::render(&mut windows, hwnd);
+    let _ = super::paint::render(&mut windows, hwnd);
     true
+}
+
+/// Extend the selection of an edit control with a navigation key.
+fn edit_extend_selection(desktop: &Desktop, hwnd: u64, key: u64) -> bool {
+    let mut windows = desktop.windows.lock().expect("guest windows");
+    let Some(window) = windows.windows.get_mut(&hwnd) else {
+        return false;
+    };
+    if !matches!(window.kind, WindowKind::System(SystemClass::Edit)) {
+        return false;
+    }
+    window.prepare_edit();
+    let changed = {
+        let Some(edit) = window.edit.as_mut() else {
+            return false;
+        };
+        match key {
+            VK_LEFT => edit.move_left(true),
+            VK_RIGHT => edit.move_right(true),
+            VK_UP => edit.move_up(true),
+            VK_DOWN => edit.move_down(true),
+            VK_HOME => edit.move_home(true),
+            VK_END => edit.move_end(true),
+            _ => false,
+        }
+    };
+    window.sync_edit_legacy();
+    if changed {
+        let _ = super::paint::render(&mut windows, hwnd);
+    }
+    changed
 }
 
 fn ordered_selection(selection: (u32, u32)) -> (u32, u32) {
@@ -2251,6 +2413,7 @@ pub(super) fn register(
                 args.r9,
                 memory,
             ) {
+                deliver_edit_notifications(&default_desktop, args.rcx);
                 return Ok(CallbackStart::Return(result));
             }
             let valid = default_windows
@@ -2597,7 +2760,7 @@ fn register_hierarchy_queries(
         );
     }
 
-    let text_windows = Arc::clone(windows);
+    let text_desktop = desktop.clone();
     let text_state = Arc::clone(state);
     registry.register_with_status(
         MODULE,
@@ -2609,12 +2772,9 @@ fn register_hierarchy_queries(
                 Ok(text) => text,
                 Err(error) => return text_state.fail(teb, error, 0),
             };
-            let mut windows = text_windows.lock().expect("guest windows");
-            let Some(window) = windows.windows.get_mut(&args.rcx) else {
+            if !text_desktop.set_window_text(args.rcx, text) {
                 return text_state.fail(teb, ERROR_INVALID_WINDOW_HANDLE, 0);
-            };
-            window.text = text;
-            window.selection = (window.text.len() as u32, window.text.len() as u32);
+            }
             Ok(1)
         },
     );
@@ -2670,13 +2830,14 @@ fn register_hierarchy_queries(
     );
 
     let id_windows = Arc::clone(windows);
+    let id_desktop = desktop.clone();
     let id_state = Arc::clone(state);
     registry.register_with_status(
         MODULE,
         "GetDlgCtrlID",
         ServiceStatus::Partial,
         move |args, cpu, memory| {
-            desktop.reap_exited_windows(&id_state, memory);
+            id_desktop.reap_exited_windows(&id_state, memory);
             let windows = id_windows.lock().expect("guest windows");
             match windows.windows.get(&args.rcx) {
                 Some(window) => Ok(u64::from(window.id)),
@@ -2686,6 +2847,7 @@ fn register_hierarchy_queries(
     );
 
     let set_item_windows = Arc::clone(windows);
+    let set_item_desktop = desktop.clone();
     let set_item_state = Arc::clone(state);
     registry.register_with_status(
         MODULE,
@@ -2704,13 +2866,10 @@ fn register_hierarchy_queries(
             let Some(target) = target else {
                 return set_item_state.fail(teb, ERROR_INVALID_WINDOW_HANDLE, 0);
             };
-            let mut windows = set_item_windows.lock().expect("guest windows");
-            if let Some(window) = windows.windows.get_mut(&target) {
-                window.text = text;
-                window.selection = (window.text.len() as u32, window.text.len() as u32);
-                return Ok(1);
+            if !set_item_desktop.set_window_text(target, text) {
+                return set_item_state.fail(teb, ERROR_INVALID_WINDOW_HANDLE, 0);
             }
-            set_item_state.fail(teb, ERROR_INVALID_WINDOW_HANDLE, 0)
+            Ok(1)
         },
     );
 

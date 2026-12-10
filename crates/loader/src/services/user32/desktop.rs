@@ -213,8 +213,13 @@ fn register_focus(
                     }
                 }
             }
-            let mut shared = focus_shared.lock().expect("desktop state");
-            let previous = shared.focus.insert(thread, target).unwrap_or(0);
+            let previous = {
+                let mut shared = focus_shared.lock().expect("desktop state");
+                shared.focus.insert(thread, target).unwrap_or(0)
+            };
+            // A system edit records the documented focus change and queues
+            // its EN_SETFOCUS or EN_KILLFOCUS for the parent.
+            focus_desktop.sync_edit_focus(thread, previous, target);
             Ok(previous)
         },
     );
@@ -260,10 +265,18 @@ fn register_focus(
                     }
                 }
             }
-            let mut shared = active_shared.lock().expect("desktop state");
-            let previous = shared.active.insert(thread, target).unwrap_or(0);
+            let (previous, previous_focus) = {
+                let mut shared = active_shared.lock().expect("desktop state");
+                let previous = shared.active.insert(thread, target).unwrap_or(0);
+                let previous_focus = if target != 0 {
+                    shared.focus.insert(thread, target).unwrap_or(0)
+                } else {
+                    0
+                };
+                (previous, previous_focus)
+            };
             if target != 0 {
-                shared.focus.insert(thread, target);
+                active_desktop.sync_edit_focus(thread, previous_focus, target);
             }
             Ok(previous)
         },

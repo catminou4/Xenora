@@ -1723,3 +1723,212 @@ fn edit_notifications_and_clipboard_shortcuts_use_the_desktop() {
     memory.read_bytes(0x1110, &mut text).unwrap();
     assert_eq!(&text[..11], b"HELLOHELLO\0");
 }
+
+/// Start one titled system child through the same private creation path.
+fn create_system_child_titled(
+    state: &Arc<ServicesState>,
+    windows: &Arc<Mutex<WindowState>>,
+    memory: &mut GuestMemory,
+    class: &[u8],
+    style: u32,
+    parent: u64,
+    rect: (i32, i32, i32, i32),
+    title: u64,
+) -> u64 {
+    let desktop = Desktop {
+        windows: Arc::clone(windows),
+        queues: Arc::new(Mutex::new(MessageQueues::new())),
+        state: Arc::clone(state),
+        shared: Arc::new(Mutex::new(super::super::desktop::DesktopState::default())),
+    };
+    memory
+        .map_region(0x10000, 0x1000, MemoryPermissions::READ_WRITE)
+        .unwrap();
+    memory.write_bytes(0x10000, class).unwrap();
+    let mut cpu = CpuState::default();
+    cpu.set(Register::Rcx, 0);
+    cpu.set(Register::Rdx, 0x10000);
+    cpu.set(Register::R8, title);
+    cpu.set(Register::R9, u64::from(style));
+    cpu.set(Register::Rsp, 0x1900);
+    let stack = [
+        rect.0 as u64,
+        rect.1 as u64,
+        rect.2 as u64,
+        rect.3 as u64,
+        parent,
+        0,
+        0,
+        0,
+    ];
+    for (index, value) in stack.iter().enumerate() {
+        memory
+            .write_u64(0x1900 + 40 + 8 * index as u64, *value)
+            .unwrap();
+    }
+    let hwnd = match start_creation(&desktop, state, &Win64Args::new(&cpu), 0, memory).unwrap() {
+        CallbackStart::Return(hwnd) => hwnd,
+        CallbackStart::Call { .. } => panic!("a system control runs no guest entry"),
+    };
+    assert_ne!(hwnd, 0, "creation refused with {}", state.last_error(0));
+    hwnd
+}
+
+#[test]
+fn create_window_ex_a_keeps_the_title_and_set_focus_reaches_the_model() {
+    let (registry, state, windows, mut memory) = setup();
+    let parent = insert_window(&windows, &state, 1001);
+    memory.write_bytes(0x1200, b"SEED\0").unwrap();
+    let edit = create_system_child_titled(
+        &state,
+        &windows,
+        &mut memory,
+        b"Edit\0",
+        WS_CHILD | WS_VISIBLE,
+        parent,
+        (4, 4, 92, 20),
+        0x1200,
+    );
+    {
+        let table = windows.lock().expect("guest windows");
+        let window = &table.windows[&edit];
+        assert_eq!(window.text, b"SEED");
+        assert_eq!(window.edit.as_ref().unwrap().text(), "SEED");
+        assert_eq!(window.selection, (4, 4));
+    }
+    // SetWindowTextA edits the model instead of the legacy fields alone.
+    memory.write_bytes(0x1100, b"HELLO\0").unwrap();
+    assert_eq!(
+        call(
+            &registry,
+            &mut memory,
+            "SetWindowTextA",
+            [edit, 0x1100, 0, 0]
+        ),
+        1
+    );
+    {
+        let table = windows.lock().expect("guest windows");
+        let window = &table.windows[&edit];
+        assert_eq!(window.text, b"HELLO");
+        assert_eq!(window.edit.as_ref().unwrap().text(), "HELLO");
+        assert_eq!(window.selection, (5, 5));
+    }
+    // The SetFocus path moves the edit model and queues its focus notices.
+    let queues = Arc::new(Mutex::new(MessageQueues::new()));
+    let shared = Arc::new(Mutex::new(super::super::desktop::DesktopState::default()));
+    let desktop = Desktop {
+        windows: Arc::clone(&windows),
+        queues: Arc::clone(&queues),
+        state: Arc::clone(&state),
+        shared,
+    };
+    desktop.sync_edit_focus(state.thread_id, 0, edit);
+    assert!(
+        windows.lock().expect("guest windows").windows[&edit]
+            .edit
+            .as_ref()
+            .unwrap()
+            .focused()
+    );
+    assert_eq!(take_command_codes(&queues, state.thread_id), vec![0x0100]);
+    desktop.sync_edit_focus(state.thread_id, edit, 0);
+    assert!(
+        !windows.lock().expect("guest windows").windows[&edit]
+            .edit
+            .as_ref()
+            .unwrap()
+            .focused()
+    );
+    assert_eq!(take_command_codes(&queues, state.thread_id), vec![0x0200]);
+}
+
+#[test]
+fn edit_clipboard_messages_and_shift_navigation_use_the_model() {
+    let (_, state, windows, mut memory) = setup();
+    let parent = insert_window(&windows, &state, 1001);
+    let queues = Arc::new(Mutex::new(MessageQueues::new()));
+    let shared = Arc::new(Mutex::new(super::super::desktop::DesktopState::default()));
+    let desktop = Desktop {
+        windows: Arc::clone(&windows),
+        queues: Arc::clone(&queues),
+        state: Arc::clone(&state),
+        shared: Arc::clone(&shared),
+    };
+    let edit = create_system_child(
+        &state,
+        &windows,
+        &mut memory,
+        b"Edit\0",
+        WS_CHILD | WS_VISIBLE,
+        parent,
+        (4, 4, 92, 20),
+    );
+    memory.write_bytes(0x1100, b"HELLO\0").unwrap();
+    assert!(matches!(
+        dispatch_to_window(&desktop, &state, 0, edit, 0x000c, 0, 0x1100, &mut memory).unwrap(),
+        CallbackStart::Return(1)
+    ));
+    // WM_COPY copies the selection, WM_CLEAR deletes it and WM_PASTE restores.
+    assert!(matches!(
+        dispatch_to_window(
+            &desktop,
+            &state,
+            0,
+            edit,
+            0x00b1,
+            0,
+            -1i64 as u64,
+            &mut memory
+        )
+        .unwrap(),
+        CallbackStart::Return(1)
+    ));
+    assert!(matches!(
+        dispatch_to_window(&desktop, &state, 0, edit, 0x0301, 0, 0, &mut memory).unwrap(),
+        CallbackStart::Return(0)
+    ));
+    assert_eq!(
+        shared
+            .lock()
+            .expect("desktop state")
+            .clipboard
+            .wide_text()
+            .as_deref(),
+        Some("HELLO")
+    );
+    assert!(matches!(
+        dispatch_to_window(&desktop, &state, 0, edit, 0x0303, 0, 0, &mut memory).unwrap(),
+        CallbackStart::Return(0)
+    ));
+    assert_eq!(
+        dispatch_system_message(&windows, edit, 0x00b0, 0, 0, &mut memory),
+        Some(0)
+    );
+    assert!(matches!(
+        dispatch_to_window(&desktop, &state, 0, edit, 0x0302, 0, 0, &mut memory).unwrap(),
+        CallbackStart::Return(0)
+    ));
+    let mut text = [0; 8];
+    assert_eq!(
+        dispatch_system_message(&windows, edit, 0x000d, 8, 0x1110, &mut memory),
+        Some(5)
+    );
+    memory.read_bytes(0x1110, &mut text).unwrap();
+    assert_eq!(&text[..6], b"HELLO\0");
+    // Shift with Left extends the selection from the caret.
+    {
+        let mut shared = shared.lock().expect("desktop state");
+        let mut keys = [0u8; 256];
+        keys[0x10] = 0x80;
+        shared.set_key_state(state.thread_id, keys);
+    }
+    assert!(matches!(
+        dispatch_to_window(&desktop, &state, 0, edit, 0x0100, 0x25, 0, &mut memory).unwrap(),
+        CallbackStart::Return(0)
+    ));
+    assert_eq!(
+        dispatch_system_message(&windows, edit, 0x00b0, 0, 0, &mut memory),
+        Some(4 | (5 << 16))
+    );
+}

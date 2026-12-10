@@ -86,11 +86,15 @@ surrogate rule, the `ES_UPPERCASE`/`ES_LOWERCASE`/`ES_NUMBER` filters, the
 modified flag and the `EN_*` notices. A multiline control lays out `\n`
 lines, moves vertically, scrolls by cells and lines and keeps the caret in
 view; `EM_SETPASSWORDCHAR` sets the mask and `WM_SETTEXT` still works on a
-read-only control. The loader applies `WM_SETTEXT`, `WM_CHAR`, `WM_KEYDOWN`,
-`WM_SETFOCUS`, `WM_KILLFOCUS` and the `EM_*` messages through the model,
-posts each `EN_*` code to the parent queue as `WM_COMMAND`, and answers the
-Ctrl+A/C/X/V shortcuts from the thread key state or the translated `WM_CHAR`
-control code through the desktop clipboard. Five independent Python scenes
+read-only control, and the insertion limit does not cut `WM_SETTEXT`. The
+loader applies `WM_SETTEXT`, `WM_CHAR`, `WM_KEYDOWN`, `WM_SETFOCUS`,
+`WM_KILLFOCUS` and the `EM_*` messages through the model, posts each `EN_*`
+code to the parent queue as `WM_COMMAND`, and answers Ctrl+A/C/X/V,
+`WM_COPY`/`WM_CUT`/`WM_PASTE`/`WM_CLEAR` and Shift+arrow selection through
+the desktop clipboard and key state. `SetFocus`, `SetActiveWindow`,
+`SetWindowTextA`, `SetDlgItemTextA` and the `CreateWindowExA` title now reach
+the same model, so a focused edit paints its caret and reports the documented
+focus notices. Five independent Python scenes
 rebuild caret, selection, scroll, password and multiline controls pixel by
 pixel; loader tests create the child through the real creation path and drive
 the message path end to end. Wrapping, an undo stack and a Windows comparison

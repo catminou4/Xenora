@@ -86,15 +86,21 @@ impl EditBuffer {
     }
 
     /// Replace all text and move both selection ends to its end. Unlike
-    /// `set_text`, this models `WM_SETTEXT` on a read-only control.
+    /// `set_text`, this models `WM_SETTEXT` on a read-only control, and the
+    /// insertion limit does not apply: only [`MAX_EDIT_UNITS`] caps it, as
+    /// Microsoft documents for `WM_SETTEXT` after `EM_LIMITTEXT`.
     pub fn replace_all(&mut self, text: &str) -> usize {
         self.units.clear();
         self.anchor = 0;
         self.caret = 0;
-        let replacement: Vec<u16> = text.encode_utf16().collect();
-        self.replace_selection(&replacement);
-        self.anchor = self.units.len();
-        self.caret = self.units.len();
+        let replacement: Vec<u16> = text.encode_utf16().take(MAX_EDIT_UNITS).collect();
+        let mut accepted = replacement.len();
+        if accepted > 0 && is_high_surrogate(replacement[accepted - 1]) {
+            accepted -= 1;
+        }
+        self.units.extend_from_slice(&replacement[..accepted]);
+        self.anchor = accepted;
+        self.caret = accepted;
         self.units.len()
     }
 
@@ -429,6 +435,9 @@ impl Edit {
         let style = EditStyle::from_style(style_bits);
         let mut buffer = EditBuffer::new(DEFAULT_EDIT_LIMIT);
         buffer.set_read_only(style.read_only);
+        // Microsoft documents the default ES_PASSWORD mask as '*', and that a
+        // multiline edit does not support the password style.
+        let password_char = (style.password && !style.multiline).then_some('*');
         Self {
             buffer,
             style,
@@ -436,7 +445,7 @@ impl Edit {
             top_line: 0,
             left_cell: 0,
             focused: false,
-            password_char: None,
+            password_char,
             modified: false,
             notifications: Vec::new(),
         }
@@ -486,13 +495,12 @@ impl Edit {
         self.buffer.limit()
     }
 
-    /// `EM_LIMITTEXT`; zero restores the documented default.
+    /// `EM_LIMITTEXT`; zero sets the documented maximum, 0x7FFFFFFE for a
+    /// single-line control or -1 for a multiline control, capped by
+    /// [`MAX_EDIT_UNITS`].
     pub fn set_limit(&mut self, limit: usize) {
-        self.buffer.set_limit(if limit == 0 {
-            DEFAULT_EDIT_LIMIT
-        } else {
-            limit
-        });
+        self.buffer
+            .set_limit(if limit == 0 { MAX_EDIT_UNITS } else { limit });
     }
 
     pub fn read_only(&self) -> bool {
@@ -533,8 +541,18 @@ impl Edit {
         self.password_char
     }
 
+    /// Set or remove the mask. Microsoft documents that a zero character
+    /// removes the current `ES_PASSWORD` style, and that setting a character
+    /// enables password masking.
     pub fn set_password_char(&mut self, password_char: Option<char>) {
         self.password_char = password_char;
+        if password_char.is_some() {
+            self.style.password = true;
+            self.style_bits |= ES_PASSWORD;
+        } else {
+            self.style.password = false;
+            self.style_bits &= !ES_PASSWORD;
+        }
     }
 
     /// The `EM_GETMODIFY` flag. There is no undo stack, so this is set by
@@ -551,7 +569,10 @@ impl Edit {
     /// does. The caret moves to the end and the scroll position resets.
     pub fn set_text(&mut self, text: &str) {
         let before = self.text();
-        self.buffer.replace_all(text);
+        // The control stores one newline per line; a Windows line break is
+        // either one; keep the model's single form.
+        let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+        self.buffer.replace_all(&normalized);
         self.top_line = 0;
         self.left_cell = 0;
         if before != self.text() {
@@ -817,8 +838,7 @@ impl Edit {
     /// Scroll the smallest amount that shows the caret in the given inner
     /// rectangle. The renderer draws eight-pixel lines and four-pixel cells.
     pub fn ensure_caret_visible(&mut self, inner_height: i32, inner_width: i32) {
-        let visible_lines =
-            (inner_height.max(0) as usize).div_ceil(EDIT_LINE_HEIGHT as usize);
+        let visible_lines = (inner_height.max(0) as usize).div_ceil(EDIT_LINE_HEIGHT as usize);
         let visible_lines = visible_lines.max(1);
         let line = self.line_of_caret();
         if line < self.top_line {
@@ -841,6 +861,10 @@ impl Edit {
     /// Copy the selection with `CF_UNICODETEXT`. The clipboard is opened and
     /// closed only when this call opened it.
     pub fn copy_to_clipboard(&self, clipboard: &mut Clipboard, owner: u32) -> bool {
+        // Microsoft documents that a password edit never copies its text.
+        if self.style.password {
+            return false;
+        }
         let (start, end) = self.selection();
         if start == end {
             return false;
@@ -864,6 +888,9 @@ impl Edit {
     }
 
     pub fn cut_to_clipboard(&mut self, clipboard: &mut Clipboard, owner: u32) -> bool {
+        if self.style.password {
+            return false;
+        }
         if !self.copy_to_clipboard(clipboard, owner) {
             return false;
         }
@@ -1029,9 +1056,13 @@ mod tests {
             edit.take_notifications()
                 .contains(&EditNotification::MaxText)
         );
-        // Zero restores the documented default limit.
+        // Zero sets the documented maximum, capped by the hard unit cap.
         edit.set_limit(0);
-        assert_eq!(edit.limit(), DEFAULT_EDIT_LIMIT);
+        assert_eq!(edit.limit(), MAX_EDIT_UNITS);
+        // WM_SETTEXT ignores the insertion limit.
+        edit.set_limit(2);
+        edit.set_text("ABCDE");
+        assert_eq!(edit.text(), "ABCDE");
     }
 
     #[test]
@@ -1042,13 +1073,27 @@ mod tests {
         assert_eq!(edit.insert_char('x'), 0);
         edit.set_text("ab");
         assert_eq!(edit.text(), "ab");
-        assert_eq!(edit.password_char(), None);
+        // The documented ES_PASSWORD default mask is the asterisk.
+        assert_eq!(edit.password_char(), Some('*'));
         edit.set_password_char(Some('#'));
         assert_eq!(edit.password_char(), Some('#'));
+        // A zero mask removes the style, and a new mask enables it again.
+        edit.set_password_char(None);
+        assert_eq!(edit.password_char(), None);
+        assert_eq!(edit.style_bits() & ES_PASSWORD, 0);
+        edit.set_password_char(Some('*'));
+        assert_ne!(edit.style_bits() & ES_PASSWORD, 0);
         edit.set_read_only(false);
         assert!(!edit.read_only());
         assert_eq!(edit.style_bits() & ES_READONLY, 0);
         assert_eq!(edit.insert_char('c'), 1);
+        assert_eq!(edit.text(), "abc");
+        // A password control never copies or cuts its text.
+        edit.set_password_char(Some('*'));
+        edit.select_all();
+        let mut clipboard = Clipboard::new();
+        assert!(!edit.copy_to_clipboard(&mut clipboard, 7));
+        assert!(!edit.cut_to_clipboard(&mut clipboard, 7));
         assert_eq!(edit.text(), "abc");
     }
 }

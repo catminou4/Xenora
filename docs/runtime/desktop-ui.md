@@ -71,6 +71,8 @@ regenerated for this change.
   `GetClientRect`, `GetWindowRect`, `MoveWindow`, `SetWindowTextA`,
   `GetWindowTextA`, `GetWindowTextLengthA`, `SetDlgItemTextA`,
   `GetDlgItemTextA`, `EnableWindow`, `IsWindowEnabled`, `IsWindow`.
+- Creation: a system control keeps the title pointer that `CreateWindowExA`
+  passed, so an edit starts with its initial text.
 - State per control: text, id, parent, children, rectangle, style, menu,
   enabled/visible flags, check state, list-box or combo-box items and
   selection, an `Edit` model for the edit class (the legacy `text` and
@@ -104,16 +106,25 @@ regenerated for this change.
   `EM_GETFIRSTVISIBLELINE`, `EM_LINESCROLL`, `EM_SCROLLCARET`, `EM_GETLINE`,
   `EM_SETPASSWORDCHAR`, `EM_GETPASSWORDCHAR` and `EM_SETREADONLY`. A start of
   -1 in `EM_SETSEL` deselects and keeps the caret; an end of -1 means the end
-  of the text. `EM_CANUNDO`, `EM_UNDO` and `EM_EMPTYUNDOBUFFER` answer zero
-  because there is no undo stack. A text change queues `EN_UPDATE` and
-  `EN_CHANGE`, a limit that cuts the text adds `EN_MAXTEXT`, and a focus
-  change queues `EN_SETFOCUS` or `EN_KILLFOCUS`; the parent receives each code
-  as a posted `WM_COMMAND` with the control identifier in the low word and the
-  handle in `lParam`. `WM_KEYDOWN` with the thread's Ctrl state down on A, C,
-  X or V, or the matching `WM_CHAR` control code, selects all, copies, cuts or
-  pastes through the desktop clipboard. `ES_MULTILINE` with `ES_WANTRETURN`
-  keeps Enter as a newline; the arrow, Home, End, Backspace and Delete keys
-  move or edit through the model.
+  of the text. `EM_LIMITTEXT(0)` sets the documented maximum, and
+  `WM_SETTEXT` replaces text without applying that limit. A `WM_SETTEXT` line
+  break is stored as one newline. `ES_PASSWORD` starts with the documented
+  asterisk mask, a zero `EM_SETPASSWORDCHAR` removes the mask and the style,
+  and a password control refuses copy and cut. `EM_CANUNDO`, `EM_UNDO` and
+  `EM_EMPTYUNDOBUFFER` answer zero because there is no undo stack. A text
+  change queues `EN_UPDATE` and `EN_CHANGE`, a limit that cuts the text adds
+  `EN_MAXTEXT`, and a focus change (through `WM_SETFOCUS`, `WM_KILLFOCUS` or
+  the `SetFocus` and `SetActiveWindow` services) queues `EN_SETFOCUS` or
+  `EN_KILLFOCUS`; the parent receives each code as a posted `WM_COMMAND` with
+  the control identifier in the low word and the handle in `lParam`.
+  `WM_KEYDOWN` with the thread's Ctrl state down on A, C, X or V, the matching
+  `WM_CHAR` control code, or `WM_COPY`, `WM_CUT`, `WM_PASTE` and `WM_CLEAR`
+  select all, copy, cut, paste or clear through the desktop clipboard. Shift
+  with an arrow, Home or End extends the selection from its anchor.
+  `ES_MULTILINE` with `ES_WANTRETURN` keeps Enter as a newline; the arrow,
+  Home, End, Backspace and Delete keys move or edit through the model. A
+  `SetWindowTextA`, `SetDlgItemTextA` or `CreateWindowExA` title also reaches
+  the model, and the creation title records no `EN_*` notice.
 
 ## Messages
 

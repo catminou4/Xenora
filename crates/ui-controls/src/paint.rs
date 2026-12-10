@@ -393,11 +393,11 @@ fn draw_mask(surface: &mut Surface, x: i32, y: i32, mask: char, color: Color) {
 /// Draw an edit control from its model: white client, one-pixel shadow border,
 /// eight-pixel lines and four-pixel cells.
 ///
-/// A selected range fills its cells and uses highlight text. Text is clipped
-/// to the client and to the horizontal cell window; a disabled control uses
-/// `COLOR_GRAYTEXT` and draws no caret. Password text draws one mask per stored
-/// unit. A focused control with no visible selection draws a one-pixel caret
-/// at the caret cell; `ES_NOHIDESEL` keeps it visible with a selection.
+/// An enabled control draws a selected range as filled cells with highlight
+/// text. Text is clipped to the client and to the horizontal cell window; a
+/// disabled control uses `COLOR_GRAYTEXT`, draws no selection and no caret.
+/// Password text draws one mask per stored unit. A focused control with no
+/// selection draws a one-pixel caret at the caret cell.
 ///
 /// `ES_LEFT`, `ES_CENTER` and `ES_RIGHT` align each line in the inner width.
 /// A single-line control shows line zero; a multi-line control starts at its
@@ -415,13 +415,17 @@ pub fn draw_edit_control(surface: &mut Surface, rect: Rect, edit: &Edit, enabled
     let content_width = (rect.width - 6).max(0);
     let columns = usize::try_from(content_width / EDIT_CELL_WIDTH).unwrap_or(0);
     let (selection_start, selection_end) = edit.selection();
-    let show_caret =
-        enabled && edit.focused() && (!edit.has_selection() || edit.style().no_hide_selection);
-    let password = edit.password_char().or(if edit.style().password {
-        Some('*')
-    } else {
+    // The selection stays visible whenever the control paints; this model has
+    // no host focus transition that would hide it, so ES_NOHIDESEL has no
+    // visible difference. The caret is visible only in a focused control with
+    // no selection.
+    let show_selection = enabled;
+    let show_caret = enabled && edit.focused() && !edit.has_selection();
+    let password = if edit.style().multiline {
         None
-    });
+    } else {
+        edit.password_char()
+    };
     let alignment = edit.style().alignment;
     let line_count = edit.line_count();
     let top_line = edit.top_line().min(line_count.saturating_sub(1));
@@ -455,7 +459,8 @@ pub fn draw_edit_control(surface: &mut Surface, rect: Rect, edit: &Edit, enabled
                 break;
             }
             let selected = index >= selection_start && index < selection_end;
-            if selected && enabled {
+            let visible_selection = selected && show_selection;
+            if visible_selection {
                 surface.fill_rect(
                     Rect::new(cell_x, line_top, EDIT_CELL_WIDTH, GLYPH_HEIGHT),
                     HIGHLIGHT,
@@ -463,7 +468,7 @@ pub fn draw_edit_control(surface: &mut Surface, rect: Rect, edit: &Edit, enabled
             }
             let ink = if !enabled {
                 GRAY_TEXT
-            } else if selected {
+            } else if visible_selection {
                 HIGHLIGHT_TEXT
             } else {
                 WINDOW_TEXT

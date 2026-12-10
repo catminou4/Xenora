@@ -436,10 +436,11 @@ def draw_edit_control(
 ):
     """White client, shadow border, eight-pixel lines and four-pixel cells.
 
-    Selection bands and glyphs use the same cell geometry as the documented
-    edit chrome. Password text masks one unit per cell; a focused control with
-    no visible selection draws a one-pixel caret at the caret cell. The
-    renderer clips text to the inner width. There is no wrapping.
+    An enabled control draws selection bands with the documented cell geometry;
+    this model has no host focus transition that would hide them. Password text
+    masks one unit per cell (an ES_PASSWORD control starts with an asterisk). A
+    focused control with no selection draws a one-pixel caret at the caret
+    cell. The renderer clips text to the inner width. There is no wrapping.
     """
     canvas.fill(x, y, width, height, WHITE)
     canvas.stroke(x, y, width, height, SHADOW)
@@ -459,10 +460,15 @@ def draw_edit_control(
         offset += len(line) + 1
     selection_start, selection_end = selection if selection else (0, 0)
     has_selection = selection_start != selection_end
-    show_caret = enabled and focused and (
-        not has_selection or bool(style & 0x0100)
-    )
-    mask = password_char if password_char is not None else ("*" if style & ES_PASSWORD else None)
+    show_selection = enabled
+    show_caret = enabled and focused and not has_selection
+    mask = None
+    if not style & ES_MULTILINE:
+        mask = (
+            password_char
+            if password_char is not None
+            else ("*" if style & ES_PASSWORD else None)
+        )
     top_line = min(max(top_line, 0), max(len(lines) - 1, 0))
     for line_index in range(top_line, len(lines)):
         line = lines[line_index]
@@ -488,11 +494,12 @@ def draw_edit_control(
                 break
             index = line_start + skipped + column
             selected = selection_start <= index < selection_end
-            if selected and enabled:
+            visible_selection = selected and show_selection
+            if visible_selection:
                 canvas.fill(cell_x, line_top, EDIT_CELL_WIDTH, GLYPH_HEIGHT, HIGHLIGHT)
             if not enabled:
                 ink = GRAY
-            elif selected:
+            elif visible_selection:
                 ink = HIGHLIGHT_TEXT
             else:
                 ink = BLACK
