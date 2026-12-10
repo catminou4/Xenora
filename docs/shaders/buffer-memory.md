@@ -145,3 +145,15 @@ validation enabled (`run_words_zeroed` supplies the zeroed shared image).
 That evidence promoted `buffer_load_dwordx2`/`_x4`, `buffer_store_dwordx2`/`_x4`,
 `buffer_atomic_add` and `buffer_atomic_cmpswap` to `fixture verified` (#2511).
 Independent review of this acceptance evidence remains pending.
+
+The narrow forms follow the same procedure in
+`tests/acceptance/tests/v9_mubuf_subdword_mtbuf_fixtures.rs`. For the
+sub-dword `MUBUF` fixtures the lane-isolated output starts at the poison word
+`0xa5a5a5a5`, so a byte store keeps the upper three bytes and a halfword
+store keeps the upper halfword. For the `MTBUF` fixtures the typed output
+image starts zeroed, and a record that does not fit is dropped whole. The
+suite covers `buffer_load_ubyte`/`sbyte`/`ushort`/`sshort`,
+`buffer_store_byte`/`short` and the six non-D16 32-bit
+`tbuffer_load/store_format_x`/`_xy`/`_xyzw` forms. The headless CPU case and
+the ignored native Metal case passed locally, moving those twelve rows to
+`fixture verified` (`#526`). Independent review remains pending.
