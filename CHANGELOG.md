@@ -6,6 +6,8 @@ exact revision and known limitations.
 
 ## [Unreleased]
 
+- Added exact CPU/native Metal evidence for bounded multi-hit inline `RayQuery` traversal: a deterministic Shader Model 6.5 compute fixture now traverses two front-to-back non-opaque triangle candidates, skips the nearer candidate, commits the farther candidate at distance 2.0 and completes traversal. This remains a two-candidate triangle witness, not general alpha-test, procedural-primitive or arbitrary DXR traversal. Both CPU-reference and native Metal `intersection_query` outputs matched the independent software-BVH expectation on Apple M1 Max with Metal validation enabled.
+
 - Corrected stale compatibility-test expectations that predated implemented behavior: packaged programs accept `--parallel-workers`, the expanded NLS catalogue serves French locale information, symbol-filtered comparison and deterministic sort keys, `CT_CTYPE2` reports `ERROR_INVALID_FLAGS`, and the simulated Windows build is 19045.
 
 - Fixed `GetStringTypeW`/`GetStringTypeExW` `CT_CTYPE1` classification for horizontal-tab and no-break-space blank flags and for non-ASCII Unicode letters outside the Latin-1 fast paths, allowing the original control/Unicode guest witness to complete on both optimization levels.

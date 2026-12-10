@@ -651,6 +651,62 @@ fn sm65_rayquery_matches_independent_software_bvh() {
         );
     }
 }
+fn reference_ray_multihit_scene() -> ReferenceRayBackend {
+    use xenora_ref::raytracing::{
+        Backend, IDENTITY_TRANSFORM, Instance, InstanceOptions, SoftwareBackend, TriangleGeometry,
+        TriangleIndices,
+    };
+    let mut backend = SoftwareBackend::default();
+    let vertices: Vec<u8> = [-1.0f32, -1.0, 0.0, 1.0, -1.0, 0.0, 0.0, 1.0, 0.0]
+        .into_iter()
+        .flat_map(f32::to_le_bytes)
+        .collect();
+    let indices = [0u32, 1, 2];
+    let blas = backend
+        .create_blas(&TriangleGeometry {
+            vertices: &vertices,
+            vertex_count: 3,
+            vertex_stride: 12,
+            indices: TriangleIndices::U32(&indices),
+            opaque: false,
+        })
+        .unwrap();
+    let options = InstanceOptions {
+        opaque: false,
+        disable_triangle_culling: false,
+    };
+    let near = Instance {
+        transform: IDENTITY_TRANSFORM,
+        structure_index: 0,
+        mask: 0xff,
+        options,
+    };
+    let mut far = near;
+    far.transform[2][3] = -1.0;
+    let tlas = backend.create_tlas(&[blas], &[near, far]).unwrap();
+    ReferenceRayBackend { backend, tlas }
+}
+
+#[test]
+fn sm65_nonopaque_rayquery_traverses_multiple_candidates() {
+    use std::sync::Arc;
+    let compute = module(RAYQUERY_MULTIHIT_COMPUTE);
+    let mut bindings = Bindings {
+        uav: vec![vec![0; WAVE_SIZE as usize * 12]],
+        raytracing: Some(Arc::new(reference_ray_multihit_scene())),
+        ..Default::default()
+    };
+    dispatch(&compute, &mut bindings, [1, 1, 1], WAVE_SIZE).unwrap();
+    let expected_lane = [1, 0, 1, 0, 0, 1, 2.0f32.to_bits(), 0, 1, 0x5251, 0, 0];
+    for lane in 0..WAVE_SIZE as usize {
+        assert_eq!(
+            &bindings.uav[0][lane * 12..(lane + 1) * 12],
+            &expected_lane,
+            "lane {lane}"
+        );
+    }
+}
+
 #[test]
 fn sm65_nonopaque_rayquery_candidate_commit_matches_software_bvh() {
     use std::sync::Arc;

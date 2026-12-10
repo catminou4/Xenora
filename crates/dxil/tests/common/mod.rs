@@ -37,6 +37,8 @@ pub const RAYQUERY_COMPUTE: &[u8] =
     include_bytes!("../../../../fixtures/dxil/rayquery-compute.dxil");
 pub const RAYQUERY_NONOPAQUE_COMPUTE: &[u8] =
     include_bytes!("../../../../fixtures/dxil/rayquery-nonopaque-compute.dxil");
+pub const RAYQUERY_MULTIHIT_COMPUTE: &[u8] =
+    include_bytes!("../../../../fixtures/dxil/rayquery-multihit-compute.dxil");
 pub const INDIRECT_ARGS_COMPUTE: &[u8] =
     include_bytes!("../../../../fixtures/dxil/indirect-args-compute.dxil");
 pub const INDIRECT_ARGS_SELECT_COMPUTE: &[u8] =

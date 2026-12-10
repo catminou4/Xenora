@@ -461,6 +461,39 @@ fn reference_rayquery_scene(opaque: bool) -> NativeReferenceRayBackend {
     NativeReferenceRayBackend { backend, tlas }
 }
 
+fn reference_ray_multihit_scene() -> NativeReferenceRayBackend {
+    use xenora_ref::raytracing::{
+        Backend, IDENTITY_TRANSFORM, Instance, InstanceOptions, SoftwareBackend, TriangleGeometry,
+        TriangleIndices,
+    };
+    let mut backend = SoftwareBackend::default();
+    let vertices = rayquery_vertices();
+    let indices = [0u32, 1, 2];
+    let blas = backend
+        .create_blas(&TriangleGeometry {
+            vertices: &vertices,
+            vertex_count: 3,
+            vertex_stride: 12,
+            indices: TriangleIndices::U32(&indices),
+            opaque: false,
+        })
+        .unwrap();
+    let options = InstanceOptions {
+        opaque: false,
+        disable_triangle_culling: false,
+    };
+    let near = Instance {
+        transform: IDENTITY_TRANSFORM,
+        structure_index: 0,
+        mask: 0xff,
+        options,
+    };
+    let mut far = near;
+    far.transform[2][3] = -1.0;
+    let tlas = backend.create_tlas(&[blas], &[near, far]).unwrap();
+    NativeReferenceRayBackend { backend, tlas }
+}
+
 #[test]
 fn native_sm65_rayquery_matches_cpu_and_software_bvh() {
     use xenora_metal::raytracing::{
@@ -670,6 +703,89 @@ fn native_sm65_nonopaque_rayquery_matches_cpu_and_software_bvh() {
         });
     assert_eq!(gpu[0], cpu);
     eprintln!("DXIL non-opaque RayQuery compute: {}", device.device_name());
+}
+
+#[test]
+fn native_sm65_nonopaque_rayquery_traverses_multiple_candidates() {
+    use xenora_metal::raytracing::{
+        BuildOptions, IDENTITY_TRANSFORM, Instance, InstanceOptions, RaytracingContext,
+        TriangleGeometry, TriangleIndices,
+    };
+    let compute = module(RAYQUERY_MULTIHIT_COMPUTE);
+    let device = NativeCompute::new().expect("native Metal device");
+    if !device.supports_raytracing() {
+        panic!("test host does not support Metal ray tracing");
+    }
+    let mut bindings = Bindings {
+        uav: vec![vec![0; WAVE_SIZE as usize * 12]],
+        raytracing: Some(std::sync::Arc::new(reference_ray_multihit_scene())),
+        ..Default::default()
+    };
+    dispatch(&compute, &mut bindings, [1, 1, 1], WAVE_SIZE).unwrap();
+    let cpu = bindings.uav[0].clone();
+    let expected = [1, 0, 1, 0, 0, 1, 2.0f32.to_bits(), 0, 1, 0x5251, 0, 0];
+    for lane in 0..WAVE_SIZE as usize {
+        assert_eq!(
+            &cpu[lane * 12..(lane + 1) * 12],
+            &expected,
+            "cpu lane {lane}"
+        );
+    }
+
+    let vertices = rayquery_vertices();
+    let indices = [0u32, 1, 2];
+    let raytracing = RaytracingContext::new(&device).unwrap();
+    let blas = raytracing
+        .build_bottom_level(
+            &TriangleGeometry {
+                vertices: &vertices,
+                vertex_count: 3,
+                vertex_stride: 12,
+                indices: TriangleIndices::U32(&indices),
+                opaque: false,
+            },
+            BuildOptions::default(),
+        )
+        .unwrap();
+    let options = InstanceOptions {
+        opaque: false,
+        disable_triangle_culling: false,
+    };
+    let near = Instance {
+        transform: IDENTITY_TRANSFORM,
+        structure_index: 0,
+        mask: 0xff,
+        options,
+    };
+    let mut far = near;
+    far.transform[2][3] = -1.0;
+    let scene = raytracing.build_top_level(&[&blas], &[near, far]).unwrap();
+    let source = compile(&compute).unwrap();
+    let config = Dispatch {
+        thread_group_count: [1, 1, 1],
+        group_width: WAVE_SIZE,
+        cbv: Vec::new(),
+        srv: std::array::from_fn(|_| Vec::new()),
+        uav: [
+            vec![0; WAVE_SIZE as usize * 12],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        ],
+    };
+    let gpu = device
+        .run_guest_dispatch_raytracing(&source, &config, &scene)
+        .unwrap_or_else(|error| {
+            panic!(
+                "{error}
+{source}"
+            )
+        });
+    assert_eq!(gpu[0], cpu);
+    eprintln!(
+        "DXIL multi-candidate RayQuery compute: {}",
+        device.device_name()
+    );
 }
 
 #[test]

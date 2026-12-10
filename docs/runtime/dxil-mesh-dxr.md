@@ -138,19 +138,22 @@ ray-tracing acceleration-structure resource shape at binding zero, `Proceed`,
 reads, ray flags, world ray origin/direction and `RayTMin`. A second bounded
 fixture exercises the non-opaque triangle candidate path with
 `CandidateType` and `CommitNonOpaqueTriangleHit`: the CPU interpreter keeps
-front-to-back CPU-reference candidates, reports one candidate, and the shader
-uses lane-parity control flow to commit the candidate in even lanes and reject
-it in odd lanes before completing traversal. Procedural primitives, most
-candidate inspection operations, object/world matrices and multiple concurrent
-query objects remain outside the admitted profile.
+front-to-back CPU-reference candidates. One shader uses lane-parity control
+flow to commit one candidate in even lanes and reject it in odd lanes; a second
+shader traverses two ordered triangle candidates, skips the first, commits the
+second at distance 2.0 and then completes traversal. Procedural primitives,
+most candidate inspection operations, object/world matrices and multiple
+concurrent query objects remain outside the admitted profile.
 
 The CPU interpreter executes that profile through an explicit host-supplied
 acceleration-structure trait. Its integration test uses the independent
 software BVH in `xenora-ref` as the implementation behind that trait. Because
 the forced-opaque template commits fixed-function intersections, so the closest-hit answer is
 complete when `TraceRayInline` returns and `Proceed` is false. The non-opaque
-fixture instead proves bounded candidate commit/reject control flow; it is not
-a general alpha-test or multi-hit implementation.
+fixture instead proves bounded candidate commit/reject control flow, while the
+multi-candidate fixture proves bounded front-to-back multi-hit traversal for
+two non-opaque triangle candidates. Neither is a general alpha-test or
+procedural-primitive implementation.
 
 The MSL lowering emits `metal::raytracing` compute code. Metal builds a real
 BLAS and TLAS, binds the TLAS at compute buffer index 11, declares the BLAS
@@ -163,10 +166,13 @@ in the BLAS and two TLAS instances (one translated away, one identity). It check
 distance, barycentrics, primitive/instance IDs, ray flags, world ray vectors
 and `RayTMin` in every lane. The non-opaque witness uses the same scene marked
 non-opaque and lane-parity control flow: even lanes commit the candidate and
-odd lanes reject it. On one Apple M1 Max with
-`MTL_SHADER_VALIDATION=1`, both native outputs exactly matched the CPU
-interpreter output and the independent software-BVH expectation; the full
-23-test native suite passed. This is evidence for bounded synthetic scenes on
+odd lanes reject it. The multi-candidate witness uses two overlapping
+non-opaque instances at distances 1.0 and 2.0, skips the first candidate and
+commits the second. On one Apple M1 Max with
+`MTL_SHADER_VALIDATION=1`, native outputs exactly matched the CPU interpreter
+output and the independent software-BVH expectation for the focused
+multi-candidate witness; earlier full native-suite evidence covered the other
+bounded RayQuery witnesses. This is evidence for bounded synthetic scenes on
 one Apple GPU, not general DXR compatibility and not Xbox hardware evidence.
 The separate synthetic guest ray-tracing service documented in
 [guest ray tracing](guest-raytracing.md) remains distinct from this DXIL path.
@@ -370,7 +376,7 @@ combination with `D3D12_ROOT_SIGNATURE_FLAG_LOCAL_ROOT_SIGNATURE`.
 Bindless buffer heaps, object/mesh/compute-stage heap access, general
 sampler/filter/model combinations and non-RGBA8 textures remain unsupported.
 The RayQuery profile does not yet cover procedural primitives, alpha-texture
-decisions, multi-hit traversal witnesses beyond the bounded single candidate,
+decisions, multi-hit traversal beyond two bounded triangle candidates,
 candidate/matrix operations, mesh or pixel stages, or arbitrary DXC-produced
 ray-tracing shaders. Indirect mesh execution
 on capable indirect-command-buffer hardware, complete D3D12 DXR execution,

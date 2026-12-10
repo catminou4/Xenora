@@ -808,6 +808,67 @@ def rayquery_nonopaque_compute():
     return m.encode(fn.encode())
 
 
+def rayquery_multihit_compute():
+    """SM 6.5 non-opaque RayQuery witness traversing two triangle candidates."""
+    m = Module("cs", minor=5)
+    i, f32, b, c, h = m.i32, m.f32, m.i1, m.i8, m.handle
+    entry = declare(m, [
+        ("dx.op.threadId.i32", i, (i, i)),
+        ("dx.op.createHandle", h, (i, c, i, i, b)),
+        ("dx.op.allocateRayQuery", i, (i, i)),
+        ("dx.op.rayQuery_TraceRayInline", m.void,
+         (i, i, h, i, i, f32, f32, f32, f32, f32, f32, f32, f32)),
+        ("dx.op.rayQuery_Proceed", b, (i, i)),
+        ("dx.op.rayQuery_CommitNonOpaqueTriangleHit", m.void, (i, i)),
+        ("dx.op.rayQuery_CandidateType", i, (i, i)),
+        ("dx.op.rayQuery_CommittedStatus", i, (i, i)),
+        ("dx.op.rayQuery_CommittedRayT", f32, (i, i)),
+        ("dx.op.rayQuery_CommittedInstanceIndex", i, (i, i)),
+        ("dx.op.rayQuery_CommittedPrimitiveIndex", i, (i, i)),
+        ("dx.op.bufferStore.i32", m.void, (i, h, i, i, i, i, i, i, c)),
+    ])
+    resources = m.node(m.node(m.resource("scene", "srv", shape=16)),
+                       m.node(m.resource("output", "uav")), 0, 0)
+    m.metadata_nodes(entry, resources=resources, threads=(32, 1, 1),
+                     flags=RAW_STRUCTURED_FLAG)
+    fn = Function(m, 1)
+    z = m.ci(0)
+    undef = m.undef(i)
+    tid = fn.call("dx.op.threadId.i32", 93, z, result="tid")
+    scene = fn.call("dx.op.createHandle", 57, m.byte(0), z, z, m.cb(0), result="scene")
+    dst = fn.call("dx.op.createHandle", 57, m.byte(1), z, z, m.cb(0), result="dst")
+    query = fn.call("dx.op.allocateRayQuery", 178, z, result="query")
+    fn.call("dx.op.rayQuery_TraceRayInline", 179, query, scene,
+            z, m.ci(255),
+            m.cf(0.0), m.cf(0.0), m.cf(1.0), m.cf(0.0),
+            m.cf(0.0), m.cf(0.0), m.cf(-1.0), m.cf(10.0))
+    first = fn.call("dx.op.rayQuery_Proceed", 180, query, result="first")
+    first_word = fn.inst(3, [("rel", first), i, 1], "first_word")
+    first_type = fn.call("dx.op.rayQuery_CandidateType", 185, query, result="first_type")
+    second = fn.call("dx.op.rayQuery_Proceed", 180, query, result="second")
+    second_word = fn.inst(3, [("rel", second), i, 1], "second_word")
+    second_type = fn.call("dx.op.rayQuery_CandidateType", 185, query, result="second_type")
+    fn.call("dx.op.rayQuery_CommitNonOpaqueTriangleHit", 182, query)
+    third = fn.call("dx.op.rayQuery_Proceed", 180, query, result="third")
+    third_word = fn.inst(3, [("rel", third), i, 1], "third_word")
+    status = fn.call("dx.op.rayQuery_CommittedStatus", 184, query, result="status")
+    distance = fn.call("dx.op.rayQuery_CommittedRayT", 200, query, result="distance")
+    distance_bits = fn.inst(3, [("rel", distance), i, 11], "distance_bits")
+    primitive = fn.call("dx.op.rayQuery_CommittedPrimitiveIndex", 210, query, result="primitive")
+    instance = fn.call("dx.op.rayQuery_CommittedInstanceIndex", 207, query, result="instance")
+    results = [first_word, first_type, second_word, second_type,
+               third_word, status, distance_bits, primitive,
+               instance, m.ci(0x5251), m.ci(0), m.ci(0)]
+    output = fn.binary("output", tid, m.ci(48), 2)
+    for group in range(3):
+        address = output if group == 0 else fn.binary(
+            f"output{group}", output, m.ci(16 * group), 0)
+        fn.call("dx.op.bufferStore.i32", 69, dst, address, undef,
+                *results[4 * group:4 * (group + 1)], m.byte(15))
+    fn.ret()
+    return m.encode(fn.encode())
+
+
 def indirect_args_compute(mesh_x=1):
     """SM 6.6 compute shader writing a count word and DispatchMesh arguments."""
     m = Module("cs", minor=6)
@@ -1433,6 +1494,7 @@ def main():
         "bad-bindless-heap-index.dxil": container(0, bindless_pixel("heap-index"), minor=6),
         "rayquery-compute.dxil": container(5, rayquery_compute(), minor=5),
         "rayquery-nonopaque-compute.dxil": container(5, rayquery_nonopaque_compute(), minor=5),
+        "rayquery-multihit-compute.dxil": container(5, rayquery_multihit_compute(), minor=5),
         "indirect-args-compute.dxil": container(5, indirect_args_compute(), minor=6),
         "indirect-args-select-compute.dxil": container(5, indirect_args_compute(3), minor=6),
         "sm66-ops.dxil": container(5, sm66_ops_compute(), minor=6),
