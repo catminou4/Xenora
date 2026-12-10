@@ -5307,6 +5307,20 @@ The separate bounded mesh/SM6.6 research profile exposes
 currently a bounded Metal 3 argument buffer of texture/sampler GPU resource IDs. See
 [DXIL mesh, bindless and DXR research](runtime/dxil-mesh-dxr.md).
 
+For hosted D3D12 sessions, `xenora_loader::services` re-exports a narrow
+execution-backend interface rather than the whole internal service module:
+`MeshPipeline`, `MeshHeapResources`, `MeshExecutionBackend`,
+`ComputeRayBlas`, `ComputeRayInstance`, `ComputeRayScene`,
+`ComputeBackendOutcome`, `ComputeExecutionBackend`, `set_mesh_backend` and
+`set_compute_backend`. A backend receives decoded bounded inputs plus the exact
+initial render-target bytes or current CPU-reference triangle-scene metadata;
+it does not consume D3D12 command lists or indirect command buffers directly.
+Unsupported compute input returns `ComputeBackendOutcome::Unsupported` and is
+counted by `compute_backend_fallbacks`; structurally unsupported mesh input is
+counted by `mesh_backend_fallbacks`. The CPU interpreter remains the default
+and semantic oracle. The production CLI installs its bounded Metal adapter only
+for explicit `--graphics-backend metal` selection.
+
 ## Guest property store and PROPVARIANT helpers
 
 `propsys.dll` exports 16 typed runtime services, `combase.dll` (alias
