@@ -314,7 +314,9 @@ pub const MAX_DESCRIPTORS_PER_HEAP: u32 = 64;
 /// Bound COM heap storage independently of the smaller root-table parser limit.
 pub(crate) const MAX_COM_DESCRIPTORS_PER_HEAP: u32 = 2_097_152;
 /// Largest width and height of a texture that a shader resource view reads.
-pub const MAX_TEXTURE_DIMENSION: u32 = 64;
+/// The translated guest path renders real scenes at 512; the software
+/// reference rejects viewports strictly above that bound.
+pub const MAX_TEXTURE_DIMENSION: u32 = 512;
 pub const MAX_STANDARD_TILED_DIMENSION: u32 = 256;
 /// Most mip levels a committed 2D texture may have.
 pub const MAX_TEXTURE_MIP_LEVELS: u32 = 8;
@@ -826,6 +828,7 @@ impl RootSignature {
         }
         let mut srv = None;
         let mut sampler = None;
+        let mut root_cbv_parameter = None;
         for (parameter, parameter_desc) in model.parameters.iter().enumerate() {
             match &parameter_desc.binding {
                 Binding::Table(ranges) => {
@@ -897,13 +900,27 @@ impl RootSignature {
                     // version-2-only descriptor flags with at most one set
                     // bit, the visibility and the 64-dword root cost, so no
                     // dense host storage is derived from a register number.
-                    // Creation stays separate from pipeline execution:
-                    // consuming a root descriptor during a draw remains
-                    // unsupported until the draw path resolves it.
+                    // The translated execution path resolves a root CBV at
+                    // draw time through the parameter index, so creation
+                    // admits exactly the executable shape: one b0 descriptor
+                    // visible to every stage that consumes it. Other root
+                    // descriptors stay unsupported on this path.
                     if require_textured_pair {
-                        return Err(GraphicsError::Unsupported(
-                            "root constants or root descriptors",
-                        ));
+                        let executable_cbv = *kind == 2
+                            && *register == 0
+                            && *space == 0
+                            && *flags == 0
+                            && matches!(parameter_desc.visibility, 0 | 1);
+                        if !executable_cbv {
+                            return Err(GraphicsError::Unsupported(
+                                "root constants or root descriptors",
+                            ));
+                        }
+                        if root_cbv_parameter.replace(parameter).is_some() {
+                            return Err(GraphicsError::Unsupported(
+                                "ambiguous root b0 CBV binding",
+                            ));
+                        }
                     }
                     let _ = (kind, register, space, flags);
                 }
