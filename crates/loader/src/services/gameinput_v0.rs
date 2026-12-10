@@ -264,11 +264,13 @@ fn release_object(
         }
         shared.objects.remove(&address).expect("live object")
     };
+    let mut reading_device = None;
     {
         let mut shared = lock(shared);
         match &object.kind {
             ObjectKind::Reading(reading) => {
                 shared.reading_objects.remove(&reading.sequence.0);
+                reading_device = Some(reading.device);
             }
             ObjectKind::Device(device) => {
                 shared.device_objects.remove(device);
@@ -279,6 +281,11 @@ fn release_object(
     memory.release_heap_allocation(PROCESS_HEAP, address);
     if object.kind == ObjectKind::Input {
         lock(shared).input_address = 0;
+    }
+    let held_device_object =
+        reading_device.and_then(|device| lock(shared).device_objects.get(&device).copied());
+    if let Some(device_object) = held_device_object {
+        release_object(shared, memory, device_object)?;
     }
     Ok(0)
 }
@@ -309,8 +316,12 @@ fn query_interface(
     iid: u64,
     output: u64,
 ) -> Result<u64, ExitReason> {
-    if iid == 0 || output == 0 {
+    if output == 0 {
         return Ok(POINTER);
+    }
+    if iid == 0 {
+        zero(memory, output, 0);
+        return Ok(INVALID);
     }
     let guid = read_guid(memory, iid)?;
     let Some(kind) = object_kind(shared, object) else {
@@ -479,6 +490,7 @@ fn create_device(
 
 fn create_reading(
     shared: &Arc<Mutex<Shared>>,
+    state: &Arc<ServicesState>,
     memory: &mut GameMemory,
     reading: xenora_gameinput::InputReading,
 ) -> Result<Option<u64>, ExitReason> {
@@ -494,7 +506,12 @@ fn create_reading(
         }
     }
     let sequence = reading.sequence.0;
+    let device_id = reading.device;
     let address = allocate_object(shared, memory, 1, ObjectKind::Reading(reading), 0)?;
+    if let Err(error) = create_device(shared, state, memory, device_id) {
+        release_object(shared, memory, address)?;
+        return Err(error);
+    }
     lock(shared).reading_objects.insert(sequence, address);
     Ok(Some(address))
 }
@@ -621,7 +638,7 @@ fn input_method(
                     zero(memory, output, 0);
                     return Ok(READING_NOT_FOUND);
                 };
-                let Some(reading_object) = create_reading(&shared, memory, reading)? else {
+                let Some(reading_object) = create_reading(&shared, &state, memory, reading)? else {
                     zero(memory, output, 0);
                     return Ok(OOM);
                 };
@@ -923,10 +940,12 @@ fn reading_method(
             }),
             5 => Ok(reading.timestamp_us),
             6 => {
-                if a.rdx != 0 {
-                    let device = create_device(&shared, &state, memory, reading.device)?;
-                    out(memory, a.rdx, device)?;
+                if a.rdx == 0 {
+                    return Err(LIMIT);
                 }
+                validate_output_overlap(&shared, a.rdx, 8)?;
+                let device = create_device(&shared, &state, memory, reading.device)?;
+                out(memory, a.rdx, device)?;
                 Ok(0)
             }
             7 => {
@@ -1227,7 +1246,8 @@ impl DispatchTask {
                 entry,
                 reading,
             } => {
-                let object = create_reading(&self.shared, memory, reading)?.unwrap_or(0);
+                let object =
+                    create_reading(&self.shared, &self.state, memory, reading)?.unwrap_or(0);
                 self.active_object = Some(object);
                 self.active = Some(next);
                 Ok(CallbackStep::Call {
@@ -1454,6 +1474,25 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
                 ),
             );
         }
+        entries
+    };
+    let device_entries = {
+        // The flat typed export DeviceGetDeviceInfo serves the embedded info
+        // pointer, but the v0 COM vtable contracts slot 3 as unimplemented:
+        // guests invoking it through the object trap. The vtable entry is
+        // therefore decoupled from the typed trampoline.
+        let mut entries = device_entries;
+        registry.register_with_status(
+            PRIVATE,
+            "DeviceV0Slot3Unimplemented",
+            ServiceStatus::Partial,
+            |_, _, _| Err(LIMIT),
+        );
+        entries[3] = registry.dynamic_trampolines().expose(
+            registry
+                .service_index(PRIVATE, "DeviceV0Slot3Unimplemented")
+                .expect("slot 3 trap"),
+        );
         entries
     };
     let dispatcher_entries = {
