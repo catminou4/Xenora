@@ -3512,7 +3512,18 @@ impl super::ObjectState {
         if is_package_key(path) {
             return self.package_len(path);
         }
-        self.drive_file_arc(path)
+        // Length is metadata: a stream-provisioned archive has one even
+        // though its bytes never materialize in the page storage, which
+        // is exactly what drive_file_arc refuses to expose.
+        let followed = self
+            .drive_follow(path, true)
+            .unwrap_or_else(|| path.to_owned());
+        let canonical = self
+            .hardlinks
+            .get(&followed)
+            .map_or(followed.as_str(), String::as_str);
+        self.files
+            .get(canonical)
             .map(|data| data.lock().expect("synthetic file").len())
     }
 
