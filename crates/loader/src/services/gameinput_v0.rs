@@ -88,6 +88,7 @@ enum ObjectKind {
 struct Object {
     kind: ObjectKind,
     refs: u32,
+    guest_refs: u32,
     size: usize,
 }
 
@@ -226,6 +227,7 @@ fn allocate_object(
         Object {
             kind,
             refs: 1,
+            guest_refs: 0,
             size,
         },
     );
@@ -253,11 +255,26 @@ fn release_object(
     memory: &mut GameMemory,
     address: u64,
 ) -> Result<u64, ExitReason> {
+    release_object_as(shared, memory, address, true)
+}
+
+fn release_object_as(
+    shared: &Arc<Mutex<Shared>>,
+    memory: &mut GameMemory,
+    address: u64,
+    guest: bool,
+) -> Result<u64, ExitReason> {
     let object = {
         let mut shared = lock(shared);
         let Some(object) = shared.objects.get_mut(&address) else {
             return Ok(0);
         };
+        if guest && matches!(object.kind, ObjectKind::Device(_)) {
+            if object.guest_refs == 0 {
+                return Err(LIMIT);
+            }
+            object.guest_refs -= 1;
+        }
         object.refs = object.refs.saturating_sub(1);
         if object.refs != 0 {
             return Ok(u64::from(object.refs));
@@ -285,7 +302,7 @@ fn release_object(
     let held_device_object =
         reading_device.and_then(|device| lock(shared).device_objects.get(&device).copied());
     if let Some(device_object) = held_device_object {
-        release_object(shared, memory, device_object)?;
+        release_object_as(shared, memory, device_object, false)?;
     }
     Ok(0)
 }
@@ -296,7 +313,15 @@ fn addref(shared: &Arc<Mutex<Shared>>, address: u64) -> u64 {
         return 0;
     };
     object.refs = object.refs.saturating_add(1);
+    object.guest_refs = object.guest_refs.saturating_add(1);
     u64::from(object.refs)
+}
+
+fn retain_internal(shared: &Arc<Mutex<Shared>>, address: u64) {
+    let mut shared = lock(shared);
+    if let Some(object) = shared.objects.get_mut(&address) {
+        object.refs = object.refs.saturating_add(1);
+    }
 }
 
 fn interface_ok(kind: ObjectKind, guid: [u8; 16]) -> bool {
@@ -457,6 +482,16 @@ fn create_device(
     memory: &mut GameMemory,
     id: xenora_gameinput::DeviceId,
 ) -> Result<u64, ExitReason> {
+    create_device_as(shared, state, memory, id, true)
+}
+
+fn create_device_as(
+    shared: &Arc<Mutex<Shared>>,
+    state: &Arc<ServicesState>,
+    memory: &mut GameMemory,
+    id: xenora_gameinput::DeviceId,
+    guest: bool,
+) -> Result<u64, ExitReason> {
     let existing = {
         let shared = lock(shared);
         shared
@@ -467,7 +502,11 @@ fn create_device(
     };
     if let Some(address) = existing {
         return Ok({
-            addref(shared, address);
+            if guest {
+                addref(shared, address);
+            } else {
+                retain_internal(shared, address);
+            }
             address
         });
     }
@@ -478,11 +517,18 @@ fn create_device(
         ObjectKind::Device(id),
         DEVICE_INFO_SIZE + DEVICE_EXTRA_SIZE,
     )?;
+    if guest {
+        lock(shared)
+            .objects
+            .get_mut(&address)
+            .expect("fresh device")
+            .guest_refs = 1;
+    }
     lock(shared).device_objects.insert(id, address);
     if let Err(error) =
         write_device_info(state, memory, address + 8 + DEVICE_METHODS as u64 * 8, id)
     {
-        let _ = release_object(shared, memory, address);
+        let _ = release_object_as(shared, memory, address, false);
         return Err(error);
     }
     Ok(address)
@@ -508,7 +554,7 @@ fn create_reading(
     let sequence = reading.sequence.0;
     let device_id = reading.device;
     let address = allocate_object(shared, memory, 1, ObjectKind::Reading(reading), 0)?;
-    if let Err(error) = create_device(shared, state, memory, device_id) {
+    if let Err(error) = create_device_as(shared, state, memory, device_id, false) {
         release_object(shared, memory, address)?;
         return Err(error);
     }
