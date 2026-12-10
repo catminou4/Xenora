@@ -291,9 +291,21 @@ pub(super) fn open_file_mapping_typed(
         Ok(name) => name,
         Err(error) => return state.fail(teb, error, 0),
     };
-    let mut names = state.session.named.lock().expect("session namespace");
-    let Some(existing) = names.get(&name) else {
-        return state.fail(teb, ERROR_FILE_NOT_FOUND, 0);
+    let existing = {
+        let mut names = state.session.named.lock().expect("session namespace");
+        names.get(&name)
+    };
+    let Some(existing) = existing else {
+        // Paging-file mappings created through the batch203 service surface
+        // live in their own object-state table rather than the session
+        // namespace; fall back to it so opens find what creates published.
+        let mut objects = state.objects.lock().expect("guest object state");
+        return match named_mapping203(&objects, state, &name) {
+            Some((size, backing, protection)) => {
+                insert_mapping203(&mut objects, state, teb, size, backing, protection)
+            }
+            None => state.fail(teb, ERROR_FILE_NOT_FOUND, 0),
+        };
     };
     let NamedObject::Mapping(existing) = existing else {
         return state.fail(teb, ERROR_INVALID_HANDLE, 0);
@@ -897,6 +909,20 @@ pub(super) fn create_named_mapping203(
     };
     let size = (u64::from(hi as u32) << 32) | u64::from(lo as u32);
     let limit = mapping_backing_budget(super::sysinfo::HostCapabilities::detect().physical_memory);
+    // Events, mutexes and semaphores created through the object namespace
+    // live in the session table rather than the per-type batch200 tables.
+    // Probe it before locking the object state so the lock order matches
+    // the waitable creation path, and treat any live hit as a cross-type
+    // collision: mappings never enter that table through the services.
+    if s.session
+        .named
+        .lock()
+        .expect("session namespace")
+        .get(&name)
+        .is_some()
+    {
+        return s.fail(teb, ERROR_INVALID_HANDLE, 0);
+    }
     let mut o = s.objects.lock().expect("guest object state");
     if super::events::named_waitable_exists203(&o, s, &name) {
         return s.fail(teb, ERROR_INVALID_HANDLE, 0);

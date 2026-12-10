@@ -194,6 +194,12 @@ fn create_named_waitable(
             return Ok(handle);
         }
     }
+    // Paging-file mappings created through the batch203 surface live in the
+    // object-state table rather than the session namespace, but the guest
+    // namespace is one: a waitable may not take a live mapping's name.
+    if super::file_mapping::named_mapping203(&objects, state, &name).is_some() {
+        return state.fail(teb, ERROR_INVALID_HANDLE, 0);
+    }
     if !valid {
         return state.fail(teb, ERROR_INVALID_PARAMETER, 0);
     }

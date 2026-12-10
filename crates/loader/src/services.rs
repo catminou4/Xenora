@@ -13576,6 +13576,9 @@ pub(crate) mod handlers {
         inherit: u64,
         name: u64,
     ) -> Outcome<u64> {
+        if !matches!(access as u32, 2 | 0x000f001f) {
+            return context.state.fail(context.teb, ERROR_NOT_SUPPORTED, 0);
+        }
         super::file_mapping::open_file_mapping_typed(
             context.state,
             context.memory,
@@ -13592,6 +13595,12 @@ pub(crate) mod handlers {
         inherit: u64,
         name: u64,
     ) -> Outcome<u64> {
+        // The batch203 contract admits only write-capable opens through the
+        // service surface: the model cannot enforce weaker rights on a
+        // handle it issues, so read-only requests fail before any lookup.
+        if !matches!(access as u32, 2 | 0x000f001f) {
+            return context.state.fail(context.teb, ERROR_NOT_SUPPORTED, 0);
+        }
         super::file_mapping::open_file_mapping_typed(
             context.state,
             context.memory,
