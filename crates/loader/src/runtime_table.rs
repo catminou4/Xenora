@@ -37213,26 +37213,6 @@ pub fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
         Ok(result.place(cpu))
     });
     let s = state.clone();
-    registry.register_with_status("d3d12.dll", "D3D12CreateDevice", ServiceStatus::Partial, move |args, cpu, memory| {
-        let call = Call::new(args, cpu, memory);
-        let a0 = call.u64(0)?;
-        let a1 = call.u32(1)?;
-        let a2 = call.u64(2)?;
-        let a3 = call.u64(3)?;
-        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
-        let result: i32 = handlers::d3d12_create_device(&mut context, a0, a1, a2, a3)?;
-        Ok(result.place(cpu))
-    });
-    let s = state.clone();
-    registry.register_with_status("d3d12.dll", "D3D12GetDebugInterface", ServiceStatus::Partial, move |args, cpu, memory| {
-        let call = Call::new(args, cpu, memory);
-        let a0 = call.u64(0)?;
-        let a1 = call.u64(1)?;
-        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
-        let result: i32 = handlers::d3d12_get_debug_interface(&mut context, a0, a1)?;
-        Ok(result.place(cpu))
-    });
-    let s = state.clone();
     registry.register_with_status("cabinet.dll", "CreateCompressor", ServiceStatus::Partial, move |args, cpu, memory| {
         let call = Call::new(args, cpu, memory);
         let a0 = call.u32(0)?;

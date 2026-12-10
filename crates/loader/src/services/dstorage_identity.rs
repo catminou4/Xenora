@@ -371,7 +371,7 @@ fn register_configured(
             entries.push(registry.dynamic_trampolines().expose(registry.service_index(PRIVATE,&name).expect("extended factory slot")));
         }
     }
-    registry.register_with_status(
+    if registry.binding(DLL, "DStorageGetFactory").is_none() { registry.register_with_status(
         DLL,
         "DStorageGetFactory",
         ServiceStatus::Partial,
@@ -421,7 +421,7 @@ fn register_configured(
             if enabled { eprintln!("[civ-dstorage] factory={:#x} refs={} staging={:#x} slots={}", f.address, f.refs, f.staging.len(), entries.len()); }
             Ok(0)
         },
-    );
+    ); }
 }
 
 // Independent backend: not an asserted Xbox ABI. No host filesystem access,

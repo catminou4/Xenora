@@ -58,9 +58,9 @@ pub(super) fn register(registry:&mut ImportRegistry,state:&Arc<ServicesState>){
         m.write_u32(a.rdx,SESSION).map_err(ExitReason::MemoryFault)?;
         Ok(1)
     });
-    let s=Arc::clone(state);
+    if registry.binding("ntdll.dll","NtQueryInformationProcess").is_none(){let s=Arc::clone(state);
     registry.register_with_status("ntdll.dll","NtQueryInformationProcess",ServiceStatus::Partial,move |a,_,m|{
         let returned=a.get(4,m).map_err(ExitReason::MemoryFault)?;
         nt_query(&s,m,a.rcx,a.rdx as u32,a.r8,a.r9 as u32,returned)
-    });
+    });}
 }

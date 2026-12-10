@@ -124,5 +124,5 @@ pub(super) fn register(r:&mut ImportRegistry,s:&Arc<ServicesState>){
     let st=s.clone();
     r.register_with_status("ntdll.dll","NtQueryLicenseValue",ServiceStatus::Partial,move |a,_,m|license_query(&st,a,m));
     let st=s.clone();
-    r.register_with_status("wintrust.dll","WinVerifyTrust",ServiceStatus::Partial,move |a,_,m|Ok(verify(&st,a,m) as u64));
+    if r.binding("wintrust.dll","WinVerifyTrust").is_none(){r.register_with_status("wintrust.dll","WinVerifyTrust",ServiceStatus::Partial,move |a,_,m|Ok(verify(&st,a,m) as u64));}
 }

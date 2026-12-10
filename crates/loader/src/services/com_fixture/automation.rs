@@ -534,6 +534,9 @@ fn register_handler(
     handler: Handler,
     pointer_result: bool,
 ) {
+    if registry.binding(module, name).is_some() {
+        return;
+    }
     let state = Arc::clone(state);
     registry.register_with_status(
         module,

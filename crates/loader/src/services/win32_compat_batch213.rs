@@ -97,6 +97,7 @@ fn dispatch(s:&ServicesState,a:&Win64Args,m:&GuestMemory)->Result<u64,u32>{
 }
 pub(super) fn register(r:&mut ImportRegistry,s:&Arc<ServicesState>){
     let st=s.clone();
+    if r.binding("rpcrt4.dll","NdrClientCall3").is_none() {
     r.register_context_service_with("rpcrt4.dll","NdrClientCall3",ServiceStatus::Partial,move |a,c:&mut CpuState,m|{
         // Preflight the return address before the endpoint may run.
         let rip=m.read_u64(a.rsp).map_err(ExitReason::MemoryFault)?;
@@ -107,4 +108,5 @@ pub(super) fn register(r:&mut ImportRegistry,s:&Arc<ServicesState>){
             Err(code)=>crate::exceptions::raise_record(code,0,&[],c,m),
         }
     });
+    }
 }

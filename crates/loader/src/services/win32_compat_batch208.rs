@@ -71,8 +71,8 @@ pub(super) fn membership(s:&ServicesState,m:&mut GuestMemory,teb:u64,token:u64,s
     super::advapi::check_token_membership_typed(s,m,teb,super::advapi::MACHINE_TOKEN,sid,out)
 }
 pub(super) fn register(r:&mut ImportRegistry,s:&Arc<ServicesState>){
-    let st=s.clone();r.register_with_status("advapi32.dll","DuplicateTokenEx",ServiceStatus::Partial,move |a,c,m|duplicate(&st,a,c.gs_base,m));
-    let st=s.clone();r.register_with_status("advapi32.dll","ImpersonateLoggedOnUser",ServiceStatus::Partial,move |a,c,_|{
+    if r.binding("advapi32.dll","DuplicateTokenEx").is_none(){let st=s.clone();r.register_with_status("advapi32.dll","DuplicateTokenEx",ServiceStatus::Partial,move |a,c,m|duplicate(&st,a,c.gs_base,m));}
+    if r.binding("advapi32.dll","ImpersonateLoggedOnUser").is_none(){let st=s.clone();r.register_with_status("advapi32.dll","ImpersonateLoggedOnUser",ServiceStatus::Partial,move |a,c,_|{
         let mut t=st.tokens208.lock().expect("guest tokens");
         // Only independently duplicated, explicitly limited local tokens.
         let Some(src)=t.handles.get(&a.rcx).copied()else{return st.fail(c.gs_base,6,0);};
@@ -81,9 +81,9 @@ pub(super) fn register(r:&mut ImportRegistry,s:&Arc<ServicesState>){
         if src.kind==2&&src.level<2{return st.fail(c.gs_base,1346,0);}
         if t.threads.len()>=256&&!t.threads.contains_key(&c.gs_base){return st.fail(c.gs_base,8,0);}
         t.threads.insert(c.gs_base,Token{kind:2,level:2,..src});Ok(1)
-    });
-    let st=s.clone();r.register_with_status("advapi32.dll","RevertToSelf",ServiceStatus::Partial,move |_,c,_|{
+    });}
+    if r.binding("advapi32.dll","RevertToSelf").is_none(){let st=s.clone();r.register_with_status("advapi32.dll","RevertToSelf",ServiceStatus::Partial,move |_,c,_|{
         st.tokens208.lock().expect("guest tokens").retire(c.gs_base);Ok(1)
-    });
+    });}
     for name in ["DuplicateTokenEx","ImpersonateLoggedOnUser","RevertToSelf"]{r.try_alias(MODULE,"advapi32.dll",name).expect("token208 alias");}
 }

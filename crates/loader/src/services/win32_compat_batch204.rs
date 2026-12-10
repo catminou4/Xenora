@@ -89,6 +89,7 @@ fn read(m:&GuestMemory,p:u64)->Result<String,u32>{
     Err(87)
 }
 pub(super) fn register(r:&mut ImportRegistry,s:&Arc<ServicesState>){
+    if r.binding("advapi32.dll","ConvertStringSecurityDescriptorToSecurityDescriptorW").is_none(){
     let st=Arc::clone(s);
     r.register_with_status("advapi32.dll","ConvertStringSecurityDescriptorToSecurityDescriptorW",ServiceStatus::Partial,move |a,c,m|{
         if a.rdx as u32!=1{return st.fail(c.gs_base,1305,0);}
@@ -99,5 +100,6 @@ pub(super) fn register(r:&mut ImportRegistry,s:&Arc<ServicesState>){
         let result=m.write_bytes(p,&bytes).and_then(|_|{if a.r9!=0{m.write_u32(a.r9,bytes.len() as u32)?;}m.write_u64(a.r8,p)});
         if let Err(e)=result{m.release_heap_allocation(PROCESS_HEAP,p);return Err(ExitReason::MemoryFault(e));}Ok(1)
     });
+    }
     let _ = r.try_alias("api-ms-win-security-sddl-l1-1-0.dll","advapi32.dll","ConvertStringSecurityDescriptorToSecurityDescriptorW");
 }
