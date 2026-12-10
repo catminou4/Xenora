@@ -317,6 +317,9 @@ fn guest_presentation_blits_exact_rgba8_across_ring_reuse_resize_and_release() {
     native(adapter.release(2));
     let pixels = [17, 18, 19, 20, 31, 32, 33, 34];
     assert_eq!(native(adapter.present(1, 2, 1, &pixels)), pixels);
+}
+
+#[test]
 fn scaled_1080p_and_1440p_presenter_reuses_textures_and_preserves_16_by_9() {
     use xenora_metal::{PresentationPreset, UpscaleFilter};
 
@@ -341,15 +344,19 @@ fn scaled_1080p_and_1440p_presenter_reuses_textures_and_preserves_16_by_9() {
             assert_eq!(stage.viewport, (0, 0, dst_w, dst_h));
             let presented = native(frame.finish_and_wait());
             if seq == 1 || seq == 10 {
-                let pixels =
-                    native(unsafe { MetalPresenter::read_texture_rgba8(&presented.texture, dst_w, dst_h) });
+                let pixels = native(unsafe {
+                    MetalPresenter::read_texture_rgba8(&presented.texture, dst_w, dst_h)
+                });
                 assert_eq!(pixels.len(), dst_w * dst_h * 4);
                 assert_eq!(&pixels[0..4], &[seq as u8 * 20, 180, 40, 255]);
             }
         }
         let stats = presenter.stats();
         assert_eq!(stats.frames_submitted, 10);
-        assert_eq!(stats.source_texture_allocations, MAX_PRESENT_FRAMES_IN_FLIGHT as u64);
+        assert_eq!(
+            stats.source_texture_allocations,
+            MAX_PRESENT_FRAMES_IN_FLIGHT as u64
+        );
         assert_eq!(stats.source_texture_reuses, 7);
         assert_eq!(stats.staging_buffer_allocations, 0);
     }

@@ -181,7 +181,8 @@ pub(super) fn crt_memset(
 
     if count != 0 {
         if count > SCAN_BUDGET || memory.is_sparse_fill_span(dest, count) {
-            memory.wave51_fill_bytes(dest, count, value as u8)
+            memory
+                .wave51_fill_bytes(dest, count, value as u8)
                 .map_err(ExitReason::MemoryFault)?;
         } else {
             let buffer = transfer_buffer(count, value as u8)?;
@@ -344,9 +345,7 @@ fn parse_integer(
     signed: bool,
     wide_result: bool,
     unit: StringUnit,
-    errno_sink: fn(
-        &mut GuestMemory, u64, u32
-    ) -> Result<(), ExitReason>,
+    errno_sink: fn(&mut GuestMemory, u64, u32) -> Result<(), ExitReason>,
 ) -> Result<u64, ExitReason> {
     if address == 0 || (radix != 0 && !(2..=36).contains(&radix)) {
         if end != 0 {
@@ -2451,24 +2450,18 @@ fn spawn_round_trip_consumes_the_caller_quote_layer() {
     assert_eq!(super::process::parse_command_line(&line), plain);
 }
 
-
-fn private_integer_errno(
-    memory: &mut GuestMemory,
-    teb: u64,
-    error: u32,
-) -> Result<(), ExitReason> {
-    let address = memory.private_crt_errno_address(teb)
+fn private_integer_errno(memory: &mut GuestMemory, teb: u64, error: u32) -> Result<(), ExitReason> {
+    let address = memory
+        .private_crt_errno_address(teb)
         .map_err(ExitReason::MemoryFault)?;
 
-    memory.write_u32(address, error)
+    memory
+        .write_u32(address, error)
         .map_err(ExitReason::MemoryFault)
 }
 
-pub(super) fn register_private_integer(
-    registry: &mut ImportRegistry
-) {
-    const PRIVATE: &str =
-        "api-ms-win-crt-private-l1-1-0.dll";
+pub(super) fn register_private_integer(registry: &mut ImportRegistry) {
+    const PRIVATE: &str = "api-ms-win-crt-private-l1-1-0.dll";
 
     for (name, signed, wide_result, wide_input) in [
         ("_o_strtol", true, false, false),

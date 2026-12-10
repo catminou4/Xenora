@@ -841,16 +841,34 @@ impl ImportRegistry {
 
     // PHOENIX XCVIII: replace only an exact plain synthetic stub, never a
     // working service, alias, data export, callback or selected image provider.
-    pub(crate) fn xcviii_register_or_replace_stub<F>(&mut self, module: &str, symbol: &str, handler: F) -> bool
-    where F: Fn(&Win64Args, &mut CpuState, &mut GuestMemory) -> Result<u64, ExitReason> + Send + Sync + 'static {
+    pub(crate) fn xcviii_register_or_replace_stub<F>(
+        &mut self,
+        module: &str,
+        symbol: &str,
+        handler: F,
+    ) -> bool
+    where
+        F: Fn(&Win64Args, &mut CpuState, &mut GuestMemory) -> Result<u64, ExitReason>
+            + Send
+            + Sync
+            + 'static,
+    {
         let name = ImportName::Name(symbol.to_owned());
-        if self.check_provider(module, &name).is_err() { return false; }
+        if self.check_provider(module, &name).is_err() {
+            return false;
+        }
         if let Some(index) = self.service_index(module, symbol) {
             let d = &self.handlers[index];
-            if d.module != module.to_ascii_lowercase() || d.symbol != symbol || d.status != ServiceStatus::Stub
-                || !d.status_explicit || d.data_import || d.context_service
-                || self.method_services.contains_key(&index) || self.context_services.contains(&index)
-                || self.callback_tasks.contains_key(&index) {
+            if d.module != module.to_ascii_lowercase()
+                || d.symbol != symbol
+                || d.status != ServiceStatus::Stub
+                || !d.status_explicit
+                || d.data_import
+                || d.context_service
+                || self.method_services.contains_key(&index)
+                || self.context_services.contains(&index)
+                || self.callback_tasks.contains_key(&index)
+            {
                 return false;
             }
             let d = &mut self.handlers[index];
@@ -859,7 +877,8 @@ impl ImportRegistry {
             d.status_explicit = true;
             true
         } else {
-            self.try_register(module, name, ServiceStatus::Partial, Arc::new(handler)).is_ok()
+            self.try_register(module, name, ServiceStatus::Partial, Arc::new(handler))
+                .is_ok()
         }
     }
 
@@ -1131,7 +1150,9 @@ impl ImportRegistry {
         provider: RuntimeDataProvider,
     ) {
         self.register_data(module, symbol, status, provider);
-        let index = self.service_index(module, symbol).expect("registered runtime data");
+        let index = self
+            .service_index(module, symbol)
+            .expect("registered runtime data");
         self.runtime_data_providers.insert(index, provider);
     }
 
@@ -1266,21 +1287,30 @@ impl ImportRegistry {
         );
     }
 
-
     /// Nonmutating preflight for optional callback registration groups.
     pub(crate) fn can_attach_phoenix_callback(&self, module: &str, symbol: &str) -> bool {
-        self.service_index(module, symbol).is_some_and(|index| !self.callback_tasks.contains_key(&index))
+        self.service_index(module, symbol)
+            .is_some_and(|index| !self.callback_tasks.contains_key(&index))
     }
 
     /// Add a callback task to an already registered, ordinary service.
     /// Its direct handler remains available for non-dispatch unit probes.
     pub(crate) fn attach_phoenix_callback(
-        &mut self, module: &str, symbol: &str,
+        &mut self,
+        module: &str,
+        symbol: &str,
         start: impl Fn(&Win64Args, u64, &mut GuestMemory, u64) -> Result<CallbackStart, ExitReason>
-            + Send + Sync + 'static,
+        + Send
+        + Sync
+        + 'static,
     ) {
-        let index = self.service_index(module, symbol).expect("existing service");
-        assert!(!self.callback_tasks.contains_key(&index), "callback already installed");
+        let index = self
+            .service_index(module, symbol)
+            .expect("existing service");
+        assert!(
+            !self.callback_tasks.contains_key(&index),
+            "callback already installed"
+        );
         self.callback_tasks.insert(index, Arc::new(start));
     }
 

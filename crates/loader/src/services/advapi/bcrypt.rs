@@ -206,7 +206,10 @@ impl DigestState {
                 CngAlgorithm::Sha512 => {
                     Self::HmacSha512(<hmac::Hmac<sha2::Sha512> as Mac>::new_from_slice(key).ok()?)
                 }
-                CngAlgorithm::Rng | CngAlgorithm::Aes | CngAlgorithm::Asymmetric(_) | CngAlgorithm::EcdsaP256 => {
+                CngAlgorithm::Rng
+                | CngAlgorithm::Aes
+                | CngAlgorithm::Asymmetric(_)
+                | CngAlgorithm::EcdsaP256 => {
                     unreachable!("RNG and AES have no hash digest")
                 }
             });
@@ -217,7 +220,10 @@ impl DigestState {
             CngAlgorithm::Sha256 => Self::Sha256(sha2::Sha256::new()),
             CngAlgorithm::Sha384 => Self::Sha384(sha2::Sha384::new()),
             CngAlgorithm::Sha512 => Self::Sha512(sha2::Sha512::new()),
-            CngAlgorithm::Rng | CngAlgorithm::Aes | CngAlgorithm::Asymmetric(_) | CngAlgorithm::EcdsaP256 => {
+            CngAlgorithm::Rng
+            | CngAlgorithm::Aes
+            | CngAlgorithm::Asymmetric(_)
+            | CngAlgorithm::EcdsaP256 => {
                 unreachable!("RNG and AES have no hash digest")
             }
         })
@@ -449,7 +455,11 @@ pub(crate) fn bcrypt_open_algorithm_provider_typed(
         if algorithm == CngAlgorithm::Rng && flags != 0 {
             return Err(STATUS_NOT_SUPPORTED);
         }
-        if matches!(algorithm, CngAlgorithm::Aes | CngAlgorithm::Asymmetric(_) | CngAlgorithm::EcdsaP256) && flags != 0 {
+        if matches!(
+            algorithm,
+            CngAlgorithm::Aes | CngAlgorithm::Asymmetric(_) | CngAlgorithm::EcdsaP256
+        ) && flags != 0
+        {
             return Err(STATUS_NOT_SUPPORTED);
         }
         if cng.providers.len() >= MAX_PROVIDERS {
@@ -888,8 +898,11 @@ pub(crate) fn bcrypt_get_property_typed(
         let (algorithm, chaining) = if let Some(opened) = cng.providers.get(&object_handle) {
             (
                 opened.algorithm,
-                (!matches!(opened.algorithm, CngAlgorithm::Asymmetric(_) | CngAlgorithm::EcdsaP256))
-                    .then_some(opened.chaining),
+                (!matches!(
+                    opened.algorithm,
+                    CngAlgorithm::Asymmetric(_) | CngAlgorithm::EcdsaP256
+                ))
+                .then_some(opened.chaining),
             )
         } else if let Some(object) = cng.hashes.get(&object_handle) {
             (object.algorithm, None)

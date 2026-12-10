@@ -197,10 +197,27 @@ fn create_named_waitable(
     if !valid {
         return state.fail(teb, ERROR_INVALID_PARAMETER, 0);
     }
-    let tag = Some(SemaphoreName { owner: state.process_id, text: name.clone() });
+    let tag = Some(SemaphoreName {
+        owner: state.process_id,
+        text: name.clone(),
+    });
     let object = match object {
-        Waitable::Mutex { owner, recursion, abandoned, .. } => Waitable::Mutex { owner, recursion, abandoned, name: tag.clone() },
-        Waitable::Semaphore { count, maximum, .. } => Waitable::Semaphore { count, maximum, name: tag },
+        Waitable::Mutex {
+            owner,
+            recursion,
+            abandoned,
+            ..
+        } => Waitable::Mutex {
+            owner,
+            recursion,
+            abandoned,
+            name: tag.clone(),
+        },
+        Waitable::Semaphore { count, maximum, .. } => Waitable::Semaphore {
+            count,
+            maximum,
+            name: tag,
+        },
         other => other,
     };
     let object = Arc::new(Mutex::new(object));
@@ -289,8 +306,15 @@ pub(super) fn wait_for_single(
     }
     run_pending_children_for_wait(state, &[handle], memory);
     if timeout != 0 {
-        if let Err(error) = state.graphics.lock().expect("guest graphics state")
-            .wait_for_native_fence_event(handle, std::time::Duration::from_millis(u64::from(timeout.min(1_000)))) {
+        if let Err(error) = state
+            .graphics
+            .lock()
+            .expect("guest graphics state")
+            .wait_for_native_fence_event(
+                handle,
+                std::time::Duration::from_millis(u64::from(timeout.min(1_000))),
+            )
+        {
             if std::env::var_os("XENORA_MODULE_TRACE").is_some() {
                 eprintln!("[graphics-fence-wait] {error:?}");
             }
@@ -689,8 +713,7 @@ pub(super) fn create_semaphore_ex_typed(
     if std::env::var_os("XENORA_SEMAPHORE_TRACE").is_some() {
         eprintln!(
             "[semaphore-ex] attributes={:#x} count={} maximum={} name={:#x} flags_raw={:#x} flags32={:#x} access={:#x}",
-            attributes, count, maximum, name, flags,
-            flags as u32, access
+            attributes, count, maximum, name, flags, flags as u32, access
         );
     }
     if (flags as u32) != 0 {
@@ -743,7 +766,11 @@ fn create_semaphore_inner(
         teb,
         name,
         wide,
-        Waitable::Semaphore { count, maximum, name: None },
+        Waitable::Semaphore {
+            count,
+            maximum,
+            name: None,
+        },
         access,
         maximum > 0 && count >= 0 && count <= maximum,
     )
@@ -1105,7 +1132,9 @@ pub(super) fn create_mutex_ex_typed(
     let flags = flags as u32;
     let access = access as u32;
     if std::env::var_os("XENORA_MUTEX_TRACE").is_some() {
-        eprintln!("[mutex-ex] attributes={attributes:#x} name={name:#x} flags={flags:#x} access={access:#x} wide={wide}");
+        eprintln!(
+            "[mutex-ex] attributes={attributes:#x} name={name:#x} flags={flags:#x} access={access:#x} wide={wide}"
+        );
     }
     if attributes != 0 || access & !MUTEX_ALL_ACCESS != 0 {
         return state.fail(teb, ERROR_NOT_SUPPORTED, 0);
@@ -1313,38 +1342,141 @@ mod tests {
     }
 }
 
-
-pub(super) fn open_mutex_batch198(state:&Arc<ServicesState>,m:&GuestMemory,teb:u64,access:u64,inherit:u64,name:u64)->Result<u64,ExitReason>{
-    let access=access as u32;if inherit!=0||access&!MUTEX_ALL_ACCESS!=0{return state.fail(teb,ERROR_NOT_SUPPORTED,0);}
-    if name==0{return state.fail(teb,ERROR_INVALID_NAME,0);}let text=match read_waitable_name(m,name,true,true){Ok(v)=>v,Err(e)=>return state.fail(teb,e,0)};
-    let mut o=state.objects.lock().expect("guest object state");let Some(obj)=find_named_mutex(&o,state,&text)else{return state.fail(teb,ERROR_FILE_NOT_FOUND,0);};insert_waitable_handle(&mut o,state,teb,obj,access)
+pub(super) fn open_mutex_batch198(
+    state: &Arc<ServicesState>,
+    m: &GuestMemory,
+    teb: u64,
+    access: u64,
+    inherit: u64,
+    name: u64,
+) -> Result<u64, ExitReason> {
+    let access = access as u32;
+    if inherit != 0 || access & !MUTEX_ALL_ACCESS != 0 {
+        return state.fail(teb, ERROR_NOT_SUPPORTED, 0);
+    }
+    if name == 0 {
+        return state.fail(teb, ERROR_INVALID_NAME, 0);
+    }
+    let text = match read_waitable_name(m, name, true, true) {
+        Ok(v) => v,
+        Err(e) => return state.fail(teb, e, 0),
+    };
+    let mut o = state.objects.lock().expect("guest object state");
+    let Some(obj) = find_named_mutex(&o, state, &text) else {
+        return state.fail(teb, ERROR_FILE_NOT_FOUND, 0);
+    };
+    insert_waitable_handle(&mut o, state, teb, obj, access)
 }
 
 // PHOENIX 200: named events use the same waitable object and access checks.
-fn find_named_event200(o:&ObjectState,s:&ServicesState,name:&str)->Option<Arc<Mutex<Waitable>>>{
-    let object=o.named_events200.get(&(s.process_id,name.to_owned()))?.upgrade()?;
-    o.handles.values().any(|v|matches!(v,GuestObject::Waitable{state,..} if Arc::ptr_eq(state,&object))).then_some(object)
+fn find_named_event200(
+    o: &ObjectState,
+    s: &ServicesState,
+    name: &str,
+) -> Option<Arc<Mutex<Waitable>>> {
+    let object = o
+        .named_events200
+        .get(&(s.process_id, name.to_owned()))?
+        .upgrade()?;
+    o.handles
+        .values()
+        .any(|v| matches!(v,GuestObject::Waitable{state,..} if Arc::ptr_eq(state,&object)))
+        .then_some(object)
 }
-pub(super) fn create_named_event200(s:&ServicesState,m:&GuestMemory,teb:u64,attrs:u64,name:u64,flags:u32,access:u32)->Result<u64,ExitReason>{
-    if name==0{return create_event_ex_typed(s,m,teb,attrs,name,flags as u64,access as u64,true);}
-    if attrs!=0||access&!EVENT_ALL_ACCESS!=0{return s.fail(teb,ERROR_NOT_SUPPORTED,0);}if flags&!3!=0{return s.fail(teb,ERROR_INVALID_PARAMETER,0);}
-    if !m.can_read(name,2){return s.fail(teb,ERROR_NOT_SUPPORTED,0);}
-    let name=match read_waitable_name(m,name,true,true){Ok(v)=>v,Err(e)=>return s.fail(teb,e,0)};let mut o=s.objects.lock().expect("guest object state");
-    if find_named_mutex(&o,s,&name).is_some()||find_semaphore(&o,s,&name).is_some()||super::file_mapping::named_mapping203(&o,s,&name).is_some(){return s.fail(teb,ERROR_INVALID_HANDLE,0);}
-    if let Some(object)=find_named_event200(&o,s,&name){let h=insert_waitable_handle(&mut o,s,teb,object,access)?;if h!=0{s.set_last_error(teb,ERROR_ALREADY_EXISTS);}return Ok(h);}
-    o.named_events200.retain(|_,w|w.strong_count()!=0);if o.named_events200.len()>=128{return s.fail(teb,ERROR_NOT_ENOUGH_MEMORY,0);}
-    let object=Arc::new(Mutex::new(Waitable::Event{manual_reset:flags&1!=0,signaled:flags&2!=0}));let h=insert_waitable_handle(&mut o,s,teb,Arc::clone(&object),access)?;if h!=0{o.named_events200.insert((s.process_id,name),Arc::downgrade(&object));s.set_last_error(teb,0);}Ok(h)
+pub(super) fn create_named_event200(
+    s: &ServicesState,
+    m: &GuestMemory,
+    teb: u64,
+    attrs: u64,
+    name: u64,
+    flags: u32,
+    access: u32,
+) -> Result<u64, ExitReason> {
+    if name == 0 {
+        return create_event_ex_typed(s, m, teb, attrs, name, flags as u64, access as u64, true);
+    }
+    if attrs != 0 || access & !EVENT_ALL_ACCESS != 0 {
+        return s.fail(teb, ERROR_NOT_SUPPORTED, 0);
+    }
+    if flags & !3 != 0 {
+        return s.fail(teb, ERROR_INVALID_PARAMETER, 0);
+    }
+    if !m.can_read(name, 2) {
+        return s.fail(teb, ERROR_NOT_SUPPORTED, 0);
+    }
+    let name = match read_waitable_name(m, name, true, true) {
+        Ok(v) => v,
+        Err(e) => return s.fail(teb, e, 0),
+    };
+    let mut o = s.objects.lock().expect("guest object state");
+    if find_named_mutex(&o, s, &name).is_some()
+        || find_semaphore(&o, s, &name).is_some()
+        || super::file_mapping::named_mapping203(&o, s, &name).is_some()
+    {
+        return s.fail(teb, ERROR_INVALID_HANDLE, 0);
+    }
+    if let Some(object) = find_named_event200(&o, s, &name) {
+        let h = insert_waitable_handle(&mut o, s, teb, object, access)?;
+        if h != 0 {
+            s.set_last_error(teb, ERROR_ALREADY_EXISTS);
+        }
+        return Ok(h);
+    }
+    o.named_events200.retain(|_, w| w.strong_count() != 0);
+    if o.named_events200.len() >= 128 {
+        return s.fail(teb, ERROR_NOT_ENOUGH_MEMORY, 0);
+    }
+    let object = Arc::new(Mutex::new(Waitable::Event {
+        manual_reset: flags & 1 != 0,
+        signaled: flags & 2 != 0,
+    }));
+    let h = insert_waitable_handle(&mut o, s, teb, Arc::clone(&object), access)?;
+    if h != 0 {
+        o.named_events200
+            .insert((s.process_id, name), Arc::downgrade(&object));
+        s.set_last_error(teb, 0);
+    }
+    Ok(h)
 }
-pub(super) fn register_named_event200(r:&mut crate::imports::ImportRegistry,state:&Arc<ServicesState>){
-    let module="api-ms-win-core-synch-l1-1-0.dll";if r.binding(module,"OpenEventW").is_some(){return;}let s=Arc::clone(state);r.register_with_status(module,"OpenEventW",crate::imports::ServiceStatus::Partial,move |a,c,m|{
-        let access=a.rcx as u32;if a.rdx!=0||access&!EVENT_ALL_ACCESS!=0{return s.fail(c.gs_base,ERROR_NOT_SUPPORTED,0);}if a.r8==0{return s.fail(c.gs_base,ERROR_INVALID_NAME,0);}let name=match read_waitable_name(m,a.r8,true,true){Ok(v)=>v,Err(e)=>return s.fail(c.gs_base,e,0)};let mut o=s.objects.lock().expect("guest object state");let Some(object)=find_named_event200(&o,&s,&name)else{return s.fail(c.gs_base,ERROR_FILE_NOT_FOUND,0);};insert_waitable_handle(&mut o,&s,c.gs_base,object,access)
-    });
+pub(super) fn register_named_event200(
+    r: &mut crate::imports::ImportRegistry,
+    state: &Arc<ServicesState>,
+) {
+    let module = "api-ms-win-core-synch-l1-1-0.dll";
+    if r.binding(module, "OpenEventW").is_some() {
+        return;
+    }
+    let s = Arc::clone(state);
+    r.register_with_status(
+        module,
+        "OpenEventW",
+        crate::imports::ServiceStatus::Partial,
+        move |a, c, m| {
+            let access = a.rcx as u32;
+            if a.rdx != 0 || access & !EVENT_ALL_ACCESS != 0 {
+                return s.fail(c.gs_base, ERROR_NOT_SUPPORTED, 0);
+            }
+            if a.r8 == 0 {
+                return s.fail(c.gs_base, ERROR_INVALID_NAME, 0);
+            }
+            let name = match read_waitable_name(m, a.r8, true, true) {
+                Ok(v) => v,
+                Err(e) => return s.fail(c.gs_base, e, 0),
+            };
+            let mut o = s.objects.lock().expect("guest object state");
+            let Some(object) = find_named_event200(&o, &s, &name) else {
+                return s.fail(c.gs_base, ERROR_FILE_NOT_FOUND, 0);
+            };
+            insert_waitable_handle(&mut o, &s, c.gs_base, object, access)
+        },
+    );
 }
-
 
 // Named kernel-object namespace collision check for paging-file mappings.
-pub(super) fn named_waitable_exists203(o:&ObjectState,s:&ServicesState,name:&str)->bool{
-    find_named_mutex(o,s,name).is_some()||find_semaphore(o,s,name).is_some()||find_named_event200(o,s,name).is_some()
+pub(super) fn named_waitable_exists203(o: &ObjectState, s: &ServicesState, name: &str) -> bool {
+    find_named_mutex(o, s, name).is_some()
+        || find_semaphore(o, s, name).is_some()
+        || find_named_event200(o, s, name).is_some()
 }
 
 const ERROR_INVALID_NAME: u32 = 123;
@@ -1415,9 +1547,10 @@ pub(super) fn find_named_mutex(
         };
         let waitable = state.lock().expect("guest waitable state");
         match &*waitable {
-            Waitable::Mutex { name: Some(existing), .. }
-                if existing.owner == owner.process_id && existing.text == name =>
-            {
+            Waitable::Mutex {
+                name: Some(existing),
+                ..
+            } if existing.owner == owner.process_id && existing.text == name => {
                 Some(Arc::clone(state))
             }
             _ => None,

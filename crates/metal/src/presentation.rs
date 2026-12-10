@@ -13,13 +13,22 @@ use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::ProtocolObject;
 use objc2_core_foundation::CGSize;
 use objc2_foundation::NSString;
-use objc2_metal::{MTLBlitCommandEncoder, MTLClearColor, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder, MTLCommandQueue, MTLDevice, MTLLoadAction, MTLOrigin, MTLPixelFormat, MTLRenderPassDescriptor, MTLResource, MTLSharedEvent, MTLSize, MTLStorageMode, MTLStoreAction, MTLTexture, MTLTextureDescriptor, MTLTextureType, MTLTextureUsage, MTLPrimitiveType, MTLRegion, MTLRenderCommandEncoder, MTLRenderPipelineDescriptor, MTLRenderPipelineState, MTLResourceOptions, MTLScissorRect, MTLViewport};
+use objc2_metal::{
+    MTLBlitCommandEncoder, MTLClearColor, MTLCommandBuffer, MTLCommandBufferStatus,
+    MTLCommandEncoder, MTLCommandQueue, MTLDevice, MTLLoadAction, MTLOrigin, MTLPixelFormat,
+    MTLPrimitiveType, MTLRegion, MTLRenderCommandEncoder, MTLRenderPassDescriptor,
+    MTLRenderPipelineDescriptor, MTLRenderPipelineState, MTLResource, MTLResourceOptions,
+    MTLScissorRect, MTLSharedEvent, MTLSize, MTLStorageMode, MTLStoreAction, MTLTexture,
+    MTLTextureDescriptor, MTLTextureType, MTLTextureUsage, MTLViewport,
+};
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
 use xenora_texture::{FilterMode, SamplerDesc};
 
-use crate::compute::{MetalError, NativeCompute, check_command_status, compile_options, find_function};
-use crate::texture_pipeline::{MetalRgba8Texture, Rgba8MipLevel, Rgba8TextureDesc};
+use crate::compute::{
+    MetalError, NativeCompute, check_command_status, compile_options, find_function,
+};
 use crate::sampler::MetalSampler;
+use crate::texture_pipeline::{MetalRgba8Texture, Rgba8MipLevel, Rgba8TextureDesc};
 
 /// Maximum width or height accepted by the bounded presentation contract.
 pub const MAX_PRESENT_DIMENSION: usize = 4096;
@@ -645,12 +654,15 @@ impl MetalPresenter {
         };
         descriptor.setStorageMode(MTLStorageMode::Shared);
         descriptor.setUsage(MTLTextureUsage::ShaderRead);
-        let texture = self.device.newTextureWithDescriptor(&descriptor).ok_or_else(|| {
-            MetalError::new(
-                "newTextureWithDescriptor",
-                "reusable source presentation texture allocation failed",
-            )
-        })?;
+        let texture = self
+            .device
+            .newTextureWithDescriptor(&descriptor)
+            .ok_or_else(|| {
+                MetalError::new(
+                    "newTextureWithDescriptor",
+                    "reusable source presentation texture allocation failed",
+                )
+            })?;
         self.stats.source_texture_allocations += 1;
         self.source_ring[slot] = Some(CachedSourceTexture {
             width,
@@ -668,11 +680,17 @@ impl MetalPresenter {
                 .device
                 .newLibraryWithSource_options_error(&source, Some(&options))
                 .map_err(|error| {
-                    MetalError::new("newLibraryWithSource", error.localizedDescription().to_string())
+                    MetalError::new(
+                        "newLibraryWithSource",
+                        error.localizedDescription().to_string(),
+                    )
                 })?;
             let vertex = find_function(&library, "xenora_present_vertex")?;
             let fragment = find_function(&library, "xenora_present_fragment")?;
-            let build_pso = |format: MTLPixelFormat| -> Result<Retained<ProtocolObject<dyn MTLRenderPipelineState>>, MetalError> {
+            let build_pso = |format: MTLPixelFormat| -> Result<
+                Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+                MetalError,
+            > {
                 let desc = MTLRenderPipelineDescriptor::new();
                 desc.setVertexFunction(Some(&vertex));
                 desc.setFragmentFunction(Some(&fragment));
@@ -1042,9 +1060,14 @@ impl PresentFrame<'_> {
                     MTLResourceOptions::StorageModeShared,
                 )
             }
-            .ok_or_else(|| MetalError::new("newBufferWithBytes", "staging buffer creation failed"))?;
+            .ok_or_else(|| {
+                MetalError::new("newBufferWithBytes", "staging buffer creation failed")
+            })?;
             let blit = self.command.blitCommandEncoder().ok_or_else(|| {
-                MetalError::new("blitCommandEncoder", "presentation blit encoder creation failed")
+                MetalError::new(
+                    "blitCommandEncoder",
+                    "presentation blit encoder creation failed",
+                )
             })?;
             let row_bytes = width * 4;
             // SAFETY: Staging buffer is `row_bytes * height` tightly packed bytes matching
@@ -1089,7 +1112,9 @@ impl PresentFrame<'_> {
         let expected = src_width
             .checked_mul(src_height)
             .and_then(|n| n.checked_mul(4))
-            .ok_or_else(|| MetalError::new("encode_present_rgba8_scaled", "source extent overflow"))?;
+            .ok_or_else(|| {
+                MetalError::new("encode_present_rgba8_scaled", "source extent overflow")
+            })?;
         if rgba8.len() != expected {
             return Err(MetalError::new(
                 "encode_present_rgba8_scaled",
@@ -1143,12 +1168,7 @@ impl PresentFrame<'_> {
         // SAFETY: `acquire_frame()` retired `sequence - MAX_PRESENT_FRAMES_IN_FLIGHT`,
         // so this ring slot texture is idle on the GPU, and `rgba8` is `row_bytes * src_height`.
         unsafe {
-            src_texture.replaceRegion_mipmapLevel_withBytes_bytesPerRow(
-                region,
-                0,
-                ptr,
-                row_bytes,
-            );
+            src_texture.replaceRegion_mipmapLevel_withBytes_bytesPerRow(region, 0, ptr, row_bytes);
         }
 
         let target_format = self.texture.pixelFormat();
@@ -1351,9 +1371,10 @@ mod tests {
         let mut presenter = gpu.new_headless_presenter(4, 4).unwrap();
         let frame = presenter.acquire_frame().unwrap();
         let err = frame.encode_upload_rgba8(&[0u8; 16]).unwrap_err();
-        assert!(err
-            .to_string()
-            .contains("pixel buffer byte length does not match frame extent"));
+        assert!(
+            err.to_string()
+                .contains("pixel buffer byte length does not match frame extent")
+        );
     }
 
     #[test]

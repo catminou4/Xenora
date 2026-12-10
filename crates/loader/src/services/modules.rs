@@ -1098,19 +1098,31 @@ impl Modules {
     /// service trampolines, implicit loading, or registry discovery.
     pub(super) fn pin_com_server_export(&self, memory: &GuestMemory, name: &str) -> Option<u64> {
         let dynamic = self.dynamic.lock().expect("dynamic module catalog");
-        if dynamic.notifying { return None; }
-        let index = *dynamic.by_name.get(name)?;
-        let module = &dynamic.modules[index];
-        if module.phase != ModulePhase::Ready || dynamic.cycle_batch_members.contains(&module.base) {
+        if dynamic.notifying {
             return None;
         }
-        let target = export_target(module.exports.as_ref()?, &ExportKey::Name("DllGetClassObject".into()))?;
-        let ExportTarget::ExportRva(rva) = target else { return None; };
-        if rva >= module.size { return None; }
+        let index = *dynamic.by_name.get(name)?;
+        let module = &dynamic.modules[index];
+        if module.phase != ModulePhase::Ready || dynamic.cycle_batch_members.contains(&module.base)
+        {
+            return None;
+        }
+        let target = export_target(
+            module.exports.as_ref()?,
+            &ExportKey::Name("DllGetClassObject".into()),
+        )?;
+        let ExportTarget::ExportRva(rva) = target else {
+            return None;
+        };
+        if rva >= module.size {
+            return None;
+        }
         let entry = module.base.checked_add(u64::from(rva))?;
         memory.fetch_instruction_byte(entry).ok()?;
         let mut references = self.references.lock().expect("module references");
-        if !references.is_loaded(memory, module.base) { return None; }
+        if !references.is_loaded(memory, module.base) {
+            return None;
+        }
         references.pinned.insert(module.base);
         Some(entry)
     }
@@ -1823,7 +1835,9 @@ pub fn get_proc_address(
     };
     if !loaded {
         if std::env::var_os("XENORA_MODULE_TRACE").is_some() {
-            eprintln!("[proc-lookup] module={module:#x} result=invalid-handle last-error={ERROR_INVALID_HANDLE}");
+            eprintln!(
+                "[proc-lookup] module={module:#x} result=invalid-handle last-error={ERROR_INVALID_HANDLE}"
+            );
         }
         return state.fail(teb, ERROR_INVALID_HANDLE, 0);
     }
@@ -1864,7 +1878,9 @@ pub fn get_proc_address(
                     } else {
                         "image-export-absent"
                     };
-                    eprintln!("[runtime-interface] provider={provider} result={reason} export={export:?} last-error={PROCEDURE_NOT_FOUND}");
+                    eprintln!(
+                        "[runtime-interface] provider={provider} result={reason} export={export:?} last-error={PROCEDURE_NOT_FOUND}"
+                    );
                 }
             }
             state.fail(teb, PROCEDURE_NOT_FOUND, 0)
@@ -2317,19 +2333,30 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
                 let canonical = crate::module_graph::normalize_module_reference(&name);
                 let diagnostic = std::env::var_os("XENORA_MODULE_TRACE").is_some();
                 let Some(store) = load_state.provisioned_modules() else {
-                    if diagnostic { eprintln!("[module-load] result=missing-store"); }
+                    if diagnostic {
+                        eprintln!("[module-load] result=missing-store");
+                    }
                     return state.fail(teb, MODULE_NOT_FOUND, CallbackStart::Return(0));
                 };
                 if diagnostic {
-                    eprintln!("[module-load] requested={canonical:?} flags={flags:#x} provisioned={:?}",
-                        store.modules().map(|m| (m.canonical_name(), m.location())).collect::<Vec<_>>());
+                    eprintln!(
+                        "[module-load] requested={canonical:?} flags={flags:#x} provisioned={:?}",
+                        store
+                            .modules()
+                            .map(|m| (m.canonical_name(), m.location()))
+                            .collect::<Vec<_>>()
+                    );
                 }
                 let Some(snapshot) = store
                     .get(&canonical)
                     .filter(|module| matches_search(module.location(), flags))
                 else {
                     if diagnostic {
-                        let reason = if store.get(&canonical).is_some() { "search-location-rejected" } else { "module-not-provisioned" };
+                        let reason = if store.get(&canonical).is_some() {
+                            "search-location-rejected"
+                        } else {
+                            "module-not-provisioned"
+                        };
                         eprintln!("[module-load] result={reason}");
                     }
                     return state.fail(teb, MODULE_NOT_FOUND, CallbackStart::Return(0));
@@ -2423,7 +2450,6 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
         registry.alias(LOADER_API, KERNEL32, symbol);
         registry.set_status(KERNEL32, symbol, ServiceStatus::Partial);
     }
-
 }
 
 #[cfg(test)]
@@ -3800,25 +3826,38 @@ pub(super) fn finalize_catalog214(registry: &ImportRegistry) {
     );
     // Use an actual registry export, not an image or executable address
     // invented for the handle. An explicit runtime image remains authoritative.
-    let shell_exports: HashMap<ImportName, usize> = registry.canonical_exports("shell32.dll")
+    let shell_exports: HashMap<ImportName, usize> = registry
+        .canonical_exports("shell32.dll")
         .filter(|(name, _)| matches!(name, ImportName::Name(n) if n == "ShellExecuteW"))
-        .map(|(name, index)| (name.clone(), index)).collect();
+        .map(|(name, index)| (name.clone(), index))
+        .collect();
     if !shell_exports.is_empty() {
-        built_in.names.insert("shell32.dll".to_owned(), PHOENIX_SHELL32_HANDLE);
-        built_in.exports.insert(PHOENIX_SHELL32_HANDLE, shell_exports);
+        built_in
+            .names
+            .insert("shell32.dll".to_owned(), PHOENIX_SHELL32_HANDLE);
+        built_in
+            .exports
+            .insert(PHOENIX_SHELL32_HANDLE, shell_exports);
     }
     // The opt-in fixture lifecycle is a discoverable built-in only when its
     // initialization export was registered before catalog finalization.
     if registry.has_binding("xgameruntime.dll", "XGameRuntimeInitialize") {
-        built_in.names.insert("xgameruntime.dll".to_owned(), SYNTHETIC_GDK_HANDLE);
+        built_in
+            .names
+            .insert("xgameruntime.dll".to_owned(), SYNTHETIC_GDK_HANDLE);
         built_in.exports.insert(
             SYNTHETIC_GDK_HANDLE,
-            registry.canonical_exports("xgameruntime.dll")
+            registry
+                .canonical_exports("xgameruntime.dll")
                 .map(|(name, index)| (name.clone(), index))
                 .collect(),
         );
-        built_in.references.get_mut().expect("module references")
-            .counts.insert(SYNTHETIC_GDK_HANDLE, 1);
+        built_in
+            .references
+            .get_mut()
+            .expect("module references")
+            .counts
+            .insert(SYNTHETIC_GDK_HANDLE, 1);
     }
     // PHOENIX_PUBLIC_RTL_DISOWN: preserve the existing synthetic ntdll
     // identity (which may share a handle with another built-in provider).

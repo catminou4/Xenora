@@ -129,7 +129,13 @@ fn address_cases(build: &mut Build) {
             // multiple of four for four or more words, so 12 and 20 exercise
             // the guide's exact boundary. Destinations stay inside s105 for
             // the width they test.
-            for (width, destinations) in [(1, [8, 100]), (2, [8, 100]), (4, [8, 100]), (8, [12, 96]), (16, [28, 88])] {
+            for (width, destinations) in [
+                (1, [8, 100]),
+                (2, [8, 100]),
+                (4, [8, 100]),
+                (8, [12, 96]),
+                (16, [28, 88]),
+            ] {
                 for observed in 0..width {
                     for dst in destinations {
                         let mut code = Vec::new();

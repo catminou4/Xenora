@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Bounded DXGI factory, adapter, and swapchain COM surface.
 
-use super::{ServicesState, user32};
 use super::d3d12_device::{
-    FAULT, INVALID, Kind, NO_INTERFACE, OUT_OF_MEMORY, Objects, PRIVATE as D3D_PRIV,
-    RESOURCE, ResourceInfo, UNKNOWN, allocate, read_iid, read32,
+    FAULT, INVALID, Kind, NO_INTERFACE, OUT_OF_MEMORY, Objects, PRIVATE as D3D_PRIV, RESOURCE,
+    ResourceInfo, UNKNOWN, allocate, read_iid, read32,
 };
+use super::{ServicesState, user32};
 use crate::cpu::{CpuState, ExitReason};
 use crate::graphics::{GraphicsError, GraphicsHandle, ResourceDimension, SwapChainDesc};
 use crate::imports::{CallbackStart, ImportRegistry, ServiceStatus, Win64Args};
@@ -640,14 +640,7 @@ fn swapchain_resize_impl(
 
     let (old_handles, new_handles, new_desc) = {
         let mut g = state.graphics.lock().unwrap();
-        match g.resize_swapchain_resources(
-            sc_id,
-            buffer_count,
-            req_w,
-            req_h,
-            new_format,
-            flags,
-        ) {
+        match g.resize_swapchain_resources(sc_id, buffer_count, req_w, req_h, new_format, flags) {
             Ok((old_h, new_h)) => (old_h, new_h, g.swapchain_desc(sc_id).map_err(|_| FAULT)?),
             Err(GraphicsError::ResourceLifetimeViolation) => return Ok(DXGI_ERROR_INVALID_CALL),
             Err(_) => return Ok(DXGI_ERROR_UNSUPPORTED),
@@ -1609,7 +1602,6 @@ const E_POINTER: u64 = 0x8000_4003;
 const E_OUTOFMEMORY: u64 = 0x8007_000e;
 const DXGI_ERROR_NOT_FOUND: u64 = 0x887a_0002;
 const DXGI_ERROR_MORE_DATA: u64 = 0x887a_0003;
-
 
 const fn guid(a: u32, b: u16, c: u16, d: [u8; 8]) -> [u8; 16] {
     let a = a.to_le_bytes();
@@ -2623,4 +2615,3 @@ pub(super) fn release_d3d11_swapchain(state: &ServicesState, swapchain: u64) {
     };
     finish_device_releases(state, released);
 }
-

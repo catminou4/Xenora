@@ -383,8 +383,6 @@ impl GraphicsContext {
         Ok(())
     }
 
-
-
     pub(super) fn execute_compute_list(
         &mut self,
         queue: GraphicsHandle,

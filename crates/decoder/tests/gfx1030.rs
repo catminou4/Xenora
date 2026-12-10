@@ -2577,9 +2577,7 @@ fn reference_op(instruction: Instruction) -> Op {
             imm,
         },
         Instruction::EndProgram => Op::End,
-        unsupported => panic!(
-            "Reference interpreter mapping missing: {unsupported:?}"
-        ),
+        unsupported => panic!("Reference interpreter mapping missing: {unsupported:?}"),
     }
 }
 
@@ -4425,27 +4423,55 @@ const VOP3_INTEGER_ENCODINGS: [(VectorAluVop3Op, u32); 17] = [
 #[test]
 fn phoenix_v36_expanded_decoder_regression() {
     assert_eq!(
-        decode(Architecture::Gfx1030, &0xbf8c3f71u32.to_le_bytes())
-            .unwrap()[0].instruction,
+        decode(Architecture::Gfx1030, &0xbf8c3f71u32.to_le_bytes()).unwrap()[0].instruction,
         Instruction::NativeWaitCounts {
-            vm: 1, exp: 7, lgkm: 63,
+            vm: 1,
+            exp: 7,
+            lgkm: 63,
         }
     );
 
     let cases: &[(&[u32], VectorAluOp, VectorSource)] = &[
-        (&[0x36020680], VectorAluOp::AndB32, VectorSource::Immediate(0)),
-        (&[0x3803fe80], VectorAluOp::OrB32, VectorSource::Immediate(0)),
+        (
+            &[0x36020680],
+            VectorAluOp::AndB32,
+            VectorSource::Immediate(0),
+        ),
+        (
+            &[0x3803fe80],
+            VectorAluOp::OrB32,
+            VectorSource::Immediate(0),
+        ),
         (&[0x3803fe08], VectorAluOp::OrB32, VectorSource::Scalar(8)),
-        (&[0x3803feff, 0xdeadbeef], VectorAluOp::OrB32, VectorSource::Immediate(0xdeadbeef)),
-        (&[0x34020480], VectorAluOp::LshlrevB32, VectorSource::Immediate(0)),
-        (&[0x2dfffe08], VectorAluOp::LshrrevB32, VectorSource::Scalar(8)),
-        (&[0x340204ff, 0xdeadbeef], VectorAluOp::LshlrevB32, VectorSource::Immediate(0xdeadbeef)),
-        (&[0x100206f2], VectorAluOp::MulF32, VectorSource::Immediate(0x3f800000)),
+        (
+            &[0x3803feff, 0xdeadbeef],
+            VectorAluOp::OrB32,
+            VectorSource::Immediate(0xdeadbeef),
+        ),
+        (
+            &[0x34020480],
+            VectorAluOp::LshlrevB32,
+            VectorSource::Immediate(0),
+        ),
+        (
+            &[0x2dfffe08],
+            VectorAluOp::LshrrevB32,
+            VectorSource::Scalar(8),
+        ),
+        (
+            &[0x340204ff, 0xdeadbeef],
+            VectorAluOp::LshlrevB32,
+            VectorSource::Immediate(0xdeadbeef),
+        ),
+        (
+            &[0x100206f2],
+            VectorAluOp::MulF32,
+            VectorSource::Immediate(0x3f800000),
+        ),
     ];
 
     for &(words, op, src0) in cases {
-        let bytes: Vec<u8> = words.iter()
-            .flat_map(|w| w.to_le_bytes()).collect();
+        let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
 
         assert_eq!(
             decode(Architecture::Gfx1030, &bytes).unwrap(),

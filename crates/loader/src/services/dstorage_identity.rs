@@ -17,8 +17,9 @@ const E_OUTOFMEMORY: u64 = 0x8007000e;
 const LIMIT: ExitReason = ExitReason::IllegalInstruction(0xfe);
 
 // PHOENIX CIV: witnessed factory identity and staging-buffer subset.
-const CIV_FACTORY: [u8; 16] = [0x11, 0x9d, 0x95, 0x62, 0x5f, 0xd4, 0x84, 0x48,
-    0xa0, 0xa3, 0xf7, 0x86, 0x2e, 0xa2, 0x43, 0xae];
+const CIV_FACTORY: [u8; 16] = [
+    0x11, 0x9d, 0x95, 0x62, 0x5f, 0xd4, 0x84, 0x48, 0xa0, 0xa3, 0xf7, 0x86, 0x2e, 0xa2, 0x43, 0xae,
+];
 const CIV_MIB: usize = 1024 * 1024;
 const CIV_DEFAULT: usize = 32 * CIV_MIB;
 const CIV_INVALIDARG: u64 = 0x80070057;
@@ -32,19 +33,34 @@ fn civ_supported(requested: Option<[u8; 16]>, enabled: bool) -> bool {
 // must enforce the no-live-objects rule before resizing or releasing the buffer.
 fn civ_staging(f: &mut Factory, size: u32) -> u64 {
     let size = size as usize;
-    if ![0, 16*CIV_MIB, 20*CIV_MIB, 24*CIV_MIB, 28*CIV_MIB, CIV_DEFAULT].contains(&size) {
+    if ![
+        0,
+        16 * CIV_MIB,
+        20 * CIV_MIB,
+        24 * CIV_MIB,
+        28 * CIV_MIB,
+        CIV_DEFAULT,
+    ]
+    .contains(&size)
+    {
         return CIV_INVALIDARG;
     }
-    if f.staging.len() == size { return 0; }
+    if f.staging.len() == size {
+        return 0;
+    }
     let mut next = Vec::new();
-    if next.try_reserve_exact(size).is_err() { return E_OUTOFMEMORY; }
+    if next.try_reserve_exact(size).is_err() {
+        return E_OUTOFMEMORY;
+    }
     next.resize(size, 0u8);
     f.staging = next;
     0
 }
 
 // PHOENIX CVII: synthetic file adapter. No access to host paths.
-const CVII_FILE: [u8;16] = [0x9f,0x4f,0x70,0x43,0xc6,0x27,0x9f,0x4a,0x88,0x15,0xd1,0x65,0x27,0x89,0x4d,0xf4];
+const CVII_FILE: [u8; 16] = [
+    0x9f, 0x4f, 0x70, 0x43, 0xc6, 0x27, 0x9f, 0x4a, 0x88, 0x15, 0xd1, 0x65, 0x27, 0x89, 0x4d, 0xf4,
+];
 const CVII_HANDLE: u64 = u64::MAX;
 const CVII_FILE_SPAN: usize = 48;
 struct CviiFile {
@@ -55,103 +71,201 @@ struct CviiFile {
     pinned: Option<Arc<super::files::PhoenixReadSource>>,
 }
 fn cvii_path(m: &GuestMemory, p: u64) -> Result<Option<Vec<u8>>, ExitReason> {
-    if p == 0 { return Ok(None); }
+    if p == 0 {
+        return Ok(None);
+    }
     let mut units = Vec::new();
     for i in 0..260u64 {
-        let address = p.checked_add(i*2).ok_or(LIMIT)?;
+        let address = p.checked_add(i * 2).ok_or(LIMIT)?;
         let u = m.read_u16(address).map_err(ExitReason::MemoryFault)?;
         if u == 0 {
-            let Ok(s) = String::from_utf16(&units) else { return Ok(None); };
+            let Ok(s) = String::from_utf16(&units) else {
+                return Ok(None);
+            };
             // This first slice serves existing ordinary root snapshots only.
             // No devices, arbitrary host paths, parent traversal or creation.
             let lower = s.replace('/', "\\").to_ascii_lowercase();
-            let key = lower.strip_prefix("c:\\").or_else(|| lower.strip_prefix("g:\\")).unwrap_or(&lower);
-            if key.is_empty() || key.starts_with('.') ||
-                !key.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) { return Ok(None); }
-            return Ok(Some(format!("c:\\{key}").encode_utf16().chain(std::iter::once(0)).flat_map(u16::to_le_bytes).collect()));
+            let key = lower
+                .strip_prefix("c:\\")
+                .or_else(|| lower.strip_prefix("g:\\"))
+                .unwrap_or(&lower);
+            if key.is_empty()
+                || key.starts_with('.')
+                || !key
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+            {
+                return Ok(None);
+            }
+            return Ok(Some(
+                format!("c:\\{key}")
+                    .encode_utf16()
+                    .chain(std::iter::once(0))
+                    .flat_map(u16::to_le_bytes)
+                    .collect(),
+            ));
         }
         units.push(u);
     }
     Ok(None)
 }
-fn cvii_open(state: &super::ServicesState, teb:u64, m:&mut GuestMemory, path:&[u8]) -> Result<u64,ExitReason> {
-    let scratch = m.map_heap_allocation(PROCESS_HEAP,path.len()).map_err(|_| LIMIT)?;
+fn cvii_open(
+    state: &super::ServicesState,
+    teb: u64,
+    m: &mut GuestMemory,
+    path: &[u8],
+) -> Result<u64, ExitReason> {
+    let scratch = m
+        .map_heap_allocation(PROCESS_HEAP, path.len())
+        .map_err(|_| LIMIT)?;
     let result = (|| {
-        m.write_bytes(scratch,path).map_err(ExitReason::MemoryFault)?;
-        super::files::create_file_typed(state,teb,m,scratch,0x80000000,1,0,3,0x80,0,false)
+        m.write_bytes(scratch, path)
+            .map_err(ExitReason::MemoryFault)?;
+        super::files::create_file_typed(state, teb, m, scratch, 0x80000000, 1, 0, 3, 0x80, 0, false)
     })();
-    m.release_heap_allocation(PROCESS_HEAP,scratch);
+    m.release_heap_allocation(PROCESS_HEAP, scratch);
     result
 }
-fn cvii_close(state:&super::ServicesState, handle:u64) {
-    let mut objects=state.objects.lock().expect("guest object state");
-    if let Some(super::GuestObject::File(file))=objects.handles.remove(&handle) {
-        if let Some(ranges)=objects.locks.get_mut(&file.path) {
-            ranges.retain(|&(owner,..)|owner!=handle);
-            if ranges.is_empty() { objects.locks.remove(&file.path); }
+fn cvii_close(state: &super::ServicesState, handle: u64) {
+    let mut objects = state.objects.lock().expect("guest object state");
+    if let Some(super::GuestObject::File(file)) = objects.handles.remove(&handle) {
+        if let Some(ranges) = objects.locks.get_mut(&file.path) {
+            ranges.retain(|&(owner, ..)| owner != handle);
+            if ranges.is_empty() {
+                objects.locks.remove(&file.path);
+            }
         }
     }
 }
-fn cvii_output(m:&GuestMemory,f:&Factory,out:u64)->Result<(),ExitReason>{
-    output(m,out,f)?;
-    if f.files.keys().any(|&p|out<p.saturating_add(CVII_FILE_SPAN as u64) && out.saturating_add(8)>p) {return Err(LIMIT);}
+fn cvii_output(m: &GuestMemory, f: &Factory, out: u64) -> Result<(), ExitReason> {
+    output(m, out, f)?;
+    if f.files
+        .keys()
+        .any(|&p| out < p.saturating_add(CVII_FILE_SPAN as u64) && out.saturating_add(8) > p)
+    {
+        return Err(LIMIT);
+    }
     Ok(())
 }
-fn cvii_register(registry:&mut ImportRegistry, factory:&Arc<Mutex<Factory>>, state:&Arc<super::ServicesState>) -> [u64;5] {
-    let shared=Arc::clone(factory);
-    registry.register_with_status(PRIVATE,"FileQueryInterface",ServiceStatus::Partial,move |a,_,m|{
-        let mut f=shared.lock().expect("storage factory");
-        if !f.files.contains_key(&a.rcx) {return Err(LIMIT);}
-        if a.r8==0 {return Ok(E_POINTER);}
-        let requested=if a.rdx==0 {None} else {Some(iid(m,a.rdx)?)};
-        cvii_output(m,&f,a.r8)?;
-        m.write_u64(a.r8,0).map_err(ExitReason::MemoryFault)?;
-        if requested.is_none(){return Ok(E_POINTER);}
-        if requested!=Some(UNKNOWN) && requested!=Some(CVII_FILE){return Ok(E_NOINTERFACE);}
-        let file=f.files.get_mut(&a.rcx).ok_or(LIMIT)?;
-        file.refs=file.refs.checked_add(1).ok_or(LIMIT)?;
-        m.write_u64(a.r8,a.rcx).map_err(ExitReason::MemoryFault)?;
-        Ok(0)
-    });
-    let shared=Arc::clone(factory);
-    registry.register_with_status(PRIVATE,"FileAddRef",ServiceStatus::Partial,move |a,_,_|{
-        let mut f=shared.lock().expect("storage factory");
-        let file=f.files.get_mut(&a.rcx).ok_or(LIMIT)?;
-        file.refs=file.refs.checked_add(1).ok_or(LIMIT)?;
-        Ok(u64::from(file.refs))
-    });
-    let shared=Arc::clone(factory); let service=Arc::clone(state);
-    registry.register_with_status(PRIVATE,"FileRelease",ServiceStatus::Partial,move |a,_,m|{
-        let mut f=shared.lock().expect("storage factory");
-        let file=f.files.get_mut(&a.rcx).ok_or(LIMIT)?;
-        file.refs=file.refs.checked_sub(1).ok_or(LIMIT)?;
-        let refs=file.refs;
-        if refs==0 {
-            let file=f.files.remove(&a.rcx).ok_or(LIMIT)?;
-            if let Some(h)=file.handle {cvii_close(&service,h);}
-            m.release_heap_allocation(PROCESS_HEAP,a.rcx);
-        }
-        Ok(u64::from(refs))
-    });
-    let shared=Arc::clone(factory); let service=Arc::clone(state);
-    registry.register_with_status(PRIVATE,"FileClose",ServiceStatus::Partial,move |a,_,_|{
-        let mut f=shared.lock().expect("storage factory");
-        let file=f.files.get_mut(&a.rcx).ok_or(LIMIT)?;
-        file.pinned = None;
-        if let Some(h)=file.handle.take(){cvii_close(&service,h);}
-        eprintln!("[phoenix-cvii] FileClose object={:#x}",a.rcx);
-        Ok(0)
-    });
-    let shared=Arc::clone(factory); let service=Arc::clone(state);
-    registry.register_with_status(PRIVATE,"FileGetHandle",ServiceStatus::Partial,move |a,cpu,m|{
-        let f=shared.lock().expect("storage factory");
-        let file=f.files.get(&a.rcx).ok_or(LIMIT)?;
-        if file.handle.is_none(){return Ok(CVII_HANDLE);}
-        let handle=cvii_open(&service,cpu.gs_base,m,&file.path)?;
-        eprintln!("[phoenix-cvii] FileGetHandle object={:#x} handle={:#x}",a.rcx,handle);
-        Ok(handle)
-    });
-    ["FileQueryInterface","FileAddRef","FileRelease","FileClose","FileGetHandle"].map(|name|registry.dynamic_trampolines().expose(registry.service_index(PRIVATE,name).expect("file method")))
+fn cvii_register(
+    registry: &mut ImportRegistry,
+    factory: &Arc<Mutex<Factory>>,
+    state: &Arc<super::ServicesState>,
+) -> [u64; 5] {
+    let shared = Arc::clone(factory);
+    registry.register_with_status(
+        PRIVATE,
+        "FileQueryInterface",
+        ServiceStatus::Partial,
+        move |a, _, m| {
+            let mut f = shared.lock().expect("storage factory");
+            if !f.files.contains_key(&a.rcx) {
+                return Err(LIMIT);
+            }
+            if a.r8 == 0 {
+                return Ok(E_POINTER);
+            }
+            let requested = if a.rdx == 0 {
+                None
+            } else {
+                Some(iid(m, a.rdx)?)
+            };
+            cvii_output(m, &f, a.r8)?;
+            m.write_u64(a.r8, 0).map_err(ExitReason::MemoryFault)?;
+            if requested.is_none() {
+                return Ok(E_POINTER);
+            }
+            if requested != Some(UNKNOWN) && requested != Some(CVII_FILE) {
+                return Ok(E_NOINTERFACE);
+            }
+            let file = f.files.get_mut(&a.rcx).ok_or(LIMIT)?;
+            file.refs = file.refs.checked_add(1).ok_or(LIMIT)?;
+            m.write_u64(a.r8, a.rcx).map_err(ExitReason::MemoryFault)?;
+            Ok(0)
+        },
+    );
+    let shared = Arc::clone(factory);
+    registry.register_with_status(
+        PRIVATE,
+        "FileAddRef",
+        ServiceStatus::Partial,
+        move |a, _, _| {
+            let mut f = shared.lock().expect("storage factory");
+            let file = f.files.get_mut(&a.rcx).ok_or(LIMIT)?;
+            file.refs = file.refs.checked_add(1).ok_or(LIMIT)?;
+            Ok(u64::from(file.refs))
+        },
+    );
+    let shared = Arc::clone(factory);
+    let service = Arc::clone(state);
+    registry.register_with_status(
+        PRIVATE,
+        "FileRelease",
+        ServiceStatus::Partial,
+        move |a, _, m| {
+            let mut f = shared.lock().expect("storage factory");
+            let file = f.files.get_mut(&a.rcx).ok_or(LIMIT)?;
+            file.refs = file.refs.checked_sub(1).ok_or(LIMIT)?;
+            let refs = file.refs;
+            if refs == 0 {
+                let file = f.files.remove(&a.rcx).ok_or(LIMIT)?;
+                if let Some(h) = file.handle {
+                    cvii_close(&service, h);
+                }
+                m.release_heap_allocation(PROCESS_HEAP, a.rcx);
+            }
+            Ok(u64::from(refs))
+        },
+    );
+    let shared = Arc::clone(factory);
+    let service = Arc::clone(state);
+    registry.register_with_status(
+        PRIVATE,
+        "FileClose",
+        ServiceStatus::Partial,
+        move |a, _, _| {
+            let mut f = shared.lock().expect("storage factory");
+            let file = f.files.get_mut(&a.rcx).ok_or(LIMIT)?;
+            file.pinned = None;
+            if let Some(h) = file.handle.take() {
+                cvii_close(&service, h);
+            }
+            eprintln!("[phoenix-cvii] FileClose object={:#x}", a.rcx);
+            Ok(0)
+        },
+    );
+    let shared = Arc::clone(factory);
+    let service = Arc::clone(state);
+    registry.register_with_status(
+        PRIVATE,
+        "FileGetHandle",
+        ServiceStatus::Partial,
+        move |a, cpu, m| {
+            let f = shared.lock().expect("storage factory");
+            let file = f.files.get(&a.rcx).ok_or(LIMIT)?;
+            if file.handle.is_none() {
+                return Ok(CVII_HANDLE);
+            }
+            let handle = cvii_open(&service, cpu.gs_base, m, &file.path)?;
+            eprintln!(
+                "[phoenix-cvii] FileGetHandle object={:#x} handle={:#x}",
+                a.rcx, handle
+            );
+            Ok(handle)
+        },
+    );
+    [
+        "FileQueryInterface",
+        "FileAddRef",
+        "FileRelease",
+        "FileClose",
+        "FileGetHandle",
+    ]
+    .map(|name| {
+        registry
+            .dynamic_trampolines()
+            .expose(registry.service_index(PRIVATE, name).expect("file method"))
+    })
 }
 
 #[derive(Default)]
@@ -160,7 +274,7 @@ struct Factory {
     refs: u32,
     span: u64,
     staging: Vec<u8>,
-    files: std::collections::BTreeMap<u64,CviiFile>,
+    files: std::collections::BTreeMap<u64, CviiFile>,
     storage_batch: phoenix_storage_batch::State,
 }
 fn iid(memory: &GuestMemory, p: u64) -> Result<[u8; 16], ExitReason> {
@@ -172,10 +286,13 @@ fn iid(memory: &GuestMemory, p: u64) -> Result<[u8; 16], ExitReason> {
 }
 fn output(memory: &GuestMemory, address: u64, f: &Factory) -> Result<(), ExitReason> {
     let object = f.address;
-    if object != 0 && address < object.saturating_add(f.span) && address.saturating_add(8) > object {
+    if object != 0 && address < object.saturating_add(f.span) && address.saturating_add(8) > object
+    {
         return Err(LIMIT);
     }
-    if !phoenix_storage_batch::range_free(f, address, 8) { return Err(LIMIT); }
+    if !phoenix_storage_batch::range_free(f, address, 8) {
+        return Err(LIMIT);
+    }
     memory
         .validate_access(address, 8, "write")
         .map_err(ExitReason::MemoryFault)
@@ -191,7 +308,8 @@ fn live(f: &Factory, object: u64) -> Result<(), ExitReason> {
     Ok(())
 }
 pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<super::ServicesState>) {
-    let enabled = std::env::var_os("XENORA_DSTORAGE_FACTORY_X").as_deref() == Some(std::ffi::OsStr::new("1"));
+    let enabled =
+        std::env::var_os("XENORA_DSTORAGE_FACTORY_X").as_deref() == Some(std::ffi::OsStr::new("1"));
     register_configured(
         registry,
         enabled,
@@ -278,59 +396,143 @@ fn register_configured(
     let mut entries = entries.to_vec();
     if enabled {
         let file_entries = cvii_register(registry, &factory, &state);
-        let (status_entries, queue_entries) = phoenix_storage_batch::register(registry, &factory, &state);
+        let (status_entries, queue_entries) =
+            phoenix_storage_batch::register(registry, &factory, &state);
         // Slots 3, 5--7 are deliberately not claimed. Refuse rather than invent
         // queue/file ABI contracts. Slot 8 is the observed size setter.
-        for (slot, name) in ["FactorySlot3", "FactorySlot4", "FactorySlot5",
-            "FactorySlot6", "FactorySlot7"].into_iter().enumerate() {
+        for (slot, name) in [
+            "FactorySlot3",
+            "FactorySlot4",
+            "FactorySlot5",
+            "FactorySlot6",
+            "FactorySlot7",
+        ]
+        .into_iter()
+        .enumerate()
+        {
             if slot == 2 {
                 let shared = Arc::clone(&factory);
-                registry.register_with_status(PRIVATE, name, ServiceStatus::Partial,
-                    move |a, _, m| phoenix_storage_batch::create_status(&shared, a, m, &status_entries));
-                entries.push(registry.dynamic_trampolines().expose(registry.service_index(PRIVATE,name).expect("status factory slot")));
+                registry.register_with_status(
+                    PRIVATE,
+                    name,
+                    ServiceStatus::Partial,
+                    move |a, _, m| {
+                        phoenix_storage_batch::create_status(&shared, a, m, &status_entries)
+                    },
+                );
+                entries.push(
+                    registry.dynamic_trampolines().expose(
+                        registry
+                            .service_index(PRIVATE, name)
+                            .expect("status factory slot"),
+                    ),
+                );
                 continue;
             }
             if slot == 0 {
                 let shared = Arc::clone(&factory);
-                registry.register_with_status(PRIVATE, name, ServiceStatus::Partial,
+                registry.register_with_status(
+                    PRIVATE,
+                    name,
+                    ServiceStatus::Partial,
                     move |a, _, m| {
                         // Keep the previous null-descriptor trap contract.
-                        if a.rdx == 0 { return Err(LIMIT); }
+                        if a.rdx == 0 {
+                            return Err(LIMIT);
+                        }
                         phoenix_storage_batch::create_queue(&shared, a, m, &queue_entries, false)
-                    });
-                entries.push(registry.dynamic_trampolines().expose(registry.service_index(PRIVATE,name).expect("queue factory slot")));
+                    },
+                );
+                entries.push(
+                    registry.dynamic_trampolines().expose(
+                        registry
+                            .service_index(PRIVATE, name)
+                            .expect("queue factory slot"),
+                    ),
+                );
                 continue;
             }
             if slot == 1 {
-                let shared=Arc::clone(&factory); let service=Arc::clone(&state);
-                registry.register_with_status(PRIVATE,name,ServiceStatus::Partial,move |a,cpu,m|{
-                    let mut f=shared.lock().expect("storage factory");
-                    live(&f,a.rcx)?;
-                    if a.r9==0 {return Ok(E_POINTER);}
-                    let requested=if a.r8==0 {None} else {Some(iid(m,a.r8)?)};
-                    let path=cvii_path(m,a.rdx)?;
-                    cvii_output(m,&f,a.r9)?;
-                    m.write_u64(a.r9,0).map_err(ExitReason::MemoryFault)?;
-                    if requested.is_none() || a.rdx==0 {return Ok(E_POINTER);}
-                    if requested!=Some(CVII_FILE) && requested!=Some(UNKNOWN){return Ok(E_NOINTERFACE);}
-                    let Some(path)=path else {return Ok(CIV_INVALIDARG);};
-                    if f.files.len()>=64{return Ok(E_OUTOFMEMORY);}
-                    let h=cvii_open(&service,cpu.gs_base,m,&path)?;
-                    if h==CVII_HANDLE {
-                        let code=service.last_error(cpu.gs_base);
-                        return Ok(0x80070000 | u64::from(if code==0 {2} else {code & 0xffff}));
-                    }
-                    let address=match m.map_heap_allocation(PROCESS_HEAP,CVII_FILE_SPAN){Ok(p)=>p,Err(_)=>{cvii_close(&service,h);return Ok(E_OUTOFMEMORY);}};
-                    let mut bytes=[0u8;CVII_FILE_SPAN];
-                    bytes[..8].copy_from_slice(&(address+8).to_le_bytes());
-                    for (chunk,entry) in bytes[8..].chunks_exact_mut(8).zip(file_entries){chunk.copy_from_slice(&entry.to_le_bytes());}
-                    if let Err(e)=m.write_bytes(address,&bytes){cvii_close(&service,h);m.release_heap_allocation(PROCESS_HEAP,address);return Err(ExitReason::MemoryFault(e));}
-                    if let Err(e)=m.write_u64(a.r9,address){cvii_close(&service,h);m.release_heap_allocation(PROCESS_HEAP,address);return Err(ExitReason::MemoryFault(e));}
-                    f.files.insert(address,CviiFile{refs:1,handle:Some(h),path,pinned:None});
-                    eprintln!("[phoenix-cvii] OpenFile object={:#x} handle={:#x} refs=1",address,h);
-                    Ok(0)
-                });
-                entries.push(registry.dynamic_trampolines().expose(registry.service_index(PRIVATE,name).expect("OpenFile slot")));
+                let shared = Arc::clone(&factory);
+                let service = Arc::clone(&state);
+                registry.register_with_status(
+                    PRIVATE,
+                    name,
+                    ServiceStatus::Partial,
+                    move |a, cpu, m| {
+                        let mut f = shared.lock().expect("storage factory");
+                        live(&f, a.rcx)?;
+                        if a.r9 == 0 {
+                            return Ok(E_POINTER);
+                        }
+                        let requested = if a.r8 == 0 { None } else { Some(iid(m, a.r8)?) };
+                        let path = cvii_path(m, a.rdx)?;
+                        cvii_output(m, &f, a.r9)?;
+                        m.write_u64(a.r9, 0).map_err(ExitReason::MemoryFault)?;
+                        if requested.is_none() || a.rdx == 0 {
+                            return Ok(E_POINTER);
+                        }
+                        if requested != Some(CVII_FILE) && requested != Some(UNKNOWN) {
+                            return Ok(E_NOINTERFACE);
+                        }
+                        let Some(path) = path else {
+                            return Ok(CIV_INVALIDARG);
+                        };
+                        if f.files.len() >= 64 {
+                            return Ok(E_OUTOFMEMORY);
+                        }
+                        let h = cvii_open(&service, cpu.gs_base, m, &path)?;
+                        if h == CVII_HANDLE {
+                            let code = service.last_error(cpu.gs_base);
+                            return Ok(
+                                0x80070000 | u64::from(if code == 0 { 2 } else { code & 0xffff })
+                            );
+                        }
+                        let address = match m.map_heap_allocation(PROCESS_HEAP, CVII_FILE_SPAN) {
+                            Ok(p) => p,
+                            Err(_) => {
+                                cvii_close(&service, h);
+                                return Ok(E_OUTOFMEMORY);
+                            }
+                        };
+                        let mut bytes = [0u8; CVII_FILE_SPAN];
+                        bytes[..8].copy_from_slice(&(address + 8).to_le_bytes());
+                        for (chunk, entry) in bytes[8..].chunks_exact_mut(8).zip(file_entries) {
+                            chunk.copy_from_slice(&entry.to_le_bytes());
+                        }
+                        if let Err(e) = m.write_bytes(address, &bytes) {
+                            cvii_close(&service, h);
+                            m.release_heap_allocation(PROCESS_HEAP, address);
+                            return Err(ExitReason::MemoryFault(e));
+                        }
+                        if let Err(e) = m.write_u64(a.r9, address) {
+                            cvii_close(&service, h);
+                            m.release_heap_allocation(PROCESS_HEAP, address);
+                            return Err(ExitReason::MemoryFault(e));
+                        }
+                        f.files.insert(
+                            address,
+                            CviiFile {
+                                refs: 1,
+                                handle: Some(h),
+                                path,
+                                pinned: None,
+                            },
+                        );
+                        eprintln!(
+                            "[phoenix-cvii] OpenFile object={:#x} handle={:#x} refs=1",
+                            address, h
+                        );
+                        Ok(0)
+                    },
+                );
+                entries.push(
+                    registry.dynamic_trampolines().expose(
+                        registry
+                            .service_index(PRIVATE, name)
+                            .expect("OpenFile slot"),
+                    ),
+                );
                 continue;
             }
             let shared = Arc::clone(&factory);
@@ -341,87 +543,145 @@ fn register_configured(
                     eprintln!("[civ-dstorage] unsupported factory slot={} this={:#x} rdx={:#x} r8={:#x} r9={:#x}", slot+3, a.rcx, a.rdx, a.r8, a.r9);
                     Err(LIMIT)
                 });
-            entries.push(registry.dynamic_trampolines().expose(
-                registry.service_index(PRIVATE, name).expect("factory slot")));
+            entries.push(
+                registry
+                    .dynamic_trampolines()
+                    .expose(registry.service_index(PRIVATE, name).expect("factory slot")),
+            );
         }
         let shared = Arc::clone(&factory);
-        registry.register_with_status(PRIVATE, "SetStagingBufferSize", ServiceStatus::Partial,
+        registry.register_with_status(
+            PRIVATE,
+            "SetStagingBufferSize",
+            ServiceStatus::Partial,
             move |a, _, _| {
                 let mut f = shared.lock().expect("storage factory");
                 live(&f, a.rcx)?;
-                let answer = if f.files.is_empty() && f.storage_batch.queues.is_empty() && a.rdx <= u32::MAX as u64 { civ_staging(&mut f, a.rdx as u32) } else { CIV_INVALIDARG };
-                eprintln!("[civ-dstorage] staging requested={:#x} current={:#x} hr={:#x}", a.rdx as u32, f.staging.len(), answer);
+                let answer = if f.files.is_empty()
+                    && f.storage_batch.queues.is_empty()
+                    && a.rdx <= u32::MAX as u64
+                {
+                    civ_staging(&mut f, a.rdx as u32)
+                } else {
+                    CIV_INVALIDARG
+                };
+                eprintln!(
+                    "[civ-dstorage] staging requested={:#x} current={:#x} hr={:#x}",
+                    a.rdx as u32,
+                    f.staging.len(),
+                    answer
+                );
                 Ok(answer)
-            });
-        entries.push(registry.dynamic_trampolines().expose(
-            registry.service_index(PRIVATE, "SetStagingBufferSize").expect("factory staging slot")));
+            },
+        );
+        entries.push(
+            registry.dynamic_trampolines().expose(
+                registry
+                    .service_index(PRIVATE, "SetStagingBufferSize")
+                    .expect("factory staging slot"),
+            ),
+        );
         for slot in 9..16 {
             let name = format!("FactorySlot{slot}");
             let shared = Arc::clone(&factory);
             let queue_entries = queue_entries;
-            registry.register_with_status(PRIVATE, &name, ServiceStatus::Partial,
+            registry.register_with_status(
+                PRIVATE,
+                &name,
+                ServiceStatus::Partial,
                 move |a, _, m| {
                     if slot == 10 {
-                        return phoenix_storage_batch::create_queue(&shared, a, m, &queue_entries, true);
+                        return phoenix_storage_batch::create_queue(
+                            &shared,
+                            a,
+                            m,
+                            &queue_entries,
+                            true,
+                        );
                     }
                     live(&shared.lock().expect("storage factory"), a.rcx)?;
                     eprintln!("[DS-BATCH] unsupported factory slot={slot}");
                     Err(LIMIT)
-                });
-            entries.push(registry.dynamic_trampolines().expose(registry.service_index(PRIVATE,&name).expect("extended factory slot")));
+                },
+            );
+            entries.push(
+                registry.dynamic_trampolines().expose(
+                    registry
+                        .service_index(PRIVATE, &name)
+                        .expect("extended factory slot"),
+                ),
+            );
         }
     }
-    if registry.binding(DLL, "DStorageGetFactory").is_none() { registry.register_with_status(
-        DLL,
-        "DStorageGetFactory",
-        ServiceStatus::Partial,
-        move |a, _, m| {
-            if a.rdx == 0 {
-                return Ok(E_POINTER);
-            }
-            let requested = if a.rcx == 0 {
-                None
-            } else {
-                Some(iid(m, a.rcx)?)
-            };
-            let mut f = factory.lock().expect("storage factory");
-            output(m, a.rdx, &f)?;
-            m.write_u64(a.rdx, 0).map_err(ExitReason::MemoryFault)?;
-            if requested.is_none() {
-                return Ok(E_POINTER);
-            }
-            if !civ_supported(requested, enabled) {
-                return Ok(E_NOINTERFACE);
-            }
-            if f.address == 0 {
-                let span = 8 + entries.len() * 8;
-                let address = match m.map_heap_allocation(PROCESS_HEAP, span) {
-                    Ok(p) => p,
-                    Err(_) => return Ok(E_OUTOFMEMORY),
+    if registry.binding(DLL, "DStorageGetFactory").is_none() {
+        registry.register_with_status(
+            DLL,
+            "DStorageGetFactory",
+            ServiceStatus::Partial,
+            move |a, _, m| {
+                if a.rdx == 0 {
+                    return Ok(E_POINTER);
+                }
+                let requested = if a.rcx == 0 {
+                    None
+                } else {
+                    Some(iid(m, a.rcx)?)
                 };
-                let mut bytes = vec![0u8; span];
-                bytes[..8].copy_from_slice(&(address + 8).to_le_bytes());
-                for (slot, entry) in bytes[8..].as_chunks_mut::<8>().0.iter_mut().zip(entries.iter().copied()) {
-                    slot.copy_from_slice(&entry.to_le_bytes());
+                let mut f = factory.lock().expect("storage factory");
+                output(m, a.rdx, &f)?;
+                m.write_u64(a.rdx, 0).map_err(ExitReason::MemoryFault)?;
+                if requested.is_none() {
+                    return Ok(E_POINTER);
                 }
-                if let Err(e) = m.write_bytes(address, &bytes) {
-                    m.release_heap_allocation(PROCESS_HEAP, address);
-                    return Err(ExitReason::MemoryFault(e));
+                if !civ_supported(requested, enabled) {
+                    return Ok(E_NOINTERFACE);
                 }
+                if f.address == 0 {
+                    let span = 8 + entries.len() * 8;
+                    let address = match m.map_heap_allocation(PROCESS_HEAP, span) {
+                        Ok(p) => p,
+                        Err(_) => return Ok(E_OUTOFMEMORY),
+                    };
+                    let mut bytes = vec![0u8; span];
+                    bytes[..8].copy_from_slice(&(address + 8).to_le_bytes());
+                    for (slot, entry) in bytes[8..]
+                        .as_chunks_mut::<8>()
+                        .0
+                        .iter_mut()
+                        .zip(entries.iter().copied())
+                    {
+                        slot.copy_from_slice(&entry.to_le_bytes());
+                    }
+                    if let Err(e) = m.write_bytes(address, &bytes) {
+                        m.release_heap_allocation(PROCESS_HEAP, address);
+                        return Err(ExitReason::MemoryFault(e));
+                    }
+                    if enabled {
+                        let hr = civ_staging(&mut f, CIV_DEFAULT as u32);
+                        if hr != 0 {
+                            m.release_heap_allocation(PROCESS_HEAP, address);
+                            return Ok(hr);
+                        }
+                    }
+                    f.span = span as u64;
+                    f.address = address;
+                }
+                addref(&mut f)?;
+                m.write_u64(a.rdx, f.address)
+                    .map_err(ExitReason::MemoryFault)?;
                 if enabled {
-                    let hr = civ_staging(&mut f, CIV_DEFAULT as u32);
-                    if hr != 0 { m.release_heap_allocation(PROCESS_HEAP, address); return Ok(hr); }
+                    eprintln!(
+                        "[civ-dstorage] factory={:#x} refs={} staging={:#x} slots={}",
+                        f.address,
+                        f.refs,
+                        f.staging.len(),
+                        entries.len()
+                    );
                 }
-                f.span = span as u64;
-                f.address = address;
-            }
-            addref(&mut f)?;
-            m.write_u64(a.rdx, f.address)
-                .map_err(ExitReason::MemoryFault)?;
-            if enabled { eprintln!("[civ-dstorage] factory={:#x} refs={} staging={:#x} slots={}", f.address, f.refs, f.staging.len(), entries.len()); }
-            Ok(0)
-        },
-    ); }
+                Ok(0)
+            },
+        );
+    }
 }
 
 // Independent backend: not an asserted Xbox ABI. No host filesystem access,
@@ -620,98 +880,199 @@ mod queue {
     }
 }
 
-
 #[cfg(test)]
 mod phoenix_civ_tests {
     use super::*;
     use crate::cpu::CpuState;
     use crate::imports::Win64Args;
-    fn call(reg: &ImportRegistry, m: &mut GuestMemory, dll: &str, symbol: &str,
-        rcx: u64, rdx: u64, r8: u64) -> Result<u64, ExitReason> {
+    fn call(
+        reg: &ImportRegistry,
+        m: &mut GuestMemory,
+        dll: &str,
+        symbol: &str,
+        rcx: u64,
+        rdx: u64,
+        r8: u64,
+    ) -> Result<u64, ExitReason> {
         let binding = reg.binding(dll, symbol).expect("registered");
-        (binding.handler)(&Win64Args {rcx,rdx,r8,r9:0,rsp:0}, &mut CpuState::new(0,0), m)
+        (binding.handler)(
+            &Win64Args {
+                rcx,
+                rdx,
+                r8,
+                r9: 0,
+                rsp: 0,
+            },
+            &mut CpuState::new(0, 0),
+            m,
+        )
     }
     #[test]
     fn cvii_open_file_lifetime() {
-        let state=Arc::new(super::super::ServicesState::new(Arc::new(super::super::MockClock::new(0))));
-        state.provision_asset_snapshot("sample.rpf",b"authored test bytes").unwrap();
-        let mut reg=ImportRegistry::new();
-        register_impl(&mut reg,true,Arc::clone(&state));
-        let mut m=GuestMemory::new();
-        let scratch=m.map_heap_allocation(PROCESS_HEAP,256).unwrap();
-        let out=scratch+32;
-        m.write_bytes(scratch,&CIV_FACTORY).unwrap();
-        assert_eq!(call(&reg,&mut m,DLL,"DStorageGetFactory",scratch,out,0),Ok(0));
-        let factory=m.read_u64(out).unwrap();
-        m.write_bytes(scratch,&CVII_FILE).unwrap();
-        let path:Vec<u8>="G:/sample.rpf\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
-        m.write_bytes(scratch+64,&path).unwrap();
-        let open=reg.binding(PRIVATE,"FactorySlot4").unwrap();
-        let args=Win64Args{rcx:factory,rdx:scratch+64,r8:scratch,r9:out,rsp:0};
-        assert_eq!((open.handler)(&args,&mut CpuState::new(0,0),&mut m),Ok(0));
-        let file=m.read_u64(out).unwrap();
-        assert_ne!(file,0);
-        let h=call(&reg,&mut m,PRIVATE,"FileGetHandle",file,0,0).unwrap();
-        assert_ne!(h,CVII_HANDLE);
+        let state = Arc::new(super::super::ServicesState::new(Arc::new(
+            super::super::MockClock::new(0),
+        )));
+        state
+            .provision_asset_snapshot("sample.rpf", b"authored test bytes")
+            .unwrap();
+        let mut reg = ImportRegistry::new();
+        register_impl(&mut reg, true, Arc::clone(&state));
+        let mut m = GuestMemory::new();
+        let scratch = m.map_heap_allocation(PROCESS_HEAP, 256).unwrap();
+        let out = scratch + 32;
+        m.write_bytes(scratch, &CIV_FACTORY).unwrap();
+        assert_eq!(
+            call(&reg, &mut m, DLL, "DStorageGetFactory", scratch, out, 0),
+            Ok(0)
+        );
+        let factory = m.read_u64(out).unwrap();
+        m.write_bytes(scratch, &CVII_FILE).unwrap();
+        let path: Vec<u8> = "G:/sample.rpf\0"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        m.write_bytes(scratch + 64, &path).unwrap();
+        let open = reg.binding(PRIVATE, "FactorySlot4").unwrap();
+        let args = Win64Args {
+            rcx: factory,
+            rdx: scratch + 64,
+            r8: scratch,
+            r9: out,
+            rsp: 0,
+        };
+        assert_eq!(
+            (open.handler)(&args, &mut CpuState::new(0, 0), &mut m),
+            Ok(0)
+        );
+        let file = m.read_u64(out).unwrap();
+        assert_ne!(file, 0);
+        let h = call(&reg, &mut m, PRIVATE, "FileGetHandle", file, 0, 0).unwrap();
+        assert_ne!(h, CVII_HANDLE);
         assert!(state.objects.lock().unwrap().handles.contains_key(&h));
-        cvii_close(&state,h);
-        assert_eq!(call(&reg,&mut m,PRIVATE,"FileAddRef",file,0,0),Ok(2));
-        assert_eq!(call(&reg,&mut m,PRIVATE,"SetStagingBufferSize",factory,0,0),Ok(CIV_INVALIDARG));
-        assert_eq!(call(&reg,&mut m,PRIVATE,"FileClose",file,0,0),Ok(0));
-        assert_eq!(call(&reg,&mut m,PRIVATE,"FileGetHandle",file,0,0),Ok(CVII_HANDLE));
-        assert_eq!(call(&reg,&mut m,PRIVATE,"FileRelease",file,0,0),Ok(1));
-        assert_eq!(call(&reg,&mut m,PRIVATE,"FileRelease",file,0,0),Ok(0));
-        assert_eq!(call(&reg,&mut m,PRIVATE,"FileAddRef",file,0,0),Err(LIMIT));
-        m.write_bytes(scratch,&[0xff;16]).unwrap();
-        assert_eq!((open.handler)(&args,&mut CpuState::new(0,0),&mut m),Ok(E_NOINTERFACE));
-        assert_eq!(m.read_u64(out).unwrap(),0);
+        cvii_close(&state, h);
+        assert_eq!(call(&reg, &mut m, PRIVATE, "FileAddRef", file, 0, 0), Ok(2));
+        assert_eq!(
+            call(&reg, &mut m, PRIVATE, "SetStagingBufferSize", factory, 0, 0),
+            Ok(CIV_INVALIDARG)
+        );
+        assert_eq!(call(&reg, &mut m, PRIVATE, "FileClose", file, 0, 0), Ok(0));
+        assert_eq!(
+            call(&reg, &mut m, PRIVATE, "FileGetHandle", file, 0, 0),
+            Ok(CVII_HANDLE)
+        );
+        assert_eq!(
+            call(&reg, &mut m, PRIVATE, "FileRelease", file, 0, 0),
+            Ok(1)
+        );
+        assert_eq!(
+            call(&reg, &mut m, PRIVATE, "FileRelease", file, 0, 0),
+            Ok(0)
+        );
+        assert_eq!(
+            call(&reg, &mut m, PRIVATE, "FileAddRef", file, 0, 0),
+            Err(LIMIT)
+        );
+        m.write_bytes(scratch, &[0xff; 16]).unwrap();
+        assert_eq!(
+            (open.handler)(&args, &mut CpuState::new(0, 0), &mut m),
+            Ok(E_NOINTERFACE)
+        );
+        assert_eq!(m.read_u64(out).unwrap(), 0);
     }
     #[test]
     fn civ_staging_sizes_and_rejections() {
         let mut f = Factory::default();
-        assert_eq!(civ_staging(&mut f, CIV_DEFAULT as u32),0);
-        assert_eq!(f.staging.len(),CIV_DEFAULT);
+        assert_eq!(civ_staging(&mut f, CIV_DEFAULT as u32), 0);
+        assert_eq!(f.staging.len(), CIV_DEFAULT);
         assert_eq!(civ_staging(&mut f, 1), CIV_INVALIDARG);
-        assert_eq!(f.staging.len(),CIV_DEFAULT);
-        assert_eq!(civ_staging(&mut f, (16*CIV_MIB) as u32),0);
-        assert_eq!(f.staging.len(),16*CIV_MIB);
-        assert_eq!(civ_staging(&mut f,0),0);
+        assert_eq!(f.staging.len(), CIV_DEFAULT);
+        assert_eq!(civ_staging(&mut f, (16 * CIV_MIB) as u32), 0);
+        assert_eq!(f.staging.len(), 16 * CIV_MIB);
+        assert_eq!(civ_staging(&mut f, 0), 0);
         assert!(f.staging.is_empty());
     }
     #[test]
     fn civ_factory_identity_and_vtable() {
-        for enabled in [false,true] {
+        for enabled in [false, true] {
             let mut reg = ImportRegistry::new();
-            register_impl(&mut reg,enabled,Arc::new(super::super::ServicesState::new(Arc::new(super::super::MockClock::new(0)))));
+            register_impl(
+                &mut reg,
+                enabled,
+                Arc::new(super::super::ServicesState::new(Arc::new(
+                    super::super::MockClock::new(0),
+                ))),
+            );
             let mut m = GuestMemory::new();
-            let scratch = m.map_heap_allocation(PROCESS_HEAP,64).unwrap();
-            m.write_bytes(scratch,&CIV_FACTORY).unwrap();
-            let out=scratch+32;
-            let hr=call(&reg,&mut m,DLL,"DStorageGetFactory",scratch,out,0).unwrap();
-            if !enabled { assert_eq!(hr,E_NOINTERFACE); assert_eq!(m.read_u64(out).unwrap(),0); continue; }
-            assert_eq!(hr,0);
-            let object=m.read_u64(out).unwrap();
-            let table=m.read_u64(object).unwrap();
-            for slot in 0..9 { assert_ne!(m.read_u64(table+slot*8).unwrap(),0); }
-            assert_eq!(call(&reg,&mut m,PRIVATE,"SetStagingBufferSize",object,CIV_DEFAULT as u64,0),Ok(0));
-            assert_eq!(call(&reg,&mut m,PRIVATE,"FactorySlot3",object,0,0),Err(LIMIT));
-            assert_eq!(call(&reg,&mut m,PRIVATE,"StorageQueryInterface",object,scratch,out),Ok(0));
-            assert_eq!(m.read_u64(out).unwrap(),object);
-            m.write_bytes(scratch,&[0xff;16]).unwrap();
-            assert_eq!(call(&reg,&mut m,DLL,"DStorageGetFactory",scratch,out,0),Ok(E_NOINTERFACE));
-            assert_eq!(m.read_u64(out).unwrap(),0);
-            assert_eq!(call(&reg,&mut m,PRIVATE,"StorageRelease",object,0,0),Ok(1));
-            assert_eq!(call(&reg,&mut m,PRIVATE,"StorageRelease",object,0,0),Ok(0));
-            assert_eq!(call(&reg,&mut m,PRIVATE,"SetStagingBufferSize",object,0,0),Err(LIMIT));
+            let scratch = m.map_heap_allocation(PROCESS_HEAP, 64).unwrap();
+            m.write_bytes(scratch, &CIV_FACTORY).unwrap();
+            let out = scratch + 32;
+            let hr = call(&reg, &mut m, DLL, "DStorageGetFactory", scratch, out, 0).unwrap();
+            if !enabled {
+                assert_eq!(hr, E_NOINTERFACE);
+                assert_eq!(m.read_u64(out).unwrap(), 0);
+                continue;
+            }
+            assert_eq!(hr, 0);
+            let object = m.read_u64(out).unwrap();
+            let table = m.read_u64(object).unwrap();
+            for slot in 0..9 {
+                assert_ne!(m.read_u64(table + slot * 8).unwrap(), 0);
+            }
+            assert_eq!(
+                call(
+                    &reg,
+                    &mut m,
+                    PRIVATE,
+                    "SetStagingBufferSize",
+                    object,
+                    CIV_DEFAULT as u64,
+                    0
+                ),
+                Ok(0)
+            );
+            assert_eq!(
+                call(&reg, &mut m, PRIVATE, "FactorySlot3", object, 0, 0),
+                Err(LIMIT)
+            );
+            assert_eq!(
+                call(
+                    &reg,
+                    &mut m,
+                    PRIVATE,
+                    "StorageQueryInterface",
+                    object,
+                    scratch,
+                    out
+                ),
+                Ok(0)
+            );
+            assert_eq!(m.read_u64(out).unwrap(), object);
+            m.write_bytes(scratch, &[0xff; 16]).unwrap();
+            assert_eq!(
+                call(&reg, &mut m, DLL, "DStorageGetFactory", scratch, out, 0),
+                Ok(E_NOINTERFACE)
+            );
+            assert_eq!(m.read_u64(out).unwrap(), 0);
+            assert_eq!(
+                call(&reg, &mut m, PRIVATE, "StorageRelease", object, 0, 0),
+                Ok(1)
+            );
+            assert_eq!(
+                call(&reg, &mut m, PRIVATE, "StorageRelease", object, 0, 0),
+                Ok(0)
+            );
+            assert_eq!(
+                call(&reg, &mut m, PRIVATE, "SetStagingBufferSize", object, 0, 0),
+                Err(LIMIT)
+            );
         }
     }
 }
 
-
 mod phoenix_storage_batch {
-    use super::*;
     use super::super::events::{EVENT_MODIFY_STATE, Waitable};
     use super::super::{GuestObject, ServicesState};
+    use super::*;
     use crate::imports::Win64Args;
     use std::collections::{BTreeMap, VecDeque};
     use std::sync::mpsc::{self, Receiver, SyncSender};
@@ -809,7 +1170,10 @@ mod phoenix_storage_batch {
                 reserve_input(&mut self.scratch, self.input)?;
                 io.input_growths = u64::from(self.scratch.capacity() > previous_capacity);
                 let start = Instant::now();
-                let result = self.source.read_at(self.offset, &mut self.scratch).map_err(|_| ());
+                let result = self
+                    .source
+                    .read_at(self.offset, &mut self.scratch)
+                    .map_err(|_| ());
                 io.read_time = start.elapsed();
                 result?;
                 io.read_bytes = self.input as u64;
@@ -817,8 +1181,9 @@ mod phoenix_storage_batch {
                     return Ok(FileData::Plain);
                 }
                 let start = Instant::now();
-                let result = crate::zlib::decompress_zlib_exact(&self.scratch, self.output, MAX_COPY)
-                    .map_err(|_| ());
+                let result =
+                    crate::zlib::decompress_zlib_exact(&self.scratch, self.output, MAX_COPY)
+                        .map_err(|_| ());
                 io.decode_time = start.elapsed();
                 if let Ok(data) = &result {
                     io.decoded_bytes = data.len() as u64;
@@ -929,7 +1294,11 @@ mod phoenix_storage_batch {
         Ok(())
     }
 
-    struct Status { refs: u32, identity: [u8;16], values: Vec<u64> }
+    struct Status {
+        refs: u32,
+        identity: [u8; 16],
+        values: Vec<u64>,
+    }
 
     // PHOENIX_STREAM_BATCH_V1: a request owns its file backing until it is
     // completed/cancelled. The destination is validated again at submission.
@@ -946,7 +1315,9 @@ mod phoenix_storage_batch {
         tag: u64,
     }
     impl Transfer {
-        fn cost(&self) -> usize { PENDING_REQUEST_BYTES }
+        fn cost(&self) -> usize {
+            PENDING_REQUEST_BYTES
+        }
         fn execute(&self, m: &mut GuestMemory, input: &mut Vec<u8>) -> Result<(), ()> {
             m.validate_access(self.destination, self.output, "write")
                 .map_err(|_| ())?;
@@ -982,22 +1353,36 @@ mod phoenix_storage_batch {
         SetEvent(Arc<Mutex<Waitable>>),
     }
 
-    fn retain_event(service: &ServicesState, handle: u64) -> Result<Arc<Mutex<Waitable>>, ExitReason> {
+    fn retain_event(
+        service: &ServicesState,
+        handle: u64,
+    ) -> Result<Arc<Mutex<Waitable>>, ExitReason> {
         let objects = service.objects.lock().expect("guest object state");
         let Some(GuestObject::Waitable { state, access }) = objects.handles.get(&handle) else {
             return Err(LIMIT);
         };
         if access & EVENT_MODIFY_STATE == 0
-            || !matches!(&*state.lock().expect("guest waitable state"), Waitable::Event { .. })
+            || !matches!(
+                &*state.lock().expect("guest waitable state"),
+                Waitable::Event { .. }
+            )
         {
             return Err(LIMIT);
         }
         Ok(Arc::clone(state))
     }
     pub(super) struct Lane {
-        refs: u32, identity: [u8;16], capacity: usize, memory_source: bool,
-        priority: i8, name: u64, options: u64,
-        closed: bool, commands: VecDeque<Command>, bytes: usize, first_failure: u64,
+        refs: u32,
+        identity: [u8; 16],
+        capacity: usize,
+        memory_source: bool,
+        priority: i8,
+        name: u64,
+        options: u64,
+        closed: bool,
+        commands: VecDeque<Command>,
+        bytes: usize,
+        first_failure: u64,
     }
     impl Lane {
         fn auto_threshold(&self) -> Option<usize> {
@@ -1025,13 +1410,18 @@ mod phoenix_storage_batch {
             match self.file_workers {
                 FileWorkerConfig::Inline => Ok(()),
                 FileWorkerConfig::Invalid => {
-                    eprintln!("[DS-CONFIG] XENORA_DS_FILE_WORKERS must be between 0 and {MAX_FILE_WORKERS}");
+                    eprintln!(
+                        "[DS-CONFIG] XENORA_DS_FILE_WORKERS must be between 0 and {MAX_FILE_WORKERS}"
+                    );
                     Err(CIV_INVALIDARG)
                 }
                 FileWorkerConfig::Parallel(count) => {
                     if self.workers.is_none() {
                         self.workers = Some(FileWorkers::new(count).map_err(|error| {
-                            eprintln!("[DS-WORKER] could not start a file worker: {}", error.kind());
+                            eprintln!(
+                                "[DS-WORKER] could not start a file worker: {}",
+                                error.kind()
+                            );
                             E_OUTOFMEMORY
                         })?);
                     }
@@ -1041,85 +1431,155 @@ mod phoenix_storage_batch {
         }
     }
 
-    fn overlaps(a:u64,n:u64,b:u64,k:u64)->bool {
-        match (a.checked_add(n),b.checked_add(k)) {
-            (Some(ae),Some(be)) => a<be && b<ae,
+    fn overlaps(a: u64, n: u64, b: u64, k: u64) -> bool {
+        match (a.checked_add(n), b.checked_add(k)) {
+            (Some(ae), Some(be)) => a < be && b < ae,
             _ => true,
         }
     }
-    pub(super) fn range_free(f:&Factory, base:u64, size:u64)->bool {
+    pub(super) fn range_free(f: &Factory, base: u64, size: u64) -> bool {
         base.checked_add(size).is_some()
-            && (f.address == 0 || !overlaps(base,size,f.address,f.span))
-            && !f.files.keys().any(|&p| overlaps(base,size,p,CVII_FILE_SPAN as u64))
-            && !f.storage_batch.statuses.keys().any(|&p| overlaps(base,size,p,STATUS_SPAN as u64))
-            && !f.storage_batch.queues.keys().any(|&p| overlaps(base,size,p,QUEUE_SPAN as u64))
+            && (f.address == 0 || !overlaps(base, size, f.address, f.span))
+            && !f
+                .files
+                .keys()
+                .any(|&p| overlaps(base, size, p, CVII_FILE_SPAN as u64))
+            && !f
+                .storage_batch
+                .statuses
+                .keys()
+                .any(|&p| overlaps(base, size, p, STATUS_SPAN as u64))
+            && !f
+                .storage_batch
+                .queues
+                .keys()
+                .any(|&p| overlaps(base, size, p, QUEUE_SPAN as u64))
     }
-    fn configured_id(var:&str)->Option<[u8;16]> {
-        let s=std::env::var(var).ok()?;
-        if s.len()!=32 || !s.is_ascii() { return None; }
-        let mut b=[0u8;16];
-        for (i,x) in b.iter_mut().enumerate() { *x=u8::from_str_radix(&s[i*2..i*2+2],16).ok()?; }
+    fn configured_id(var: &str) -> Option<[u8; 16]> {
+        let s = std::env::var(var).ok()?;
+        if s.len() != 32 || !s.is_ascii() {
+            return None;
+        }
+        let mut b = [0u8; 16];
+        for (i, x) in b.iter_mut().enumerate() {
+            *x = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).ok()?;
+        }
         Some(b)
     }
-    fn admitted(id:[u8;16],var:&str)->bool {
-        id==UNKNOWN || configured_id(var)==Some(id)
+    fn admitted(id: [u8; 16], var: &str) -> bool {
+        id == UNKNOWN || configured_id(var) == Some(id)
     }
-    fn read(m:&GuestMemory,p:u64,b:&mut[u8])->Result<(),ExitReason>{m.read_bytes(p,b).map_err(ExitReason::MemoryFault)}
-    fn q(b:&[u8],p:usize)->u64 { u64::from_le_bytes(b[p..p+8].try_into().unwrap()) }
-    fn w(b:&[u8],p:usize)->u32 { u32::from_le_bytes(b[p..p+4].try_into().unwrap()) }
-    fn publish(m:&mut GuestMemory,out:u64,entries:&[u64])->Result<Option<u64>,ExitReason>{
-        let span=8+8*entries.len();
-        let p=match m.map_heap_allocation(PROCESS_HEAP,span){Ok(p)=>p,Err(_)=>return Ok(None)};
-        let mut b=vec![0u8;span];
-        b[..8].copy_from_slice(&(p+8).to_le_bytes());
-        for (dst,v) in b[8..].chunks_exact_mut(8).zip(entries){dst.copy_from_slice(&v.to_le_bytes());}
-        let result=m.write_bytes(p,&b).and_then(|_|m.write_u64(out,p));
-        if let Err(e)=result {m.release_heap_allocation(PROCESS_HEAP,p);return Err(ExitReason::MemoryFault(e));}
+    fn read(m: &GuestMemory, p: u64, b: &mut [u8]) -> Result<(), ExitReason> {
+        m.read_bytes(p, b).map_err(ExitReason::MemoryFault)
+    }
+    fn q(b: &[u8], p: usize) -> u64 {
+        u64::from_le_bytes(b[p..p + 8].try_into().unwrap())
+    }
+    fn w(b: &[u8], p: usize) -> u32 {
+        u32::from_le_bytes(b[p..p + 4].try_into().unwrap())
+    }
+    fn publish(m: &mut GuestMemory, out: u64, entries: &[u64]) -> Result<Option<u64>, ExitReason> {
+        let span = 8 + 8 * entries.len();
+        let p = match m.map_heap_allocation(PROCESS_HEAP, span) {
+            Ok(p) => p,
+            Err(_) => return Ok(None),
+        };
+        let mut b = vec![0u8; span];
+        b[..8].copy_from_slice(&(p + 8).to_le_bytes());
+        for (dst, v) in b[8..].chunks_exact_mut(8).zip(entries) {
+            dst.copy_from_slice(&v.to_le_bytes());
+        }
+        let result = m.write_bytes(p, &b).and_then(|_| m.write_u64(out, p));
+        if let Err(e) = result {
+            m.release_heap_allocation(PROCESS_HEAP, p);
+            return Err(ExitReason::MemoryFault(e));
+        }
         Ok(Some(p))
     }
-    pub(super) fn create_status(shared:&Arc<Mutex<Factory>>,a:&Win64Args,m:&mut GuestMemory,entries:&[u64;5])->Result<u64,ExitReason>{
-        let mut f=shared.lock().expect("storage factory"); live(&f,a.rcx)?;
-        let out=a.get(4,m).map_err(ExitReason::MemoryFault)?;
-        if out==0{return Ok(E_POINTER)}
-        let requested=if a.r9==0 {None}else{Some(iid(m,a.r9)?)};
-        output(m,out,&f)?;m.write_u64(out,0).map_err(ExitReason::MemoryFault)?;
-        let Some(identity)=requested else{return Ok(E_POINTER)};
-        if !admitted(identity,"XENORA_DS_STATUS_IID_BYTES") {
-            eprintln!("[DS-BATCH] unverified status IID={identity:02x?}");return Ok(E_NOINTERFACE)
+    pub(super) fn create_status(
+        shared: &Arc<Mutex<Factory>>,
+        a: &Win64Args,
+        m: &mut GuestMemory,
+        entries: &[u64; 5],
+    ) -> Result<u64, ExitReason> {
+        let mut f = shared.lock().expect("storage factory");
+        live(&f, a.rcx)?;
+        let out = a.get(4, m).map_err(ExitReason::MemoryFault)?;
+        if out == 0 {
+            return Ok(E_POINTER);
         }
-        if !(1..=MAX_STATUS as u64).contains(&a.rdx){return Ok(CIV_INVALIDARG)}
+        let requested = if a.r9 == 0 { None } else { Some(iid(m, a.r9)?) };
+        output(m, out, &f)?;
+        m.write_u64(out, 0).map_err(ExitReason::MemoryFault)?;
+        let Some(identity) = requested else {
+            return Ok(E_POINTER);
+        };
+        if !admitted(identity, "XENORA_DS_STATUS_IID_BYTES") {
+            eprintln!("[DS-BATCH] unverified status IID={identity:02x?}");
+            return Ok(E_NOINTERFACE);
+        }
+        if !(1..=MAX_STATUS as u64).contains(&a.rdx) {
+            return Ok(CIV_INVALIDARG);
+        }
         if f.storage_batch.statuses.len() >= MAX_LIVE_STATUS_ARRAYS {
-        eprintln!(
-            "[DS-LIMIT] status arrays={} limit={MAX_LIVE_STATUS_ARRAYS}",
-            f.storage_batch.statuses.len()
-        );
-        return Ok(E_OUTOFMEMORY);
-    }
-        let Some(p)=publish(m,out,entries)? else{return Ok(E_OUTOFMEMORY)};
-        f.storage_batch.statuses.insert(p,Status{refs:1,identity,values:vec![0;a.rdx as usize]});
-        eprintln!("[DS-BATCH] status array={p:#x} capacity={}",a.rdx);Ok(0)
-    }
-    pub(super) fn create_queue(shared:&Arc<Mutex<Factory>>,a:&Win64Args,m:&mut GuestMemory,entries:&[u64;14],extended:bool)->Result<u64,ExitReason>{
-        let mut f=shared.lock().expect("storage factory"); live(&f,a.rcx)?;
-        if a.r9==0{return Ok(E_POINTER)}
-        let requested=if a.r8==0{None}else{Some(iid(m,a.r8)?)};
-        let mut b=[0u8;32];
-        if a.rdx!=0{read(m,a.rdx,&mut b[..if extended{32}else{24}])?;}
-        output(m,a.r9,&f)?;m.write_u64(a.r9,0).map_err(ExitReason::MemoryFault)?;
-        let Some(identity)=requested else{return Ok(E_POINTER)};
-        if a.rdx==0{return Ok(E_POINTER)}
-        if !admitted(identity,"XENORA_DS_QUEUE_IID_BYTES") {
-            eprintln!("[DS-BATCH] unverified queue IID={identity:02x?}");return Ok(E_NOINTERFACE)
+            eprintln!(
+                "[DS-LIMIT] status arrays={} limit={MAX_LIVE_STATUS_ARRAYS}",
+                f.storage_batch.statuses.len()
+            );
+            return Ok(E_OUTOFMEMORY);
         }
-        let cap=u16::from_le_bytes(b[8..10].try_into().unwrap()) as usize;
-        let priority=b[10] as i8;
-        let options=q(&b,24);
+        let Some(p) = publish(m, out, entries)? else {
+            return Ok(E_OUTOFMEMORY);
+        };
+        f.storage_batch.statuses.insert(
+            p,
+            Status {
+                refs: 1,
+                identity,
+                values: vec![0; a.rdx as usize],
+            },
+        );
+        eprintln!("[DS-BATCH] status array={p:#x} capacity={}", a.rdx);
+        Ok(0)
+    }
+    pub(super) fn create_queue(
+        shared: &Arc<Mutex<Factory>>,
+        a: &Win64Args,
+        m: &mut GuestMemory,
+        entries: &[u64; 14],
+        extended: bool,
+    ) -> Result<u64, ExitReason> {
+        let mut f = shared.lock().expect("storage factory");
+        live(&f, a.rcx)?;
+        if a.r9 == 0 {
+            return Ok(E_POINTER);
+        }
+        let requested = if a.r8 == 0 { None } else { Some(iid(m, a.r8)?) };
+        let mut b = [0u8; 32];
+        if a.rdx != 0 {
+            read(m, a.rdx, &mut b[..if extended { 32 } else { 24 }])?;
+        }
+        output(m, a.r9, &f)?;
+        m.write_u64(a.r9, 0).map_err(ExitReason::MemoryFault)?;
+        let Some(identity) = requested else {
+            return Ok(E_POINTER);
+        };
+        if a.rdx == 0 {
+            return Ok(E_POINTER);
+        }
+        if !admitted(identity, "XENORA_DS_QUEUE_IID_BYTES") {
+            eprintln!("[DS-BATCH] unverified queue IID={identity:02x?}");
+            return Ok(E_NOINTERFACE);
+        }
+        let cap = u16::from_le_bytes(b[8..10].try_into().unwrap()) as usize;
+        let priority = b[10] as i8;
+        let options = q(&b, 24);
         eprintln!(
             "[DS-QUEUE-DESC] source={} capacity={cap} priority={priority} options={options:#x} extended={extended}",
-            q(&b,0)
+            q(&b, 0)
         );
 
-        if q(&b,0)>1 {
+        if q(&b, 0) > 1 {
             eprintln!("[DS-QUEUE-REJECT] source type");
             return Ok(CIV_INVALIDARG);
         }
@@ -1139,33 +1599,71 @@ mod phoenix_storage_batch {
             return Ok(CIV_INVALIDARG);
         }
         if f.storage_batch.queues.len() >= MAX_LIVE_QUEUES {
-        eprintln!(
-            "[DS-LIMIT] live queues={} limit={MAX_LIVE_QUEUES}",
-            f.storage_batch.queues.len()
-        );
-        return Ok(E_OUTOFMEMORY);
-    }
+            eprintln!(
+                "[DS-LIMIT] live queues={} limit={MAX_LIVE_QUEUES}",
+                f.storage_batch.queues.len()
+            );
+            return Ok(E_OUTOFMEMORY);
+        }
         if q(&b, 0) == 0 {
             if let Err(hr) = f.storage_batch.prepare_file_workers() {
                 return Ok(hr);
             }
         }
-        let Some(p) = publish(m,a.r9,entries)? else {
-        eprintln!("[DS-LIMIT] queue guest heap allocation failed");
-        return Ok(E_OUTOFMEMORY);
-    };
-        f.storage_batch.queues.insert(p,Lane{refs:1,identity,capacity:cap,memory_source:q(&b,0)==1,priority,name:q(&b,16),options,closed:false,commands:VecDeque::new(),bytes:0,first_failure:0});
-        eprintln!("[DS-BATCH] queue={p:#x} source={} cap={cap} priority={priority} options={options:#x}",q(&b,0));Ok(0)
+        let Some(p) = publish(m, a.r9, entries)? else {
+            eprintln!("[DS-LIMIT] queue guest heap allocation failed");
+            return Ok(E_OUTOFMEMORY);
+        };
+        f.storage_batch.queues.insert(
+            p,
+            Lane {
+                refs: 1,
+                identity,
+                capacity: cap,
+                memory_source: q(&b, 0) == 1,
+                priority,
+                name: q(&b, 16),
+                options,
+                closed: false,
+                commands: VecDeque::new(),
+                bytes: 0,
+                first_failure: 0,
+            },
+        );
+        eprintln!(
+            "[DS-BATCH] queue={p:#x} source={} cap={cap} priority={priority} options={options:#x}",
+            q(&b, 0)
+        );
+        Ok(0)
     }
-    fn drop_status(f:&mut Factory,m:&mut GuestMemory,p:u64)->Result<u64,ExitReason>{
-        let st=f.storage_batch.statuses.get_mut(&p).ok_or(LIMIT)?;
-        st.refs=st.refs.checked_sub(1).ok_or(LIMIT)?;let n=st.refs;
-        if n==0 {f.storage_batch.statuses.remove(&p);if !m.release_heap_allocation(PROCESS_HEAP,p){return Err(LIMIT)}}
+    fn drop_status(f: &mut Factory, m: &mut GuestMemory, p: u64) -> Result<u64, ExitReason> {
+        let st = f.storage_batch.statuses.get_mut(&p).ok_or(LIMIT)?;
+        st.refs = st.refs.checked_sub(1).ok_or(LIMIT)?;
+        let n = st.refs;
+        if n == 0 {
+            f.storage_batch.statuses.remove(&p);
+            if !m.release_heap_allocation(PROCESS_HEAP, p) {
+                return Err(LIMIT);
+            }
+        }
         Ok(n as u64)
     }
-    fn marker(f:&mut Factory,m:&mut GuestMemory,p:u64,index:usize,hr:u64)->Result<(),ExitReason>{
-        *f.storage_batch.statuses.get_mut(&p).ok_or(LIMIT)?.values.get_mut(index).ok_or(LIMIT)?=hr;
-        drop_status(f,m,p)?;Ok(())
+    fn marker(
+        f: &mut Factory,
+        m: &mut GuestMemory,
+        p: u64,
+        index: usize,
+        hr: u64,
+    ) -> Result<(), ExitReason> {
+        *f.storage_batch
+            .statuses
+            .get_mut(&p)
+            .ok_or(LIMIT)?
+            .values
+            .get_mut(index)
+            .ok_or(LIMIT)? = hr;
+        drop_status(f, m, p)?;
+        Ok(())
     }
     #[derive(Default)]
     struct DrainStats {
@@ -1240,7 +1738,8 @@ mod phoenix_storage_batch {
                         }
                         stats.widest_batch = stats.widest_batch.max(batch.len());
                         let results = workers.read_batch(&batch, &mut worker_inputs);
-                        for (index, (transfer, result)) in batch.drain(..).zip(results).enumerate() {
+                        for (index, (transfer, result)) in batch.drain(..).zip(results).enumerate()
+                        {
                             let result = result.and_then(|prepared| {
                                 stats.worker_jobs += 1;
                                 stats.io.add(prepared.io);
@@ -1260,7 +1759,8 @@ mod phoenix_storage_batch {
                             stats.completion(p, &transfer, result, &mut hr);
                         }
                     } else {
-                        let result = if range_free(f, transfer.destination, transfer.output as u64) {
+                        let result = if range_free(f, transfer.destination, transfer.output as u64)
+                        {
                             transfer.execute(m, &mut input)
                         } else {
                             Err(())
@@ -1307,7 +1807,11 @@ mod phoenix_storage_batch {
         }
         // Preserve failures across submits until a status marker consumes them.
         if !abort {
-            f.storage_batch.queues.get_mut(&p).ok_or(LIMIT)?.first_failure = hr;
+            f.storage_batch
+                .queues
+                .get_mut(&p)
+                .ok_or(LIMIT)?
+                .first_failure = hr;
         }
         Ok(())
     }
@@ -1338,9 +1842,12 @@ mod phoenix_storage_batch {
         if !range_free(f, output, info.len() as u64) {
             return Err(LIMIT);
         }
-        memory.validate_access(output, info.len(), "write")
+        memory
+            .validate_access(output, info.len(), "write")
             .map_err(ExitReason::MemoryFault)?;
-        memory.write_bytes(output, info).map_err(ExitReason::MemoryFault)?;
+        memory
+            .write_bytes(output, info)
+            .map_err(ExitReason::MemoryFault)?;
         Ok(0)
     }
 
@@ -1351,41 +1858,104 @@ mod phoenix_storage_batch {
         service: &ServicesState,
     ) -> Result<(), ExitReason> {
         let lane = f.storage_batch.queues.get(&p).ok_or(LIMIT)?;
-        if lane.auto_threshold().is_some_and(|threshold| lane.commands.len() >= threshold) {
+        if lane
+            .auto_threshold()
+            .is_some_and(|threshold| lane.commands.len() >= threshold)
+        {
             drain(f, m, p, false, service)?;
         }
         Ok(())
     }
-    fn query_identity(f:&mut Factory,a:&Win64Args,m:&mut GuestMemory,identity:[u8;16],status:bool)->Result<u64,ExitReason>{
-        if a.r8==0{return Ok(E_POINTER)}
-        let requested=if a.rdx==0{None}else{Some(iid(m,a.rdx)?)};
-        output(m,a.r8,f)?;m.write_u64(a.r8,0).map_err(ExitReason::MemoryFault)?;
-        let Some(id)=requested else{return Ok(E_POINTER)};
-        if id!=UNKNOWN && id!=identity{return Ok(E_NOINTERFACE)}
-        let refs=if status{&mut f.storage_batch.statuses.get_mut(&a.rcx).ok_or(LIMIT)?.refs}else{&mut f.storage_batch.queues.get_mut(&a.rcx).ok_or(LIMIT)?.refs};
-        *refs=refs.checked_add(1).ok_or(LIMIT)?;
-        m.write_u64(a.r8,a.rcx).map_err(ExitReason::MemoryFault)?;Ok(0)
+    fn query_identity(
+        f: &mut Factory,
+        a: &Win64Args,
+        m: &mut GuestMemory,
+        identity: [u8; 16],
+        status: bool,
+    ) -> Result<u64, ExitReason> {
+        if a.r8 == 0 {
+            return Ok(E_POINTER);
+        }
+        let requested = if a.rdx == 0 {
+            None
+        } else {
+            Some(iid(m, a.rdx)?)
+        };
+        output(m, a.r8, f)?;
+        m.write_u64(a.r8, 0).map_err(ExitReason::MemoryFault)?;
+        let Some(id) = requested else {
+            return Ok(E_POINTER);
+        };
+        if id != UNKNOWN && id != identity {
+            return Ok(E_NOINTERFACE);
+        }
+        let refs = if status {
+            &mut f.storage_batch.statuses.get_mut(&a.rcx).ok_or(LIMIT)?.refs
+        } else {
+            &mut f.storage_batch.queues.get_mut(&a.rcx).ok_or(LIMIT)?.refs
+        };
+        *refs = refs.checked_add(1).ok_or(LIMIT)?;
+        m.write_u64(a.r8, a.rcx).map_err(ExitReason::MemoryFault)?;
+        Ok(0)
     }
-    pub(super) fn register(reg:&mut ImportRegistry,shared:&Arc<Mutex<Factory>>, state:&Arc<super::super::ServicesState>)->([u64;5],[u64;14]){
-        let sn=["StatusQI","StatusAddRef","StatusRelease","StatusIsComplete","StatusGetHResult"];
-        for (slot,name) in sn.into_iter().enumerate(){
-            let shared=Arc::clone(shared);
-            reg.register_with_status(PRIVATE,name,ServiceStatus::Partial,move|a,_,m|{
-                let mut f=shared.lock().expect("storage factory");
-                let st=f.storage_batch.statuses.get_mut(&a.rcx).ok_or(LIMIT)?;
+    pub(super) fn register(
+        reg: &mut ImportRegistry,
+        shared: &Arc<Mutex<Factory>>,
+        state: &Arc<super::super::ServicesState>,
+    ) -> ([u64; 5], [u64; 14]) {
+        let sn = [
+            "StatusQI",
+            "StatusAddRef",
+            "StatusRelease",
+            "StatusIsComplete",
+            "StatusGetHResult",
+        ];
+        for (slot, name) in sn.into_iter().enumerate() {
+            let shared = Arc::clone(shared);
+            reg.register_with_status(PRIVATE, name, ServiceStatus::Partial, move |a, _, m| {
+                let mut f = shared.lock().expect("storage factory");
+                let st = f.storage_batch.statuses.get_mut(&a.rcx).ok_or(LIMIT)?;
                 match slot {
-                    0=>{let id=st.identity;query_identity(&mut f,a,m,id,true)},
-                    1=>{st.refs=st.refs.checked_add(1).ok_or(LIMIT)?;Ok(st.refs as u64)},
-                    2=>drop_status(&mut f,m,a.rcx),
-                    3|4=>{let hr=*st.values.get(a.rdx as usize).ok_or(LIMIT)?;Ok(if slot==3{u64::from(hr!=PENDING)}else{hr})},
-                    _=>Err(LIMIT)
+                    0 => {
+                        let id = st.identity;
+                        query_identity(&mut f, a, m, id, true)
+                    }
+                    1 => {
+                        st.refs = st.refs.checked_add(1).ok_or(LIMIT)?;
+                        Ok(st.refs as u64)
+                    }
+                    2 => drop_status(&mut f, m, a.rcx),
+                    3 | 4 => {
+                        let hr = *st.values.get(a.rdx as usize).ok_or(LIMIT)?;
+                        Ok(if slot == 3 {
+                            u64::from(hr != PENDING)
+                        } else {
+                            hr
+                        })
+                    }
+                    _ => Err(LIMIT),
                 }
             });
         }
-        let qn=["QueueQI","QueueAddRef","QueueRelease","QueueEnqueueRequest","QueueEnqueueStatus","QueueSignal","QueueSubmit","QueueCancel","QueueClose","QueueErrorEvent","QueueErrorRecord","QueueQuery","QueueSetEvent","QueueQuery1"];
-        for (slot,name) in qn.into_iter().enumerate(){
-            let shared=Arc::clone(shared);
-            let service=Arc::clone(state);
+        let qn = [
+            "QueueQI",
+            "QueueAddRef",
+            "QueueRelease",
+            "QueueEnqueueRequest",
+            "QueueEnqueueStatus",
+            "QueueSignal",
+            "QueueSubmit",
+            "QueueCancel",
+            "QueueClose",
+            "QueueErrorEvent",
+            "QueueErrorRecord",
+            "QueueQuery",
+            "QueueSetEvent",
+            "QueueQuery1",
+        ];
+        for (slot, name) in qn.into_iter().enumerate() {
+            let shared = Arc::clone(shared);
+            let service = Arc::clone(state);
             reg.register_with_status(PRIVATE,name,ServiceStatus::Partial,move|a,_,m|{
                 let mut f=shared.lock().expect("storage factory");
                 if matches!(slot, 11 | 13) {
@@ -1489,11 +2059,13 @@ mod phoenix_storage_batch {
                 }
             });
         }
-        let expose=|name:&str|reg.dynamic_trampolines().expose(reg.service_index(PRIVATE,name).expect("storage method"));
-        (sn.map(expose),qn.map(expose))
+        let expose = |name: &str| {
+            reg.dynamic_trampolines()
+                .expose(reg.service_index(PRIVATE, name).expect("storage method"))
+        };
+        (sn.map(expose), qn.map(expose))
     }
 }
-
 
 #[cfg(test)]
 mod phoenix_storage_batch_tests {
@@ -1503,81 +2075,85 @@ mod phoenix_storage_batch_tests {
     fn phoenix_storage_batch_many_queues() {
         let mut reg = ImportRegistry::new();
         register_impl(
-            &mut reg, true,
-            Arc::new(super::super::ServicesState::new(
-                Arc::new(super::super::MockClock::new(0))
-            ))
+            &mut reg,
+            true,
+            Arc::new(super::super::ServicesState::new(Arc::new(
+                super::super::MockClock::new(0),
+            ))),
         );
 
         let mut m = GuestMemory::new();
-        let p = m.map_heap_allocation(PROCESS_HEAP,4096).unwrap();
+        let p = m.map_heap_allocation(PROCESS_HEAP, 4096).unwrap();
 
-        let invoke = |m: &mut GuestMemory,
-                      dll: &str, name: &str,
-                      rcx: u64, rdx: u64, r8: u64, r9: u64| {
-            let b = reg.binding(dll,name).unwrap();
-            (b.handler)(
-                &Win64Args {
-                    rcx,rdx,r8,r9,rsp:p+0x300
-                },
-                &mut CpuState::new(0,0),m
-            )
-        };
+        let invoke =
+            |m: &mut GuestMemory, dll: &str, name: &str, rcx: u64, rdx: u64, r8: u64, r9: u64| {
+                let b = reg.binding(dll, name).unwrap();
+                (b.handler)(
+                    &Win64Args {
+                        rcx,
+                        rdx,
+                        r8,
+                        r9,
+                        rsp: p + 0x300,
+                    },
+                    &mut CpuState::new(0, 0),
+                    m,
+                )
+            };
 
-        m.write_bytes(p,&UNKNOWN).unwrap();
+        m.write_bytes(p, &UNKNOWN).unwrap();
 
         assert_eq!(
-            invoke(&mut m,DLL,"DStorageGetFactory",p,p+64,0,0),
+            invoke(&mut m, DLL, "DStorageGetFactory", p, p + 64, 0, 0),
             Ok(0)
         );
 
-        let f = m.read_u64(p+64).unwrap();
+        let f = m.read_u64(p + 64).unwrap();
 
-        let mut desc = [0u8;32];
+        let mut desc = [0u8; 32];
         desc[0..8].copy_from_slice(&1u64.to_le_bytes());
         desc[8..10].copy_from_slice(&8192u16.to_le_bytes());
         desc[24..32].copy_from_slice(&1u64.to_le_bytes());
 
-        m.write_bytes(p+128,&desc).unwrap();
+        m.write_bytes(p + 128, &desc).unwrap();
 
         let mut queues = Vec::new();
 
         for _ in 0..64 {
             assert_eq!(
-                invoke(&mut m,PRIVATE,"FactorySlot10",f,p+128,p,p+80),
+                invoke(&mut m, PRIVATE, "FactorySlot10", f, p + 128, p, p + 80),
                 Ok(0)
             );
-            let handle = m.read_u64(p+80).unwrap();
-            assert_ne!(handle,0);
+            let handle = m.read_u64(p + 80).unwrap();
+            assert_ne!(handle, 0);
             assert!(!queues.contains(&handle));
             queues.push(handle);
         }
 
         assert_eq!(
-            invoke(&mut m,PRIVATE,"FactorySlot10",f,p+128,p,p+80),
+            invoke(&mut m, PRIVATE, "FactorySlot10", f, p + 128, p, p + 80),
             Ok(E_OUTOFMEMORY)
         );
 
         for handle in queues {
             assert_eq!(
-                invoke(&mut m,PRIVATE,"QueueRelease",handle,0,0,0),
+                invoke(&mut m, PRIVATE, "QueueRelease", handle, 0, 0, 0),
                 Ok(0)
             );
         }
 
         assert_eq!(
-            invoke(&mut m,PRIVATE,"FactorySlot10",f,p+128,p,p+80),
+            invoke(&mut m, PRIVATE, "FactorySlot10", f, p + 128, p, p + 80),
             Ok(0)
         );
 
-        let handle = m.read_u64(p+80).unwrap();
+        let handle = m.read_u64(p + 80).unwrap();
 
         assert_eq!(
-            invoke(&mut m,PRIVATE,"QueueRelease",handle,0,0,0),
+            invoke(&mut m, PRIVATE, "QueueRelease", handle, 0, 0, 0),
             Ok(0)
         );
     }
-
 
     #[test]
     fn guest_queue_query_checks_the_whole_output_and_legacy_file_descriptor() {
@@ -1590,20 +2166,21 @@ mod phoenix_storage_batch_tests {
         register_impl(&mut registry, true, state);
         let mut memory = GuestMemory::new();
         let base = memory.map_heap_allocation(PROCESS_HEAP, 4096).unwrap();
-        let invoke = |memory: &mut GuestMemory, module: &str, method: &str, [rcx, rdx, r8, r9]: [u64; 4]| {
-            let handler = &registry.binding(module, method).unwrap().handler;
-            handler(
-                &Win64Args {
-                    rcx,
-                    rdx,
-                    r8,
-                    r9,
-                    rsp: base + 0x300,
-                },
-                &mut CpuState::new(0, 0),
-                memory,
-            )
-        };
+        let invoke =
+            |memory: &mut GuestMemory, module: &str, method: &str, [rcx, rdx, r8, r9]: [u64; 4]| {
+                let handler = &registry.binding(module, method).unwrap().handler;
+                handler(
+                    &Win64Args {
+                        rcx,
+                        rdx,
+                        r8,
+                        r9,
+                        rsp: base + 0x300,
+                    },
+                    &mut CpuState::new(0, 0),
+                    memory,
+                )
+            };
 
         memory.write_bytes(base, &UNKNOWN).unwrap();
         assert_eq!(
@@ -1671,43 +2248,96 @@ mod phoenix_storage_batch_tests {
 
     #[test]
     fn phoenix_v2_large_queue_metadata() {
-        let state = Arc::new(super::super::ServicesState::new(Arc::new(super::super::MockClock::new(0))));
+        let state = Arc::new(super::super::ServicesState::new(Arc::new(
+            super::super::MockClock::new(0),
+        )));
         let mut reg = ImportRegistry::new();
         register_impl(&mut reg, true, state);
         let mut m = GuestMemory::new();
         let p = m.map_heap_allocation(PROCESS_HEAP, 256 * 1024).unwrap();
-        let run = |m: &mut GuestMemory, dll: &str, name: &str, args: [u64;4]| {
-            let b = reg.binding(dll,name).unwrap();
-            (b.handler)(&Win64Args {rcx:args[0],rdx:args[1],r8:args[2],r9:args[3],rsp:p+0x500},&mut CpuState::new(0,0),m)
+        let run = |m: &mut GuestMemory, dll: &str, name: &str, args: [u64; 4]| {
+            let b = reg.binding(dll, name).unwrap();
+            (b.handler)(
+                &Win64Args {
+                    rcx: args[0],
+                    rdx: args[1],
+                    r8: args[2],
+                    r9: args[3],
+                    rsp: p + 0x500,
+                },
+                &mut CpuState::new(0, 0),
+                m,
+            )
         };
-        m.write_bytes(p,&UNKNOWN).unwrap();
-        assert_eq!(run(&mut m,DLL,"DStorageGetFactory",[p,p+64,0,0]),Ok(0));
-        let f=m.read_u64(p+64).unwrap();
-        let mut desc=[0u8;32];
+        m.write_bytes(p, &UNKNOWN).unwrap();
+        assert_eq!(
+            run(&mut m, DLL, "DStorageGetFactory", [p, p + 64, 0, 0]),
+            Ok(0)
+        );
+        let f = m.read_u64(p + 64).unwrap();
+        let mut desc = [0u8; 32];
         desc[..8].copy_from_slice(&1u64.to_le_bytes());
         desc[8..10].copy_from_slice(&4159u16.to_le_bytes());
-        desc[24]=1; // explicit submit: never auto-drain to conceal accounting errors
-        m.write_bytes(p+128,&desc).unwrap();
-        assert_eq!(run(&mut m,PRIVATE,"FactorySlot10",[f,p+128,p,p+80]),Ok(0));
-        let queue=m.read_u64(p+80).unwrap();
-        let mut req=[0u8;72];
-        for (at,v) in [(0,1u64<<22),(8,p+0x20000),(32,p+0x10000),(56,7)] {
-            req[at..at+8].copy_from_slice(&v.to_le_bytes());
+        desc[24] = 1; // explicit submit: never auto-drain to conceal accounting errors
+        m.write_bytes(p + 128, &desc).unwrap();
+        assert_eq!(
+            run(&mut m, PRIVATE, "FactorySlot10", [f, p + 128, p, p + 80]),
+            Ok(0)
+        );
+        let queue = m.read_u64(p + 80).unwrap();
+        let mut req = [0u8; 72];
+        for (at, v) in [
+            (0, 1u64 << 22),
+            (8, p + 0x20000),
+            (32, p + 0x10000),
+            (56, 7),
+        ] {
+            req[at..at + 8].copy_from_slice(&v.to_le_bytes());
         }
         req[24..28].copy_from_slice(&65536u32.to_le_bytes());
         req[48..52].copy_from_slice(&65536u32.to_le_bytes());
-        m.write_bytes(p+0x180,&req).unwrap();
-        m.write_u32(p+0x10000,0x12345678).unwrap();
+        m.write_bytes(p + 0x180, &req).unwrap();
+        m.write_u32(p + 0x10000, 0x12345678).unwrap();
         for _ in 0..4159 {
-            assert_eq!(run(&mut m,PRIVATE,"QueueEnqueueRequest",[queue,p+0x180,0,0]),Ok(0));
+            assert_eq!(
+                run(
+                    &mut m,
+                    PRIVATE,
+                    "QueueEnqueueRequest",
+                    [queue, p + 0x180, 0, 0]
+                ),
+                Ok(0)
+            );
         }
-        assert_eq!(m.read_u32(p+0x20000).unwrap(),0);
-        assert_eq!(run(&mut m,PRIVATE,"QueueEnqueueRequest",[queue,p+0x180,0,0]),Err(LIMIT));
-        assert_eq!(run(&mut m,PRIVATE,"QueueCancel",[queue,u64::MAX,7,0]),Ok(0));
-        assert_eq!(run(&mut m,PRIVATE,"QueueEnqueueRequest",[queue,p+0x180,0,0]),Ok(0));
-        assert_eq!(run(&mut m,PRIVATE,"QueueSubmit",[queue,0,0,0]),Ok(0));
-        assert_eq!(m.read_u32(p+0x20000).unwrap(),0x12345678);
-        assert_eq!(run(&mut m,PRIVATE,"QueueRelease",[queue,0,0,0]),Ok(0));
+        assert_eq!(m.read_u32(p + 0x20000).unwrap(), 0);
+        assert_eq!(
+            run(
+                &mut m,
+                PRIVATE,
+                "QueueEnqueueRequest",
+                [queue, p + 0x180, 0, 0]
+            ),
+            Err(LIMIT)
+        );
+        assert_eq!(
+            run(&mut m, PRIVATE, "QueueCancel", [queue, u64::MAX, 7, 0]),
+            Ok(0)
+        );
+        assert_eq!(
+            run(
+                &mut m,
+                PRIVATE,
+                "QueueEnqueueRequest",
+                [queue, p + 0x180, 0, 0]
+            ),
+            Ok(0)
+        );
+        assert_eq!(run(&mut m, PRIVATE, "QueueSubmit", [queue, 0, 0, 0]), Ok(0));
+        assert_eq!(m.read_u32(p + 0x20000).unwrap(), 0x12345678);
+        assert_eq!(
+            run(&mut m, PRIVATE, "QueueRelease", [queue, 0, 0, 0]),
+            Ok(0)
+        );
     }
 
     #[cfg(unix)]
@@ -1724,19 +2354,36 @@ mod phoenix_storage_batch_tests {
 
     #[cfg(unix)]
     fn check_file_batch(config: phoenix_storage_batch::FileWorkerConfig) {
-        let state = Arc::new(super::super::ServicesState::new(Arc::new(super::super::MockClock::new(0))));
+        let state = Arc::new(super::super::ServicesState::new(Arc::new(
+            super::super::MockClock::new(0),
+        )));
         let mut reg = ImportRegistry::new();
         register_configured(&mut reg, true, Arc::clone(&state), config);
         let mut m = GuestMemory::new();
         let scratch = m.map_heap_allocation(PROCESS_HEAP, 4096).unwrap();
-        let run = |m: &mut GuestMemory, dll: &str, name: &str, args: [u64;4]| {
+        let run = |m: &mut GuestMemory, dll: &str, name: &str, args: [u64; 4]| {
             let b = reg.binding(dll, name).unwrap();
-            (b.handler)(&Win64Args { rcx: args[0], rdx: args[1], r8: args[2], r9: args[3], rsp: scratch+0x500 }, &mut CpuState::new(0,0), m)
+            (b.handler)(
+                &Win64Args {
+                    rcx: args[0],
+                    rdx: args[1],
+                    r8: args[2],
+                    r9: args[3],
+                    rsp: scratch + 0x500,
+                },
+                &mut CpuState::new(0, 0),
+                m,
+            )
         };
         let plain = b"asset-stream";
         let alternate = b"final-stream";
         let packed = crate::zlib::compress_zlib_stored(plain);
-        let name = format!("phoenix-stream-{}-{:?}.rpf", std::process::id(), std::thread::current().id()).replace(['(', ')'], "");
+        let name = format!(
+            "phoenix-stream-{}-{:?}.rpf",
+            std::process::id(),
+            std::thread::current().id()
+        )
+        .replace(['(', ')'], "");
         let path = std::env::temp_dir().join(name);
         let mut bytes = plain.to_vec();
         bytes.extend_from_slice(&packed);
@@ -1756,18 +2403,46 @@ mod phoenix_storage_batch_tests {
         let _ = std::fs::remove_file(&path);
         state.provision_asset_stream("fixture.bin", file).unwrap();
         m.write_bytes(scratch, &UNKNOWN).unwrap();
-        assert_eq!(run(&mut m,DLL,"DStorageGetFactory",[scratch,scratch+0x40,0,0]),Ok(0));
-        let factory = m.read_u64(scratch+0x40).unwrap();
-        let path: Vec<u8> = "fixture.bin".encode_utf16().chain(std::iter::once(0)).flat_map(u16::to_le_bytes).collect();
-        m.write_bytes(scratch+0x80,&path).unwrap();
-        assert_eq!(run(&mut m,PRIVATE,"FactorySlot4",[factory,scratch+0x80,scratch,scratch+0x48]),Ok(0));
-        let file = m.read_u64(scratch+0x48).unwrap();
-        let mut desc = [0u8;32];
+        assert_eq!(
+            run(
+                &mut m,
+                DLL,
+                "DStorageGetFactory",
+                [scratch, scratch + 0x40, 0, 0]
+            ),
+            Ok(0)
+        );
+        let factory = m.read_u64(scratch + 0x40).unwrap();
+        let path: Vec<u8> = "fixture.bin"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        m.write_bytes(scratch + 0x80, &path).unwrap();
+        assert_eq!(
+            run(
+                &mut m,
+                PRIVATE,
+                "FactorySlot4",
+                [factory, scratch + 0x80, scratch, scratch + 0x48]
+            ),
+            Ok(0)
+        );
+        let file = m.read_u64(scratch + 0x48).unwrap();
+        let mut desc = [0u8; 32];
         desc[8..10].copy_from_slice(&8u16.to_le_bytes());
         desc[24] = 1;
-        m.write_bytes(scratch+0x100,&desc).unwrap();
-        assert_eq!(run(&mut m,PRIVATE,"FactorySlot10",[factory,scratch+0x100,scratch,scratch+0x50]),Ok(0));
-        let queue = m.read_u64(scratch+0x50).unwrap();
+        m.write_bytes(scratch + 0x100, &desc).unwrap();
+        assert_eq!(
+            run(
+                &mut m,
+                PRIVATE,
+                "FactorySlot10",
+                [factory, scratch + 0x100, scratch, scratch + 0x50]
+            ),
+            Ok(0)
+        );
+        let queue = m.read_u64(scratch + 0x50).unwrap();
         let revoked = m.map_heap_allocation(PROCESS_HEAP, 4096).unwrap();
         let target = |index: u64| scratch + 0x300 + index * 32;
         let requests = [
@@ -1789,7 +2464,12 @@ mod phoenix_storage_batch_tests {
             request[48..52].copy_from_slice(&(input_len as u32).to_le_bytes());
             m.write_bytes(scratch + 0x180, &request).unwrap();
             assert_eq!(
-                run(&mut m, PRIVATE, "QueueEnqueueRequest", [queue, scratch + 0x180, 0, 0]),
+                run(
+                    &mut m,
+                    PRIVATE,
+                    "QueueEnqueueRequest",
+                    [queue, scratch + 0x180, 0, 0]
+                ),
                 Ok(0)
             );
         }
@@ -1825,10 +2505,18 @@ mod phoenix_storage_batch_tests {
                 access: super::super::events::EVENT_MODIFY_STATE,
             },
         );
-        assert_eq!(run(&mut m, PRIVATE, "QueueSetEvent", [queue, 0xfffc, 0, 0]), Ok(0));
+        assert_eq!(
+            run(&mut m, PRIVATE, "QueueSetEvent", [queue, 0xfffc, 0, 0]),
+            Ok(0)
+        );
         for index in 0..2 {
             assert_eq!(
-                run(&mut m, PRIVATE, "QueueEnqueueStatus", [queue, status, index, 0]),
+                run(
+                    &mut m,
+                    PRIVATE,
+                    "QueueEnqueueStatus",
+                    [queue, status, index, 0]
+                ),
                 Ok(0)
             );
             assert_eq!(
@@ -1851,8 +2539,14 @@ mod phoenix_storage_batch_tests {
                 Ok(expected)
             );
         }
-        assert_eq!(run(&mut m, PRIVATE, "StatusRelease", [status, 0, 0, 0]), Ok(0));
-        assert_eq!(run(&mut m,PRIVATE,"QueueRelease",[queue,0,0,0]),Ok(0));
+        assert_eq!(
+            run(&mut m, PRIVATE, "StatusRelease", [status, 0, 0, 0]),
+            Ok(0)
+        );
+        assert_eq!(
+            run(&mut m, PRIVATE, "QueueRelease", [queue, 0, 0, 0]),
+            Ok(0)
+        );
     }
 
     #[test]
@@ -1987,44 +2681,117 @@ mod phoenix_storage_batch_tests {
 
     #[test]
     fn phoenix_storage_batch_copy_and_status() {
-        let mut reg=ImportRegistry::new();
-        register_impl(&mut reg,true,Arc::new(super::super::ServicesState::new(Arc::new(super::super::MockClock::new(0)))));
-        let mut m=GuestMemory::new();let p=m.map_heap_allocation(PROCESS_HEAP,4096).unwrap();
-        let invoke=|m:&mut GuestMemory,dll:&str,name:&str,rcx:u64,rdx:u64,r8:u64,r9:u64|{
-            let b=reg.binding(dll,name).unwrap();(b.handler)(&Win64Args{rcx,rdx,r8,r9,rsp:p+0x300},&mut CpuState::new(0,0),m)
-        };
-        m.write_bytes(p,&UNKNOWN).unwrap();
-        assert_eq!(invoke(&mut m,DLL,"DStorageGetFactory",p,p+0x40,0,0),Ok(0));let f=m.read_u64(p+0x40).unwrap();
-        m.write_u64(p+0x300+40,p+0x48).unwrap();
-        assert_eq!(invoke(&mut m,PRIVATE,"FactorySlot5",f,1,0,p),Ok(0));let a=m.read_u64(p+0x48).unwrap();
-        let mut desc=[0u8;32];desc[..8].copy_from_slice(&1u64.to_le_bytes());desc[8..10].copy_from_slice(&4u16.to_le_bytes());desc[24..].copy_from_slice(&1u64.to_le_bytes());m.write_bytes(p+0x80,&desc).unwrap();
-        assert_eq!(invoke(&mut m,PRIVATE,"FactorySlot10",f,p+0x80,p,p+0x50),Ok(0));let q=m.read_u64(p+0x50).unwrap();
-        m.write_bytes(p+0x200,b"test").unwrap();let mut req=[0u8;72];
-        for (at,v) in [(0,1u64<<22),(8,p+0x210),(32,p+0x200)] {req[at..at+8].copy_from_slice(&v.to_le_bytes());}
-        req[24..28].copy_from_slice(&4u32.to_le_bytes());req[48..52].copy_from_slice(&4u32.to_le_bytes());m.write_bytes(p+0x100,&req).unwrap();
-        assert_eq!(invoke(&mut m,PRIVATE,"QueueEnqueueRequest",q,p+0x100,0,0),Ok(0));
-        assert_eq!(invoke(&mut m,PRIVATE,"QueueEnqueueStatus",q,a,0,0),Ok(0));
-        assert_eq!(invoke(&mut m,PRIVATE,"StatusIsComplete",a,0,0,0),Ok(0));
-        assert_eq!(invoke(&mut m,PRIVATE,"StatusGetHResult",a,0,0,0),Ok(0x8000000a));
-        assert_eq!(m.read_u32(p+0x210).unwrap(),0);
-        assert_eq!(invoke(&mut m,PRIVATE,"QueueSubmit",q,0,0,0),Ok(0));
-        assert_eq!(m.read_u32(p+0x210).unwrap(),u32::from_le_bytes(*b"test"));
-        assert_eq!(invoke(&mut m,PRIVATE,"StatusIsComplete",a,0,0,0),Ok(1));
-        assert_eq!(invoke(&mut m,PRIVATE,"StatusGetHResult",a,0,0,0),Ok(0));
+        let mut reg = ImportRegistry::new();
+        register_impl(
+            &mut reg,
+            true,
+            Arc::new(super::super::ServicesState::new(Arc::new(
+                super::super::MockClock::new(0),
+            ))),
+        );
+        let mut m = GuestMemory::new();
+        let p = m.map_heap_allocation(PROCESS_HEAP, 4096).unwrap();
+        let invoke =
+            |m: &mut GuestMemory, dll: &str, name: &str, rcx: u64, rdx: u64, r8: u64, r9: u64| {
+                let b = reg.binding(dll, name).unwrap();
+                (b.handler)(
+                    &Win64Args {
+                        rcx,
+                        rdx,
+                        r8,
+                        r9,
+                        rsp: p + 0x300,
+                    },
+                    &mut CpuState::new(0, 0),
+                    m,
+                )
+            };
+        m.write_bytes(p, &UNKNOWN).unwrap();
+        assert_eq!(
+            invoke(&mut m, DLL, "DStorageGetFactory", p, p + 0x40, 0, 0),
+            Ok(0)
+        );
+        let f = m.read_u64(p + 0x40).unwrap();
+        m.write_u64(p + 0x300 + 40, p + 0x48).unwrap();
+        assert_eq!(invoke(&mut m, PRIVATE, "FactorySlot5", f, 1, 0, p), Ok(0));
+        let a = m.read_u64(p + 0x48).unwrap();
+        let mut desc = [0u8; 32];
+        desc[..8].copy_from_slice(&1u64.to_le_bytes());
+        desc[8..10].copy_from_slice(&4u16.to_le_bytes());
+        desc[24..].copy_from_slice(&1u64.to_le_bytes());
+        m.write_bytes(p + 0x80, &desc).unwrap();
+        assert_eq!(
+            invoke(&mut m, PRIVATE, "FactorySlot10", f, p + 0x80, p, p + 0x50),
+            Ok(0)
+        );
+        let q = m.read_u64(p + 0x50).unwrap();
+        m.write_bytes(p + 0x200, b"test").unwrap();
+        let mut req = [0u8; 72];
+        for (at, v) in [(0, 1u64 << 22), (8, p + 0x210), (32, p + 0x200)] {
+            req[at..at + 8].copy_from_slice(&v.to_le_bytes());
+        }
+        req[24..28].copy_from_slice(&4u32.to_le_bytes());
+        req[48..52].copy_from_slice(&4u32.to_le_bytes());
+        m.write_bytes(p + 0x100, &req).unwrap();
+        assert_eq!(
+            invoke(&mut m, PRIVATE, "QueueEnqueueRequest", q, p + 0x100, 0, 0),
+            Ok(0)
+        );
+        assert_eq!(
+            invoke(&mut m, PRIVATE, "QueueEnqueueStatus", q, a, 0, 0),
+            Ok(0)
+        );
+        assert_eq!(
+            invoke(&mut m, PRIVATE, "StatusIsComplete", a, 0, 0, 0),
+            Ok(0)
+        );
+        assert_eq!(
+            invoke(&mut m, PRIVATE, "StatusGetHResult", a, 0, 0, 0),
+            Ok(0x8000000a)
+        );
+        assert_eq!(m.read_u32(p + 0x210).unwrap(), 0);
+        assert_eq!(invoke(&mut m, PRIVATE, "QueueSubmit", q, 0, 0, 0), Ok(0));
+        assert_eq!(m.read_u32(p + 0x210).unwrap(), u32::from_le_bytes(*b"test"));
+        assert_eq!(
+            invoke(&mut m, PRIVATE, "StatusIsComplete", a, 0, 0, 0),
+            Ok(1)
+        );
+        assert_eq!(
+            invoke(&mut m, PRIVATE, "StatusGetHResult", a, 0, 0, 0),
+            Ok(0)
+        );
         // A canceled copy must not write bytes or poison the next marker.
-        m.write_u64(p+0x100+56,9).unwrap();
-        m.write_u32(p+0x210,0).unwrap();
-        assert_eq!(invoke(&mut m,PRIVATE,"QueueEnqueueRequest",q,p+0x100,0,0),Ok(0));
-        assert_eq!(invoke(&mut m,PRIVATE,"QueueCancel",q,u64::MAX,9,0),Ok(0));
-        assert_eq!(invoke(&mut m,PRIVATE,"QueueEnqueueStatus",q,a,0,0),Ok(0));
-        assert_eq!(invoke(&mut m,PRIVATE,"QueueSubmit",q,0,0,0),Ok(0));
-        assert_eq!(m.read_u32(p+0x210).unwrap(),0);
-        assert_eq!(invoke(&mut m,PRIVATE,"StatusGetHResult",a,0,0,0),Ok(0));
+        m.write_u64(p + 0x100 + 56, 9).unwrap();
+        m.write_u32(p + 0x210, 0).unwrap();
+        assert_eq!(
+            invoke(&mut m, PRIVATE, "QueueEnqueueRequest", q, p + 0x100, 0, 0),
+            Ok(0)
+        );
+        assert_eq!(
+            invoke(&mut m, PRIVATE, "QueueCancel", q, u64::MAX, 9, 0),
+            Ok(0)
+        );
+        assert_eq!(
+            invoke(&mut m, PRIVATE, "QueueEnqueueStatus", q, a, 0, 0),
+            Ok(0)
+        );
+        assert_eq!(invoke(&mut m, PRIVATE, "QueueSubmit", q, 0, 0, 0), Ok(0));
+        assert_eq!(m.read_u32(p + 0x210).unwrap(), 0);
+        assert_eq!(
+            invoke(&mut m, PRIVATE, "StatusGetHResult", a, 0, 0, 0),
+            Ok(0)
+        );
         // Closing with a pending marker publishes cancellation, not success.
-        assert_eq!(invoke(&mut m,PRIVATE,"QueueEnqueueStatus",q,a,0,0),Ok(0));
-        assert_eq!(invoke(&mut m,PRIVATE,"QueueClose",q,0,0,0),Ok(0));
-        assert_eq!(invoke(&mut m,PRIVATE,"StatusGetHResult",a,0,0,0),Ok(0x80004004));
-        assert_eq!(invoke(&mut m,PRIVATE,"QueueRelease",q,0,0,0),Ok(0));
-        assert_eq!(invoke(&mut m,PRIVATE,"StatusRelease",a,0,0,0),Ok(0));
+        assert_eq!(
+            invoke(&mut m, PRIVATE, "QueueEnqueueStatus", q, a, 0, 0),
+            Ok(0)
+        );
+        assert_eq!(invoke(&mut m, PRIVATE, "QueueClose", q, 0, 0, 0), Ok(0));
+        assert_eq!(
+            invoke(&mut m, PRIVATE, "StatusGetHResult", a, 0, 0, 0),
+            Ok(0x80004004)
+        );
+        assert_eq!(invoke(&mut m, PRIVATE, "QueueRelease", q, 0, 0, 0), Ok(0));
+        assert_eq!(invoke(&mut m, PRIVATE, "StatusRelease", a, 0, 0, 0), Ok(0));
     }
 }

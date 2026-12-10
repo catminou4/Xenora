@@ -637,32 +637,38 @@ pub(super) fn register(r: &mut ImportRegistry, s: &Arc<ServicesState>) {
         ServiceStatus::Partial,
         move |a, c, m| property(&st, a, c.gs_base, m),
     );
-    if r.binding("crypt32.dll","CertGetCertificateChain").is_none(){
-    let st = Arc::clone(s);
-    r.register_with_status(
-        "crypt32.dll",
-        "CertGetCertificateChain",
-        ServiceStatus::Partial,
-        move |a, c, m| build_chain(&st, a, c.gs_base, m),
-    );
+    if r.binding("crypt32.dll", "CertGetCertificateChain")
+        .is_none()
+    {
+        let st = Arc::clone(s);
+        r.register_with_status(
+            "crypt32.dll",
+            "CertGetCertificateChain",
+            ServiceStatus::Partial,
+            move |a, c, m| build_chain(&st, a, c.gs_base, m),
+        );
     }
-    if r.binding("crypt32.dll","CertFreeCertificateContext").is_none(){
-    let st = Arc::clone(s);
-    r.register_with_status(
-        "crypt32.dll",
-        "CertFreeCertificateContext",
-        ServiceStatus::Partial,
-        move |a, c, m| free_context(&st, c.gs_base, m, a.rcx),
-    );
+    if r.binding("crypt32.dll", "CertFreeCertificateContext")
+        .is_none()
+    {
+        let st = Arc::clone(s);
+        r.register_with_status(
+            "crypt32.dll",
+            "CertFreeCertificateContext",
+            ServiceStatus::Partial,
+            move |a, c, m| free_context(&st, c.gs_base, m, a.rcx),
+        );
     }
-    if r.binding("crypt32.dll","CertFreeCertificateChain").is_none(){
-    let st = Arc::clone(s);
-    r.register_with_status(
-        "crypt32.dll",
-        "CertFreeCertificateChain",
-        ServiceStatus::Partial,
-        move |a, _, m| free_chain(&st, m, a.rcx),
-    );
+    if r.binding("crypt32.dll", "CertFreeCertificateChain")
+        .is_none()
+    {
+        let st = Arc::clone(s);
+        r.register_with_status(
+            "crypt32.dll",
+            "CertFreeCertificateChain",
+            ServiceStatus::Partial,
+            move |a, _, m| free_chain(&st, m, a.rcx),
+        );
     }
     let st = Arc::clone(s);
     r.register_with_status(

@@ -3685,7 +3685,9 @@ fn wave106_all_missing_slots_reported_without_iat_writes() {
         .collect();
     let mut registry = ImportRegistry::new();
     registry.register("known-fixture.dll", "Known", |_, _, _| Ok(7));
-    let error = registry.bind_imports(&pe, &bytes, base, &mut memory).unwrap_err();
+    let error = registry
+        .bind_imports(&pe, &bytes, base, &mut memory)
+        .unwrap_err();
     assert!(error.to_string().contains("MissingFirst"), "{error}");
     // All missing slots are reported, but no IAT slot is written.
     let missing = registry.diagnostics();
@@ -3773,11 +3775,13 @@ fn phoenix_xg_experimental_service_integration() {
     let out = d + 64;
     let metadata = 0x40000000u64;
 
-    g.memory.map_region(
-        metadata,
-        0x4000,
-        xenora_loader::memory::MemoryPermissions::READ_WRITE,
-    ).unwrap();
+    g.memory
+        .map_region(
+            metadata,
+            0x4000,
+            xenora_loader::memory::MemoryPermissions::READ_WRITE,
+        )
+        .unwrap();
 
     let mut b = [0u8; 56];
 
@@ -3792,18 +3796,12 @@ fn phoenix_xg_experimental_service_integration() {
 
     g.memory.write_bytes(d, &b).unwrap();
 
-    assert_eq!(
-        g.call("XGSuggestSwizzleMode", &[d, 0, d + 44]),
-        0
-    );
+    assert_eq!(g.call("XGSuggestSwizzleMode", &[d, 0, d + 44]), 0);
 
     assert_eq!(g.u32_at(d + 44), 0x105);
     assert_eq!(g.u32_at(d + 48), 0x300000);
 
-    assert_eq!(
-        g.call("XGCreateTextureComputer", &[d, out]),
-        0
-    );
+    assert_eq!(g.call("XGCreateTextureComputer", &[d, out]), 0);
 
     let c = g.u64_at(out);
 
@@ -3812,14 +3810,11 @@ fn phoenix_xg_experimental_service_integration() {
     assert_eq!(g.call("GetAlignment", &[c]), 4096);
 
     assert_eq!(
-        g.call("GetTexelOffset", &[c,0,0,255,127,0,0,0]),
+        g.call("GetTexelOffset", &[c, 0, 0, 255, 127, 0, 0, 0]),
         32767
     );
 
-    assert_eq!(
-        g.call("GetResourceLayout", &[c, metadata]),
-        0
-    );
+    assert_eq!(g.call("GetResourceLayout", &[c, metadata]), 0);
 
     assert_eq!(g.u64_at(metadata), 32768);
     assert_eq!(g.u64_at(metadata + 8), 4096);
@@ -3877,7 +3872,10 @@ fn wave34_xg_suggest_then_create_and_aliasing_guard() {
     assert_eq!(g.call("GetSize", &[computer]), 512);
     assert_eq!(g.call("GetAlignment", &[computer]), 256);
     assert_eq!(g.call("GetMipOffset", &[computer, 0, 1]), 256);
-    assert_eq!(g.call("GetTexelOffset", &[computer, 0, 1, 5, 0, 0, 0, 0]), 261);
+    assert_eq!(
+        g.call("GetTexelOffset", &[computer, 0, 1, 5, 0, 0, 0, 0]),
+        261
+    );
     assert_eq!(g.call("GetResourceLayout", &[computer, layout_buf]), 0);
     assert_eq!(g.u64_at(layout_buf), 512);
     assert_eq!(g.call("Release", &[computer]), 0);
@@ -3897,7 +3895,10 @@ fn wave34_xg_suggest_then_create_and_aliasing_guard() {
     // R8: 256-byte row pitch, 4+2 rows per layer, two layers.
     assert_eq!(g.call("GetSize", &[computer]), 3072);
     assert_eq!(g.call("GetMipOffset", &[computer, 0, 1]), 1024);
-    assert_eq!(g.call("GetTexelOffset", &[computer, 0, 1, 5, 1, 1, 0, 0]), 2821);
+    assert_eq!(
+        g.call("GetTexelOffset", &[computer, 0, 1, 5, 1, 1, 0, 0]),
+        2821
+    );
     assert_eq!(g.call("Release", &[computer]), 0);
     b[28..30].copy_from_slice(&1u16.to_le_bytes());
 
@@ -3917,17 +3918,20 @@ fn wave34_xg_suggest_then_create_and_aliasing_guard() {
         b[48..52].copy_from_slice(&0u32.to_le_bytes());
         g.memory.write_bytes(d, &b).unwrap();
 
-        assert_eq!(g.call("XGSuggestSwizzleMode", &[d, 0, d+44]), 0);
-        assert_eq!(g.memory.read_u32(d+44).unwrap(), mode);
+        assert_eq!(g.call("XGSuggestSwizzleMode", &[d, 0, d + 44]), 0);
+        assert_eq!(g.memory.read_u32(d + 44).unwrap(), mode);
         assert_eq!(g.call("XGCreateTextureComputer", &[d, out]), 0);
 
         let c = g.u64_at(out);
         assert_ne!(c, 0);
         assert_eq!(g.call("GetSize", &[c]), size);
         assert_eq!(g.call("GetAlignment", &[c]), align);
-        assert_eq!(g.call("GetTexelOffset", &[c,0,0,0,1,0,0,0]), 16);
-        assert_eq!(g.call("GetTexelOffset", &[c,0,0,16,0,0,0,0]), x16);
-        assert_eq!(g.call("GetTexelOffset", &[c,0,0,255,127,0,0,0]), last);
+        assert_eq!(g.call("GetTexelOffset", &[c, 0, 0, 0, 1, 0, 0, 0]), 16);
+        assert_eq!(g.call("GetTexelOffset", &[c, 0, 0, 16, 0, 0, 0, 0]), x16);
+        assert_eq!(
+            g.call("GetTexelOffset", &[c, 0, 0, 255, 127, 0, 0, 0]),
+            last
+        );
         assert_eq!(g.call("Release", &[c]), 0);
     }
 
@@ -4713,19 +4717,21 @@ fn wave98_unknown_native_vm_descriptor_is_unchanged() {
     assert_eq!(after, bytes);
 }
 
-
 // Independently authored sparse-memory fixture, not a native Xbox ABI.
 #[test]
 fn wave101_reserved_sparse_guest_lifecycle() {
     use support::Guest;
     const F: &str = "xenora_d3d12_xs_fixture.dll";
-    let mut g = Guest::new(&[
-        (F, "ConfigureSparseFixture"),
-        (F, "ReserveSparseFixture"),
-        (F, "CommitReservedSparseFixture"),
-        (F, "ReleaseSparseReservation"),
-        ("ucrtbase.dll", "memset"),
-    ], &[]);
+    let mut g = Guest::new(
+        &[
+            (F, "ConfigureSparseFixture"),
+            (F, "ReserveSparseFixture"),
+            (F, "CommitReservedSparseFixture"),
+            (F, "ReleaseSparseReservation"),
+            ("ucrtbase.dll", "memset"),
+        ],
+        &[],
+    );
     let size = 2u64 << 20;
     assert_eq!(g.call("ConfigureSparseFixture", &[0x314d5658, 4]), 0);
     let base = g.call("ReserveSparseFixture", &[0, size]);
@@ -4747,16 +4753,21 @@ fn wave101_reserved_sparse_guest_lifecycle() {
     assert_eq!(g.call("ReleaseSparseReservation", &[base]), 1);
 }
 
-
 #[test]
 fn wave103_sparse_decommit_and_usage_fixture() {
     use support::{Guest, SCRATCH};
     const F: &str = "xenora_d3d12_xs_fixture.dll";
-    let mut g = Guest::new(&[
-        (F, "ConfigureSparseFixture"), (F, "CommitSparseFixture"),
-        (F, "CommitReservedSparseFixture"), (F, "DecommitSparseFixture"),
-        (F, "QuerySparseUsageFixture"), (F, "ReleaseSparseReservation"),
-    ], &[]);
+    let mut g = Guest::new(
+        &[
+            (F, "ConfigureSparseFixture"),
+            (F, "CommitSparseFixture"),
+            (F, "CommitReservedSparseFixture"),
+            (F, "DecommitSparseFixture"),
+            (F, "QuerySparseUsageFixture"),
+            (F, "ReleaseSparseReservation"),
+        ],
+        &[],
+    );
     let out = SCRATCH + 128;
     let size = 2u64 << 20;
     assert_eq!(g.call("ConfigureSparseFixture", &[0x314d5658, 4]), 0);
@@ -4777,17 +4788,19 @@ fn wave103_sparse_decommit_and_usage_fixture() {
     assert_eq!(g.call("ReleaseSparseReservation", &[p]), 1);
 }
 
-
 #[test]
 fn wave107_sparse_bounds_transaction() {
     use support::{Guest, SCRATCH};
     const F: &str = "xenora_d3d12_xs_fixture.dll";
-    let mut g = Guest::new(&[
-        (F, "ConfigureSparseBoundsFixture"),
-        (F, "ReserveSparseFixture"),
-        (F, "CommitSparseFixture"),
-        (F, "ReleaseSparseReservation"),
-    ], &[]);
+    let mut g = Guest::new(
+        &[
+            (F, "ConfigureSparseBoundsFixture"),
+            (F, "ReserveSparseFixture"),
+            (F, "CommitSparseFixture"),
+            (F, "ReleaseSparseReservation"),
+        ],
+        &[],
+    );
     let out = SCRATCH + 128;
     let tag = 0x314d5658;
     g.memory.write_bytes(out - 8, &[0xa5; 32]).unwrap();
@@ -4803,8 +4816,11 @@ fn wave107_sparse_bounds_transaction() {
     assert_eq!((low, high), (0x10_0000_0000, 0x20_0000_0000 - 1));
     assert_eq!(g.u64_at(out - 8), 0xa5a5a5a5a5a5a5a5);
     assert_eq!(g.u64_at(out + 16), 0xa5a5a5a5a5a5a5a5);
-    assert_eq!(g.call("ConfigureSparseBoundsFixture", &[tag, 3, out]), 0x800700aa);
-    assert_eq!((g.u64_at(out), g.u64_at(out+8)), (low, high));
+    assert_eq!(
+        g.call("ConfigureSparseBoundsFixture", &[tag, 3, out]),
+        0x800700aa
+    );
+    assert_eq!((g.u64_at(out), g.u64_at(out + 8)), (low, high));
     let p = g.call("ReserveSparseFixture", &[low, 65536]);
     assert_eq!(p, low);
     assert!(g.memory.read_u8(p).is_err());

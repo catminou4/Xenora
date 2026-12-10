@@ -110,7 +110,9 @@ fn save_error(error: SaveError) -> u64 {
         SaveError::CorruptContainer(_) | SaveError::Io(_) | SaveError::PoisonedLock => E_UNEXPECTED,
         // wave101 publication-consistency failures are internal states, not
         // guest-visible save data errors.
-        SaveError::PublicationNotSynced(_) | SaveError::HistoryNotFinalized(_) | SaveError::DeletionCleanupIncomplete(_) => E_UNEXPECTED,
+        SaveError::PublicationNotSynced(_)
+        | SaveError::HistoryNotFinalized(_)
+        | SaveError::DeletionCleanupIncomplete(_) => E_UNEXPECTED,
     }
 }
 

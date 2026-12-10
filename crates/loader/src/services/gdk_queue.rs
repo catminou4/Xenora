@@ -1067,7 +1067,14 @@ fn dispatch_host(
     };
     let mut queues = state.gdk_queues.lock().expect("GDK queue handle table");
     loop {
-        let poll = poll_dispatch(&mut queues, args.rcx, args.rdx as u32, (state.process_id, 0), memory, None)?;
+        let poll = poll_dispatch(
+            &mut queues,
+            args.rcx,
+            args.rdx as u32,
+            (state.process_id, 0),
+            memory,
+            None,
+        )?;
         match poll {
             DispatchPoll::Ready(callback) => return Ok(Some(callback)),
             DispatchPoll::Done => return Ok(None),
@@ -1704,7 +1711,8 @@ pub(crate) fn pump_serialized_callback(
         let now_ticks = state.clock.performance_count();
         let worker_changed = queues.refresh_pool_workers(now, Some(now_ticks));
         let completed_runs = std::mem::take(&mut queues.completed_run_results);
-        let waiter_changed = queues.poll_waiters(None, (state.process_id, parent_teb), now, Some(now_ticks));
+        let waiter_changed =
+            queues.poll_waiters(None, (state.process_id, parent_teb), now, Some(now_ticks));
         if worker_changed || waiter_changed {
             state.gdk_queue_changed.notify_all();
             state.hooks.signal();

@@ -34,8 +34,8 @@ use xenora_shader::{PIXEL_ENTRY_POINT, VERTEX_ENTRY_POINT};
 mod diagnostics;
 #[path = "runner_package.rs"]
 mod package_drive;
-use package_drive::PackageDriveOptions;
 use diagnostics::{Collector, FailurePhase, Reporter, Stage, Termination};
+use package_drive::PackageDriveOptions;
 
 const FIXTURE: &[u8] = include_bytes!("../../../fixtures/pe/trusted-runner.exe");
 const SERVICES_FIXTURE: &[u8] = include_bytes!("../../../fixtures/pe/runtime-services.exe");
@@ -266,11 +266,18 @@ fn install_asset_snapshot(state: &ServicesState) -> Result<(), Box<dyn Error>> {
     let mut names = std::collections::BTreeSet::new();
     let mut total = 0usize;
     for path in paths {
-        let name = path.file_name().and_then(|n| n.to_str())
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
             .ok_or("asset snapshot requires a UTF-8 basename")?;
-        if name.is_empty() || name.len() > 128 || name.starts_with('.')
-            || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-            || !name.to_ascii_lowercase().ends_with(".rpf") {
+        if name.is_empty()
+            || name.len() > 128
+            || name.starts_with('.')
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+            || !name.to_ascii_lowercase().ends_with(".rpf")
+        {
             return Err("asset snapshot requires an ordinary .rpf basename".into());
         }
         if !names.insert(name.to_ascii_lowercase()) {
@@ -279,11 +286,19 @@ fn install_asset_snapshot(state: &ServicesState) -> Result<(), Box<dyn Error>> {
         let mut file = open_regular(&path, None, "asset snapshot must be a regular file")?;
         let remaining = TOTAL.saturating_sub(total);
         let bytes = read_program_snapshot(&mut file, PER_FILE.min(remaining) as _)?;
-        total = total.checked_add(bytes.len()).filter(|n| *n <= TOTAL)
+        total = total
+            .checked_add(bytes.len())
+            .filter(|n| *n <= TOTAL)
             .ok_or("asset snapshots exceed aggregate admission limit")?;
         state.provision_asset_snapshot(name, &bytes)?;
-        eprintln!("[phoenix-cvi-asset] admitted name={name:?} bytes={} mode=snapshot", bytes.len());
-        eprintln!("[phoenix-cxii] admitted name={name:?} bytes={} total={total}", bytes.len());
+        eprintln!(
+            "[phoenix-cvi-asset] admitted name={name:?} bytes={} mode=snapshot",
+            bytes.len()
+        );
+        eprintln!(
+            "[phoenix-cxii] admitted name={name:?} bytes={} total={total}",
+            bytes.len()
+        );
     }
     Ok(())
 }
@@ -292,25 +307,40 @@ fn install_asset_snapshot(state: &ServicesState) -> Result<(), Box<dyn Error>> {
 // No guest path is ever concatenated with a host path. Descriptors are
 // opened once, read-only; data is fetched by the existing bounded ReadFile.
 fn install_asset_streams(state: &ServicesState) -> Result<(), Box<dyn Error>> {
-    let Some(root) = std::env::var_os("XENORA_ASSET_STREAM_ROOT") else { return Ok(()); };
+    let Some(root) = std::env::var_os("XENORA_ASSET_STREAM_ROOT") else {
+        return Ok(());
+    };
     if std::env::var_os("XENORA_ASSET_SNAPSHOT").is_some()
-        || std::env::var_os("XENORA_ASSET_SNAPSHOT_EXTRA").is_some() {
+        || std::env::var_os("XENORA_ASSET_SNAPSHOT_EXTRA").is_some()
+    {
         return Err("choose archive streams OR snapshots, not both".into());
     }
     let root = fs::canonicalize(PathBuf::from(root))?;
-    if !root.is_dir() { return Err("asset stream root must be a directory".into()); }
+    if !root.is_dir() {
+        return Err("asset stream root must be a directory".into());
+    }
     let mut archives = Vec::new();
     for entry in fs::read_dir(&root)? {
         let entry = entry?;
         let name = entry.file_name();
-        let Some(name) = name.to_str() else { continue; };
-        if !name.to_ascii_lowercase().ends_with(".rpf") { continue; }
-        if !entry.file_type()?.is_file() { continue; }
-        if archives.len() >= 32 { return Err("too many root RPF archives".into()); }
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if !name.to_ascii_lowercase().ends_with(".rpf") {
+            continue;
+        }
+        if !entry.file_type()?.is_file() {
+            continue;
+        }
+        if archives.len() >= 32 {
+            return Err("too many root RPF archives".into());
+        }
         archives.push((name.to_owned(), entry.path()));
     }
     archives.sort_by(|a, b| a.0.cmp(&b.0));
-    if archives.is_empty() { return Err("no regular RPF archives found at stream root".into()); }
+    if archives.is_empty() {
+        return Err("no regular RPF archives found at stream root".into());
+    }
     let mut total = 0u64;
     for (name, path) in archives {
         let mut options = fs::OpenOptions::new();

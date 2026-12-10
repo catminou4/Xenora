@@ -1789,20 +1789,32 @@ pub enum VectorInteger {
     /// 40: unsigned add with carry input and output.
     AddCarry,
     /// 41 / 42: unsigned subtract with borrow input and output.
-    SubtractBorrow { reversed: bool },
+    SubtractBorrow {
+        reversed: bool,
+    },
     /// 9 / 11: D = low 32 bits of S0[23:0] * S1[23:0], sign-extended from
     /// bit 23 when `signed`.
-    Multiply24 { signed: bool },
+    Multiply24 {
+        signed: bool,
+    },
     /// 10 / 12: D = bits 63:32 of the same 48-bit product.
-    MultiplyHigh24 { signed: bool },
+    MultiplyHigh24 {
+        signed: bool,
+    },
     /// VOP3 361: D = low 32 bits of S0 * S1.
     Multiply,
     /// VOP3 362 / 364: D = bits 63:32 of S0 * S1 (signed when `signed`).
-    MultiplyHigh { signed: bool },
+    MultiplyHigh {
+        signed: bool,
+    },
     /// 17 / 19: D = S0 < S1 ? S0 : S1.
-    Minimum { signed: bool },
+    Minimum {
+        signed: bool,
+    },
     /// 18 / 20: D = S0 >= S1 ? S0 : S1.
-    Maximum { signed: bool },
+    Maximum {
+        signed: bool,
+    },
     /// 30: D = ~(S0 ^ S1).
     Xnor,
     /// 37: D = S0 + S1.

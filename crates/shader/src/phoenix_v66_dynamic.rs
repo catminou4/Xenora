@@ -25,7 +25,10 @@ pub enum PhoenixV66Step {
     /// The entry value of a user-data SGPR (before the host maps it).
     Entry(u8),
     /// Word `word` of host binding `slot` (after the host maps an entry SGPR).
-    Uniform { slot: u8, word: u32 },
+    Uniform {
+        slot: u8,
+        word: u32,
+    },
     Const(u32),
     /// Pops the right then the left operand.
     Alu(ScalarAluOp),
@@ -64,7 +67,10 @@ impl PhoenixV66Index {
 
     /// Replace every `Entry` with the host value source for that SGPR.
     /// Fails if any entry SGPR has no host source.
-    pub fn bind_entries(&self, mut source: impl FnMut(u8) -> Option<(u8, u32)>) -> Result<Self, u8> {
+    pub fn bind_entries(
+        &self,
+        mut source: impl FnMut(u8) -> Option<(u8, u32)>,
+    ) -> Result<Self, u8> {
         let mut out = *self;
         for step in &mut out.steps[..usize::from(self.len)] {
             if let PhoenixV66Step::Entry(r) = *step {
@@ -76,20 +82,26 @@ impl PhoenixV66Index {
     }
 
     /// Evaluate with `uniform(slot, word)` supplying live host words.
-    pub fn eval(&self, mut uniform: impl FnMut(u8, u32) -> Option<u32>) -> Result<u32, &'static str> {
+    pub fn eval(
+        &self,
+        mut uniform: impl FnMut(u8, u32) -> Option<u32>,
+    ) -> Result<u32, &'static str> {
         let mut stack = [0u32; PHOENIX_V66_MAX_STEPS];
         let mut depth = 0usize;
         for step in self.steps() {
             let value = match *step {
                 PhoenixV66Step::Const(bits) => bits,
-                PhoenixV66Step::Uniform { slot, word } => uniform(slot, word).ok_or("V66 index word unavailable")?,
+                PhoenixV66Step::Uniform { slot, word } => {
+                    uniform(slot, word).ok_or("V66 index word unavailable")?
+                }
                 PhoenixV66Step::Entry(_) => return Err("V66 index has an unbound entry SGPR"),
                 PhoenixV66Step::Alu(op) => {
                     if depth < 2 {
                         return Err("V66 malformed index program");
                     }
                     depth -= 2;
-                    phoenix_v66_scalar_alu(op, stack[depth], stack[depth + 1]).ok_or("V66 index uses an unsupported scalar op")?
+                    phoenix_v66_scalar_alu(op, stack[depth], stack[depth + 1])
+                        .ok_or("V66 index uses an unsupported scalar op")?
                 }
             };
             stack[depth] = value;
@@ -162,30 +174,61 @@ pub fn phoenix_v66_dynamic_table_loads(
     if decoded.iter().any(|n| n.branch_target().is_some()) {
         return Ok(out);
     }
-    let mut value: [Option<PhoenixV66Index>; 256] =
-        std::array::from_fn(|r| (r <= 105).then(|| PhoenixV66Index::leaf(PhoenixV66Step::Entry(r as u8))));
+    let mut value: [Option<PhoenixV66Index>; 256] = std::array::from_fn(|r| {
+        (r <= 105).then(|| PhoenixV66Index::leaf(PhoenixV66Step::Entry(r as u8)))
+    });
     let mut origin: [Option<u8>; 256] = std::array::from_fn(|r| (r <= 105).then_some(r as u8));
     let mut zero = [false; 256];
     for item in &decoded {
         let read = |s: ScalarSource, value: &[Option<PhoenixV66Index>; 256]| match s {
-            ScalarSource::Immediate(bits) => Some(PhoenixV66Index::leaf(PhoenixV66Step::Const(bits))),
+            ScalarSource::Immediate(bits) => {
+                Some(PhoenixV66Index::leaf(PhoenixV66Step::Const(bits)))
+            }
             ScalarSource::Register(r) if r <= 105 => value[usize::from(r)],
             _ => None,
         };
-        if let Instruction::NativeScalarPointerLoadReg { dst, base, offset, soffset, dwords } = item.instruction {
+        if let Instruction::NativeScalarPointerLoadReg {
+            dst,
+            base,
+            offset,
+            soffset,
+            dwords,
+        } = item.instruction
+        {
             let lo = usize::from(base);
             let root = origin[lo].filter(|o| o % 2 == 0 && *o <= 104 && table_roots.contains(o));
             let pair_ok = root.is_some_and(|o| {
-                if compact_roots.contains(&o) { zero[lo + 1] } else { origin[lo + 1] == Some(o + 1) }
+                if compact_roots.contains(&o) {
+                    zero[lo + 1]
+                } else {
+                    origin[lo + 1] == Some(o + 1)
+                }
             });
             if let (Some(root), true) = (root, pair_ok) {
-                if dwords != 4 || dst % 4 != 0 || u16::from(dst) + 4 > 106 || offset % 4 != 0 || item.byte_len != 8 || soffset > 105 {
-                    return Err("V66 dynamic descriptor load must be one aligned buffer descriptor");
+                if dwords != 4
+                    || dst % 4 != 0
+                    || u16::from(dst) + 4 > 106
+                    || offset % 4 != 0
+                    || item.byte_len != 8
+                    || soffset > 105
+                {
+                    return Err(
+                        "V66 dynamic descriptor load must be one aligned buffer descriptor",
+                    );
                 }
-                let index = value[usize::from(soffset)].ok_or("V66 descriptor index is not a function of user data")?;
+                let index = value[usize::from(soffset)]
+                    .ok_or("V66 descriptor index is not a function of user data")?;
                 let mut original = [0u8; 8];
                 original.copy_from_slice(&code[item.offset..item.offset + 8]);
-                out.push(PhoenixV66DynamicTransfer { at: item.offset, dst, dwords, root, offset, index, original });
+                out.push(PhoenixV66DynamicTransfer {
+                    at: item.offset,
+                    dst,
+                    dwords,
+                    root,
+                    offset,
+                    index,
+                    original,
+                });
             }
         }
         // Apply this instruction's SGPR effect. Capture sources first.
@@ -198,7 +241,11 @@ pub fn phoenix_v66_dynamic_table_loads(
                     zero[r] = false;
                 }
                 match item.instruction {
-                    Instruction::ScalarUnary { op: ScalarUnaryOp::MovB32, dst, src } if dst <= 105 => {
+                    Instruction::ScalarUnary {
+                        op: ScalarUnaryOp::MovB32,
+                        dst,
+                        src,
+                    } if dst <= 105 => {
                         let d = usize::from(dst);
                         value[d] = read(src, &prior);
                         if let ScalarSource::Register(s) = src {
@@ -211,7 +258,12 @@ pub fn phoenix_v66_dynamic_table_loads(
                             zero[d] = true;
                         }
                     }
-                    Instruction::ScalarAlu { op, dst, src0, src1 } if dst <= 105 && phoenix_v65_scalar_op(op) => {
+                    Instruction::ScalarAlu {
+                        op,
+                        dst,
+                        src0,
+                        src1,
+                    } if dst <= 105 && phoenix_v65_scalar_op(op) => {
                         value[usize::from(dst)] = match (read(src0, &prior), read(src1, &prior)) {
                             (Some(a), Some(b)) => PhoenixV66Index::combine(op, &a, &b),
                             _ => None,
@@ -253,7 +305,9 @@ pub fn phoenix_v66_apply_dynamic_transfers(
 ) -> Result<Vec<PhoenixV66DynamicTransfer>, &'static str> {
     let mut kept = Vec::new();
     for t in transfers {
-        let Some(bytes) = code.get(t.at..t.at + 8) else { return Err("V66 transfer outside relocated code") };
+        let Some(bytes) = code.get(t.at..t.at + 8) else {
+            return Err("V66 transfer outside relocated code");
+        };
         if bytes != t.original {
             continue;
         }
@@ -285,10 +339,28 @@ mod tests {
         let code = raw(&PROGRAM);
         let t = phoenix_v66_dynamic_table_loads(&code, &[16], &[]).unwrap();
         assert_eq!(t.len(), 1);
-        assert_eq!((t[0].at, t[0].dst, t[0].root, t[0].offset), (4, 4, 16, 0x20));
-        assert_eq!(t[0].index.steps(), [PhoenixV66Step::Entry(2), PhoenixV66Step::Const(5), PhoenixV66Step::Alu(ScalarAluOp::LshlB32)]);
-        let bound = t[0].index.bind_entries(|r| (r == 2).then_some((3, 1))).unwrap();
-        assert_eq!(bound.eval(|slot, word| (slot == 3 && word == 1).then_some(7)).unwrap(), 7 << 5);
+        assert_eq!(
+            (t[0].at, t[0].dst, t[0].root, t[0].offset),
+            (4, 4, 16, 0x20)
+        );
+        assert_eq!(
+            t[0].index.steps(),
+            [
+                PhoenixV66Step::Entry(2),
+                PhoenixV66Step::Const(5),
+                PhoenixV66Step::Alu(ScalarAluOp::LshlB32)
+            ]
+        );
+        let bound = t[0]
+            .index
+            .bind_entries(|r| (r == 2).then_some((3, 1)))
+            .unwrap();
+        assert_eq!(
+            bound
+                .eval(|slot, word| (slot == 3 && word == 1).then_some(7))
+                .unwrap(),
+            7 << 5
+        );
         assert!(t[0].index.bind_entries(|_| None).is_err());
         assert!(t[0].index.eval(|_, _| Some(0)).is_err());
     }
@@ -301,20 +373,41 @@ mod tests {
         assert_eq!(kept.len(), 1);
         assert_eq!(&code[4..12], &raw(&[0xbf808204, 0xbf800000])[..]);
         // A second application sees changed bytes and keeps nothing.
-        assert!(phoenix_v66_apply_dynamic_transfers(&mut code, &t).unwrap().is_empty());
+        assert!(
+            phoenix_v66_apply_dynamic_transfers(&mut code, &t)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
     fn rejects_unproven_indices_and_pointers() {
         // Not a table root: left to the root-pointer path.
-        assert!(phoenix_v66_dynamic_table_loads(&raw(&PROGRAM), &[24], &[]).unwrap().is_empty());
+        assert!(
+            phoenix_v66_dynamic_table_loads(&raw(&PROGRAM), &[24], &[])
+                .unwrap()
+                .is_empty()
+        );
         // Index loaded from memory: s_load_dword s14, s[0:1], 0 first.
-        let loaded = raw(&[0xf4000380, 0xfa000000, 0xbf8cc07f, 0xf4080108, 0x1c000020, 0xbf8cc07f, 0xbf810000]);
+        let loaded = raw(&[
+            0xf4000380, 0xfa000000, 0xbf8cc07f, 0xf4080108, 0x1c000020, 0xbf8cc07f, 0xbf810000,
+        ]);
         assert!(phoenix_v66_dynamic_table_loads(&loaded, &[16], &[]).is_err());
         // Compact root needs a reaching zero high word.
-        assert!(phoenix_v66_dynamic_table_loads(&raw(&PROGRAM), &[16], &[16]).unwrap().is_empty());
-        let compact = raw(&[0xbe910380, 0x8f0e8502, 0xf4080108, 0x1c000020, 0xbf8cc07f, 0xbf810000]);
-        assert_eq!(phoenix_v66_dynamic_table_loads(&compact, &[16], &[16]).unwrap().len(), 1);
+        assert!(
+            phoenix_v66_dynamic_table_loads(&raw(&PROGRAM), &[16], &[16])
+                .unwrap()
+                .is_empty()
+        );
+        let compact = raw(&[
+            0xbe910380, 0x8f0e8502, 0xf4080108, 0x1c000020, 0xbf8cc07f, 0xbf810000,
+        ]);
+        assert_eq!(
+            phoenix_v66_dynamic_table_loads(&compact, &[16], &[16])
+                .unwrap()
+                .len(),
+            1
+        );
         // Two descriptors (dwordx8) are not one buffer descriptor.
         let wide = raw(&[0x8f0e8502, 0xf40c0108, 0x1c000020, 0xbf8cc07f, 0xbf810000]);
         assert!(phoenix_v66_dynamic_table_loads(&wide, &[16], &[]).is_err());
@@ -323,9 +416,21 @@ mod tests {
     #[test]
     fn alu_matches_msl_lowering() {
         assert_eq!(phoenix_v66_scalar_alu(ScalarAluOp::LshlB32, 1, 33), Some(2));
-        assert_eq!(phoenix_v66_scalar_alu(ScalarAluOp::AshrI32, 0x8000_0000, 31), Some(u32::MAX));
-        assert_eq!(phoenix_v66_scalar_alu(ScalarAluOp::SubU32, 0, 1), Some(u32::MAX));
-        assert_eq!(phoenix_v66_scalar_alu(ScalarAluOp::MinI32, u32::MAX, 0), Some(u32::MAX));
-        assert_eq!(phoenix_v66_scalar_alu(ScalarAluOp::Lshl4AddU32, 2, 3), Some(35));
+        assert_eq!(
+            phoenix_v66_scalar_alu(ScalarAluOp::AshrI32, 0x8000_0000, 31),
+            Some(u32::MAX)
+        );
+        assert_eq!(
+            phoenix_v66_scalar_alu(ScalarAluOp::SubU32, 0, 1),
+            Some(u32::MAX)
+        );
+        assert_eq!(
+            phoenix_v66_scalar_alu(ScalarAluOp::MinI32, u32::MAX, 0),
+            Some(u32::MAX)
+        );
+        assert_eq!(
+            phoenix_v66_scalar_alu(ScalarAluOp::Lshl4AddU32, 2, 3),
+            Some(35)
+        );
     }
 }

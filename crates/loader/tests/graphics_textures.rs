@@ -1685,7 +1685,10 @@ fn native_metal_textured_draw_matches_references() {
                     if draw.texture.bytes.len() != width * height {
                         return Err(GraphicsError::InvalidDescriptor);
                     }
-                    expanded = draw.texture.bytes.iter()
+                    expanded = draw
+                        .texture
+                        .bytes
+                        .iter()
                         .flat_map(|&r| [r, 0, 0, 255])
                         .collect::<Vec<u8>>();
                     expanded.as_slice()

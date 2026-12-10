@@ -183,7 +183,10 @@ pub(crate) enum RuntimeLoadError {
         module: String,
         symbol: String,
     },
-    BindingFailures { failures: Vec<String>, code: u32 },
+    BindingFailures {
+        failures: Vec<String>,
+        code: u32,
+    },
     UnwrittenSlots {
         written: usize,
         total: usize,
@@ -239,7 +242,12 @@ impl fmt::Display for RuntimeLoadError {
                 write!(f, "provisioned image {module:?} does not export {symbol}")
             }
             Self::BindingFailures { failures, .. } => {
-                write!(f, "{} import binding failures:\n{}", failures.len(), failures.join("\n"))
+                write!(
+                    f,
+                    "{} import binding failures:\n{}",
+                    failures.len(),
+                    failures.join("\n")
+                )
             }
             Self::UnwrittenSlots { written, total } => {
                 write!(f, "{written} of {total} import slots were written")
@@ -559,11 +567,14 @@ pub(crate) fn prepare_runtime_module_load(
             BindingOutcome::Resolved(_) => continue,
             BindingOutcome::Unresolved(UnresolvedBindingReason::Import(_)) => {}
             BindingOutcome::Unresolved(reason) => {
-                failures.push(RuntimeLoadError::StructuralSlot {
-                    module: resolution.requested_module.clone(),
-                    symbol: resolution.requested_symbol.to_string(),
-                    detail: format!("{reason:?}"),
-                }.to_string());
+                failures.push(
+                    RuntimeLoadError::StructuralSlot {
+                        module: resolution.requested_module.clone(),
+                        symbol: resolution.requested_symbol.to_string(),
+                        detail: format!("{reason:?}"),
+                    }
+                    .to_string(),
+                );
                 continue;
             }
         }
@@ -586,37 +597,56 @@ pub(crate) fn prepare_runtime_module_load(
         // provider with an image handle and service-owned code.
         if image_names.contains(module.to_ascii_lowercase().as_str()) {
             failure_code = 127;
-            failures.push(RuntimeLoadError::MissingImageExport {
-                module,
-                symbol: name.to_string(),
-            }.to_string());
+            failures.push(
+                RuntimeLoadError::MissingImageExport {
+                    module,
+                    symbol: name.to_string(),
+                }
+                .to_string(),
+            );
             continue;
         }
         let Some((index, status, data)) = services.lookup(&module, &name) else {
-            failures.push(format!("consumer={} slot={:#x} requested={}!{} unresolved={:?}", resolution.consumer.file_name, resolution.slot_rva, module, name, resolution.outcome));
+            failures.push(format!(
+                "consumer={} slot={:#x} requested={}!{} unresolved={:?}",
+                resolution.consumer.file_name,
+                resolution.slot_rva,
+                module,
+                name,
+                resolution.outcome
+            ));
             continue;
         };
         if status == ServiceStatus::Stub {
             failure_code = 50;
-            failures.push(RuntimeLoadError::StubService {
-                module: module.clone(),
-                symbol: name.to_string(),
-            }.to_string());
+            failures.push(
+                RuntimeLoadError::StubService {
+                    module: module.clone(),
+                    symbol: name.to_string(),
+                }
+                .to_string(),
+            );
             continue;
         }
         if data && !services.data_providers.contains_key(&index) {
             failure_code = 50;
-            failures.push(RuntimeLoadError::UnsupportedDataImport {
-                module: module.clone(),
-                symbol: name.to_string(),
-            }.to_string());
+            failures.push(
+                RuntimeLoadError::UnsupportedDataImport {
+                    module: module.clone(),
+                    symbol: name.to_string(),
+                }
+                .to_string(),
+            );
             continue;
         }
         service_slots.push((index, slot_address));
     }
 
     if !failures.is_empty() {
-        return Err(RuntimeLoadError::BindingFailures { failures, code: failure_code });
+        return Err(RuntimeLoadError::BindingFailures {
+            failures,
+            code: failure_code,
+        });
     }
 
     // Validate every catalog registration before the memory transaction, so
@@ -884,8 +914,7 @@ impl crate::imports::CallbackTask for RuntimeLoadTask {
         if std::env::var_os("XENORA_MODULE_TRACE").is_some() {
             eprintln!(
                 "[module-init] handle={:#x} in_flight={:#x} result={:#x} dll_main={} unwinding={}",
-                self.handle, self.in_flight, result,
-                self.pending_dll_main, self.unwinding
+                self.handle, self.in_flight, result, self.pending_dll_main, self.unwinding
             );
         }
         if let Some(task) = &mut self.failure_unload {
@@ -1992,15 +2021,15 @@ mod phoenix_runtime_data_rollback {
     use crate::memory::GuestMemory;
     #[test]
     fn snapshot_rollback_restores_locale_cell_allocation_state() {
-        let mut memory=GuestMemory::new();
-        let before=memory.clone();
-        let first=memory.phoenix_locale_id_cell(0).unwrap();
-        memory.write_u64(first,99).unwrap();
-        memory=before;
+        let mut memory = GuestMemory::new();
+        let before = memory.clone();
+        let first = memory.phoenix_locale_id_cell(0).unwrap();
+        memory.write_u64(first, 99).unwrap();
+        memory = before;
         assert!(memory.read_u64(first).is_err());
-        let new=memory.phoenix_locale_id_cell(0).unwrap();
-        assert_eq!(memory.read_u64(new).unwrap(),0);
-        assert_eq!(memory.phoenix_locale_id_cell(0).unwrap(),new);
-        assert_ne!(memory.phoenix_locale_id_cell(1).unwrap(),new);
+        let new = memory.phoenix_locale_id_cell(0).unwrap();
+        assert_eq!(memory.read_u64(new).unwrap(), 0);
+        assert_eq!(memory.phoenix_locale_id_cell(0).unwrap(), new);
+        assert_ne!(memory.phoenix_locale_id_cell(1).unwrap(), new);
     }
 }

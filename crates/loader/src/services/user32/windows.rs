@@ -98,7 +98,12 @@ impl WindowState {
                 style: 0,
                 ex_style: 0,
                 extra: Vec::new(),
-                rect: Rect { left: 0, top: 0, right: width, bottom: height },
+                rect: Rect {
+                    left: 0,
+                    top: 0,
+                    right: width,
+                    bottom: height,
+                },
                 paint: PaintState::default(),
             },
         );
