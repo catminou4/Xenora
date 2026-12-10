@@ -9193,6 +9193,15 @@ pub(crate) mod handlers {
         {
             return Ok(true);
         }
+        if context
+            .state
+            .security_tokens
+            .lock()
+            .expect("guest tokens")
+            .close(handle)
+        {
+            return Ok(true);
+        }
         let mut objects = context.state.objects.lock().expect("guest object state");
         if !matches!(handle, CURRENT_PROCESS | CURRENT_THREAD)
             && objects
