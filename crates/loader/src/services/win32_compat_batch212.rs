@@ -173,7 +173,7 @@ fn read_path(m: &GuestMemory, p: u64) -> Option<String> {
     }
     None
 }
-fn verify(s: &ServicesState, a: &Win64Args, m: &GuestMemory) -> u32 {
+pub(super) fn verify(s: &ServicesState, a: &Win64Args, m: &GuestMemory) -> u32 {
     if a.rdx == 0 || a.r8 == 0 || !m.can_read(a.rdx, 16) || !m.can_read(a.r8, 4) {
         return INVALID_ARG;
     }

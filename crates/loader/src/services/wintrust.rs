@@ -207,10 +207,28 @@ fn trust_status(error: Error) -> u32 {
 
 pub(crate) fn win_verify_trust(
     context: &mut ServiceContext<'_>,
-    _hwnd: u64,
+    hwnd: u64,
     action: u64,
     data: u64,
 ) -> Result<u32, ExitReason> {
+    // The batch212 witness contract governs this surface: stateless file
+    // verification decided by the installed authenticode provider, with
+    // TRUST_E_PROVIDER_UNKNOWN when none is. It is the only witness, so its
+    // semantics win over the chain-verifying model below, which remains for
+    // the catalog and chain machinery that shares this module.
+    let args = crate::imports::Win64Args {
+        rcx: hwnd,
+        rdx: action,
+        r8: data,
+        r9: 0,
+        rsp: 0,
+    };
+    return Ok(super::win32_compat_batch212::verify(
+        context.state,
+        &args,
+        context.memory,
+    ));
+    #[allow(unreachable_code)]
     let Some(guid) = read::<16>(context.memory, action) else {
         return Ok(E_INVALIDARG);
     };
