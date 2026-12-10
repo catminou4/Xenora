@@ -40,11 +40,34 @@ pub const MAX_NATIVE_WORDS: usize = 16 * 1024;
 /// Translator identity for the portable, link-free ARM64 blocks this cache
 /// may store. The version is part of the identity: any emitter change that
 /// alters machine code must change this string.
-pub const TRANSLATOR_ID: &[u8] = b"xenora-dbt-portable-v10-aarch64";
+pub const TRANSLATOR_ID: &[u8] = b"xenora-dbt-portable-v13-aarch64";
+
+/// Translator configuration hash input: the fixed revision plus every host
+/// capability the emitter tests at translation time. Cached words differ with
+/// each of these, so an entry written on a host with LSE, FP16, AES, PMULL or
+/// CRC32 must never load on a host without it, nor the other way round.
+fn translator_config() -> Vec<u8> {
+    let mut config = TRANSLATOR_ID.to_vec();
+    #[cfg(target_arch = "aarch64")]
+    {
+        for (name, present) in [
+            ("crc", std::arch::is_aarch64_feature_detected!("crc")),
+            ("lse", std::arch::is_aarch64_feature_detected!("lse")),
+            ("fp16", std::arch::is_aarch64_feature_detected!("fp16")),
+            ("aes", std::arch::is_aarch64_feature_detected!("aes")),
+            ("pmull", std::arch::is_aarch64_feature_detected!("pmull")),
+        ] {
+            config.push(b'|');
+            config.extend_from_slice(name.as_bytes());
+            config.push(if present { b'1' } else { b'0' });
+        }
+    }
+    config
+}
 
 /// Build the identity for one guest image using the portable translator.
 pub fn default_identity(guest_code: &[u8]) -> CacheIdentity {
-    CacheIdentity::new(TRANSLATOR_ID, guest_code)
+    CacheIdentity::new(&translator_config(), guest_code)
 }
 
 /// Errors from creating, reading or validating a persistent translation.
@@ -208,7 +231,7 @@ impl CacheIdentity {
             || self.architecture[target.len()..]
                 .iter()
                 .any(|&byte| byte != 0)
-            || self.translator != fixed_bytes(TRANSLATOR_ID)
+            || self.translator != fixed_bytes(&translator_config())
         {
             return Err(CacheError::IdentityMismatch);
         }
@@ -1096,6 +1119,93 @@ mod tests {
                     .is_some_and(|e| e == "bin"))
                 .count(),
             4
+        );
+        fs::remove_dir_all(path).unwrap();
+    }
+    /// Deterministic corruption campaign: 16,384 single-round mutations of one
+    /// valid entry must never panic, never execute and never validate as a
+    /// hit. Every digest-protected mutation is a clean rejection; truncations
+    /// and oversized payloads are format errors. Mutations that also rewrite
+    /// the digests consistently are out of scope here: those are the engine's
+    /// re-derivation validation gate, covered by the DBT cache tests.
+    #[test]
+    fn sixteen_thousand_corruptions_never_panic_or_validate() {
+        let path = root("corruption-campaign");
+        let cache = PersistentTranslationCache::open(&path, CacheLimits::default()).unwrap();
+        let identity = identity();
+        let translation = CachedTranslation::new(
+            0x2000,
+            16,
+            vec![0x90, 0x90, 0xC3].into(),
+            vec![0xD503_201F, 0xD65F_03C0].into(),
+            true,
+        );
+        cache.insert(&identity, &translation).unwrap();
+        let key = identity.file_key(0x2000, 16);
+        let file = cache.entry_path(key);
+        let original = fs::read(&file).unwrap();
+
+        // xorshift64* — deterministic, covers the byte positions round-robin.
+        let mut state = 0x243F_6A88_85A3_08D3u64;
+        let mut random = move || {
+            state ^= state >> 12;
+            state ^= state << 25;
+            state ^= state >> 27;
+            state.wrapping_mul(0x2545_F491_4F6C_DD1D)
+        };
+
+        let baseline_rejections = cache.stats().rejections();
+        for round in 0..16_384u64 {
+            let mut bytes = original.clone();
+            match round % 4 {
+                0 => {
+                    // Flip one bit at a rotating byte position.
+                    let pos = (round / 4) as usize % bytes.len();
+                    bytes[pos] ^= 1 << (round % 8);
+                }
+                1 => {
+                    // Substitute a pseudo-random byte at a pseudo-random spot.
+                    let pos = random() as usize % bytes.len();
+                    bytes[pos] = random() as u8;
+                }
+                2 => {
+                    // Zero a span inside the payload.
+                    let start = random() as usize % bytes.len();
+                    let span = 1 + random() as usize % 16;
+                    for byte in bytes.iter_mut().skip(start).take(span) {
+                        *byte = 0;
+                    }
+                }
+                _ => {
+                    // Truncate at a pseudo-random length.
+                    let len = random() as usize % bytes.len();
+                    bytes.truncate(len);
+                }
+            }
+            if bytes == original {
+                continue;
+            }
+            fs::write(&file, &bytes).unwrap();
+            cache.forget_miss(key);
+            // The lookup must never panic; a corrupted entry is a clean
+            // rejection, never a hit and never an execution.
+            let before_hits = cache.stats().hits();
+            let outcome = cache.lookup(&identity, 0x2000, 16, &GuestMemory::new());
+            assert_eq!(
+                cache.stats().hits(),
+                before_hits,
+                "round {round}: corrupted entry must never count as a hit"
+            );
+            match outcome {
+                Ok(None) | Err(_) => {}
+                Ok(Some(_)) => {
+                    panic!("round {round}: corrupted entry validated");
+                }
+            }
+        }
+        assert!(
+            cache.stats().rejections() > baseline_rejections,
+            "the campaign must actually exercise the rejection paths"
         );
         fs::remove_dir_all(path).unwrap();
     }

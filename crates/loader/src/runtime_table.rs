@@ -8,7 +8,7 @@ use crate::runtime::{Call, Parameter, Return, ServiceContext, ServiceMetadata};
 use crate::services::{ServicesState, handlers};
 use std::sync::Arc;
 
-pub static SERVICES: [ServiceMetadata; 2074] = [
+pub static SERVICES: [ServiceMetadata; 2135] = [
     ServiceMetadata {
         library: "kernel32.dll",
         symbol: "SetProcessPriorityBoost",
@@ -16765,17 +16765,6 @@ pub static SERVICES: [ServiceMetadata; 2074] = [
     },
     ServiceMetadata {
         library: "winmm.dll",
-        symbol: "midiOutGetNumDevs",
-        parameters: &[],
-        result: "u32",
-        status: ServiceStatus::Implemented,
-        aliases: &[],
-        failure: "never: no MIDI output device class is modelled",
-        reference: "mmeapi.h midiOutGetNumDevs",
-        tests: &["winmm::wave_counts_report_synthetic_devices"],
-    },
-    ServiceMetadata {
-        library: "winmm.dll",
         symbol: "midiInGetNumDevs",
         parameters: &[],
         result: "u32",
@@ -17925,9 +17914,9 @@ pub static SERVICES: [ServiceMetadata; 2074] = [
         result: "handle",
         status: ServiceStatus::Partial,
         aliases: &[],
-        failure: "null for an unsupported CPU selector; allocation callbacks are opaque and not invoked by the bounded reader",
+        failure: "null with ERROR_INVALID_PARAMETER when only some of the seven routines are given or the CPU selector is unsupported, and with ERROR_NOT_ENOUGH_MEMORY (ERF FDIERROR_ALLOC_FAIL) when the guest allocator returns null; the handle is the block the guest allocator returned; all seven routines null selects the older bounded reader of the synthetic drive, which calls no guest routine",
         reference: "fdi.h FDICreate",
-        tests: &["guest_cabinet_compress::dbt_buffer_mode_fdi_and_error_contract", "guest_cabinet_compress::interpreter_buffer_mode_fdi_and_error_contract"],
+        tests: &["guest_cabinet_compress::dbt_buffer_mode_fdi_and_error_contract", "guest_cabinet_compress::interpreter_buffer_mode_fdi_and_error_contract", "guest_cabinet_fci_fdi::dbt_fci_fdi_round_trip", "guest_cabinet_fci_fdi::interpreter_fci_fdi_round_trip"],
     },
     ServiceMetadata {
         library: "cabinet.dll",
@@ -17936,9 +17925,9 @@ pub static SERVICES: [ServiceMetadata; 2074] = [
         result: "bool32",
         status: ServiceStatus::Partial,
         aliases: &[],
-        failure: "false for a non-file or malformed cabinet; only synthetic kernel file handles are inspectable",
+        failure: "false with ERROR_FILE_CORRUPT (ERF FDIERROR_NOT_A_CABINET) when the file read through the guest routines does not start with a version 1 cabinet header, and with ERROR_INVALID_PARAMETER for a null output; a context created without guest routines accepts only synthetic kernel file handles",
         reference: "fdi.h FDIIsCabinet",
-        tests: &["guest_cabinet_compress::dbt_buffer_mode_fdi_and_error_contract", "guest_cabinet_compress::interpreter_buffer_mode_fdi_and_error_contract"],
+        tests: &["guest_cabinet_compress::dbt_buffer_mode_fdi_and_error_contract", "guest_cabinet_compress::interpreter_buffer_mode_fdi_and_error_contract", "guest_cabinet_fci_fdi::dbt_fci_fdi_round_trip", "guest_cabinet_fci_fdi::interpreter_fci_fdi_round_trip"],
     },
     ServiceMetadata {
         library: "cabinet.dll",
@@ -17947,9 +17936,9 @@ pub static SERVICES: [ServiceMetadata; 2074] = [
         result: "bool32",
         status: ServiceStatus::Partial,
         aliases: &[],
-        failure: "false for an unknown or duplicate FDI handle",
+        failure: "false for an unknown or duplicate FDI handle; a context made with guest routines gives its block back through the guest free routine",
         reference: "fdi.h FDIDestroy",
-        tests: &["guest_cabinet_compress::dbt_buffer_mode_fdi_and_error_contract", "guest_cabinet_compress::interpreter_buffer_mode_fdi_and_error_contract"],
+        tests: &["guest_cabinet_compress::dbt_buffer_mode_fdi_and_error_contract", "guest_cabinet_compress::interpreter_buffer_mode_fdi_and_error_contract", "guest_cabinet_fci_fdi::dbt_fci_fdi_round_trip", "guest_cabinet_fci_fdi::interpreter_fci_fdi_round_trip"],
     },
     ServiceMetadata {
         library: "cabinet.dll",
@@ -17958,9 +17947,64 @@ pub static SERVICES: [ServiceMetadata; 2074] = [
         result: "bool32",
         status: ServiceStatus::Partial,
         aliases: &[],
-        failure: "false with ERROR_INVALID_HANDLE, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED or ERROR_BAD_COMPRESSION_BUFFER; guest notify callbacks are not invoked in this bounded reader",
+        failure: "false with ERROR_INVALID_HANDLE, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, ERROR_FILE_NOT_FOUND, ERROR_FILE_CORRUPT, ERROR_WRITE_FAULT or ERROR_OPERATION_ABORTED, filling the ERF given to FDICreate; folders other than uncompressed, MSZIP and LZX and cabinets that name a previous or next cabinet are refused with ERROR_NOT_SUPPORTED, and the decrypt routine is accepted and never called; a context created without guest routines extracts into the synthetic drive and never calls notify",
         reference: "fdi.h FDICopy",
-        tests: &["guest_cabinet_compress::dbt_buffer_mode_fdi_and_error_contract", "guest_cabinet_compress::interpreter_buffer_mode_fdi_and_error_contract"],
+        tests: &["guest_cabinet_compress::dbt_buffer_mode_fdi_and_error_contract", "guest_cabinet_compress::interpreter_buffer_mode_fdi_and_error_contract", "guest_cabinet_fci_fdi::dbt_fci_fdi_round_trip", "guest_cabinet_fci_fdi::interpreter_fci_fdi_round_trip"],
+    },
+    ServiceMetadata {
+        library: "cabinet.dll",
+        symbol: "FCICreate",
+        parameters: &[Parameter { name: "erf", kind: "ptr" }, Parameter { name: "file_placed", kind: "ptr" }, Parameter { name: "alloc", kind: "ptr" }, Parameter { name: "free", kind: "ptr" }, Parameter { name: "open", kind: "ptr" }, Parameter { name: "read", kind: "ptr" }, Parameter { name: "write", kind: "ptr" }, Parameter { name: "close", kind: "ptr" }, Parameter { name: "seek", kind: "ptr" }, Parameter { name: "delete", kind: "ptr" }, Parameter { name: "temp_file", kind: "ptr" }, Parameter { name: "ccab", kind: "ptr" }, Parameter { name: "context", kind: "ptr" }],
+        result: "handle",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "null with ERROR_INVALID_PARAMETER for a null routine or CCAB, ERROR_NOT_SUPPORTED (ERF FCIERR_CAB_FORMAT_LIMIT) for reserved header, folder or data bytes or for a CCAB cabinet number above 1 (a later member of a set is never written), and ERROR_NOT_ENOUGH_MEMORY (ERF FCIERR_ALLOC_FAIL) when the guest allocator returns null; the handle is the block the guest allocator returned",
+        reference: "fci.h FCICreate",
+        tests: &["guest_cabinet_fci_fdi::dbt_fci_fdi_round_trip", "guest_cabinet_fci_fdi::interpreter_fci_fdi_round_trip"],
+    },
+    ServiceMetadata {
+        library: "cabinet.dll",
+        symbol: "FCIAddFile",
+        parameters: &[Parameter { name: "context_handle", kind: "handle" }, Parameter { name: "source", kind: "ptr" }, Parameter { name: "name", kind: "ptr" }, Parameter { name: "execute", kind: "i32" }, Parameter { name: "next_cabinet", kind: "ptr" }, Parameter { name: "status", kind: "ptr" }, Parameter { name: "get_open_info", kind: "ptr" }, Parameter { name: "type_compress", kind: "u32" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "false with ERROR_INVALID_HANDLE, ERROR_INVALID_PARAMETER for a bad name, ERROR_NOT_SUPPORTED (ERF FCIERR_BAD_COMPR_TYPE) for any compression other than none and MSZIP, ERROR_FILE_NOT_FOUND (ERF FCIERR_OPEN_SRC) or ERROR_READ_FAULT (ERF FCIERR_READ_SRC); a null get_open_info reads the source from the synthetic drive; the next_cabinet routine is accepted and never called because cabinets are not split",
+        reference: "fci.h FCIAddFile",
+        tests: &["guest_cabinet_fci_fdi::dbt_fci_fdi_round_trip", "guest_cabinet_fci_fdi::interpreter_fci_fdi_round_trip"],
+    },
+    ServiceMetadata {
+        library: "cabinet.dll",
+        symbol: "FCIFlushFolder",
+        parameters: &[Parameter { name: "context_handle", kind: "handle" }, Parameter { name: "next_cabinet", kind: "ptr" }, Parameter { name: "status", kind: "ptr" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "false with ERROR_INVALID_HANDLE, or with an ERF FCIERR_TEMP_FILE, FCIERR_MCI_FAIL or FCIERR_USER_ABORT when a guest routine fails; a folder with no files is a successful no-op",
+        reference: "fci.h FCIFlushFolder",
+        tests: &["guest_cabinet_fci_fdi::dbt_fci_fdi_round_trip", "guest_cabinet_fci_fdi::interpreter_fci_fdi_round_trip"],
+    },
+    ServiceMetadata {
+        library: "cabinet.dll",
+        symbol: "FCIFlushCabinet",
+        parameters: &[Parameter { name: "context_handle", kind: "handle" }, Parameter { name: "get_next_cabinet", kind: "i32" }, Parameter { name: "next_cabinet", kind: "ptr" }, Parameter { name: "status", kind: "ptr" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "false with ERROR_INVALID_HANDLE or an ERF FCIERR_TEMP_FILE, FCIERR_CAB_FILE, FCIERR_CAB_FORMAT_LIMIT or FCIERR_USER_ABORT; a cabinet larger than the CCAB size limit, or one with more than 64 folders or 1024 files, is refused instead of split",
+        reference: "fci.h FCIFlushCabinet",
+        tests: &["guest_cabinet_fci_fdi::dbt_fci_fdi_round_trip", "guest_cabinet_fci_fdi::interpreter_fci_fdi_round_trip"],
+    },
+    ServiceMetadata {
+        library: "cabinet.dll",
+        symbol: "FCIDestroy",
+        parameters: &[Parameter { name: "context_handle", kind: "handle" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "false with ERROR_INVALID_HANDLE for an unknown or duplicate handle; temporary files of folders never put in a cabinet are deleted through the guest delete routine",
+        reference: "fci.h FCIDestroy",
+        tests: &["guest_cabinet_fci_fdi::dbt_fci_fdi_round_trip", "guest_cabinet_fci_fdi::interpreter_fci_fdi_round_trip"],
     },
     ServiceMetadata {
         library: "gdi32.dll",
@@ -22872,6 +22916,633 @@ pub static SERVICES: [ServiceMetadata; 2074] = [
         failure: "returns the documented fatal or non-fatal disposition",
         reference: "rpcdce.h RpcExceptionFilter",
         tests: &["runtime_rpcrt4_ndr::context_wire_identity_and_exception_status"],
+    },
+    ServiceMetadata {
+        library: "msacm32.dll",
+        symbol: "acmGetVersion",
+        parameters: &[],
+        result: "u64",
+        status: ServiceStatus::Implemented,
+        aliases: &[],
+        failure: "0 always: this manager has one fixed version",
+        reference: "msacm.h acmGetVersion",
+        tests: &["runtime_acm::format_suggestion_answers_sixteen_bit_pcm"],
+    },
+    ServiceMetadata {
+        library: "msacm32.dll",
+        symbol: "acmMetrics",
+        parameters: &[Parameter { name: "handle", kind: "handle" }, Parameter { name: "metric", kind: "u64" }, Parameter { name: "output", kind: "ptr" }],
+        result: "u64",
+        status: ServiceStatus::Implemented,
+        aliases: &[],
+        failure: "11 for a null output pointer, exactly as documented",
+        reference: "msacm.h acmMetrics",
+        tests: &["runtime_acm::format_suggestion_answers_sixteen_bit_pcm"],
+    },
+    ServiceMetadata {
+        library: "msacm32.dll",
+        symbol: "acmDriverEnum",
+        parameters: &[Parameter { name: "callback", kind: "ptr" }, Parameter { name: "instance", kind: "u64" }, Parameter { name: "flags", kind: "u64" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "8 because a guest callback is never run by this service",
+        reference: "msacm.h acmDriverEnum",
+        tests: &["runtime_acm::format_suggestion_answers_sixteen_bit_pcm"],
+    },
+    ServiceMetadata {
+        library: "msacm32.dll",
+        symbol: "acmDriverDetails",
+        parameters: &[Parameter { name: "handle", kind: "handle" }, Parameter { name: "details", kind: "ptr" }, Parameter { name: "flags", kind: "u64" }],
+        result: "u64",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "8 because no driver table is published",
+        reference: "msacm.h acmDriverDetails",
+        tests: &["runtime_acm::format_suggestion_answers_sixteen_bit_pcm"],
+    },
+    ServiceMetadata {
+        library: "msacm32.dll",
+        symbol: "acmDriverAdd",
+        parameters: &[Parameter { name: "handle_out", kind: "ptr" }, Parameter { name: "instance", kind: "ptr" }, Parameter { name: "name", kind: "ptr" }, Parameter { name: "flags", kind: "u64" }],
+        result: "u64",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "8 because no driver can be installed",
+        reference: "msacm.h acmDriverAdd",
+        tests: &["runtime_acm::format_suggestion_answers_sixteen_bit_pcm"],
+    },
+    ServiceMetadata {
+        library: "msacm32.dll",
+        symbol: "acmDriverRemove",
+        parameters: &[Parameter { name: "handle", kind: "handle" }, Parameter { name: "flags", kind: "u64" }],
+        result: "u64",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "8 because no driver can be removed",
+        reference: "msacm.h acmDriverRemove",
+        tests: &["runtime_acm::format_suggestion_answers_sixteen_bit_pcm"],
+    },
+    ServiceMetadata {
+        library: "msacm32.dll",
+        symbol: "acmDriverOpen",
+        parameters: &[Parameter { name: "handle_out", kind: "ptr" }, Parameter { name: "driver", kind: "handle" }, Parameter { name: "flags", kind: "u64" }],
+        result: "u64",
+        status: ServiceStatus::Implemented,
+        aliases: &[],
+        failure: "11 for a null output pointer, exactly as documented",
+        reference: "msacm.h acmDriverOpen",
+        tests: &["runtime_acm::format_suggestion_answers_sixteen_bit_pcm"],
+    },
+    ServiceMetadata {
+        library: "msacm32.dll",
+        symbol: "acmDriverClose",
+        parameters: &[Parameter { name: "handle", kind: "handle" }, Parameter { name: "flags", kind: "u64" }],
+        result: "u64",
+        status: ServiceStatus::Implemented,
+        aliases: &[],
+        failure: "5 for an unknown driver handle, exactly as documented",
+        reference: "msacm.h acmDriverClose",
+        tests: &["runtime_acm::format_suggestion_answers_sixteen_bit_pcm"],
+    },
+    ServiceMetadata {
+        library: "msacm32.dll",
+        symbol: "acmDriverPriority",
+        parameters: &[Parameter { name: "handle", kind: "handle" }, Parameter { name: "priority", kind: "u64" }, Parameter { name: "flags", kind: "u64" }],
+        result: "u64",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "8 because the built-in driver has a fixed priority",
+        reference: "msacm.h acmDriverPriority",
+        tests: &["runtime_acm::format_suggestion_answers_sixteen_bit_pcm"],
+    },
+    ServiceMetadata {
+        library: "msacm32.dll",
+        symbol: "acmFormatEnum",
+        parameters: &[Parameter { name: "details", kind: "ptr" }, Parameter { name: "callback", kind: "ptr" }, Parameter { name: "instance", kind: "u64" }, Parameter { name: "flags", kind: "u64" }],
+        result: "u64",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "8 because a guest callback is never run by this service",
+        reference: "msacm.h acmFormatEnum",
+        tests: &["runtime_acm::format_suggestion_answers_sixteen_bit_pcm"],
+    },
+    ServiceMetadata {
+        library: "msacm32.dll",
+        symbol: "acmFormatDetails",
+        parameters: &[Parameter { name: "handle", kind: "handle" }, Parameter { name: "details", kind: "ptr" }, Parameter { name: "flags", kind: "u64" }],
+        result: "u64",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "8 because no format table is published",
+        reference: "msacm.h acmFormatDetails",
+        tests: &["runtime_acm::format_suggestion_answers_sixteen_bit_pcm"],
+    },
+    ServiceMetadata {
+        library: "msacm32.dll",
+        symbol: "acmFormatSuggest",
+        parameters: &[Parameter { name: "source", kind: "ptr" }, Parameter { name: "dest", kind: "ptr" }, Parameter { name: "size", kind: "u64" }, Parameter { name: "flags", kind: "u64" }],
+        result: "u64",
+        status: ServiceStatus::Implemented,
+        aliases: &[],
+        failure: "11 for a null or short buffer and 13 for an invalid source format, exactly as documented",
+        reference: "msacm.h acmFormatSuggest",
+        tests: &["runtime_acm::format_suggestion_answers_sixteen_bit_pcm"],
+    },
+    ServiceMetadata {
+        library: "msacm32.dll",
+        symbol: "acmFormatTagEnum",
+        parameters: &[Parameter { name: "handle", kind: "handle" }, Parameter { name: "details", kind: "ptr" }, Parameter { name: "callback", kind: "ptr" }, Parameter { name: "instance", kind: "u64" }, Parameter { name: "flags", kind: "u64" }],
+        result: "u64",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "8 because a guest callback is never run by this service",
+        reference: "msacm.h acmFormatTagEnum",
+        tests: &["runtime_acm::format_suggestion_answers_sixteen_bit_pcm"],
+    },
+    ServiceMetadata {
+        library: "msacm32.dll",
+        symbol: "acmFilterEnum",
+        parameters: &[Parameter { name: "handle", kind: "handle" }, Parameter { name: "details", kind: "ptr" }, Parameter { name: "callback", kind: "ptr" }, Parameter { name: "instance", kind: "u64" }, Parameter { name: "flags", kind: "u64" }],
+        result: "u64",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "8 because a guest callback is never run by this service",
+        reference: "msacm.h acmFilterEnum",
+        tests: &["runtime_acm::format_suggestion_answers_sixteen_bit_pcm"],
+    },
+    ServiceMetadata {
+        library: "msacm32.dll",
+        symbol: "acmFilterDetails",
+        parameters: &[Parameter { name: "handle", kind: "handle" }, Parameter { name: "details", kind: "ptr" }, Parameter { name: "flags", kind: "u64" }],
+        result: "u64",
+        status: ServiceStatus::Stub,
+        aliases: &[],
+        failure: "8 because no filter table is published",
+        reference: "msacm.h acmFilterDetails",
+        tests: &["runtime_acm::format_suggestion_answers_sixteen_bit_pcm"],
+    },
+    ServiceMetadata {
+        library: "msacm32.dll",
+        symbol: "acmStreamOpen",
+        parameters: &[Parameter { name: "handle_out", kind: "ptr" }, Parameter { name: "source", kind: "ptr" }, Parameter { name: "dest", kind: "ptr" }, Parameter { name: "filter", kind: "ptr" }, Parameter { name: "callback", kind: "ptr" }, Parameter { name: "instance", kind: "u64" }, Parameter { name: "flags", kind: "u64" }],
+        result: "u64",
+        status: ServiceStatus::Implemented,
+        aliases: &[],
+        failure: "11 for null pointers and 13 for an invalid format, exactly as documented",
+        reference: "msacm.h acmStreamOpen",
+        tests: &["runtime_acm::mulaw_to_pcm_matches_the_python_oracle"],
+    },
+    ServiceMetadata {
+        library: "msacm32.dll",
+        symbol: "acmStreamClose",
+        parameters: &[Parameter { name: "handle", kind: "handle" }, Parameter { name: "flags", kind: "u64" }],
+        result: "u64",
+        status: ServiceStatus::Implemented,
+        aliases: &[],
+        failure: "5 for an unknown stream handle, exactly as documented",
+        reference: "msacm.h acmStreamClose",
+        tests: &["runtime_acm::mulaw_to_pcm_matches_the_python_oracle"],
+    },
+    ServiceMetadata {
+        library: "msacm32.dll",
+        symbol: "acmStreamSize",
+        parameters: &[Parameter { name: "handle", kind: "handle" }, Parameter { name: "size", kind: "u64" }, Parameter { name: "output", kind: "ptr" }, Parameter { name: "flags", kind: "u64" }],
+        result: "u64",
+        status: ServiceStatus::Implemented,
+        aliases: &[],
+        failure: "11 for a null output pointer, exactly as documented",
+        reference: "msacm.h acmStreamSize",
+        tests: &["runtime_acm::format_suggestion_answers_sixteen_bit_pcm"],
+    },
+    ServiceMetadata {
+        library: "msacm32.dll",
+        symbol: "acmStreamMessage",
+        parameters: &[Parameter { name: "handle", kind: "handle" }, Parameter { name: "message", kind: "u64" }, Parameter { name: "param1", kind: "u64" }, Parameter { name: "param2", kind: "u64" }],
+        result: "u64",
+        status: ServiceStatus::Implemented,
+        aliases: &[],
+        failure: "8 because the stream has no driver to receive the message",
+        reference: "msacm.h acmStreamMessage",
+        tests: &["runtime_acm::mulaw_to_pcm_matches_the_python_oracle"],
+    },
+    ServiceMetadata {
+        library: "msacm32.dll",
+        symbol: "acmStreamPrepareHeader",
+        parameters: &[Parameter { name: "handle", kind: "handle" }, Parameter { name: "header", kind: "ptr" }, Parameter { name: "size", kind: "u64" }, Parameter { name: "flags", kind: "u64" }],
+        result: "u64",
+        status: ServiceStatus::Implemented,
+        aliases: &[],
+        failure: "11 for a null header or a wrong cbStruct, exactly as documented",
+        reference: "msacm.h acmStreamPrepareHeader",
+        tests: &["runtime_acm::mulaw_to_pcm_matches_the_python_oracle"],
+    },
+    ServiceMetadata {
+        library: "msacm32.dll",
+        symbol: "acmStreamUnprepareHeader",
+        parameters: &[Parameter { name: "handle", kind: "handle" }, Parameter { name: "header", kind: "ptr" }, Parameter { name: "size", kind: "u64" }, Parameter { name: "flags", kind: "u64" }],
+        result: "u64",
+        status: ServiceStatus::Implemented,
+        aliases: &[],
+        failure: "514 for a header that was never prepared, exactly as documented",
+        reference: "msacm.h acmStreamUnprepareHeader",
+        tests: &["runtime_acm::mulaw_to_pcm_matches_the_python_oracle"],
+    },
+    ServiceMetadata {
+        library: "msacm32.dll",
+        symbol: "acmStreamConvert",
+        parameters: &[Parameter { name: "handle", kind: "handle" }, Parameter { name: "header", kind: "ptr" }, Parameter { name: "flags", kind: "u64" }],
+        result: "u64",
+        status: ServiceStatus::Implemented,
+        aliases: &[],
+        failure: "11 for null buffers and 514 for an unprepared header, exactly as documented",
+        reference: "msacm.h acmStreamConvert",
+        tests: &["runtime_acm::ima_stereo_split_conversion_equals_one_call"],
+    },
+    ServiceMetadata {
+        library: "winmm.dll",
+        symbol: "midiOutGetNumDevs",
+        parameters: &[],
+        result: "u32",
+        status: ServiceStatus::Implemented,
+        aliases: &[],
+        failure: "never",
+        reference: "mmeapi.h midiOutGetNumDevs",
+        tests: &["runtime_winmm::midi_out_follows_the_midi_wire_format"],
+    },
+    ServiceMetadata {
+        library: "winmm.dll",
+        symbol: "midiOutGetDevCapsW",
+        parameters: &[Parameter { name: "device", kind: "u64" }, Parameter { name: "caps", kind: "ptr" }, Parameter { name: "size", kind: "u32" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "2 for an unknown device and 11 for a null or short structure, exactly as documented",
+        reference: "mmeapi.h midiOutGetDevCapsW",
+        tests: &["runtime_winmm::midi_out_follows_the_midi_wire_format"],
+    },
+    ServiceMetadata {
+        library: "winmm.dll",
+        symbol: "midiOutGetDevCapsA",
+        parameters: &[Parameter { name: "device", kind: "u64" }, Parameter { name: "caps", kind: "ptr" }, Parameter { name: "size", kind: "u32" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "2 for an unknown device and 11 for a null or short structure, exactly as documented",
+        reference: "mmeapi.h midiOutGetDevCapsA",
+        tests: &["runtime_winmm::midi_out_follows_the_midi_wire_format"],
+    },
+    ServiceMetadata {
+        library: "winmm.dll",
+        symbol: "midiOutOpen",
+        parameters: &[Parameter { name: "handle_out", kind: "ptr" }, Parameter { name: "device", kind: "u64" }, Parameter { name: "callback", kind: "u64" }, Parameter { name: "flags", kind: "u32" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "2 for an unknown device, 8 for a callback this service never runs, 10 for a nonzero flag and 11 for a null output, exactly as documented",
+        reference: "mmeapi.h midiOutOpen",
+        tests: &["runtime_winmm::midi_out_follows_the_midi_wire_format"],
+    },
+    ServiceMetadata {
+        library: "winmm.dll",
+        symbol: "midiOutClose",
+        parameters: &[Parameter { name: "handle", kind: "handle" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "5 for an unknown handle, exactly as documented",
+        reference: "mmeapi.h midiOutClose",
+        tests: &["runtime_winmm::midi_out_follows_the_midi_wire_format"],
+    },
+    ServiceMetadata {
+        library: "winmm.dll",
+        symbol: "midiOutShortMsg",
+        parameters: &[Parameter { name: "handle", kind: "handle" }, Parameter { name: "message", kind: "u32" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "5 for an unknown handle and 11 for a message without a channel or real-time status byte; no hardware sends the message further",
+        reference: "mmeapi.h midiOutShortMsg",
+        tests: &["runtime_winmm::midi_out_follows_the_midi_wire_format"],
+    },
+    ServiceMetadata {
+        library: "winmm.dll",
+        symbol: "midiOutLongMsg",
+        parameters: &[Parameter { name: "handle", kind: "handle" }, Parameter { name: "header", kind: "ptr" }, Parameter { name: "size", kind: "u32" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "5 for an unknown handle, 11 for a null header, a wrong cbmh or a payload that is not one system-exclusive message, 64 for an unprepared header and 65 for a queued one, exactly as documented",
+        reference: "mmeapi.h midiOutLongMsg",
+        tests: &["runtime_winmm::midi_out_long_message_carries_the_header_flags"],
+    },
+    ServiceMetadata {
+        library: "winmm.dll",
+        symbol: "midiOutPrepareHeader",
+        parameters: &[Parameter { name: "handle", kind: "handle" }, Parameter { name: "header", kind: "ptr" }, Parameter { name: "size", kind: "u32" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "5 for an unknown handle and 11 for a null header or a wrong cbmh, exactly as documented",
+        reference: "mmeapi.h midiOutPrepareHeader",
+        tests: &["runtime_winmm::midi_out_long_message_carries_the_header_flags"],
+    },
+    ServiceMetadata {
+        library: "winmm.dll",
+        symbol: "midiOutUnprepareHeader",
+        parameters: &[Parameter { name: "handle", kind: "handle" }, Parameter { name: "header", kind: "ptr" }, Parameter { name: "size", kind: "u32" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "5 for an unknown handle, 11 for a null header or a wrong cbmh, 64 for a header that was never prepared and 65 for a queued one, exactly as documented",
+        reference: "mmeapi.h midiOutUnprepareHeader",
+        tests: &["runtime_winmm::midi_out_long_message_carries_the_header_flags"],
+    },
+    ServiceMetadata {
+        library: "winmm.dll",
+        symbol: "midiOutReset",
+        parameters: &[Parameter { name: "handle", kind: "handle" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "5 for an unknown handle, exactly as documented",
+        reference: "mmeapi.h midiOutReset",
+        tests: &["runtime_winmm::midi_out_follows_the_midi_wire_format"],
+    },
+    ServiceMetadata {
+        library: "winmm.dll",
+        symbol: "midiOutGetVolume",
+        parameters: &[Parameter { name: "handle", kind: "handle" }, Parameter { name: "output", kind: "ptr" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "5 for an unknown handle and 11 for a null output, exactly as documented",
+        reference: "mmeapi.h midiOutGetVolume",
+        tests: &["runtime_winmm::midi_out_follows_the_midi_wire_format"],
+    },
+    ServiceMetadata {
+        library: "winmm.dll",
+        symbol: "midiOutSetVolume",
+        parameters: &[Parameter { name: "handle", kind: "handle" }, Parameter { name: "volume", kind: "u32" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "5 for an unknown handle, exactly as documented",
+        reference: "mmeapi.h midiOutSetVolume",
+        tests: &["runtime_winmm::midi_out_follows_the_midi_wire_format"],
+    },
+    ServiceMetadata {
+        library: "winmm.dll",
+        symbol: "midiOutGetID",
+        parameters: &[Parameter { name: "handle", kind: "handle" }, Parameter { name: "output", kind: "ptr" }],
+        result: "u32",
+        status: ServiceStatus::Implemented,
+        aliases: &[],
+        failure: "5 for an unknown handle and 11 for a null output, exactly as documented",
+        reference: "mmeapi.h midiOutGetID",
+        tests: &["runtime_winmm::midi_out_follows_the_midi_wire_format"],
+    },
+    ServiceMetadata {
+        library: "winmm.dll",
+        symbol: "mixerGetNumDevs",
+        parameters: &[],
+        result: "u32",
+        status: ServiceStatus::Implemented,
+        aliases: &[],
+        failure: "never",
+        reference: "mmeapi.h mixerGetNumDevs",
+        tests: &["runtime_winmm::mixer_controls_scale_the_device_output"],
+    },
+    ServiceMetadata {
+        library: "winmm.dll",
+        symbol: "mixerOpen",
+        parameters: &[Parameter { name: "handle_out", kind: "ptr" }, Parameter { name: "device", kind: "u64" }, Parameter { name: "callback", kind: "u64" }, Parameter { name: "flags", kind: "u32" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "2 for an unknown device, 8 for a nonzero flag or a callback this service never runs, and 11 for a null output, exactly as documented",
+        reference: "mmeapi.h mixerOpen",
+        tests: &["runtime_winmm::mixer_controls_scale_the_device_output"],
+    },
+    ServiceMetadata {
+        library: "winmm.dll",
+        symbol: "mixerClose",
+        parameters: &[Parameter { name: "handle", kind: "handle" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "5 for an unknown handle, exactly as documented",
+        reference: "mmeapi.h mixerClose",
+        tests: &["runtime_winmm::mixer_controls_scale_the_device_output"],
+    },
+    ServiceMetadata {
+        library: "winmm.dll",
+        symbol: "mixerGetDevCapsW",
+        parameters: &[Parameter { name: "device", kind: "u64" }, Parameter { name: "caps", kind: "ptr" }, Parameter { name: "size", kind: "u32" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "2 for an unknown device and 11 for a null or short structure, exactly as documented",
+        reference: "mmeapi.h mixerGetDevCapsW",
+        tests: &["runtime_winmm::mixer_controls_scale_the_device_output"],
+    },
+    ServiceMetadata {
+        library: "winmm.dll",
+        symbol: "mixerGetDevCapsA",
+        parameters: &[Parameter { name: "device", kind: "u64" }, Parameter { name: "caps", kind: "ptr" }, Parameter { name: "size", kind: "u32" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "2 for an unknown device and 11 for a null or short structure, exactly as documented",
+        reference: "mmeapi.h mixerGetDevCapsA",
+        tests: &["runtime_winmm::mixer_controls_scale_the_device_output"],
+    },
+    ServiceMetadata {
+        library: "winmm.dll",
+        symbol: "mixerGetLineInfoW",
+        parameters: &[Parameter { name: "handle", kind: "handle" }, Parameter { name: "line", kind: "ptr" }, Parameter { name: "flags", kind: "u32" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "5 for an unknown handle, 11 for a null line or a wrong cbStruct, and 1024 for a line the device does not have, exactly as documented",
+        reference: "mmeapi.h mixerGetLineInfoW",
+        tests: &["runtime_winmm::mixer_controls_scale_the_device_output"],
+    },
+    ServiceMetadata {
+        library: "winmm.dll",
+        symbol: "mixerGetLineInfoA",
+        parameters: &[Parameter { name: "handle", kind: "handle" }, Parameter { name: "line", kind: "ptr" }, Parameter { name: "flags", kind: "u32" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "5 for an unknown handle, 11 for a null line or a wrong cbStruct, and 1024 for a line the device does not have, exactly as documented",
+        reference: "mmeapi.h mixerGetLineInfoA",
+        tests: &["runtime_winmm::mixer_controls_scale_the_device_output"],
+    },
+    ServiceMetadata {
+        library: "winmm.dll",
+        symbol: "mixerGetLineControlsW",
+        parameters: &[Parameter { name: "handle", kind: "handle" }, Parameter { name: "controls", kind: "ptr" }, Parameter { name: "flags", kind: "u32" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "5 for an unknown handle, 11 for a null structure, a wrong cbStruct or a short control array, 1024 for a line the device does not have and 1025 for a control it does not have, exactly as documented",
+        reference: "mmeapi.h mixerGetLineControlsW",
+        tests: &["runtime_winmm::mixer_controls_scale_the_device_output"],
+    },
+    ServiceMetadata {
+        library: "winmm.dll",
+        symbol: "mixerGetLineControlsA",
+        parameters: &[Parameter { name: "handle", kind: "handle" }, Parameter { name: "controls", kind: "ptr" }, Parameter { name: "flags", kind: "u32" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "5 for an unknown handle, 11 for a null structure, a wrong cbStruct or a short control array, 1024 for a line the device does not have and 1025 for a control it does not have, exactly as documented",
+        reference: "mmeapi.h mixerGetLineControlsA",
+        tests: &["runtime_winmm::mixer_controls_scale_the_device_output"],
+    },
+    ServiceMetadata {
+        library: "winmm.dll",
+        symbol: "mixerGetControlDetailsW",
+        parameters: &[Parameter { name: "handle", kind: "handle" }, Parameter { name: "details", kind: "ptr" }, Parameter { name: "flags", kind: "u32" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "5 for an unknown handle, 8 for a list-text query, 11 for a null structure and 1025 or 1026 for a control or channel count the device does not have, exactly as documented",
+        reference: "mmeapi.h mixerGetControlDetailsW",
+        tests: &["runtime_winmm::mixer_controls_scale_the_device_output"],
+    },
+    ServiceMetadata {
+        library: "winmm.dll",
+        symbol: "mixerGetControlDetailsA",
+        parameters: &[Parameter { name: "handle", kind: "handle" }, Parameter { name: "details", kind: "ptr" }, Parameter { name: "flags", kind: "u32" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "5 for an unknown handle, 8 for a list-text query, 11 for a null structure and 1025 or 1026 for a control or channel count the device does not have, exactly as documented",
+        reference: "mmeapi.h mixerGetControlDetailsA",
+        tests: &["runtime_winmm::mixer_controls_scale_the_device_output"],
+    },
+    ServiceMetadata {
+        library: "winmm.dll",
+        symbol: "mixerSetControlDetails",
+        parameters: &[Parameter { name: "handle", kind: "handle" }, Parameter { name: "details", kind: "ptr" }, Parameter { name: "flags", kind: "u32" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "5 for an unknown handle, 8 for a custom-data write, 11 for a null structure, and 1025 or 1026 for a control the device does not have or a value out of range, exactly as documented",
+        reference: "mmeapi.h mixerSetControlDetails",
+        tests: &["runtime_winmm::mixer_controls_scale_the_device_output"],
+    },
+    ServiceMetadata {
+        library: "winmm.dll",
+        symbol: "mciSendStringW",
+        parameters: &[Parameter { name: "command", kind: "ptr" }, Parameter { name: "buffer", kind: "ptr" }, Parameter { name: "length", kind: "u32" }, Parameter { name: "callback", kind: "ptr" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "the documented MCIERR codes for a missing command, an unknown verb or parameter, a missing or duplicate device, a bad integer, a missing file and a short reply buffer; no notification is posted for a callback",
+        reference: "mciapi.h mciSendStringW",
+        tests: &["runtime_winmm::mci_waveaudio_plays_and_reports_its_length"],
+    },
+    ServiceMetadata {
+        library: "winmm.dll",
+        symbol: "mciSendStringA",
+        parameters: &[Parameter { name: "command", kind: "ptr" }, Parameter { name: "buffer", kind: "ptr" }, Parameter { name: "length", kind: "u32" }, Parameter { name: "callback", kind: "ptr" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "the documented MCIERR codes for a missing command, an unknown verb or parameter, a missing or duplicate device, a bad integer, a missing file and a short reply buffer; no notification is posted for a callback",
+        reference: "mciapi.h mciSendStringA",
+        tests: &["runtime_winmm::mci_parser_reports_the_documented_errors"],
+    },
+    ServiceMetadata {
+        library: "winmm.dll",
+        symbol: "mciGetErrorStringW",
+        parameters: &[Parameter { name: "error", kind: "u32" }, Parameter { name: "buffer", kind: "ptr" }, Parameter { name: "length", kind: "u32" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 for a code this service does not know and for a buffer that cannot hold the text, exactly as documented",
+        reference: "mciapi.h mciGetErrorStringW",
+        tests: &["runtime_winmm::mci_waveaudio_plays_and_reports_its_length"],
+    },
+    ServiceMetadata {
+        library: "winmm.dll",
+        symbol: "mciGetErrorStringA",
+        parameters: &[Parameter { name: "error", kind: "u32" }, Parameter { name: "buffer", kind: "ptr" }, Parameter { name: "length", kind: "u32" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 for a code this service does not know and for a buffer that cannot hold the text, exactly as documented",
+        reference: "mciapi.h mciGetErrorStringA",
+        tests: &["runtime_winmm::mci_parser_reports_the_documented_errors"],
+    },
+    ServiceMetadata {
+        library: "winmm.dll",
+        symbol: "mciGetDeviceIDW",
+        parameters: &[Parameter { name: "name", kind: "ptr" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 for a name that is not open, exactly as documented",
+        reference: "mciapi.h mciGetDeviceIDW",
+        tests: &["runtime_winmm::mci_waveaudio_plays_and_reports_its_length"],
+    },
+    ServiceMetadata {
+        library: "winmm.dll",
+        symbol: "mciGetDeviceIDA",
+        parameters: &[Parameter { name: "name", kind: "ptr" }],
+        result: "u32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 for a name that is not open, exactly as documented",
+        reference: "mciapi.h mciGetDeviceIDA",
+        tests: &["runtime_winmm::mci_parser_reports_the_documented_errors"],
+    },
+    ServiceMetadata {
+        library: "winmm.dll",
+        symbol: "PlaySoundW",
+        parameters: &[Parameter { name: "sound", kind: "ptr" }, Parameter { name: "module", kind: "u64" }, Parameter { name: "flags", kind: "u32" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 for a missing file, a resource request, a name that is not a file, a loop without an asynchronous flag, a stopped sound with SND_NOSTOP and a sound that does not fit the device queue",
+        reference: "playsoundapi.h PlaySoundW",
+        tests: &["runtime_winmm::play_sound_memory_matches_the_python_oracle"],
+    },
+    ServiceMetadata {
+        library: "winmm.dll",
+        symbol: "PlaySoundA",
+        parameters: &[Parameter { name: "sound", kind: "ptr" }, Parameter { name: "module", kind: "u64" }, Parameter { name: "flags", kind: "u32" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 for a missing file, a resource request, a name that is not a file, a loop without an asynchronous flag, a stopped sound with SND_NOSTOP and a sound that does not fit the device queue",
+        reference: "playsoundapi.h PlaySoundA",
+        tests: &["runtime_winmm::play_sound_file_and_purge_control_the_device_queue"],
+    },
+    ServiceMetadata {
+        library: "winmm.dll",
+        symbol: "sndPlaySoundW",
+        parameters: &[Parameter { name: "sound", kind: "ptr" }, Parameter { name: "flags", kind: "u32" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 for what PlaySound refuses; an asynchronous request is the default, as documented",
+        reference: "playsoundapi.h sndPlaySoundW",
+        tests: &["runtime_winmm::play_sound_refuses_what_it_cannot_play"],
+    },
+    ServiceMetadata {
+        library: "winmm.dll",
+        symbol: "sndPlaySoundA",
+        parameters: &[Parameter { name: "sound", kind: "ptr" }, Parameter { name: "flags", kind: "u32" }],
+        result: "bool32",
+        status: ServiceStatus::Partial,
+        aliases: &[],
+        failure: "0 for what PlaySound refuses; an asynchronous request is the default, as documented",
+        reference: "playsoundapi.h sndPlaySoundA",
+        tests: &["runtime_winmm::play_sound_refuses_what_it_cannot_play"],
     },
 ];
 
@@ -37047,13 +37718,6 @@ pub fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
         Ok(result.place(cpu))
     });
     let s = state.clone();
-    registry.register_with_status("winmm.dll", "midiOutGetNumDevs", ServiceStatus::Implemented, move |args, cpu, memory| {
-        let _ = args;
-        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
-        let result: u32 = handlers::midi_out_get_num_devs(&mut context)?;
-        Ok(result.place(cpu))
-    });
-    let s = state.clone();
     registry.register_with_status("winmm.dll", "midiInGetNumDevs", ServiceStatus::Implemented, move |args, cpu, memory| {
         let _ = args;
         let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
@@ -38031,52 +38695,89 @@ pub fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
         Ok(result.place(cpu))
     });
     let s = state.clone();
-    registry.register_with_status("cabinet.dll", "FDICreate", ServiceStatus::Partial, move |args, cpu, memory| {
-        let call = Call::new(args, cpu, memory);
-        let a0 = call.u64(0)?;
-        let a1 = call.u64(1)?;
-        let a2 = call.u64(2)?;
-        let a3 = call.u64(3)?;
-        let a4 = call.u64(4)?;
-        let a5 = call.u64(5)?;
-        let a6 = call.u64(6)?;
-        let a7 = call.i32(7)?;
-        let a8 = call.u64(8)?;
-        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
-        let result: u64 = handlers::fdi_create(&mut context, a0, a1, a2, a3, a4, a5, a6, a7, a8)?;
-        Ok(result.place(cpu))
+    registry.register_callback_task("cabinet.dll", "FDICreate", ServiceStatus::Partial, move |args, teb, memory, scratch| {
+        let a0 = args.get(0, memory).map_err(crate::cpu::ExitReason::MemoryFault)?;
+        let a1 = args.get(1, memory).map_err(crate::cpu::ExitReason::MemoryFault)?;
+        let a2 = args.get(2, memory).map_err(crate::cpu::ExitReason::MemoryFault)?;
+        let a3 = args.get(3, memory).map_err(crate::cpu::ExitReason::MemoryFault)?;
+        let a4 = args.get(4, memory).map_err(crate::cpu::ExitReason::MemoryFault)?;
+        let a5 = args.get(5, memory).map_err(crate::cpu::ExitReason::MemoryFault)?;
+        let a6 = args.get(6, memory).map_err(crate::cpu::ExitReason::MemoryFault)?;
+        let a7 = args.get(7, memory).map_err(crate::cpu::ExitReason::MemoryFault)? as i32;
+        let a8 = args.get(8, memory).map_err(crate::cpu::ExitReason::MemoryFault)?;
+        handlers::fdi_create(&s, memory, teb, scratch, a0, a1, a2, a3, a4, a5, a6, a7, a8)
     });
     let s = state.clone();
-    registry.register_with_status("cabinet.dll", "FDIIsCabinet", ServiceStatus::Partial, move |args, cpu, memory| {
-        let call = Call::new(args, cpu, memory);
-        let a0 = call.u64(0)?;
-        let a1 = call.u64(1)?;
-        let a2 = call.u64(2)?;
-        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
-        let result: bool = handlers::fdi_is_cabinet(&mut context, a0, a1, a2)?;
-        Ok(result.place(cpu))
+    registry.register_callback_task("cabinet.dll", "FDIIsCabinet", ServiceStatus::Partial, move |args, teb, memory, scratch| {
+        let a0 = args.get(0, memory).map_err(crate::cpu::ExitReason::MemoryFault)?;
+        let a1 = args.get(1, memory).map_err(crate::cpu::ExitReason::MemoryFault)?;
+        let a2 = args.get(2, memory).map_err(crate::cpu::ExitReason::MemoryFault)?;
+        handlers::fdi_is_cabinet(&s, memory, teb, scratch, a0, a1, a2)
     });
     let s = state.clone();
-    registry.register_with_status("cabinet.dll", "FDIDestroy", ServiceStatus::Partial, move |args, cpu, memory| {
-        let call = Call::new(args, cpu, memory);
-        let a0 = call.u64(0)?;
-        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
-        let result: bool = handlers::fdi_destroy(&mut context, a0)?;
-        Ok(result.place(cpu))
+    registry.register_callback_task("cabinet.dll", "FDIDestroy", ServiceStatus::Partial, move |args, teb, memory, scratch| {
+        let a0 = args.get(0, memory).map_err(crate::cpu::ExitReason::MemoryFault)?;
+        handlers::fdi_destroy(&s, memory, teb, scratch, a0)
     });
     let s = state.clone();
-    registry.register_with_status("cabinet.dll", "FDICopy", ServiceStatus::Partial, move |args, cpu, memory| {
-        let call = Call::new(args, cpu, memory);
-        let a0 = call.u64(0)?;
-        let a1 = call.u64(1)?;
-        let a2 = call.u64(2)?;
-        let a3 = call.i32(3)?;
-        let a4 = call.u64(4)?;
-        let a5 = call.u64(5)?;
-        let a6 = call.u64(6)?;
-        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
-        let result: bool = handlers::fdi_copy(&mut context, a0, a1, a2, a3, a4, a5, a6)?;
-        Ok(result.place(cpu))
+    registry.register_callback_task("cabinet.dll", "FDICopy", ServiceStatus::Partial, move |args, teb, memory, scratch| {
+        let a0 = args.get(0, memory).map_err(crate::cpu::ExitReason::MemoryFault)?;
+        let a1 = args.get(1, memory).map_err(crate::cpu::ExitReason::MemoryFault)?;
+        let a2 = args.get(2, memory).map_err(crate::cpu::ExitReason::MemoryFault)?;
+        let a3 = args.get(3, memory).map_err(crate::cpu::ExitReason::MemoryFault)? as i32;
+        let a4 = args.get(4, memory).map_err(crate::cpu::ExitReason::MemoryFault)?;
+        let a5 = args.get(5, memory).map_err(crate::cpu::ExitReason::MemoryFault)?;
+        let a6 = args.get(6, memory).map_err(crate::cpu::ExitReason::MemoryFault)?;
+        handlers::fdi_copy(&s, memory, teb, scratch, a0, a1, a2, a3, a4, a5, a6)
+    });
+    let s = state.clone();
+    registry.register_callback_task("cabinet.dll", "FCICreate", ServiceStatus::Partial, move |args, teb, memory, scratch| {
+        let a0 = args.get(0, memory).map_err(crate::cpu::ExitReason::MemoryFault)?;
+        let a1 = args.get(1, memory).map_err(crate::cpu::ExitReason::MemoryFault)?;
+        let a2 = args.get(2, memory).map_err(crate::cpu::ExitReason::MemoryFault)?;
+        let a3 = args.get(3, memory).map_err(crate::cpu::ExitReason::MemoryFault)?;
+        let a4 = args.get(4, memory).map_err(crate::cpu::ExitReason::MemoryFault)?;
+        let a5 = args.get(5, memory).map_err(crate::cpu::ExitReason::MemoryFault)?;
+        let a6 = args.get(6, memory).map_err(crate::cpu::ExitReason::MemoryFault)?;
+        let a7 = args.get(7, memory).map_err(crate::cpu::ExitReason::MemoryFault)?;
+        let a8 = args.get(8, memory).map_err(crate::cpu::ExitReason::MemoryFault)?;
+        let a9 = args.get(9, memory).map_err(crate::cpu::ExitReason::MemoryFault)?;
+        let a10 = args.get(10, memory).map_err(crate::cpu::ExitReason::MemoryFault)?;
+        let a11 = args.get(11, memory).map_err(crate::cpu::ExitReason::MemoryFault)?;
+        let a12 = args.get(12, memory).map_err(crate::cpu::ExitReason::MemoryFault)?;
+        handlers::fci_create(&s, memory, teb, scratch, a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12)
+    });
+    let s = state.clone();
+    registry.register_callback_task("cabinet.dll", "FCIAddFile", ServiceStatus::Partial, move |args, teb, memory, scratch| {
+        let a0 = args.get(0, memory).map_err(crate::cpu::ExitReason::MemoryFault)?;
+        let a1 = args.get(1, memory).map_err(crate::cpu::ExitReason::MemoryFault)?;
+        let a2 = args.get(2, memory).map_err(crate::cpu::ExitReason::MemoryFault)?;
+        let a3 = args.get(3, memory).map_err(crate::cpu::ExitReason::MemoryFault)? as i32;
+        let a4 = args.get(4, memory).map_err(crate::cpu::ExitReason::MemoryFault)?;
+        let a5 = args.get(5, memory).map_err(crate::cpu::ExitReason::MemoryFault)?;
+        let a6 = args.get(6, memory).map_err(crate::cpu::ExitReason::MemoryFault)?;
+        let a7 = args.get(7, memory).map_err(crate::cpu::ExitReason::MemoryFault)? as u32;
+        handlers::fci_add_file(&s, memory, teb, scratch, a0, a1, a2, a3, a4, a5, a6, a7)
+    });
+    let s = state.clone();
+    registry.register_callback_task("cabinet.dll", "FCIFlushFolder", ServiceStatus::Partial, move |args, teb, memory, scratch| {
+        let a0 = args.get(0, memory).map_err(crate::cpu::ExitReason::MemoryFault)?;
+        let a1 = args.get(1, memory).map_err(crate::cpu::ExitReason::MemoryFault)?;
+        let a2 = args.get(2, memory).map_err(crate::cpu::ExitReason::MemoryFault)?;
+        handlers::fci_flush_folder(&s, memory, teb, scratch, a0, a1, a2)
+    });
+    let s = state.clone();
+    registry.register_callback_task("cabinet.dll", "FCIFlushCabinet", ServiceStatus::Partial, move |args, teb, memory, scratch| {
+        let a0 = args.get(0, memory).map_err(crate::cpu::ExitReason::MemoryFault)?;
+        let a1 = args.get(1, memory).map_err(crate::cpu::ExitReason::MemoryFault)? as i32;
+        let a2 = args.get(2, memory).map_err(crate::cpu::ExitReason::MemoryFault)?;
+        let a3 = args.get(3, memory).map_err(crate::cpu::ExitReason::MemoryFault)?;
+        handlers::fci_flush_cabinet(&s, memory, teb, scratch, a0, a1, a2, a3)
+    });
+    let s = state.clone();
+    registry.register_callback_task("cabinet.dll", "FCIDestroy", ServiceStatus::Partial, move |args, teb, memory, scratch| {
+        let a0 = args.get(0, memory).map_err(crate::cpu::ExitReason::MemoryFault)?;
+        handlers::fci_destroy(&s, memory, teb, scratch, a0)
     });
     let s = state.clone();
     registry.register_with_status("gdi32.dll", "GetStockObject", ServiceStatus::Partial, move |args, cpu, memory| {
@@ -42726,6 +43427,567 @@ pub fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
         let a0 = call.u32(0)?;
         let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
         let result: i32 = handlers::rpc_exception_filter(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msacm32.dll", "acmGetVersion", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let _ = args;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::acm_get_version(&mut context)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msacm32.dll", "acmMetrics", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::acm_metrics(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msacm32.dll", "acmDriverEnum", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::acm_driver_enum(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msacm32.dll", "acmDriverDetails", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::acm_driver_details(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msacm32.dll", "acmDriverAdd", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::acm_driver_add(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msacm32.dll", "acmDriverRemove", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::acm_driver_remove(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msacm32.dll", "acmDriverOpen", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::acm_driver_open(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msacm32.dll", "acmDriverClose", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::acm_driver_close(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msacm32.dll", "acmDriverPriority", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::acm_driver_priority(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msacm32.dll", "acmFormatEnum", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::acm_format_enum(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msacm32.dll", "acmFormatDetails", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::acm_format_details(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msacm32.dll", "acmFormatSuggest", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::acm_format_suggest(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msacm32.dll", "acmFormatTagEnum", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let a4 = call.u64(4)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::acm_format_tag_enum(&mut context, a0, a1, a2, a3, a4)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msacm32.dll", "acmFilterEnum", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let a4 = call.u64(4)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::acm_filter_enum(&mut context, a0, a1, a2, a3, a4)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msacm32.dll", "acmFilterDetails", ServiceStatus::Stub, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::acm_filter_details(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msacm32.dll", "acmStreamOpen", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let a4 = call.u64(4)?;
+        let a5 = call.u64(5)?;
+        let a6 = call.u64(6)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::acm_stream_open(&mut context, a0, a1, a2, a3, a4, a5, a6)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msacm32.dll", "acmStreamClose", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::acm_stream_close(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msacm32.dll", "acmStreamSize", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::acm_stream_size(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msacm32.dll", "acmStreamMessage", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::acm_stream_message(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msacm32.dll", "acmStreamPrepareHeader", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::acm_stream_prepare_header(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msacm32.dll", "acmStreamUnprepareHeader", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u64(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::acm_stream_unprepare_header(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("msacm32.dll", "acmStreamConvert", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u64 = handlers::acm_stream_convert(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("winmm.dll", "midiOutGetNumDevs", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let _ = args;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::midi_out_get_num_devs(&mut context)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("winmm.dll", "midiOutGetDevCapsW", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::midi_out_get_dev_caps_w(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("winmm.dll", "midiOutGetDevCapsA", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::midi_out_get_dev_caps_a(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("winmm.dll", "midiOutOpen", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u32(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::midi_out_open(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("winmm.dll", "midiOutClose", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::midi_out_close(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("winmm.dll", "midiOutShortMsg", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u32(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::midi_out_short_msg(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("winmm.dll", "midiOutLongMsg", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::midi_out_long_msg(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("winmm.dll", "midiOutPrepareHeader", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::midi_out_prepare_header(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("winmm.dll", "midiOutUnprepareHeader", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::midi_out_unprepare_header(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("winmm.dll", "midiOutReset", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::midi_out_reset(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("winmm.dll", "midiOutGetVolume", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::midi_out_get_volume(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("winmm.dll", "midiOutSetVolume", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u32(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::midi_out_set_volume(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("winmm.dll", "midiOutGetID", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::midi_out_get_id(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("winmm.dll", "mixerGetNumDevs", ServiceStatus::Implemented, move |args, cpu, memory| {
+        let _ = args;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::mixer_get_num_devs(&mut context)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("winmm.dll", "mixerOpen", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u64(2)?;
+        let a3 = call.u32(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::mixer_open(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("winmm.dll", "mixerClose", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::mixer_close(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("winmm.dll", "mixerGetDevCapsW", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::mixer_get_dev_caps_w(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("winmm.dll", "mixerGetDevCapsA", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::mixer_get_dev_caps_a(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("winmm.dll", "mixerGetLineInfoW", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::mixer_get_line_info_w(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("winmm.dll", "mixerGetLineInfoA", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::mixer_get_line_info_a(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("winmm.dll", "mixerGetLineControlsW", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::mixer_get_line_controls_w(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("winmm.dll", "mixerGetLineControlsA", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::mixer_get_line_controls_a(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("winmm.dll", "mixerGetControlDetailsW", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::mixer_get_control_details_w(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("winmm.dll", "mixerGetControlDetailsA", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::mixer_get_control_details_a(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("winmm.dll", "mixerSetControlDetails", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::mixer_set_control_details(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("winmm.dll", "mciSendStringW", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let a3 = call.u64(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::mci_send_string_w(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("winmm.dll", "mciSendStringA", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let a3 = call.u64(3)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::mci_send_string_a(&mut context, a0, a1, a2, a3)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("winmm.dll", "mciGetErrorStringW", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u32(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::mci_get_error_string_w(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("winmm.dll", "mciGetErrorStringA", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u32(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::mci_get_error_string_a(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("winmm.dll", "mciGetDeviceIDW", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::mci_get_device_id_w(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("winmm.dll", "mciGetDeviceIDA", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: u32 = handlers::mci_get_device_id_a(&mut context, a0)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("winmm.dll", "PlaySoundW", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::play_sound_w(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("winmm.dll", "PlaySoundA", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u64(1)?;
+        let a2 = call.u32(2)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::play_sound_a(&mut context, a0, a1, a2)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("winmm.dll", "sndPlaySoundW", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u32(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::snd_play_sound_w(&mut context, a0, a1)?;
+        Ok(result.place(cpu))
+    });
+    let s = state.clone();
+    registry.register_with_status("winmm.dll", "sndPlaySoundA", ServiceStatus::Partial, move |args, cpu, memory| {
+        let call = Call::new(args, cpu, memory);
+        let a0 = call.u64(0)?;
+        let a1 = call.u32(1)?;
+        let mut context = ServiceContext { state: &s, memory, teb: cpu.gs_base };
+        let result: bool = handlers::snd_play_sound_a(&mut context, a0, a1)?;
         Ok(result.place(cpu))
     });
     for service in &SERVICES {

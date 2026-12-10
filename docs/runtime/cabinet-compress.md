@@ -1,14 +1,23 @@
 # cabinet.dll compression and Cabinet archives
 
-Xenora now exposes a bounded `cabinet.dll` surface for the public Windows
-Compression API and a small FDI reader. The implementation is split between
-`xenora-compress` (`#![forbid(unsafe_code)]`) and typed loader services.
+Xenora exposes a bounded `cabinet.dll` surface for the public Windows
+Compression API, a Cabinet reader and writer, and the callback-driven FCI and
+FDI interfaces. The implementation is split between `xenora-compress`
+(`#![forbid(unsafe_code)]`) and typed loader services. FCI and FDI with real
+guest callbacks are described in [cabinet.dll FCI and FDI](cabinet-fci-fdi.md);
+the general-purpose codecs and the LZX decoder are in
+[Compression codecs](compression-codecs.md).
 
 ## Implemented codecs
 
 - MSZIP: RFC 1951 stored/fixed/dynamic DEFLATE decoding, `CK` block headers,
-  32 KiB blocks and the public inter-block dictionary rule. Compression emits
-  valid stored DEFLATE blocks rather than claiming a competitive ratio.
+  32 KiB blocks and the public inter-block dictionary rule. The Compression
+  API's MSZIP compressor emits valid stored DEFLATE blocks rather than claiming
+  a competitive ratio. The Cabinet writer (`cab::CabBuilder`, used by FCI)
+  compresses MSZIP folders with the real DEFLATE encoder, primed with the
+  previous 32 KiB of each folder.
+- LZX: a decoder for Cabinet folders (windows 2^15 to 2^21), used by `FDICopy`
+  and `cab::Cabinet::extract`. There is no LZX compressor.
 - XPRESS: public `[MS-XCA]` Plain LZ77 compression and decompression, including
   the extended-length half-byte sharing state and both Microsoft examples as
   exact vectors.
@@ -45,12 +54,17 @@ information-class validation, close, compression and decompression entry points.
 Null and short output buffers write the required size and fail with
 `ERROR_INSUFFICIENT_BUFFER` (122); malformed compressed input fails with
 `ERROR_BAD_COMPRESSION_BUFFER`; closed or foreign handles use invalid-handle
-errors. `FDICreate`, `FDIIsCabinet`, `FDIDestroy` and bounded `FDICopy` support
-read a cabinet through the synthetic VFS/handle layer and extract uncompressed
-or MSZIP multi-file cabinets into `C:` paths. LZX and other unsupported cabinet
-compression types are refused explicitly. The current FDICopy path is a direct
-bounded extraction implementation; it does not yet re-enter arbitrary guest FDI
-notification or file-I/O callbacks.
+errors.
+
+`FDICreate`, `FDIIsCabinet`, `FDICopy` and `FDIDestroy` have two modes. When the
+caller supplies the seven file routines, they are the full callback interface
+and re-enter the guest for every open, read, seek, write, close and
+notification; see [cabinet.dll FCI and FDI](cabinet-fci-fdi.md). When all seven
+are null, the older bounded reader serves the synthetic drive: `FDIIsCabinet`
+accepts a synthetic kernel file handle, and `FDICopy` extracts uncompressed,
+MSZIP and LZX cabinets next to the cabinet without calling the notify routine.
+Quantum and other unsupported compression types are refused explicitly. The
+five `FCI*` services build cabinets through guest callbacks in the same page.
 
 ## Evidence and limits
 
@@ -61,7 +75,8 @@ MS-CAB checksum validation and a two-file cabinet. The original PE32+ witness in
 and 64 and under the x86-64 interpreter. It exercises MSZIP, XPRESS,
 XPRESS_HUFF and LZMS buffer round trips, size queries, corrupt streams, closed
 handles, information classes, `FDIIsCabinet` and extraction of a synthetic
-multi-file MSZIP cabinet.
+multi-file MSZIP cabinet in the null-routine mode. The separate witness in
+`fixtures/pe/cabinet-fci-fdi/` covers the callback mode.
 
 Compression ratio is deliberately not claimed as optimal. No Windows or Xbox
 comparison, commercial title, independent maintainer acceptance or game

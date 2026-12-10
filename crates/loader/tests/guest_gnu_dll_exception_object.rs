@@ -92,6 +92,7 @@ fn gnu_dll_exception_object_is_destroyed_after_the_exe_catch() {
                 imports,
                 20_000_000,
                 None,
+                None,
                 |event| events.push(event),
             );
 

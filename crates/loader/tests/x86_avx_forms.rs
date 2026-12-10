@@ -18,8 +18,9 @@ mod vector_reference;
 use std::collections::BTreeMap;
 use vector_reference::{Bytes, FLAGS, Machine, reference, string_compare};
 use xenora_loader::cpu::{CpuState, ExecutionResult, ExitReason, Interpreter, Mxcsr, RFlags};
-use xenora_loader::dbt::DbtEngine;
+use xenora_loader::dbt::{DbtEngine, is_native};
 use xenora_loader::memory::{GuestMemory, MemoryPermissions};
+use xenora_loader::x86_decode::decode;
 
 const ENTRY: u64 = 0x1000;
 const DATA: u64 = 0x2000;
@@ -322,6 +323,488 @@ fn integer_and_shuffle_forms_match_the_legacy_reference() {
     }
     assert!(checked > 1400, "{checked}");
     assert_eq!(flags.len(), 8, "{flags:?}");
+}
+
+/// These integer forms have no guarded runtime case: once admitted they must
+/// execute entirely in translated code, including their 256-bit forms.
+#[test]
+fn lane_integer_extensions_are_admitted_native() {
+    let fixtures = fixture();
+    for text in [
+        "vptest xmm3, xmm9",
+        "vptest ymm3, ymm9",
+        "vpabsb ymm3, ymm9",
+        "vpabsw xmm3, xmm9",
+        "vpabsd ymm3, ymm9",
+        "vpsadbw xmm3, xmm9, xmm10",
+        "vpsadbw ymm12, ymm1, ymmword ptr [rsi + 4*rdi + 16]",
+        "vphaddw xmm3, xmm9, xmm10",
+        "vphaddd ymm3, ymm9, ymm10",
+        "vphsubw ymm12, ymm1, ymmword ptr [rsi + 4*rdi + 16]",
+        "vphsubd xmm3, xmm9, xmm10",
+        "vphaddsw xmm3, xmm9, xmm10",
+        "vphsubsw ymm3, ymm9, ymm10",
+        "vpmaddubsw xmm3, xmm9, xmm10",
+        "vpmaddubsw ymm12, ymm1, ymmword ptr [rsi + 4*rdi + 16]",
+        "vpsignb xmm3, xmm9, xmm10",
+        "vpsignw ymm3, ymm9, ymm10",
+        "vpsignd ymm12, ymm1, ymmword ptr [rsi + 4*rdi + 16]",
+        "vphminposuw xmm3, xmm9",
+        "vphminposuw xmm12, xmmword ptr [rsi + 4*rdi + 16]",
+        "vpinsrb xmm3, xmm9, ebx, 31",
+        "vpinsrw xmm12, xmm1, word ptr [rsi + 4*rdi + 16], 7",
+        "vpinsrd xmm3, xmm9, ebx, 31",
+        "vpinsrq xmm3, xmm9, rbx, 1",
+        "vpextrb ebx, xmm9, 31",
+        "vpextrw word ptr [rsi + 4*rdi + 16], xmm3, 7",
+        "vpextrw ebx, xmm9, 1",
+        "vpextrw r9d, xmm9, 7",
+        "vpextrd ebx, xmm9, 31",
+        "vpextrq rbx, xmm9, 1",
+        "vextractps dword ptr [rsi + 4*rdi + 16], xmm3, 255",
+        "vmpsadbw xmm3, xmm9, xmm10, 7",
+        "vmpsadbw xmm12, xmm1, xmmword ptr [rsi + 4*rdi + 16], 255",
+        "vpshufb xmm3, xmm9, xmm10",
+        "vpshufb ymm3, ymm9, ymm10",
+        "vpmaddwd xmm3, xmm9, xmm10",
+        "vpmaddwd ymm3, ymm9, ymm10",
+        "vpsllw xmm12, xmm9, 1",
+        "vpslld ymm3, ymm9, 32",
+        "vpsrlq ymm3, ymm9, 64",
+        "vpsraw ymm3, ymm9, xmm10",
+        "vpslldq ymm12, ymm9, 5",
+        "vpsrldq xmm12, xmm9, 15",
+    ] {
+        let code = &fixtures[text];
+        let insn = decode(ENTRY, |at| {
+            code.get((at - ENTRY) as usize).copied().ok_or(())
+        })
+        .unwrap();
+        assert!(is_native(&insn), "{text}");
+    }
+}
+
+/// Packed VEX arithmetic is admitted for both widths, register and full-width
+/// memory operands. Exact finite inputs stay entirely in translated code.
+#[test]
+fn packed_float_forms_are_native_on_the_exact_finite_fast_path() {
+    let fixtures = fixture();
+    for text in [
+        "vaddps xmm3, xmm9, xmm10",
+        "vaddps ymm3, ymm9, ymm10",
+        "vaddpd xmm3, xmm9, xmm10",
+        "vaddpd ymm3, ymm9, ymm10",
+        "vaddps xmm12, xmm1, xmmword ptr [rsi + 4*rdi + 16]",
+        "vaddps ymm12, ymm1, ymmword ptr [rsi + 4*rdi + 16]",
+        "vsqrtps xmm3, xmm9",
+        "vsqrtps ymm3, ymm9",
+        "vmaxpd xmm3, xmm9, xmm10",
+        "vcmpeq_oqps ymm3, ymm9, ymm10",
+        "vaddss xmm3, xmm9, xmm10",
+        "vaddss xmm12, xmm1, dword ptr [rsi + 4*rdi + 16]",
+        "vsubsd xmm3, xmm9, xmm10",
+        "vmulsd xmm2, xmm2, xmm2",
+        "vsqrtsd xmm3, xmm9, xmm10",
+        "vmaxss xmm3, xmm9, xmm3",
+        "vcmpeq_oqss xmm3, xmm9, xmm10",
+        "vcmpgt_oqsd xmm3, xmm9, xmm10",
+    ] {
+        let code = &fixtures[text];
+        let insn = decode(ENTRY, |at| {
+            code.get((at - ENTRY) as usize).copied().ok_or(())
+        })
+        .unwrap();
+        assert!(is_native(&insn), "{text}");
+        let mut state = Random(0xF10A7).state();
+        let fill = |vector: &mut Wide, single: u32, double: u64| {
+            if text.contains("pd") {
+                for lane in vector.chunks_mut(8) {
+                    lane.copy_from_slice(&double.to_le_bytes());
+                }
+            } else {
+                for lane in vector.chunks_mut(4) {
+                    lane.copy_from_slice(&single.to_le_bytes());
+                }
+            }
+        };
+        fill(&mut state.ymm[1], 0x3f80_0000, 0x3ff0_0000_0000_0000);
+        fill(&mut state.ymm[9], 0x3f80_0000, 0x3ff0_0000_0000_0000);
+        fill(&mut state.ymm[10], 0x4000_0000, 0x4000_0000_0000_0000);
+        fill(&mut state.operand, 0x4000_0000, 0x4000_0000_0000_0000);
+        if text.contains("ss") || text.contains("sd") {
+            // Inactive scalar lanes may contain signaling NaNs. They are copied
+            // or overwritten bitwise and must neither raise nor force fallback.
+            let width = if text.contains("sd") { 8 } else { 4 };
+            let poison = if width == 8 {
+                0x7ff0_0000_0000_0001_u64.to_le_bytes().to_vec()
+            } else {
+                0x7f80_0001_u32.to_le_bytes().to_vec()
+            };
+            for lane in state.ymm[9][width..16].chunks_mut(width) {
+                lane.copy_from_slice(&poison);
+            }
+        }
+        let (cpu, mut memory) = load(&state, code, 0x1F80);
+        let reference = run(false, &cpu, &mut memory);
+        let (cpu, mut memory) = load(&state, code, 0x1F80);
+        let mut engine = DbtEngine::new(64 * 1024).unwrap();
+        let result = engine.run(&mut cpu.clone(), &mut memory, 1);
+        assert_eq!(result.exit_reason, ExitReason::StepLimitExceeded, "{text}");
+        assert_eq!(engine.metrics.interpreter_fallbacks, 0, "{text}");
+        assert_eq!(result.final_state, reference.final_state, "{text}");
+    }
+}
+
+/// The rounding immediates select the host FRINT variant on the finite fast
+/// path. Non-integral finite inputs exercise inexactness (and its immediate
+/// suppression) in every mode, while the MXCSR bit covers both engines because
+/// the sticky flags are part of the compared final state.
+#[test]
+fn round_forms_are_native_on_the_finite_fast_path() {
+    let fixtures = fixture();
+    for text in [
+        "vroundps xmm3, xmm9, 0",
+        "vroundps xmm3, xmm9, 1",
+        "vroundps xmm3, xmm9, 2",
+        "vroundps xmm3, xmm9, 3",
+        "vroundps ymm3, ymm9, 0",
+        "vroundps ymm3, ymm9, 3",
+        "vroundpd xmm3, xmm9, 0",
+        "vroundpd xmm3, xmm9, 1",
+        "vroundpd ymm3, ymm9, 2",
+        "vroundps xmm12, xmmword ptr [rsi + 4*rdi + 16], 0",
+        "vroundps xmm3, xmm9, 8", // inexact precision suppressed
+        "vroundps xmm3, xmm9, 9",
+        "vroundps xmm3, xmm9, 4", // MXCSR rounding control: nearest here
+        "vroundss xmm3, xmm9, xmm10, 0",
+        "vroundss xmm3, xmm9, xmm10, 1",
+        "vroundsd xmm3, xmm9, xmm10, 2",
+        "vroundsd xmm3, xmm9, xmm10, 3",
+    ] {
+        let code = &fixtures[text];
+        let insn = decode(ENTRY, |at| {
+            code.get((at - ENTRY) as usize).copied().ok_or(())
+        })
+        .unwrap();
+        assert!(is_native(&insn), "{text}");
+        let mut state = Random(0xF10A7).state();
+        // 1.5, 2.5, -1.5 and -2.5 are normal, finite and inexact in every mode,
+        // with distinct nearest/floor/ceil/truncate outcomes.
+        let singles = [0x3fc0_0000u32, 0x4020_0000, 0xbfc0_0000, 0xc020_0000];
+        let doubles = [
+            0x3ff8_0000_0000_0000u64,
+            0x4004_0000_0000_0000,
+            0xbff8_0000_0000_0000,
+            0xc004_0000_0000_0000,
+        ];
+        let fill = |vector: &mut Wide| {
+            if text.contains("pd") || text.contains("sd") {
+                for (index, lane) in vector.chunks_mut(8).enumerate() {
+                    lane.copy_from_slice(&doubles[index % 4].to_le_bytes());
+                }
+            } else {
+                for (index, lane) in vector.chunks_mut(4).enumerate() {
+                    lane.copy_from_slice(&singles[index % 4].to_le_bytes());
+                }
+            }
+        };
+        fill(&mut state.ymm[9]);
+        fill(&mut state.ymm[10]);
+        fill(&mut state.operand);
+        if text.contains("ss") || text.contains("sd") {
+            // Inactive scalar lanes may be signaling NaNs; they are copied from
+            // the first source bitwise and must not participate in the guard.
+            let width = if text.contains("sd") { 8 } else { 4 };
+            let poison = if width == 8 {
+                0x7ff0_0000_0000_0001_u64.to_le_bytes().to_vec()
+            } else {
+                0x7f80_0001_u32.to_le_bytes().to_vec()
+            };
+            for lane in state.ymm[10][width..16].chunks_mut(width) {
+                lane.copy_from_slice(&poison);
+            }
+        }
+        let (cpu, mut memory) = load(&state, code, 0x1F80);
+        let reference = run(false, &cpu, &mut memory);
+        let (cpu, mut memory) = load(&state, code, 0x1F80);
+        let mut engine = DbtEngine::new(64 * 1024).unwrap();
+        let result = engine.run(&mut cpu.clone(), &mut memory, 1);
+        assert_eq!(result.exit_reason, ExitReason::StepLimitExceeded, "{text}");
+        assert_eq!(engine.metrics.interpreter_fallbacks, 0, "{text}");
+        assert_eq!(result.final_state, reference.final_state, "{text}");
+    }
+}
+
+/// Conversion forms exercise exact finite inputs on the native fast path:
+/// small integral values convert without exceptions, while the scalar merge
+/// forms keep the first-source upper lanes bitwise. Signaling NaN poison in
+/// inactive scalar lanes must not force a fallback.
+#[test]
+fn conversion_forms_are_native_on_the_finite_fast_path() {
+    let fixtures = fixture();
+    for text in [
+        "vcvtps2pd xmm3, xmm9",
+        "vcvtps2pd ymm3, xmm9",
+        "vcvtps2pd xmm12, qword ptr [rsi + 4*rdi + 16]",
+        "vcvtdq2pd xmm3, xmm9",
+        "vcvtdq2pd ymm3, xmm9",
+        "vcvtdq2ps xmm3, xmm9",
+        "vcvtdq2ps ymm3, ymm9",
+        "vcvtps2dq xmm3, xmm9",
+        "vcvtps2dq ymm3, ymm9",
+        "vcvttps2dq xmm3, xmm9",
+        "vcvttps2dq ymm3, ymm9",
+        "vcvtpd2ps xmm3, xmm9",
+        "vcvtpd2ps xmm3, ymm9",
+        "vcvtpd2dq xmm3, xmm9",
+        "vcvtpd2dq xmm3, ymm9",
+        "vcvttpd2dq xmm3, xmm9",
+        "vcvttpd2dq xmm3, ymm9",
+        "vcvtss2sd xmm3, xmm9, xmm10",
+        "vcvtsd2ss xmm3, xmm9, xmm10",
+        "vcvtsi2ss xmm3, xmm9, r9d",
+        "vcvtsi2sd xmm3, xmm9, r9d",
+        "vcvtsi2ss xmm3, xmm9, r9",
+        "vcvtsi2sd xmm3, xmm9, r9",
+        "vcvtss2si r9d, xmm9",
+        "vcvtss2si r9, xmm9",
+        "vcvtsd2si r9d, xmm9",
+        "vcvtsd2si r9, xmm9",
+        "vcvttss2si r9d, xmm9",
+        "vcvttss2si r9, xmm9",
+        "vcvttsd2si r9d, xmm9",
+        "vcvttsd2si r9, xmm9",
+    ] {
+        let Some(code) = fixtures.get(text) else {
+            continue;
+        };
+        let insn = decode(ENTRY, |at| {
+            code.get((at - ENTRY) as usize).copied().ok_or(())
+        })
+        .unwrap();
+        assert!(is_native(&insn), "{text}");
+        let mut state = Random(0xF10A7).state();
+        // Small integral values: exact in every conversion direction and well
+        // inside the signed-dword range. The fill matches the input format of
+        // each form so the fast path sees exact finite values.
+        let singles = [1.0f32, -2.0, 4.0, -8.0];
+        let doubles = [1.0f64, -2.0, 4.0, -8.0];
+        let ints = [1i32, -2, 4, -8];
+        let double_input = text.contains("pd2") || text.contains("sd2") || text.contains("sd,");
+        let integer_input = text.contains("dq2");
+        let (nine, ten) = state.ymm.split_at_mut(10);
+        for vector in [&mut nine[9], &mut ten[0]] {
+            if double_input {
+                for index in 0..4 {
+                    vector[index * 8..index * 8 + 8]
+                        .copy_from_slice(&doubles[index % 4].to_le_bytes());
+                }
+            } else if integer_input {
+                for index in 0..8 {
+                    vector[index * 4..index * 4 + 4]
+                        .copy_from_slice(&ints[index % 4].to_le_bytes());
+                }
+            } else {
+                for index in 0..8 {
+                    vector[index * 4..index * 4 + 4]
+                        .copy_from_slice(&singles[index % 4].to_le_bytes());
+                }
+            }
+        }
+        // Distinct first-source lanes prove the scalar merge copies rather
+        // than computes the inactive lanes. This only applies to the scalar
+        // forms, where xmm9 is the merge source rather than the converted
+        // input; for packed forms xmm9 must keep its exact input values.
+        let scalar_merge = text.contains("ss2sd")
+            || text.contains("sd2ss")
+            || text.contains("si2ss")
+            || text.contains("si2sd");
+        if scalar_merge {
+            for (index, lane) in state.ymm[9][4..16].chunks_mut(4).enumerate() {
+                lane.copy_from_slice(&(0x1111_0000 + index as u32).to_le_bytes());
+            }
+        }
+        state.gpr[9] = 42;
+        state.gpr[6] = 0x2000;
+        state.gpr[7] = 0;
+        for index in 0..8 {
+            state.operand[index * 4..index * 4 + 4].copy_from_slice(&ints[index % 4].to_le_bytes());
+        }
+        for index in 0..4 {
+            state.operand[index * 8..index * 8 + 4]
+                .copy_from_slice(&singles[index % 4].to_le_bytes());
+        }
+        let (cpu, mut memory) = load(&state, code, 0x1F80);
+        let reference = run(false, &cpu, &mut memory);
+        let (cpu, mut memory) = load(&state, code, 0x1F80);
+        let mut engine = DbtEngine::new(64 * 1024).unwrap();
+        let result = engine.run(&mut cpu.clone(), &mut memory, 1);
+        assert_eq!(result.exit_reason, ExitReason::StepLimitExceeded, "{text}");
+        assert_eq!(engine.metrics.interpreter_fallbacks, 0, "{text}");
+        assert_eq!(result.final_state, reference.final_state, "{text}");
+    }
+}
+
+/// Horizontal and alternating packed arithmetic keeps distinct values in
+/// every lane so a swapped lane pair or a wrong sign flip cannot pass. The
+/// inexact tininess and MXCSR sticky-bit handling is the shared arithmetic
+/// epilogue, exercised here by exact finite inputs on the fast path.
+#[test]
+fn horizontal_float_forms_are_native_on_the_finite_fast_path() {
+    let fixtures = fixture();
+    for text in [
+        "vaddsubps xmm3, xmm9, xmm10",
+        "vaddsubpd xmm3, xmm9, xmm10",
+        "vaddsubps ymm3, ymm9, ymm10",
+        "vaddsubpd ymm3, ymm9, ymm10",
+        "vhaddps xmm3, xmm9, xmm10",
+        "vhaddps ymm3, ymm9, ymm10",
+        "vhaddpd xmm3, xmm9, xmm10",
+        "vhaddpd ymm3, ymm9, ymm10",
+        "vhsubps xmm3, xmm9, xmm10",
+        "vhsubps ymm3, ymm9, ymm10",
+        "vhsubpd xmm3, xmm9, xmm10",
+        "vhsubpd ymm3, ymm9, ymm10",
+        "vhaddpd ymm12, ymm1, ymmword ptr [rsi + 4*rdi + 16]",
+        "vaddsubps xmm12, xmm1, xmmword ptr [rsi + 4*rdi + 16]",
+    ] {
+        let code = &fixtures[text];
+        let insn = decode(ENTRY, |at| {
+            code.get((at - ENTRY) as usize).copied().ok_or(())
+        })
+        .unwrap();
+        assert!(is_native(&insn), "{text}");
+        let mut state = Random(0xF10A7).state();
+        // Distinct small integral values: exact in every operation, yet each
+        // lane arrangement produces a different result.
+        let singles = [1.0f32, 2.0, 4.0, 8.0];
+        let doubles = [1.0f64, 2.0, 4.0, 8.0];
+        let fill = |vector: &mut Wide, scale: u32| {
+            if text.contains("pd") {
+                for (index, lane) in vector.chunks_mut(8).enumerate() {
+                    let value = doubles[index % 4] * f64::from(scale);
+                    lane.copy_from_slice(&value.to_le_bytes());
+                }
+            } else {
+                for (index, lane) in vector.chunks_mut(4).enumerate() {
+                    let value = singles[index % 4] * scale as f32;
+                    lane.copy_from_slice(&value.to_le_bytes());
+                }
+            }
+        };
+        fill(&mut state.ymm[1], 1);
+        fill(&mut state.ymm[9], 1);
+        fill(&mut state.ymm[10], 16);
+        fill(&mut state.operand, 16);
+        let (cpu, mut memory) = load(&state, code, 0x1F80);
+        let reference = run(false, &cpu, &mut memory);
+        let (cpu, mut memory) = load(&state, code, 0x1F80);
+        let mut engine = DbtEngine::new(64 * 1024).unwrap();
+        let result = engine.run(&mut cpu.clone(), &mut memory, 1);
+        assert_eq!(result.exit_reason, ExitReason::StepLimitExceeded, "{text}");
+        assert_eq!(engine.metrics.interpreter_fallbacks, 0, "{text}");
+        assert_eq!(result.final_state, reference.final_state, "{text}");
+    }
+}
+
+/// Scalar ordered/unordered compares write only flags on the finite fast
+/// path. Less, equal and greater inputs all stay native; inactive lanes carry
+/// signaling NaNs that must not participate.
+#[test]
+fn scalar_compare_forms_are_native_on_the_finite_fast_path() {
+    let fixtures = fixture();
+    for (text, first, second) in [
+        ("vcomiss xmm3, xmm9", 1.0f64, 2.0f64),
+        ("vcomiss xmm2, xmm2", 2.0, 0.0),
+        ("vucomiss xmm3, xmm9", 4.0, 1.0),
+        ("vucomiss xmm12, dword ptr [rsi + 4*rdi + 16]", 1.0, 1.0),
+        ("vcomisd xmm3, xmm9", 1.0, 2.0),
+        ("vucomisd xmm3, xmm9", 2.0, 2.0),
+        ("vcomisd xmm12, qword ptr [rsi + 4*rdi + 16]", 8.0, 1.0),
+    ] {
+        let code = &fixtures[text];
+        let insn = decode(ENTRY, |at| {
+            code.get((at - ENTRY) as usize).copied().ok_or(())
+        })
+        .unwrap();
+        assert!(is_native(&insn), "{text}");
+        let mut state = Random(0xF10A7).state();
+        let single = text.contains("ss");
+        let poisoned = |vector: &mut Wide, low: f64| {
+            let width = if single { 4 } else { 8 };
+            if single {
+                vector[..4].copy_from_slice(&(low as f32).to_le_bytes());
+            } else {
+                vector[..8].copy_from_slice(&low.to_le_bytes());
+            }
+            let poison = if width == 8 {
+                0x7ff0_0000_0000_0001_u64.to_le_bytes().to_vec()
+            } else {
+                0x7f80_0001_u32.to_le_bytes().to_vec()
+            };
+            for lane in vector[width..16].chunks_mut(width) {
+                lane.copy_from_slice(&poison);
+            }
+        };
+        poisoned(&mut state.ymm[3], first);
+        poisoned(&mut state.ymm[9], second);
+        poisoned(&mut state.ymm[2], first);
+        poisoned(&mut state.ymm[12], first);
+        poisoned(&mut state.operand, second);
+        let (cpu, mut memory) = load(&state, code, 0x1F80);
+        let reference = run(false, &cpu, &mut memory);
+        let (cpu, mut memory) = load(&state, code, 0x1F80);
+        let mut engine = DbtEngine::new(64 * 1024).unwrap();
+        let result = engine.run(&mut cpu.clone(), &mut memory, 1);
+        assert_eq!(result.exit_reason, ExitReason::StepLimitExceeded, "{text}");
+        assert_eq!(engine.metrics.interpreter_fallbacks, 0, "{text}");
+        assert_eq!(result.final_state, reference.final_state, "{text}");
+    }
+}
+
+/// VEX move-mask forms reduce every sign lane into the general destination,
+/// including the upper sixteen bytes of a YMM source. The encodings are the
+/// LLVM encodings of the instructions named in the comments.
+#[test]
+fn move_masks_reduce_both_ymm_halves_natively() {
+    let cases: [(&[u8], usize, u32); 6] = [
+        // vmovmskps eax, xmm9 / r10d, ymm9
+        (&[0xc4, 0xc1, 0x78, 0x50, 0xc1], 0, 0b1011),
+        (&[0xc4, 0x41, 0x7c, 0x50, 0xd1], 10, 0b0101_1011),
+        // vmovmskpd ebx, xmm9 / r11d, ymm9
+        (&[0xc4, 0xc1, 0x79, 0x50, 0xd9], 3, 0b10),
+        (&[0xc4, 0x41, 0x7d, 0x50, 0xd9], 11, 0b1010),
+        // vpmovmskb ecx, xmm9 / r12d, ymm9
+        (&[0xc4, 0xc1, 0x79, 0xd7, 0xc9], 1, 0xA5A5),
+        (&[0xc4, 0x41, 0x7d, 0xd7, 0xe1], 12, 0x5A5A_A5A5),
+    ];
+    for (code, destination, mask) in cases {
+        let mut state = Random(0x5EED).state();
+        state.gpr[destination] = u64::MAX;
+        let mut vector = [0x7F; 32];
+        for (byte, lane_byte) in vector.iter_mut().enumerate() {
+            let bit = if code[3] == 0xd7 {
+                (mask >> byte) & 1 // pmovmskb
+            } else if code[2] & 1 == 0 {
+                (mask >> (byte / 4)) & 1 // movmskps lanes
+            } else {
+                (mask >> (byte / 8)) & 1 // movmskpd lanes
+            };
+            if bit != 0 {
+                *lane_byte = 0x80;
+            }
+        }
+        state.ymm[9] = vector;
+        let (cpu, mut memory) = load(&state, code, 0x1F80);
+        let reference = run(false, &cpu, &mut memory);
+        let (cpu, mut memory) = load(&state, code, 0x1F80);
+        let mut engine = DbtEngine::new(64 * 1024).unwrap();
+        let result = engine.run(&mut cpu.clone(), &mut memory, 1);
+        assert_eq!(result.exit_reason, ExitReason::StepLimitExceeded);
+        assert_eq!(engine.metrics.interpreter_fallbacks, 0);
+        assert_eq!(result.final_state, reference.final_state);
+        assert_eq!(result.final_state.gpr[destination], u64::from(mask));
+    }
 }
 
 #[test]

@@ -6,14 +6,14 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 
 | Measure | Count |
 | --- | ---: |
-| Services with a declared ABI | 2074 |
+| Services with a declared ABI | 2135 |
 | Data exports (variables, not functions) | 15 |
-| Generated adapters | 2059 |
-| Unique handler implementations | 1952 |
-| Implemented | 377 |
-| Partial | 1690 |
-| Stub | 7 |
-| Conformance-tested through guest dispatch | 2074 |
+| Generated adapters | 2120 |
+| Unique handler implementations | 2013 |
+| Implemented | 391 |
+| Partial | 1729 |
+| Stub | 15 |
+| Conformance-tested through guest dispatch | 2135 |
 | API-set aliases (not services) | 1298 |
 | Independently accepted | 0 |
 
@@ -1539,7 +1539,6 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 | `winmm.dll!joyGetPosEx` | `(id: u32, info: ptr) -> u32` | partial | MMSYSERR_INVALPARAM (11) for a null info, a dwSize smaller than 52 or zero dwFlags, JOYERR_PARMS (165) outside the four modeled slots; JOYERR_UNPLUGGED (167) without a host snapshot; guest fault on an info it cannot write; the caller's dwFlags is preserved and unsupported members are zero |
 | `winmm.dll!waveOutGetNumDevs` | `() -> u32` | implemented | never: one synthetic waveform-output device |
 | `winmm.dll!waveInGetNumDevs` | `() -> u32` | implemented | never: one synthetic waveform-input device |
-| `winmm.dll!midiOutGetNumDevs` | `() -> u32` | implemented | never: no MIDI output device class is modelled |
 | `winmm.dll!midiInGetNumDevs` | `() -> u32` | implemented | never: no MIDI input device class is modelled |
 | `winmm.dll!auxGetNumDevs` | `() -> u32` | implemented | never: no auxiliary audio device class is modelled |
 | `winmm.dll!waveOutGetDevCapsA` | `(device: u64, caps: ptr, size: u32) -> u32` | partial | MMSYSERR_BADDEVICEID, MMSYSERR_INVALHANDLE, MMSYSERR_INVALPARAM or WAVERR_BADFORMAT for invalid device, handle, arguments or unsupported format; WAVERR_STILLPLAYING or WAVERR_UNPREPARED for invalid queue transitions |
@@ -1644,10 +1643,15 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 | `cabinet.dll!Decompress` | `(decompressor: handle, input: ptr, input_size: u64, output: ptr, output_size: u64, written: ptr) -> bool32` | partial | false with ERROR_INVALID_HANDLE, ERROR_INSUFFICIENT_BUFFER with the advertised uncompressed size, or ERROR_BAD_COMPRESSION_BUFFER on malformed input |
 | `cabinet.dll!ResetDecompressor` | `(decompressor: handle) -> bool32` | partial | false with ERROR_INVALID_HANDLE |
 | `cabinet.dll!CloseDecompressor` | `(decompressor: handle) -> bool32` | partial | false with ERROR_INVALID_HANDLE |
-| `cabinet.dll!FDICreate` | `(alloc: ptr, free: ptr, open: ptr, read: ptr, write: ptr, close: ptr, seek: ptr, cpu_type: i32, erf: ptr) -> handle` | partial | null for an unsupported CPU selector; allocation callbacks are opaque and not invoked by the bounded reader |
-| `cabinet.dll!FDIIsCabinet` | `(fdi: handle, file: handle, output: ptr) -> bool32` | partial | false for a non-file or malformed cabinet; only synthetic kernel file handles are inspectable |
-| `cabinet.dll!FDIDestroy` | `(fdi: handle) -> bool32` | partial | false for an unknown or duplicate FDI handle |
-| `cabinet.dll!FDICopy` | `(fdi: handle, cabinet_name: ptr, cabinet_path: ptr, flags: i32, notify: ptr, decrypt: ptr, user: ptr) -> bool32` | partial | false with ERROR_INVALID_HANDLE, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED or ERROR_BAD_COMPRESSION_BUFFER; guest notify callbacks are not invoked in this bounded reader |
+| `cabinet.dll!FDICreate` | `(alloc: ptr, free: ptr, open: ptr, read: ptr, write: ptr, close: ptr, seek: ptr, cpu_type: i32, erf: ptr) -> handle` | partial | null with ERROR_INVALID_PARAMETER when only some of the seven routines are given or the CPU selector is unsupported, and with ERROR_NOT_ENOUGH_MEMORY (ERF FDIERROR_ALLOC_FAIL) when the guest allocator returns null; the handle is the block the guest allocator returned; all seven routines null selects the older bounded reader of the synthetic drive, which calls no guest routine |
+| `cabinet.dll!FDIIsCabinet` | `(fdi: handle, file: handle, output: ptr) -> bool32` | partial | false with ERROR_FILE_CORRUPT (ERF FDIERROR_NOT_A_CABINET) when the file read through the guest routines does not start with a version 1 cabinet header, and with ERROR_INVALID_PARAMETER for a null output; a context created without guest routines accepts only synthetic kernel file handles |
+| `cabinet.dll!FDIDestroy` | `(fdi: handle) -> bool32` | partial | false for an unknown or duplicate FDI handle; a context made with guest routines gives its block back through the guest free routine |
+| `cabinet.dll!FDICopy` | `(fdi: handle, cabinet_name: ptr, cabinet_path: ptr, flags: i32, notify: ptr, decrypt: ptr, user: ptr) -> bool32` | partial | false with ERROR_INVALID_HANDLE, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, ERROR_FILE_NOT_FOUND, ERROR_FILE_CORRUPT, ERROR_WRITE_FAULT or ERROR_OPERATION_ABORTED, filling the ERF given to FDICreate; folders other than uncompressed, MSZIP and LZX and cabinets that name a previous or next cabinet are refused with ERROR_NOT_SUPPORTED, and the decrypt routine is accepted and never called; a context created without guest routines extracts into the synthetic drive and never calls notify |
+| `cabinet.dll!FCICreate` | `(erf: ptr, file_placed: ptr, alloc: ptr, free: ptr, open: ptr, read: ptr, write: ptr, close: ptr, seek: ptr, delete: ptr, temp_file: ptr, ccab: ptr, context: ptr) -> handle` | partial | null with ERROR_INVALID_PARAMETER for a null routine or CCAB, ERROR_NOT_SUPPORTED (ERF FCIERR_CAB_FORMAT_LIMIT) for reserved header, folder or data bytes or for a CCAB cabinet number above 1 (a later member of a set is never written), and ERROR_NOT_ENOUGH_MEMORY (ERF FCIERR_ALLOC_FAIL) when the guest allocator returns null; the handle is the block the guest allocator returned |
+| `cabinet.dll!FCIAddFile` | `(context_handle: handle, source: ptr, name: ptr, execute: i32, next_cabinet: ptr, status: ptr, get_open_info: ptr, type_compress: u32) -> bool32` | partial | false with ERROR_INVALID_HANDLE, ERROR_INVALID_PARAMETER for a bad name, ERROR_NOT_SUPPORTED (ERF FCIERR_BAD_COMPR_TYPE) for any compression other than none and MSZIP, ERROR_FILE_NOT_FOUND (ERF FCIERR_OPEN_SRC) or ERROR_READ_FAULT (ERF FCIERR_READ_SRC); a null get_open_info reads the source from the synthetic drive; the next_cabinet routine is accepted and never called because cabinets are not split |
+| `cabinet.dll!FCIFlushFolder` | `(context_handle: handle, next_cabinet: ptr, status: ptr) -> bool32` | partial | false with ERROR_INVALID_HANDLE, or with an ERF FCIERR_TEMP_FILE, FCIERR_MCI_FAIL or FCIERR_USER_ABORT when a guest routine fails; a folder with no files is a successful no-op |
+| `cabinet.dll!FCIFlushCabinet` | `(context_handle: handle, get_next_cabinet: i32, next_cabinet: ptr, status: ptr) -> bool32` | partial | false with ERROR_INVALID_HANDLE or an ERF FCIERR_TEMP_FILE, FCIERR_CAB_FILE, FCIERR_CAB_FORMAT_LIMIT or FCIERR_USER_ABORT; a cabinet larger than the CCAB size limit, or one with more than 64 folders or 1024 files, is refused instead of split |
+| `cabinet.dll!FCIDestroy` | `(context_handle: handle) -> bool32` | partial | false with ERROR_INVALID_HANDLE for an unknown or duplicate handle; temporary files of folders never put in a cabinet are deleted through the guest delete routine |
 | `gdi32.dll!GetStockObject` | `(index: i32) -> ptr` | partial | 0 for an invalid handle, argument, pointer or unsupported profile |
 | `gdi32.dll!SelectObject` | `(hdc: ptr, object: ptr) -> ptr` | partial | 0 for an invalid handle, argument, pointer or unsupported profile, HGDI_ERROR (-1) for a valid region with an invalid DC |
 | `gdi32.dll!DeleteObject` | `(object: ptr) -> bool32` | partial | 0 for an invalid handle, argument, pointer or unsupported profile |
@@ -2093,3 +2097,60 @@ A declared service is not a claim of compatibility. `implemented` and `partial` 
 | `rpcrt4.dll!I_RpcMapWin32Status` | `(code: u32) -> i32` | partial | maps the admitted public status values; unknown values map to STATUS_UNSUCCESSFUL |
 | `rpcrt4.dll!RpcRaiseException` | `(code: u32) -> void` | partial | raises the requested noncontinuable guest SEH exception |
 | `rpcrt4.dll!RpcExceptionFilter` | `(code: u32) -> i32` | partial | returns the documented fatal or non-fatal disposition |
+| `msacm32.dll!acmGetVersion` | `() -> u64` | implemented | 0 always: this manager has one fixed version |
+| `msacm32.dll!acmMetrics` | `(handle: handle, metric: u64, output: ptr) -> u64` | implemented | 11 for a null output pointer, exactly as documented |
+| `msacm32.dll!acmDriverEnum` | `(callback: ptr, instance: u64, flags: u64) -> u64` | partial | 8 because a guest callback is never run by this service |
+| `msacm32.dll!acmDriverDetails` | `(handle: handle, details: ptr, flags: u64) -> u64` | stub | 8 because no driver table is published |
+| `msacm32.dll!acmDriverAdd` | `(handle_out: ptr, instance: ptr, name: ptr, flags: u64) -> u64` | stub | 8 because no driver can be installed |
+| `msacm32.dll!acmDriverRemove` | `(handle: handle, flags: u64) -> u64` | stub | 8 because no driver can be removed |
+| `msacm32.dll!acmDriverOpen` | `(handle_out: ptr, driver: handle, flags: u64) -> u64` | implemented | 11 for a null output pointer, exactly as documented |
+| `msacm32.dll!acmDriverClose` | `(handle: handle, flags: u64) -> u64` | implemented | 5 for an unknown driver handle, exactly as documented |
+| `msacm32.dll!acmDriverPriority` | `(handle: handle, priority: u64, flags: u64) -> u64` | stub | 8 because the built-in driver has a fixed priority |
+| `msacm32.dll!acmFormatEnum` | `(details: ptr, callback: ptr, instance: u64, flags: u64) -> u64` | partial | 8 because a guest callback is never run by this service |
+| `msacm32.dll!acmFormatDetails` | `(handle: handle, details: ptr, flags: u64) -> u64` | stub | 8 because no format table is published |
+| `msacm32.dll!acmFormatSuggest` | `(source: ptr, dest: ptr, size: u64, flags: u64) -> u64` | implemented | 11 for a null or short buffer and 13 for an invalid source format, exactly as documented |
+| `msacm32.dll!acmFormatTagEnum` | `(handle: handle, details: ptr, callback: ptr, instance: u64, flags: u64) -> u64` | stub | 8 because a guest callback is never run by this service |
+| `msacm32.dll!acmFilterEnum` | `(handle: handle, details: ptr, callback: ptr, instance: u64, flags: u64) -> u64` | stub | 8 because a guest callback is never run by this service |
+| `msacm32.dll!acmFilterDetails` | `(handle: handle, details: ptr, flags: u64) -> u64` | stub | 8 because no filter table is published |
+| `msacm32.dll!acmStreamOpen` | `(handle_out: ptr, source: ptr, dest: ptr, filter: ptr, callback: ptr, instance: u64, flags: u64) -> u64` | implemented | 11 for null pointers and 13 for an invalid format, exactly as documented |
+| `msacm32.dll!acmStreamClose` | `(handle: handle, flags: u64) -> u64` | implemented | 5 for an unknown stream handle, exactly as documented |
+| `msacm32.dll!acmStreamSize` | `(handle: handle, size: u64, output: ptr, flags: u64) -> u64` | implemented | 11 for a null output pointer, exactly as documented |
+| `msacm32.dll!acmStreamMessage` | `(handle: handle, message: u64, param1: u64, param2: u64) -> u64` | implemented | 8 because the stream has no driver to receive the message |
+| `msacm32.dll!acmStreamPrepareHeader` | `(handle: handle, header: ptr, size: u64, flags: u64) -> u64` | implemented | 11 for a null header or a wrong cbStruct, exactly as documented |
+| `msacm32.dll!acmStreamUnprepareHeader` | `(handle: handle, header: ptr, size: u64, flags: u64) -> u64` | implemented | 514 for a header that was never prepared, exactly as documented |
+| `msacm32.dll!acmStreamConvert` | `(handle: handle, header: ptr, flags: u64) -> u64` | implemented | 11 for null buffers and 514 for an unprepared header, exactly as documented |
+| `winmm.dll!midiOutGetNumDevs` | `() -> u32` | implemented | never |
+| `winmm.dll!midiOutGetDevCapsW` | `(device: u64, caps: ptr, size: u32) -> u32` | partial | 2 for an unknown device and 11 for a null or short structure, exactly as documented |
+| `winmm.dll!midiOutGetDevCapsA` | `(device: u64, caps: ptr, size: u32) -> u32` | partial | 2 for an unknown device and 11 for a null or short structure, exactly as documented |
+| `winmm.dll!midiOutOpen` | `(handle_out: ptr, device: u64, callback: u64, flags: u32) -> u32` | partial | 2 for an unknown device, 8 for a callback this service never runs, 10 for a nonzero flag and 11 for a null output, exactly as documented |
+| `winmm.dll!midiOutClose` | `(handle: handle) -> u32` | partial | 5 for an unknown handle, exactly as documented |
+| `winmm.dll!midiOutShortMsg` | `(handle: handle, message: u32) -> u32` | partial | 5 for an unknown handle and 11 for a message without a channel or real-time status byte; no hardware sends the message further |
+| `winmm.dll!midiOutLongMsg` | `(handle: handle, header: ptr, size: u32) -> u32` | partial | 5 for an unknown handle, 11 for a null header, a wrong cbmh or a payload that is not one system-exclusive message, 64 for an unprepared header and 65 for a queued one, exactly as documented |
+| `winmm.dll!midiOutPrepareHeader` | `(handle: handle, header: ptr, size: u32) -> u32` | partial | 5 for an unknown handle and 11 for a null header or a wrong cbmh, exactly as documented |
+| `winmm.dll!midiOutUnprepareHeader` | `(handle: handle, header: ptr, size: u32) -> u32` | partial | 5 for an unknown handle, 11 for a null header or a wrong cbmh, 64 for a header that was never prepared and 65 for a queued one, exactly as documented |
+| `winmm.dll!midiOutReset` | `(handle: handle) -> u32` | partial | 5 for an unknown handle, exactly as documented |
+| `winmm.dll!midiOutGetVolume` | `(handle: handle, output: ptr) -> u32` | partial | 5 for an unknown handle and 11 for a null output, exactly as documented |
+| `winmm.dll!midiOutSetVolume` | `(handle: handle, volume: u32) -> u32` | partial | 5 for an unknown handle, exactly as documented |
+| `winmm.dll!midiOutGetID` | `(handle: handle, output: ptr) -> u32` | implemented | 5 for an unknown handle and 11 for a null output, exactly as documented |
+| `winmm.dll!mixerGetNumDevs` | `() -> u32` | implemented | never |
+| `winmm.dll!mixerOpen` | `(handle_out: ptr, device: u64, callback: u64, flags: u32) -> u32` | partial | 2 for an unknown device, 8 for a nonzero flag or a callback this service never runs, and 11 for a null output, exactly as documented |
+| `winmm.dll!mixerClose` | `(handle: handle) -> u32` | partial | 5 for an unknown handle, exactly as documented |
+| `winmm.dll!mixerGetDevCapsW` | `(device: u64, caps: ptr, size: u32) -> u32` | partial | 2 for an unknown device and 11 for a null or short structure, exactly as documented |
+| `winmm.dll!mixerGetDevCapsA` | `(device: u64, caps: ptr, size: u32) -> u32` | partial | 2 for an unknown device and 11 for a null or short structure, exactly as documented |
+| `winmm.dll!mixerGetLineInfoW` | `(handle: handle, line: ptr, flags: u32) -> u32` | partial | 5 for an unknown handle, 11 for a null line or a wrong cbStruct, and 1024 for a line the device does not have, exactly as documented |
+| `winmm.dll!mixerGetLineInfoA` | `(handle: handle, line: ptr, flags: u32) -> u32` | partial | 5 for an unknown handle, 11 for a null line or a wrong cbStruct, and 1024 for a line the device does not have, exactly as documented |
+| `winmm.dll!mixerGetLineControlsW` | `(handle: handle, controls: ptr, flags: u32) -> u32` | partial | 5 for an unknown handle, 11 for a null structure, a wrong cbStruct or a short control array, 1024 for a line the device does not have and 1025 for a control it does not have, exactly as documented |
+| `winmm.dll!mixerGetLineControlsA` | `(handle: handle, controls: ptr, flags: u32) -> u32` | partial | 5 for an unknown handle, 11 for a null structure, a wrong cbStruct or a short control array, 1024 for a line the device does not have and 1025 for a control it does not have, exactly as documented |
+| `winmm.dll!mixerGetControlDetailsW` | `(handle: handle, details: ptr, flags: u32) -> u32` | partial | 5 for an unknown handle, 8 for a list-text query, 11 for a null structure and 1025 or 1026 for a control or channel count the device does not have, exactly as documented |
+| `winmm.dll!mixerGetControlDetailsA` | `(handle: handle, details: ptr, flags: u32) -> u32` | partial | 5 for an unknown handle, 8 for a list-text query, 11 for a null structure and 1025 or 1026 for a control or channel count the device does not have, exactly as documented |
+| `winmm.dll!mixerSetControlDetails` | `(handle: handle, details: ptr, flags: u32) -> u32` | partial | 5 for an unknown handle, 8 for a custom-data write, 11 for a null structure, and 1025 or 1026 for a control the device does not have or a value out of range, exactly as documented |
+| `winmm.dll!mciSendStringW` | `(command: ptr, buffer: ptr, length: u32, callback: ptr) -> u32` | partial | the documented MCIERR codes for a missing command, an unknown verb or parameter, a missing or duplicate device, a bad integer, a missing file and a short reply buffer; no notification is posted for a callback |
+| `winmm.dll!mciSendStringA` | `(command: ptr, buffer: ptr, length: u32, callback: ptr) -> u32` | partial | the documented MCIERR codes for a missing command, an unknown verb or parameter, a missing or duplicate device, a bad integer, a missing file and a short reply buffer; no notification is posted for a callback |
+| `winmm.dll!mciGetErrorStringW` | `(error: u32, buffer: ptr, length: u32) -> bool32` | partial | 0 for a code this service does not know and for a buffer that cannot hold the text, exactly as documented |
+| `winmm.dll!mciGetErrorStringA` | `(error: u32, buffer: ptr, length: u32) -> bool32` | partial | 0 for a code this service does not know and for a buffer that cannot hold the text, exactly as documented |
+| `winmm.dll!mciGetDeviceIDW` | `(name: ptr) -> u32` | partial | 0 for a name that is not open, exactly as documented |
+| `winmm.dll!mciGetDeviceIDA` | `(name: ptr) -> u32` | partial | 0 for a name that is not open, exactly as documented |
+| `winmm.dll!PlaySoundW` | `(sound: ptr, module: u64, flags: u32) -> bool32` | partial | 0 for a missing file, a resource request, a name that is not a file, a loop without an asynchronous flag, a stopped sound with SND_NOSTOP and a sound that does not fit the device queue |
+| `winmm.dll!PlaySoundA` | `(sound: ptr, module: u64, flags: u32) -> bool32` | partial | 0 for a missing file, a resource request, a name that is not a file, a loop without an asynchronous flag, a stopped sound with SND_NOSTOP and a sound that does not fit the device queue |
+| `winmm.dll!sndPlaySoundW` | `(sound: ptr, flags: u32) -> bool32` | partial | 0 for what PlaySound refuses; an asynchronous request is the default, as documented |
+| `winmm.dll!sndPlaySoundA` | `(sound: ptr, flags: u32) -> bool32` | partial | 0 for what PlaySound refuses; an asynchronous request is the default, as documented |

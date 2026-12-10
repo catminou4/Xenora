@@ -558,6 +558,10 @@ name = "xenora-audio"
 version = "0.1.0"
 
 [[package]]
+name = "xenora-audio-codecs"
+version = "0.1.0"
+
+[[package]]
 name = "xenora-benchmarks"
 version = "0.1.0"
 dependencies = [
@@ -689,6 +693,7 @@ dependencies = [
  "sha1",
  "sha2",
  "xenora-audio",
+ "xenora-audio-codecs",
  "xenora-cfb",
  "xenora-cng",
  "xenora-compress",

@@ -79,6 +79,7 @@ fn gnu_exception_unwinds_through_both_relay_dlls() {
             imports,
             20_000_000,
             None,
+            None,
             |event| events.push(event),
         );
         if image_count == 2 {

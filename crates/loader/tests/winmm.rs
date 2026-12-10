@@ -309,7 +309,8 @@ fn wave_counts_report_synthetic_devices() {
     let (mut guest, _) = guest(&[]);
     assert_eq!(guest.call("waveOutGetNumDevs", &[]), 1);
     assert_eq!(guest.call("waveInGetNumDevs", &[]), 1);
-    for symbol in ["midiOutGetNumDevs", "midiInGetNumDevs", "auxGetNumDevs"] {
+    assert_eq!(guest.call("midiOutGetNumDevs", &[]), 1);
+    for symbol in ["midiInGetNumDevs", "auxGetNumDevs"] {
         assert_eq!(guest.call(symbol, &[]), 0, "{symbol}");
     }
 }

@@ -62,6 +62,83 @@ impl MutationEpoch {
     }
 }
 
+/// Per-address-space inline translation lookaside buffer for the Hyperion
+/// fast-memory path. Translated code indexes it by guest page, compares the
+/// tag against the page number and, on a hit, performs the access directly at
+/// `guest + delta` instead of calling the checked helper. Entries are only
+/// filled for pages that lie entirely inside one dense or page-backed
+/// allocation with the access's permission, so a hit can never fault, cross
+/// a region boundary or bypass permissions. Writes additionally exclude
+/// executable regions so the mutation-epoch bump of self-modifying code
+/// stays on the checked path. Every structural mutation clears the whole
+/// table; the entries themselves are written delta-first with a release tag
+/// store, and translated readers validate the tag a second time after the
+/// delta load (a dependency-ordered seqlock read), so concurrent fills can
+/// never yield a tag with a torn delta. Entries 0-1023 serve reads,
+/// 1024-2047 writes.
+pub(crate) const FAST_TLB_INDEX_MASK: u64 = 1023;
+pub(crate) const FAST_TLB_WRITE_BASE: u64 = 1024;
+const FAST_TLB_WORDS: usize = 2048 * 2;
+const FAST_TLB_INVALID_TAG: u64 = u64::MAX;
+
+pub(crate) struct FastTlb(Box<[u64]>);
+
+impl std::fmt::Debug for FastTlb {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("FastTlb(..)")
+    }
+}
+
+impl Clone for FastTlb {
+    fn clone(&self) -> Self {
+        // Valid entries describe the original address space's backing
+        // addresses, which the clone does not share; start empty instead.
+        Self::default()
+    }
+}
+
+impl Default for FastTlb {
+    fn default() -> Self {
+        let mut words = vec![0u64; FAST_TLB_WORDS].into_boxed_slice();
+        for entry in words.as_chunks_mut::<2>().0 {
+            entry[0] = FAST_TLB_INVALID_TAG;
+        }
+        Self(words)
+    }
+}
+
+impl FastTlb {
+    /// Base pointer handed to translated code through the block context. The
+    /// table is owned by the address space and lives exactly as long as it.
+    pub(crate) fn base(&self) -> *const u64 {
+        self.0.as_ptr()
+    }
+
+    /// Invalidate every entry. The caller is a structural mutation holding
+    /// the quiescent structural boundary, so no translated execution can be
+    /// inside the table concurrently.
+    pub(crate) fn clear(&mut self) {
+        for entry in self.0.as_chunks_mut::<2>().0 {
+            entry[0] = FAST_TLB_INVALID_TAG;
+        }
+    }
+
+    /// Install or replace the entry for one guest page. Delta is written
+    /// before the tag with release ordering so a reader that observes the
+    /// tag can rely on the delta being visible; readers additionally
+    /// revalidate the tag after loading the delta.
+    pub(crate) fn fill(&mut self, index: u64, page: u64, delta: u64) {
+        let slot = (index as usize) * 2;
+        let tag =
+            unsafe { &*std::ptr::from_ref(&self.0[slot]).cast::<std::sync::atomic::AtomicU64>() };
+        let value = unsafe {
+            &*std::ptr::from_ref(&self.0[slot + 1]).cast::<std::sync::atomic::AtomicU64>()
+        };
+        value.store(delta, std::sync::atomic::Ordering::Relaxed);
+        tag.store(page, std::sync::atomic::Ordering::Release);
+    }
+}
+
 /// Sparse 4 KiB page-backed storage supporting 64-bit logical lengths without
 /// materializing untouched zero gaps. Shared across synthetic drive files and
 /// live file-mapping sections.
@@ -849,6 +926,10 @@ pub struct GuestMemory {
     /// `CpuState`, because exception dispatch restores earlier register
     /// snapshots, which would move a per-register counter backward.
     time_stamp_counter: u64,
+    /// Inline fast-memory translation table shared with translated code; see
+    /// [`FastTlb`]. Entries mirror the region structure, so every structural
+    /// mutation clears the table.
+    pub(crate) fast_tlb: FastTlb,
 }
 
 impl GuestMemory {
@@ -981,6 +1062,7 @@ impl GuestMemory {
         // equal-base empty markers to preserve the stable ordering the sort
         // provided.
         let position = self.regions.partition_point(|region| region.base <= base);
+        self.fast_tlb.clear();
         self.regions.insert(
             position,
             MappedRegion {
@@ -1640,6 +1722,7 @@ impl GuestMemory {
         if destination != base {
             region.base = destination;
             self.regions.sort_by_key(|region| region.base);
+            self.fast_tlb.clear();
         }
         self.heap_exact_bytes.remove(&(heap, base));
         self.heap_exact_bytes.insert((heap, destination), size);
@@ -1844,6 +1927,7 @@ impl GuestMemory {
         // Structure mutations invalidate every translated-code chain in
         // every worker of this address space within one link transfer.
         self.mutation_epoch.bump();
+        self.fast_tlb.clear();
         let len = usize::try_from(end - start).map_err(|_| ProtectionError::Overflow)?;
         let pieces = self
             .resolve(start, len, None)
@@ -1928,6 +2012,7 @@ impl GuestMemory {
             // split by the supported protection surface, and heap allocations
             // may share a base while empty, so they keep exact-base removal.
             self.regions.retain(|region| {
+                self.fast_tlb.clear();
                 !(region.allocation == allocation && region.allocation_base == base)
             });
             let removed = self.regions.len() != before;
@@ -2241,6 +2326,90 @@ impl GuestMemory {
         self.resolve(address, len, Some("write")).is_ok()
     }
 
+    /// Host-backed byte pointer for one validated writable span that lies in
+    /// a single dense region, plus whether that region is executable. Sparse
+    /// and mapped-view regions deliberately return `None` so callers can use
+    /// their checked byte path instead of inventing page-wise atomics.
+    /// Resolve one whole guest page to contiguous, stable host backing for
+    /// the inline fast-memory table. Returns the delta `host - guest` for
+    /// the page base when every byte of the page lies inside one dense
+    /// region, or inside one aligned page of a page-backed committed region,
+    /// with the required permission. Writes additionally require the region
+    /// to be non-executable so self-modifying code keeps flowing through the
+    /// mutation-epoch bump of the checked path. Anything else - unmapped
+    /// bytes, guard pages, partial coverage, region crossings, misaligned
+    /// page-backed spans, shared mapped views - returns `None`, which keeps
+    /// the access on the checked helpers.
+    pub(crate) fn fastmem_page_delta(&self, address: u64, write: bool) -> Option<u64> {
+        const PAGE: u64 = 4096;
+        let page_base = address & !(PAGE - 1);
+        let pieces = self
+            .resolve(
+                page_base,
+                PAGE as usize,
+                Some(if write { "write" } else { "read" }),
+            )
+            .ok()?;
+        let [(index, offset, take)] = pieces.as_slice() else {
+            return None;
+        };
+        if *take != PAGE as usize {
+            return None;
+        }
+        let region = &self.regions[*index];
+        if write && region.permissions.execute {
+            return None;
+        }
+        let host = match &region.data {
+            RegionData::Dense(bytes) => unsafe { bytes.as_ptr().add(*offset) },
+            RegionData::Wave49 { pages, .. } => {
+                // One guest page is contiguous in this backing only when the
+                // region itself is page aligned and the span is exactly one
+                // backing page.
+                if !region.base.is_multiple_of(PAGE) || offset % (PAGE as usize) != 0 {
+                    return None;
+                }
+                let page = pages.get(&(offset / PAGE as usize))?;
+                page.as_ptr().cast::<u8>()
+            }
+            RegionData::MappedView { .. } => return None,
+        };
+        Some((host as u64).wrapping_sub(page_base))
+    }
+
+    /// Fill the inline fast-memory entry covering `address` when its whole
+    /// page qualifies; returns without effect otherwise. The access that
+    /// missed has already been performed by the checked helper, so a fill
+    /// failure never changes guest semantics.
+    pub(crate) fn fastmem_fill(&mut self, address: u64, write: bool) {
+        if let Some(delta) = self.fastmem_page_delta(address, write) {
+            let page = address >> 12;
+            let index = (page & FAST_TLB_INDEX_MASK) + if write { FAST_TLB_WRITE_BASE } else { 0 };
+            self.fast_tlb.fill(index, page, delta);
+        }
+    }
+
+    pub(crate) fn dense_write_ptr(&mut self, address: u64, len: usize) -> Option<(*mut u8, bool)> {
+        let pieces = self.resolve(address, len, Some("write")).ok()?;
+        let [(index, offset, take)] = pieces.as_slice() else {
+            return None;
+        };
+        if *take != len {
+            return None;
+        }
+        let region = &mut self.regions[*index];
+        let executable = region.permissions.execute;
+        match &mut region.data {
+            RegionData::Dense(bytes) => {
+                // SAFETY: `resolve` proved offset+len is inside this region.
+                // The caller serializes concurrent use through the parallel
+                // memory protocol or by the memory not being shared.
+                Some((unsafe { bytes.as_mut_ptr().add(*offset) }, executable))
+            }
+            _ => None,
+        }
+    }
+
     /// Return whether the complete span is readable without mutating it.
     pub(crate) fn can_read(&self, address: u64, len: usize) -> bool {
         self.resolve(address, len, Some("read")).is_ok()
@@ -2505,6 +2674,7 @@ impl GuestMemory {
         let suffix_len = (region_end - middle_end) as usize;
         push_piece(middle_end, prefix_len + middle_len, suffix_len, true);
         self.regions.splice(index..index, pieces);
+        self.fast_tlb.clear();
         true
     }
 
@@ -2518,6 +2688,7 @@ impl GuestMemory {
         // Structure mutations invalidate every translated-code chain in
         // every worker of this address space within one link transfer.
         self.mutation_epoch.bump();
+        self.fast_tlb.clear();
         const PAGE: u64 = SPARSE_PAGE_SIZE as u64;
         if size == 0 {
             return Err(VirtualError::InvalidParameter);
@@ -2607,6 +2778,7 @@ impl GuestMemory {
         // Structure mutations invalidate every translated-code chain in
         // every worker of this address space within one link transfer.
         self.mutation_epoch.bump();
+        self.fast_tlb.clear();
         const PAGE: u64 = SPARSE_PAGE_SIZE as u64;
         if size == 0 {
             return Err(VirtualError::InvalidParameter);
@@ -2763,6 +2935,7 @@ impl GuestMemory {
         // Structure mutations invalidate every translated-code chain in
         // every worker of this address space within one link transfer.
         self.mutation_epoch.bump();
+        self.fast_tlb.clear();
         const PAGE: u64 = SPARSE_PAGE_SIZE as u64;
         if size == 0 {
             return Err(VirtualError::InvalidParameter);
@@ -2800,6 +2973,7 @@ impl GuestMemory {
         // Structure mutations invalidate every translated-code chain in
         // every worker of this address space within one link transfer.
         self.mutation_epoch.bump();
+        self.fast_tlb.clear();
         const PAGE: u64 = SPARSE_PAGE_SIZE as u64;
         let (reservation_base, start, end) = if size == 0 {
             let Some(r) = self
@@ -2892,6 +3066,7 @@ impl GuestMemory {
         // Structure mutations invalidate every translated-code chain in
         // every worker of this address space within one link transfer.
         self.mutation_epoch.bump();
+        self.fast_tlb.clear();
         if size != 0 {
             return Err(VirtualError::InvalidParameter);
         }
@@ -3110,6 +3285,7 @@ impl GuestMemory {
             return Err(MemoryError::AllocationFailed);
         }
         let pos = self.regions.partition_point(|r| r.base <= base);
+        self.fast_tlb.clear();
         self.regions.insert(
             pos,
             MappedRegion {
@@ -3136,6 +3312,7 @@ impl GuestMemory {
         // Structure mutations invalidate every translated-code chain in
         // every worker of this address space within one link transfer.
         self.mutation_epoch.bump();
+        self.fast_tlb.clear();
         let before = self.regions.len();
         self.regions.retain(|region| {
             !(region.base == base && region.allocation == AllocationKind::MappedView)

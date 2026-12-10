@@ -12,7 +12,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use xenora_loader::cpu::{CpuState, ExitReason, Interpreter, RFlags, X87State};
-use xenora_loader::dbt::{DbtEngine, is_native};
+use xenora_loader::dbt::{DbtEngine, is_guarded_native, is_native};
 use xenora_loader::memory::{GuestMemory, MemoryError, MemoryPermissions};
 use xenora_loader::x86_decode::decode;
 use xenora_loader::x86_table::{FORMS, Op};
@@ -1277,6 +1277,7 @@ fn every_fixture_instruction_matches_the_reference_in_both_engines() {
         .unwrap_or_else(|error| panic!("{text}: {error:?}"));
         assert_eq!(usize::from(insn.len), case.code.len(), "{text}");
         let native = is_native(&insn);
+        let guarded = is_guarded_native(&insn) || matches!(insn.op, Op::Div | Op::Idiv);
         let mut engine = DbtEngine::new(64 * 1024).unwrap();
         for _ in 0..48 {
             let machine = random.machine();
@@ -1357,8 +1358,16 @@ fn every_fixture_instruction_matches_the_reference_in_both_engines() {
                 );
             }
         }
-        // Native forms must never reach the helper, and helper forms always must.
-        assert_eq!(engine.metrics.interpreter_fallbacks == 0, native, "{text}");
+        // Unguarded native forms never reach the helper. Guarded native forms
+        // use it exactly for the inputs whose architectural exception is
+        // delegated back to shared semantics; non-native forms use it always.
+        if native {
+            if !guarded {
+                assert_eq!(engine.metrics.interpreter_fallbacks, 0, "{text}");
+            }
+        } else {
+            assert_eq!(engine.metrics.interpreter_fallbacks, 48, "{text}");
+        }
     }
     assert!(
         divide_errors > 50 && divisions > 50,

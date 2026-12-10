@@ -134,6 +134,7 @@ fn the_entry_observer_brackets_real_guest_entry_without_including_dll_callbacks(
             registry(&state, &seen),
             ENTRY_BUDGET,
             scheduled.then(|| (Arc::clone(&state), 64)),
+            None,
             |event| record(&seen, event),
         )
         .expect("run the original observer package");
@@ -194,6 +195,7 @@ fn a_rejected_dll_attach_never_enters_the_process_observer() {
         registry(&state, &seen),
         ENTRY_BUDGET,
         Some((state, 64)),
+        None,
         |event| record(&seen, event),
     );
     let Err(PackageStartupError::Initialization { detail, .. }) = result else {
@@ -265,6 +267,7 @@ fn a_refused_scheduler_attachment_leaves_the_entry_observer() {
         registry(&state, &seen),
         ENTRY_BUDGET,
         Some((state, 64)),
+        None,
         |event| record(&seen, event),
     );
     resume.send(()).unwrap();

@@ -147,11 +147,37 @@ struct ResourceImage {
     is_dll: bool,
     bytes: Arc<[u8]>,
     table: Option<ResourceTable>,
+    /// `(virtual address, raw pointer, raw size)` of every section, for a
+    /// consumer that reads its payload from the admitted snapshot.
+    sections: Vec<(u32, u32, u32)>,
     entry_count: usize,
     name_units: usize,
 }
 
 impl ResourceImage {
+    /// The payload bytes of a resource, read from the admitted file snapshot.
+    /// The table describes the payload by RVA, so a section's raw range gives
+    /// the file offset of the same bytes.
+    fn payload(&self, data: &ResourceData) -> WinResult<&[u8]> {
+        let rva = u64::from(data.rva);
+        let (va, raw, _) = self
+            .sections
+            .iter()
+            .copied()
+            .find(|&(va, _, raw_size)| {
+                let start = u64::from(va);
+                rva >= start && rva < start + u64::from(raw_size)
+            })
+            .ok_or(ERROR_RESOURCE_DATA_NOT_FOUND)?;
+        let offset = u64::from(raw) + (rva - u64::from(va));
+        let start = usize::try_from(offset).map_err(|_| ERROR_INVALID_DATA)?;
+        let end = start
+            .checked_add(data.size as usize)
+            .filter(|end| *end <= self.bytes.len())
+            .ok_or(ERROR_INVALID_DATA)?;
+        Ok(&self.bytes[start..end])
+    }
+
     fn address(&self, memory: &GuestMemory, data: &ResourceData) -> WinResult<u64> {
         let address = self
             .base
@@ -304,6 +330,17 @@ impl ResourceRuntime {
                 size: pe.size_of_image,
                 name: name.to_owned(),
                 is_dll: pe.is_dll(),
+                sections: pe
+                    .sections
+                    .iter()
+                    .map(|section| {
+                        (
+                            section.virtual_address,
+                            section.raw_data_ptr,
+                            section.raw_data_size,
+                        )
+                    })
+                    .collect(),
                 bytes,
                 table,
                 entry_count,
@@ -362,6 +399,16 @@ impl ResourceRuntime {
             .retire_thread(teb);
     }
 
+    /// Read the payload of a `WAVE` resource: `PlaySound` documents that type
+    /// name for `SND_RESOURCE`. The bytes come from the image snapshot that
+    /// was admitted for this base.
+    pub fn wave_bytes(&self, module: u64, name: &ResourceIdentifier) -> WinResult<Vec<u8>> {
+        let image = self.module(module)?;
+        let ty = ResourceIdentifier::Name("WAVE".encode_utf16().collect());
+        let data = select_data(image.table.as_ref(), &ty, name, None)?;
+        Ok(image.payload(data)?.to_vec())
+    }
+
     fn module(&self, module: u64) -> WinResult<Arc<ResourceImage>> {
         self.catalog
             .lock()
@@ -416,6 +463,7 @@ impl ResourceRuntime {
     /// Install the supported named imports into a process registry. Standard
     /// startup must call this along with the corresponding lifecycle hooks.
     pub fn register(self: &Arc<Self>, registry: &mut ImportRegistry, state: &Arc<ServicesState>) {
+        state.attach_resources(Arc::clone(self));
         for (find, find_ex, load_string, encoding) in [
             (
                 "FindResourceA",

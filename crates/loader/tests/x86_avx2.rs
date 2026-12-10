@@ -545,6 +545,8 @@ fn every_avx2_form_matches_the_reference_in_both_engines() {
                         name,
                         "vpermq"
                             | "vpermpd"
+                            | "vpermd"
+                            | "vpermps"
                             | "vperm2i128"
                             | "vinserti128"
                             | "vextracti128"
@@ -554,6 +556,7 @@ fn every_avx2_form_matches_the_reference_in_both_engines() {
                             | "vpbroadcastq"
                             | "vbroadcasti128"
                             | "vpblendd"
+                            | "vmpsadbw"
                     ) {
                         assert!(is_native(&insn), "{text} must stay native");
                     }
@@ -593,6 +596,80 @@ fn every_avx2_form_matches_the_reference_in_both_engines() {
     assert!(checked > 900, "{checked}");
 }
 
+/// Deterministic count-boundary coverage for every per-lane shift width and
+/// direction. Counts equal to the lane width are outside the shift domain, as
+/// are all larger unsigned counts; arithmetic shifts sign-fill there.
+#[test]
+fn variable_shift_count_boundaries_are_native_and_exact() {
+    let code = fixture();
+    for op in ["vpsllvd", "vpsllvq", "vpsrlvd", "vpsrlvq", "vpsravd"] {
+        for length in [16, 32] {
+            let text = format!(
+                "{op} {}3, {}9, {}10",
+                if length == 32 { "ymm" } else { "xmm" },
+                if length == 32 { "ymm" } else { "xmm" },
+                if length == 32 { "ymm" } else { "xmm" }
+            );
+            let bytes = &code[text.as_str()];
+            let (name, operands) = split(&text);
+            let size = if op.ends_with('q') { 8 } else { 4 };
+            let bits = 8 * size as u64;
+            let mut machine = Machine {
+                registers: [[0; 32]; 16],
+                memory: [0; 32],
+                mxcsr: 0x1F80,
+                flags: RFlags::default(),
+            };
+            let counts = [
+                0,
+                1,
+                bits - 1,
+                bits,
+                bits + 1,
+                u32::MAX as u64,
+                u64::MAX,
+                2 * bits,
+            ];
+            let values = [1, u64::MAX, 1 << (bits - 1), 0x0123_4567_89ab_cdef];
+            for index in 0..length / size {
+                put(
+                    &mut machine.registers[9],
+                    size,
+                    index,
+                    values[index % values.len()],
+                );
+                put(
+                    &mut machine.registers[10],
+                    size,
+                    index,
+                    counts[index % counts.len()],
+                );
+            }
+            let (wanted, _) =
+                reference(name, &operands, &machine.registers, &machine.memory, length);
+            let (cpu, mut memory) = load(&machine, bytes);
+            let mut dbt = DbtEngine::new(64 * 1024).unwrap();
+            let result = dbt.run(&mut cpu.clone(), &mut memory, 1);
+            assert_eq!(result.exit_reason, ExitReason::StepLimitExceeded, "{text}");
+            assert_eq!(dbt.metrics.interpreter_fallbacks, 0, "{text}");
+            assert_eq!(
+                result.final_state.xmm[3],
+                u128::from_le_bytes(wanted[..16].try_into().unwrap()),
+                "{text} low half"
+            );
+            assert_eq!(
+                result.final_state.ymm_high[3],
+                if length == 32 {
+                    u128::from_le_bytes(wanted[16..].try_into().unwrap())
+                } else {
+                    0
+                },
+                "{text} high half"
+            );
+        }
+    }
+}
+
 #[test]
 fn extracted_half_faults_before_writing_any_byte() {
     // VEXTRACTI128 and VEXTRACTF128, m128 [rsi + 4*rdi + 16], ymm9/11, 1.
@@ -629,6 +706,169 @@ fn extracted_half_faults_before_writing_any_byte() {
             let mut after = [0; 0x100];
             memory.read_bytes(DATA, &mut after).unwrap();
             assert_eq!(after, before);
+        }
+    }
+}
+
+/// Every masked lane is suppressed, including lanes whose address is outside
+/// the mapping or whose whole vector base is non-canonical. An enabled lane at
+/// the end of memory still faults, and stores completed before that fault are
+/// exactly the ones the reference leaves behind.
+#[test]
+fn masked_move_fault_suppression_and_partial_stores_are_exact() {
+    let code = fixture();
+    for (text, bytes) in &code {
+        let (name, operands) = split(text);
+        if !matches!(
+            name,
+            "vpmaskmovd" | "vpmaskmovq" | "vmaskmovps" | "vmaskmovpd"
+        ) {
+            continue;
+        }
+        let width = if matches!(name, "vpmaskmovq" | "vmaskmovpd") {
+            8
+        } else {
+            4
+        };
+        let end = DATA + 0x100;
+        let mut machine = Machine {
+            registers: [[0; 32]; 16],
+            memory: [0; 32],
+            mxcsr: 0x1F80,
+            flags: RFlags::default(),
+        };
+        let Operand::Register(mask_register, _) = operands[1] else {
+            unreachable!("the mask is the VEX.vvvv register")
+        };
+        // Only lane zero is enabled. It ends exactly at the end of the
+        // mapping; every later lane is masked off and out of bounds.
+        put(
+            &mut machine.registers[usize::from(mask_register)],
+            width,
+            0,
+            1 << (8 * width - 1),
+        );
+        for second_enabled in [false, true] {
+            let mut states = Vec::new();
+            for native in [false, true] {
+                let (mut cpu, mut memory) = load(&machine, bytes);
+                cpu.gpr[6] = end - width as u64 - 16;
+                cpu.gpr[7] = 0;
+                if second_enabled {
+                    let mut mask = machine.registers[usize::from(mask_register)];
+                    put(&mut mask, width, 1, 1 << (8 * width - 1));
+                    cpu.xmm[usize::from(mask_register)] =
+                        u128::from_le_bytes(mask[..16].try_into().unwrap());
+                    cpu.ymm_high[usize::from(mask_register)] =
+                        u128::from_le_bytes(mask[16..].try_into().unwrap());
+                }
+                // Distinct in-bounds lane-zero bytes make a partial store
+                // observable; lane one begins exactly at the unmapped end.
+                memory
+                    .write_bytes(end - width as u64, &[0xA5; 8][..width])
+                    .unwrap();
+                let result = if native {
+                    let insn = decode(ENTRY, |at| {
+                        bytes.get((at - ENTRY) as usize).copied().ok_or(())
+                    })
+                    .unwrap();
+                    assert!(is_native(&insn), "{text}");
+                    let mut dbt = DbtEngine::new(64 * 1024).unwrap();
+                    let result = dbt.run(&mut cpu.clone(), &mut memory, 1);
+                    assert_eq!(dbt.metrics.interpreter_fallbacks, 0, "{text}");
+                    result
+                } else {
+                    run(false, &cpu, &mut memory)
+                };
+                let mut window = [0; 0x100];
+                memory.read_bytes(DATA, &mut window).unwrap();
+                states.push((result.exit_reason, result.final_state, window));
+            }
+            let (interpreter, native) = (&states[0], &states[1]);
+            assert_eq!(native, interpreter, "{text} second={second_enabled}");
+            if second_enabled {
+                assert_eq!(
+                    native.0,
+                    ExitReason::MemoryFault(MemoryError::UnmappedAddress(end)),
+                    "{text}"
+                );
+            } else {
+                assert_eq!(native.0, ExitReason::StepLimitExceeded, "{text}");
+            }
+        }
+
+        // With every lane masked off even a non-canonical vector base makes no
+        // access and therefore cannot fault.
+        machine.registers[usize::from(mask_register)] = [0; 32];
+        for native in [false, true] {
+            let (mut cpu, mut memory) = load(&machine, bytes);
+            let noncanonical = 1u64 << 47;
+            cpu.gpr[6] = noncanonical - 16;
+            cpu.gpr[7] = 0;
+            let result = if native {
+                let mut dbt = DbtEngine::new(64 * 1024).unwrap();
+                let result = dbt.run(&mut cpu.clone(), &mut memory, 1);
+                assert_eq!(dbt.metrics.interpreter_fallbacks, 0, "{text}");
+                result
+            } else {
+                run(false, &cpu, &mut memory)
+            };
+            assert_eq!(result.exit_reason, ExitReason::StepLimitExceeded, "{text}");
+        }
+    }
+}
+
+/// A masked load must read the complete original mask before writing its
+/// destination. This aliased case enables lane one while lane zero is off: an
+/// implementation that committed lane zero early would erase the mask and
+/// incorrectly suppress lane one as well.
+#[test]
+fn an_aliased_masked_load_reads_the_whole_original_mask() {
+    let code = fixture();
+    for text in [
+        "vpmaskmovd xmm3, xmm3, xmmword ptr [rsi + 4*rdi + 16]",
+        "vpmaskmovq xmm3, xmm3, xmmword ptr [rsi + 4*rdi + 16]",
+        "vmaskmovps xmm3, xmm3, xmmword ptr [rsi + 4*rdi + 16]",
+        "vmaskmovpd xmm3, xmm3, xmmword ptr [rsi + 4*rdi + 16]",
+    ] {
+        let bytes = &code[text];
+        let (name, _) = split(text);
+        let width = if matches!(name, "vpmaskmovq" | "vmaskmovpd") {
+            8
+        } else {
+            4
+        };
+        let mut machine = Machine {
+            registers: [[0; 32]; 16],
+            memory: [0; 32],
+            mxcsr: 0x1F80,
+            flags: RFlags::default(),
+        };
+        put(&mut machine.registers[3], width, 1, 1 << (8 * width - 1));
+        put(&mut machine.memory, width, 0, 0x1111);
+        put(&mut machine.memory, width, 1, 0x2222);
+        for native in [false, true] {
+            let (cpu, mut memory) = load(&machine, bytes);
+            let result = if native {
+                let mut dbt = DbtEngine::new(64 * 1024).unwrap();
+                let result = dbt.run(&mut cpu.clone(), &mut memory, 1);
+                assert_eq!(dbt.metrics.interpreter_fallbacks, 0, "{text}");
+                result
+            } else {
+                run(false, &cpu, &mut memory)
+            };
+            assert_eq!(result.exit_reason, ExitReason::StepLimitExceeded, "{text}");
+            let value = result.final_state.xmm[3].to_le_bytes();
+            let mut lane0 = vec![0; width];
+            let mut lane1 = vec![0; width];
+            lane0.copy_from_slice(&value[..width]);
+            lane1.copy_from_slice(&value[width..2 * width]);
+            assert_eq!(lane0, vec![0; width], "{text} lane zero is masked");
+            assert_eq!(
+                lane1,
+                0x2222u64.to_le_bytes()[..width],
+                "{text} lane one used the original mask"
+            );
         }
     }
 }

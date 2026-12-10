@@ -89,6 +89,7 @@ fn guest_com_ownership_crosses_package_modules_and_requires_opt_in() {
             registry,
             2_000_000,
             None,
+            None,
             |event| entry_events.push(event),
         );
         assert_eq!(state.open_handle_count(), 0);

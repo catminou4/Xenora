@@ -92,6 +92,7 @@ fn compiled_com_lifecycle_balances_factory_objects_and_apartments() {
             registry,
             2_000_000,
             Some((Arc::clone(&state), 64)),
+            None,
             |event| entry_events.push(event),
         );
         assert_eq!(state.open_handle_count(), 0);

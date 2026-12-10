@@ -84,6 +84,7 @@ fn compiled_package_releases_event_and_recovers_in_a_fresh_run() {
             imports,
             20_000,
             Some((Arc::clone(&state), 64)),
+            None,
             |event| match event {
                 PackageEntryEvent::Entering { image_index, .. } => {
                     entries.push((image_index, state.open_handle_count()));
