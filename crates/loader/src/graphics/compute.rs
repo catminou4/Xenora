@@ -271,6 +271,9 @@ impl GraphicsContext {
             return false;
         };
         self.descriptor_heap(*heap).ok().is_some_and(|heap| {
+            if *slot as usize + TABLE_WIDTH > heap.slots.len() {
+                return false;
+            }
             (*slot as usize..*slot as usize + TABLE_WIDTH).any(|index| {
                 matches!(heap.slots.get(index), Some(Descriptor::Compute(view)) if view.resource == resource)
             })
@@ -587,6 +590,11 @@ impl GraphicsContext {
         staged: &mut HashMap<GraphicsHandle, GraphicsResource>,
     ) -> Result<(), GraphicsError> {
         let heap_ref = self.descriptor_heap(heap)?;
+        // A table range reaching past the end of the heap is invalid, not
+        // merely empty: DescriptorSlots::get conflates the two by design.
+        if slot as usize + TABLE_WIDTH > heap_ref.slots.len() {
+            return Err(GraphicsError::InvalidDescriptor);
+        }
         let descriptors: Vec<Option<Descriptor>> = (slot as usize..slot as usize + TABLE_WIDTH)
             .map(|index| heap_ref.slots.get(index))
             .collect();

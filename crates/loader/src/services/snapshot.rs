@@ -365,14 +365,21 @@ fn put_u64(bytes: &mut [u8], offset: usize, value: u64) {
 fn put_name(bytes: &mut [u8], offset: usize, capacity: usize, name: &str, wide: bool) {
     let limit = capacity - 1;
     if wide {
+        let mut written = 0;
         for (index, unit) in name.encode_utf16().take(limit).enumerate() {
             let at = offset + index * 2;
             bytes[at..at + 2].copy_from_slice(&unit.to_le_bytes());
+            written = index + 1;
         }
+        let at = offset + written * 2;
+        bytes[at..at + 2].copy_from_slice(&0u16.to_le_bytes());
     } else {
+        let mut written = 0;
         for (index, byte) in name.bytes().take(limit).enumerate() {
             bytes[offset + index] = if byte.is_ascii() { byte } else { b'?' };
+            written = index + 1;
         }
+        bytes[offset + written] = 0;
     }
 }
 
