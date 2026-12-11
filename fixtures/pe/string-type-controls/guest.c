@@ -7,6 +7,9 @@ __declspec(dllimport) void ExitProcess(unsigned);
 
 enum {
     CTYPE1 = 1,
+    UPPER = 0x0001,
+    LOWER = 0x0002,
+    ALPHA = 0x0100,
     SPACE = 0x0008,
     PUNCT = 0x0010,
     CONTROL = 0x0020,
@@ -48,15 +51,19 @@ static unsigned check(void) {
         result[0x85 + 2] != (SPACE | CONTROL) ||
         !(result[1] & PUNCT))
         return 16;
-    if (result[0xa0 + 2] != 0)
+    // U+00A0 is classified as whitespace and blank (NO-BREAK SPACE).
+    if (result[0xa0 + 2] != (SPACE | BLANK))
         return 17;
 
     const uint16_t mixed[] = {0x00ff, 0x0100, 0x03a9, 0, '!'};
     uint16_t terminated[] = {CANARY, CANARY, CANARY, CANARY, CANARY, CANARY};
     if (!GetStringTypeW(CTYPE1, mixed, -1, terminated + 1))
         return 18;
-    if (terminated[0] != CANARY || terminated[1] != 0 || terminated[2] != 0 ||
-        terminated[3] != 0 || terminated[4] != CONTROL || terminated[5] != CANARY)
+    // U+00FF is Ll, U+0100 and U+03A9 are Lu in the UCD.
+    if (terminated[0] != CANARY || terminated[1] != (LOWER | ALPHA) ||
+        terminated[2] != (UPPER | ALPHA) ||
+        terminated[3] != (UPPER | ALPHA) ||
+        terminated[4] != CONTROL || terminated[5] != CANARY)
         return 19;
 
     return 0;

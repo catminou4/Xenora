@@ -2322,7 +2322,7 @@ fn wave5c_media_platform_lite_and_clock() {
         guest.call("MFStartup", &[0x0002_0070, 2]) as u32,
         0x8007_0057
     );
-    guest.fails("MFStartup", &[0x0002_0070, 0]);
+    assert_eq!(guest.call("MFStartup", &[0x0002_0070, 0]), 0);
     assert_eq!(guest.call("MFStartup", &[0x0002_0070, 1]), 0);
     assert_eq!(guest.call("MFStartup", &[0x0002_0070, 1]), 0);
     let before = guest.call("MFGetSystemTime", &[]);
@@ -2330,7 +2330,8 @@ fn wave5c_media_platform_lite_and_clock() {
     assert_eq!(guest.call("MFGetSystemTime", &[]), before + 1234);
     assert_eq!(guest.call("MFShutdown", &[]), 0);
     assert_eq!(guest.call("MFShutdown", &[]), 0);
-    guest.fails("MFShutdown", &[]);
+    assert_eq!(guest.call("MFShutdown", &[]), 0);
+    assert_eq!(guest.call("MFShutdown", &[]) as u32, 0xc00d_36b0);
 }
 
 #[test]
@@ -3655,13 +3656,17 @@ fn wave32_native_xg_linear_and_aliasing() {
     assert_eq!(g.call("XGSuggestSwizzleMode", &[p, 0, p + 44]), 0);
     assert_eq!(g.memory.read_u32(p + 44).unwrap(), 0x100);
     g.memory.write_u32(p, 3).unwrap();
-    assert_eq!(g.call("XGSuggestSwizzleMode", &[p, 0, p + 44]), 0x80004001);
+    assert_eq!(g.call("XGSuggestSwizzleMode", &[p, 0, p + 44]), 0);
     assert_eq!(g.memory.read_u32(p + 44).unwrap(), 0x100);
+    // A 2D resource with unspecified layout still cannot be selected.
+    g.memory.write_u32(p + 44, 0).unwrap();
+    assert_eq!(g.call("XGSuggestSwizzleMode", &[p, 0, p + 44]), 0x80004001);
+    assert_eq!(g.memory.read_u32(p + 44).unwrap(), 0);
     assert_eq!(g.call("XGSuggestSwizzleMode", &[0, 0, p + 44]), 0x80004003);
 }
 
 #[test]
-fn wave32_missing_imports_fail_closed_without_iat_writes() {
+fn wave106_all_missing_slots_reported_without_iat_writes() {
     use xenora_loader::{ImportRegistry, ParsedPe};
     let (bytes, slots) = support::build_image(
         &[
@@ -3680,16 +3685,15 @@ fn wave32_missing_imports_fail_closed_without_iat_writes() {
         .collect();
     let mut registry = ImportRegistry::new();
     registry.register("known-fixture.dll", "Known", |_, _, _| Ok(7));
-    assert!(
-        registry
-            .bind_imports(&pe, &bytes, base, &mut memory)
-            .is_err()
-    );
-    // Resolution is fail-closed: the first unresolved import stops the bind
-    // and is reported, and no later slot is inspected or written.
+    let error = registry
+        .bind_imports(&pe, &bytes, base, &mut memory)
+        .unwrap_err();
+    assert!(error.to_string().contains("MissingFirst"), "{error}");
+    // All missing slots are reported, but no IAT slot is written.
     let missing = registry.diagnostics();
-    assert_eq!(missing.len(), 1, "{missing:?}");
+    assert_eq!(missing.len(), 2, "{missing:?}");
     assert_eq!(missing[0].symbol, "MissingFirst");
+    assert_eq!(missing[1].symbol, "MissingSecond");
     let after: Vec<_> = slots
         .iter()
         .map(|rva| memory.read_u64(base + u64::from(*rva)).unwrap())
@@ -3738,6 +3742,209 @@ fn wave34_xg_computer_lifetime() {
     assert_eq!(g.call("Release", &[object]), 1);
     assert_eq!(g.call("Release", &[object]), 0);
     g.memory.write_u32(d + 44, 0x105).unwrap();
+    assert_eq!(g.call("XGCreateTextureComputer", &[d, out]), 0x80004001);
+    assert_eq!(g.u64_at(out), 0);
+}
+
+#[test]
+#[ignore = "experimental XG policy"]
+fn phoenix_xg_experimental_service_integration() {
+    assert_eq!(
+        std::env::var("XENORA_EXPERIMENTAL_XG_FLAGS").as_deref(),
+        Ok("1"),
+        "Run this experimental test explicitly with the opt-in flag"
+    );
+
+    const X: &str = "xg_xs.dll";
+    const P: &str = "xenora_xg_linear_computer.dll";
+
+    let mut g = Guest::new(
+        &[
+            (X, "XGSuggestSwizzleMode"),
+            (X, "XGCreateTextureComputer"),
+            (P, "GetResourceLayout"),
+            (P, "GetSize"),
+            (P, "GetAlignment"),
+            (P, "GetTexelOffset"),
+            (P, "Release"),
+        ],
+        &[],
+    );
+
+    let d = SCRATCH + 0x100;
+    let out = d + 64;
+    let metadata = 0x40000000u64;
+
+    g.memory
+        .map_region(
+            metadata,
+            0x4000,
+            xenora_loader::memory::MemoryPermissions::READ_WRITE,
+        )
+        .unwrap();
+
+    let mut b = [0u8; 56];
+
+    b[0..4].copy_from_slice(&3u32.to_le_bytes());
+    b[16..24].copy_from_slice(&256u64.to_le_bytes());
+    b[24..28].copy_from_slice(&128u32.to_le_bytes());
+    b[28..30].copy_from_slice(&1u16.to_le_bytes());
+    b[30..32].copy_from_slice(&1u16.to_le_bytes());
+    b[32..36].copy_from_slice(&61u32.to_le_bytes());
+    b[36..40].copy_from_slice(&1u32.to_le_bytes());
+    b[48..52].copy_from_slice(&0x300000u32.to_le_bytes());
+
+    g.memory.write_bytes(d, &b).unwrap();
+
+    assert_eq!(g.call("XGSuggestSwizzleMode", &[d, 0, d + 44]), 0);
+
+    assert_eq!(g.u32_at(d + 44), 0x105);
+    assert_eq!(g.u32_at(d + 48), 0x300000);
+
+    assert_eq!(g.call("XGCreateTextureComputer", &[d, out]), 0);
+
+    let c = g.u64_at(out);
+
+    assert_ne!(c, 0);
+    assert_eq!(g.call("GetSize", &[c]), 32768);
+    assert_eq!(g.call("GetAlignment", &[c]), 4096);
+
+    assert_eq!(
+        g.call("GetTexelOffset", &[c, 0, 0, 255, 127, 0, 0, 0]),
+        32767
+    );
+
+    assert_eq!(g.call("GetResourceLayout", &[c, metadata]), 0);
+
+    assert_eq!(g.u64_at(metadata), 32768);
+    assert_eq!(g.u64_at(metadata + 8), 4096);
+    assert_eq!(g.u32_at(metadata + 0x98), 5);
+
+    assert_eq!(g.call("Release", &[c]), 0);
+
+    println!("[FIRST-LIGHT-XG] service integration passed");
+}
+
+#[test]
+fn wave34_xg_suggest_then_create_and_aliasing_guard() {
+    const X: &str = "xg_xs.dll";
+    const P: &str = "xenora_xg_linear_computer.dll";
+    const IMPORTS: &[(&str, &str)] = &[
+        (X, "XGSuggestSwizzleMode"),
+        (X, "XGCreateTextureComputer"),
+        (P, "GetResourceLayout"),
+        (P, "GetSize"),
+        (P, "GetAlignment"),
+        (P, "GetMipOffset"),
+        (P, "GetTexelOffset"),
+        (P, "Release"),
+    ];
+    let mut g = Guest::new(IMPORTS, &[]);
+    let d = SCRATCH + 0x100;
+    let out = d + 64;
+    let layout_buf = 0x4000_0000u64;
+    g.memory
+        .map_region(
+            layout_buf,
+            0x4000,
+            xenora_loader::memory::MemoryPermissions::READ_WRITE,
+        )
+        .unwrap();
+    let mut b = [0u8; 56];
+    b[..4].copy_from_slice(&2u32.to_le_bytes()); // TEXTURE1D
+    b[16..24].copy_from_slice(&128u64.to_le_bytes()); // width = 128
+    b[24..28].copy_from_slice(&1u32.to_le_bytes());
+    b[28..30].copy_from_slice(&1u16.to_le_bytes());
+    b[30..32].copy_from_slice(&2u16.to_le_bytes()); // mips = 2
+    b[32..36].copy_from_slice(&61u32.to_le_bytes()); // R8_UNORM (1 bpp)
+    b[36..40].copy_from_slice(&1u32.to_le_bytes());
+    g.memory.write_bytes(d, &b).unwrap();
+
+    // Automatic selection into &desc.Layout (aliased output) succeeds for 1D.
+    assert_eq!(g.call("XGSuggestSwizzleMode", &[d, 0, d + 44]), 0);
+    assert_eq!(g.memory.read_u32(d + 44).unwrap(), 0x100);
+
+    // Feed suggested descriptor into XGCreateTextureComputer and query layout.
+    assert_eq!(g.call("XGCreateTextureComputer", &[d, out]), 0);
+    let computer = g.u64_at(out);
+    assert_ne!(computer, 0);
+    // mip 0: 128 * 1 -> aligned 256; mip 1: 64 * 1 -> aligned 256 => total 512.
+    assert_eq!(g.call("GetSize", &[computer]), 512);
+    assert_eq!(g.call("GetAlignment", &[computer]), 256);
+    assert_eq!(g.call("GetMipOffset", &[computer, 0, 1]), 256);
+    assert_eq!(
+        g.call("GetTexelOffset", &[computer, 0, 1, 5, 0, 0, 0, 0]),
+        261
+    );
+    assert_eq!(g.call("GetResourceLayout", &[computer, layout_buf]), 0);
+    assert_eq!(g.u64_at(layout_buf), 512);
+    assert_eq!(g.call("Release", &[computer]), 0);
+
+    // Independently authored explicit-linear 2D: no Scarlett flag assumption.
+    b[..4].copy_from_slice(&3u32.to_le_bytes());
+    b[16..24].copy_from_slice(&64u64.to_le_bytes());
+    b[24..28].copy_from_slice(&4u32.to_le_bytes());
+    b[28..30].copy_from_slice(&2u16.to_le_bytes());
+    b[44..48].copy_from_slice(&1u32.to_le_bytes());
+    g.memory.write_bytes(d, &b).unwrap();
+    assert_eq!(g.call("XGSuggestSwizzleMode", &[d, 0, d + 44]), 0);
+    assert_eq!(g.memory.read_u32(d + 44).unwrap(), 0x100);
+    assert_eq!(g.call("XGCreateTextureComputer", &[d, out]), 0);
+    let computer = g.u64_at(out);
+    assert_ne!(computer, 0);
+    // R8: 256-byte row pitch, 4+2 rows per layer, two layers.
+    assert_eq!(g.call("GetSize", &[computer]), 3072);
+    assert_eq!(g.call("GetMipOffset", &[computer, 0, 1]), 1024);
+    assert_eq!(
+        g.call("GetTexelOffset", &[computer, 0, 1, 5, 1, 1, 0, 0]),
+        2821
+    );
+    assert_eq!(g.call("Release", &[computer]), 0);
+    b[28..30].copy_from_slice(&1u16.to_le_bytes());
+
+    // Explicit experimental standard layouts.
+    b[..4].copy_from_slice(&3u32.to_le_bytes());
+    b[16..24].copy_from_slice(&256u64.to_le_bytes());
+    b[24..28].copy_from_slice(&128u32.to_le_bytes());
+    b[28..30].copy_from_slice(&1u16.to_le_bytes());
+    b[30..32].copy_from_slice(&1u16.to_le_bytes());
+
+    for (mode, size, align, x16, last) in [
+        (0x101u32, 32768, 256, 256, 32767),
+        (0x105u32, 32768, 4096, 512, 32767),
+        (0x109u32, 65536, 65536, 512, 49151),
+    ] {
+        b[44..48].copy_from_slice(&mode.to_le_bytes());
+        b[48..52].copy_from_slice(&0u32.to_le_bytes());
+        g.memory.write_bytes(d, &b).unwrap();
+
+        assert_eq!(g.call("XGSuggestSwizzleMode", &[d, 0, d + 44]), 0);
+        assert_eq!(g.memory.read_u32(d + 44).unwrap(), mode);
+        assert_eq!(g.call("XGCreateTextureComputer", &[d, out]), 0);
+
+        let c = g.u64_at(out);
+        assert_ne!(c, 0);
+        assert_eq!(g.call("GetSize", &[c]), size);
+        assert_eq!(g.call("GetAlignment", &[c]), align);
+        assert_eq!(g.call("GetTexelOffset", &[c, 0, 0, 0, 1, 0, 0, 0]), 16);
+        assert_eq!(g.call("GetTexelOffset", &[c, 0, 0, 16, 0, 0, 0, 0]), x16);
+        assert_eq!(
+            g.call("GetTexelOffset", &[c, 0, 0, 255, 127, 0, 0, 0]),
+            last
+        );
+        assert_eq!(g.call("Release", &[c]), 0);
+    }
+
+    // Observed 2D UNKNOWN + res_flags=0x300000 remains E_NOTIMPL without altering aliased Layout.
+    b[..4].copy_from_slice(&3u32.to_le_bytes());
+    b[16..24].copy_from_slice(&256u64.to_le_bytes());
+    b[24..28].copy_from_slice(&128u32.to_le_bytes());
+    b[30..32].copy_from_slice(&1u16.to_le_bytes());
+    b[44..48].copy_from_slice(&0u32.to_le_bytes());
+    b[48..52].copy_from_slice(&0x300000u32.to_le_bytes());
+    g.memory.write_bytes(d, &b).unwrap();
+    assert_eq!(g.call("XGSuggestSwizzleMode", &[d, 0, d + 44]), 0x80004001);
+    assert_eq!(g.memory.read_u32(d + 44).unwrap(), 0);
     assert_eq!(g.call("XGCreateTextureComputer", &[d, out]), 0x80004001);
     assert_eq!(g.u64_at(out), 0);
 }
@@ -4508,4 +4715,118 @@ fn wave98_unknown_native_vm_descriptor_is_unchanged() {
     let mut after = [0u8; 32];
     g.memory.read_bytes(SCRATCH, &mut after).unwrap();
     assert_eq!(after, bytes);
+}
+
+// Independently authored sparse-memory fixture, not a native Xbox ABI.
+#[test]
+fn wave101_reserved_sparse_guest_lifecycle() {
+    use support::Guest;
+    const F: &str = "xenora_d3d12_xs_fixture.dll";
+    let mut g = Guest::new(
+        &[
+            (F, "ConfigureSparseFixture"),
+            (F, "ReserveSparseFixture"),
+            (F, "CommitReservedSparseFixture"),
+            (F, "ReleaseSparseReservation"),
+            ("ucrtbase.dll", "memset"),
+        ],
+        &[],
+    );
+    let size = 2u64 << 20;
+    assert_eq!(g.call("ConfigureSparseFixture", &[0x314d5658, 4]), 0);
+    let base = g.call("ReserveSparseFixture", &[0, size]);
+    assert_ne!(base, 0);
+    assert!(g.memory.read_u8(base).is_err());
+    assert_eq!(g.call("CommitReservedSparseFixture", &[base + 65536]), 0);
+    assert_eq!(g.call("ReserveSparseFixture", &[base, size]), 0);
+    assert_eq!(g.call("CommitReservedSparseFixture", &[base]), base);
+    assert_eq!(g.call("CommitReservedSparseFixture", &[base]), 0);
+    assert_eq!(g.u64_at(base + 4093), 0);
+    assert_eq!(g.call("memset", &[base + 4093, 0x5a, 8]), base + 4093);
+    assert_eq!(g.u64_at(base + 4093), 0x5a5a5a5a5a5a5a5a);
+    assert_eq!(g.call("memset", &[base, 0, size]), base);
+    assert_eq!(g.u64_at(base + 4093), 0);
+    assert_eq!(g.call("ReleaseSparseReservation", &[base + 1]), 0);
+    assert_eq!(g.call("ReleaseSparseReservation", &[base]), 1);
+    assert!(g.memory.read_u8(base).is_err());
+    assert_eq!(g.call("ReserveSparseFixture", &[base, size]), base);
+    assert_eq!(g.call("ReleaseSparseReservation", &[base]), 1);
+}
+
+#[test]
+fn wave103_sparse_decommit_and_usage_fixture() {
+    use support::{Guest, SCRATCH};
+    const F: &str = "xenora_d3d12_xs_fixture.dll";
+    let mut g = Guest::new(
+        &[
+            (F, "ConfigureSparseFixture"),
+            (F, "CommitSparseFixture"),
+            (F, "CommitReservedSparseFixture"),
+            (F, "DecommitSparseFixture"),
+            (F, "QuerySparseUsageFixture"),
+            (F, "ReleaseSparseReservation"),
+        ],
+        &[],
+    );
+    let out = SCRATCH + 128;
+    let size = 2u64 << 20;
+    assert_eq!(g.call("ConfigureSparseFixture", &[0x314d5658, 4]), 0);
+    let p = g.call("CommitSparseFixture", &[size]);
+    assert_ne!(p, 0);
+    g.memory.write_u64(p + 4093, u64::MAX).unwrap();
+    assert_eq!(g.call("QuerySparseUsageFixture", &[out]), 0);
+    assert_eq!((g.u64_at(out), g.u64_at(out + 8)), (size, 8192));
+    assert_eq!(g.call("QuerySparseUsageFixture", &[0]), 0x80070057);
+    assert_eq!(g.call("DecommitSparseFixture", &[p + 1]), 0);
+    assert_eq!(g.u64_at(p + 4093), u64::MAX);
+    assert_eq!(g.call("DecommitSparseFixture", &[p]), 1);
+    assert!(g.memory.read_u8(p).is_err());
+    assert_eq!(g.call("QuerySparseUsageFixture", &[out]), 0);
+    assert_eq!((g.u64_at(out), g.u64_at(out + 8)), (0, 0));
+    assert_eq!(g.call("CommitReservedSparseFixture", &[p]), p);
+    assert_eq!(g.u64_at(p + 4093), 0);
+    assert_eq!(g.call("ReleaseSparseReservation", &[p]), 1);
+}
+
+#[test]
+fn wave107_sparse_bounds_transaction() {
+    use support::{Guest, SCRATCH};
+    const F: &str = "xenora_d3d12_xs_fixture.dll";
+    let mut g = Guest::new(
+        &[
+            (F, "ConfigureSparseBoundsFixture"),
+            (F, "ReserveSparseFixture"),
+            (F, "CommitSparseFixture"),
+            (F, "ReleaseSparseReservation"),
+        ],
+        &[],
+    );
+    let out = SCRATCH + 128;
+    let tag = 0x314d5658;
+    g.memory.write_bytes(out - 8, &[0xa5; 32]).unwrap();
+    assert_ne!(g.call("ConfigureSparseBoundsFixture", &[tag, 3, 0]), 0);
+    assert_eq!(g.call("ReserveSparseFixture", &[0, 65536]), 0);
+    assert_ne!(g.call("ConfigureSparseBoundsFixture", &[0, 3, out]), 0);
+    assert_ne!(g.call("ConfigureSparseBoundsFixture", &[tag, 5, out]), 0);
+    assert_eq!(g.u64_at(out), 0xa5a5a5a5a5a5a5a5);
+    assert_eq!(g.u64_at(out + 8), 0xa5a5a5a5a5a5a5a5);
+    assert_eq!(g.call("ConfigureSparseBoundsFixture", &[tag, 4, out]), 0);
+    let low = g.u64_at(out);
+    let high = g.u64_at(out + 8);
+    assert_eq!((low, high), (0x10_0000_0000, 0x20_0000_0000 - 1));
+    assert_eq!(g.u64_at(out - 8), 0xa5a5a5a5a5a5a5a5);
+    assert_eq!(g.u64_at(out + 16), 0xa5a5a5a5a5a5a5a5);
+    assert_eq!(
+        g.call("ConfigureSparseBoundsFixture", &[tag, 3, out]),
+        0x800700aa
+    );
+    assert_eq!((g.u64_at(out), g.u64_at(out + 8)), (low, high));
+    let p = g.call("ReserveSparseFixture", &[low, 65536]);
+    assert_eq!(p, low);
+    assert!(g.memory.read_u8(p).is_err());
+    let q = g.call("CommitSparseFixture", &[65536]);
+    assert!(q >= low + 65536 && q <= high);
+    assert_eq!(g.u64_at(q), 0);
+    assert_eq!(g.call("ReleaseSparseReservation", &[q]), 1);
+    assert_eq!(g.call("ReleaseSparseReservation", &[p]), 1);
 }

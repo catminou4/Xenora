@@ -1,111 +1,192 @@
-//! Integration conformance for GetSecurityInfo, the security-descriptor
-//! query of a machine with one identity and no access control lists.
-//!
-//! The service answers the error code itself rather than zero on failure,
-//! allocates the fixed SID copies from the process heap, and honestly
-//! refuses the ACL shapes the machine does not model. This witness pins
-//! those contracts exactly as the generated integration harness would
-//! invoke them.
+// SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::sync::Arc;
+//! Security metadata round-trips through actual synthetic objects.
 
-use xenora_loader::cpu::CpuState;
-use xenora_loader::imports::{ImportRegistry, Win64Args};
-use xenora_loader::memory::{GuestMemory, MemoryPermissions};
-use xenora_loader::services::{MockClock, ServicesState, register_standard_services};
+mod support;
 
-const MODULE: &str = "advapi32.dll";
-const ERROR_INVALID_PARAMETER: u64 = 87;
-const ERROR_NOT_SUPPORTED: u64 = 50;
-const OWNER_OUT: u64 = 0x2100;
-const GROUP_OUT: u64 = 0x2200;
+use support::{Guest, SCRATCH};
 
-struct Harness {
-    registry: ImportRegistry,
-    cpu: CpuState,
-    memory: GuestMemory,
-}
+const ADVAPI: &str = "advapi32.dll";
+const KERNEL: &str = "kernel32.dll";
+const IMPORTS: &[(&str, &str)] = &[
+    (ADVAPI, "GetSecurityInfo"),
+    (ADVAPI, "SetSecurityInfo"),
+    (ADVAPI, "GetNamedSecurityInfoA"),
+    (ADVAPI, "GetNamedSecurityInfoW"),
+    (ADVAPI, "SetNamedSecurityInfoA"),
+    (ADVAPI, "SetNamedSecurityInfoW"),
+    (ADVAPI, "RegCreateKeyExW"),
+    (ADVAPI, "RegCloseKey"),
+    (KERNEL, "CreateFileW"),
+    (KERNEL, "CloseHandle"),
+    (KERNEL, "LocalFree"),
+];
 
-fn harness() -> Harness {
-    let mut registry = ImportRegistry::new();
-    let state = Arc::new(ServicesState::new(Arc::new(MockClock::new(0))));
-    register_standard_services(&mut registry, state);
-    let mut memory = GuestMemory::new();
-    memory
-        .map_region(0x1000, 0x8000, MemoryPermissions::READ_WRITE)
-        .unwrap();
-    Harness {
-        registry,
-        cpu: CpuState::new(0x1000, 0x8000),
-        memory,
-    }
-}
+const NAME: u64 = SCRATCH + 0x100;
+const KEY: u64 = SCRATCH + 0x200;
+const SID: u64 = SCRATCH + 0x220;
+const ACL: u64 = SCRATCH + 0x240;
+const OWNER_OUT: u64 = SCRATCH + 0x280;
+const ACL_OUT: u64 = SCRATCH + 0x288;
+const SD_OUT: u64 = SCRATCH + 0x290;
+const OWNER_AND_DACL: u64 = 5;
+const OWNER_BYTES: [u8; 12] = [1, 1, 0, 0, 0, 0, 0, 5, 42, 0, 0, 0];
+// ACL revision 2, length 8, zero ACEs.
+const ACL_BYTES: [u8; 8] = [2, 0, 8, 0, 0, 0, 0, 0];
 
-fn invoke(harness: &mut Harness, args: [u64; 4], stack: [u64; 4]) -> u64 {
-    let desc = harness
-        .registry
-        .binding(MODULE, "GetSecurityInfo")
-        .expect("GetSecurityInfo not registered");
-    let win64 = Win64Args {
-        rcx: args[0],
-        rdx: args[1],
-        r8: args[2],
-        r9: args[3],
-        rsp: 0x8000,
-    };
-    for (index, value) in stack.iter().enumerate() {
-        harness
+fn wide(guest: &mut Guest, text: &str) {
+    for (index, unit) in text.encode_utf16().chain([0]).enumerate() {
+        guest
             .memory
-            .write_u64(0x8000 + 0x28 + (index as u64) * 8, *value)
+            .write_u16(NAME + index as u64 * 2, unit)
             .unwrap();
     }
-    (desc.handler)(&win64, &mut harness.cpu, &mut harness.memory)
-        .unwrap_or_else(|reason| panic!("GetSecurityInfo failed: {reason:?}"))
+}
+
+fn narrow(guest: &mut Guest, text: &str) {
+    guest.memory.write_bytes(NAME, text.as_bytes()).unwrap();
+    guest.memory.write_u8(NAME + text.len() as u64, 0).unwrap();
+}
+
+fn check_descriptor(guest: &mut Guest) {
+    let descriptor = guest.u64_at(SD_OUT);
+    let owner = guest.u64_at(OWNER_OUT);
+    let acl = guest.u64_at(ACL_OUT);
+    assert_ne!(descriptor, 0);
+    assert_eq!(guest.memory.read_u8(descriptor).unwrap(), 1);
+    assert_eq!(
+        guest.memory.read_u16(descriptor + 2).unwrap() & 0x8004,
+        0x8004
+    );
+    assert_eq!(
+        owner,
+        descriptor + u64::from(guest.memory.read_u32(descriptor + 4).unwrap())
+    );
+    assert_eq!(
+        acl,
+        descriptor + u64::from(guest.memory.read_u32(descriptor + 16).unwrap())
+    );
+    assert!(owner >= descriptor + 20);
+    assert!(acl >= descriptor + 20);
+    let mut sid = [0; 12];
+    guest.memory.read_bytes(owner, &mut sid).unwrap();
+    assert_eq!(sid, OWNER_BYTES);
+    let mut acl_bytes = [0; 8];
+    guest.memory.read_bytes(acl, &mut acl_bytes).unwrap();
+    assert_eq!(acl_bytes, ACL_BYTES);
+    assert_eq!(guest.call("LocalFree", &[descriptor]), 0);
 }
 
 #[test]
-fn the_query_answers_the_one_identity_and_refuses_acls() {
-    let mut harness = harness();
+fn object_security_round_trips_through_named_and_handle_queries() {
+    let mut guest = Guest::new(IMPORTS, &[]);
+    guest.memory.write_bytes(SID, &OWNER_BYTES).unwrap();
+    guest.memory.write_bytes(ACL, &ACL_BYTES).unwrap();
 
-    // A null handle is an invalid parameter, answered as the error itself.
+    wide(&mut guest, "C:\\security.txt");
+    let file = guest.call("CreateFileW", &[NAME, 0xc000_0000, 3, 0, 2, 0, 0]);
+    assert_ne!(file, u64::MAX);
+    assert_ne!(file, 0);
     assert_eq!(
-        invoke(&mut harness, [0, 0, 1, OWNER_OUT], [0, 0, 0, 0]),
-        ERROR_INVALID_PARAMETER
-    );
-
-    // Unknown information bits are invalid parameters.
-    assert_eq!(
-        invoke(&mut harness, [0x1000, 0, 0x10, OWNER_OUT], [0, 0, 0, 0]),
-        ERROR_INVALID_PARAMETER
-    );
-
-    // The DACL shape is honestly refused because the machine models no ACLs.
-    assert_eq!(
-        invoke(&mut harness, [0x1000, 0, 4, 0], [0, 0, 0, 0]),
-        ERROR_NOT_SUPPORTED
-    );
-
-    // Asking for the owner writes a heap-allocated copy of the machine SID.
-    assert_eq!(
-        invoke(&mut harness, [0x1000, 0, 1, OWNER_OUT], [0, 0, 0, 0]),
-        0
-    );
-    let owner = harness.memory.read_u64(OWNER_OUT).unwrap();
-    assert_ne!(owner, 0);
-    let mut sid = [0u8; 12];
-    harness.memory.read_bytes(owner, &mut sid).unwrap();
-    assert_eq!(sid, [1, 1, 0, 0, 0, 0, 0, 5, 0xE8, 0x03, 0, 0]);
-
-    // Owner and group together answer two independent allocations.
-    assert_eq!(
-        invoke(
-            &mut harness,
-            [0x1000, 0, 3, OWNER_OUT],
-            [GROUP_OUT, 0, 0, 0]
+        guest.call(
+            "SetNamedSecurityInfoW",
+            &[NAME, 1, OWNER_AND_DACL, SID, 0, ACL, 0]
         ),
         0
     );
-    let group = harness.memory.read_u64(GROUP_OUT).unwrap();
-    assert_ne!(group, 0);
-    assert_ne!(group, owner);
+    assert_eq!(
+        guest.call(
+            "GetSecurityInfo",
+            &[file, 1, OWNER_AND_DACL, OWNER_OUT, 0, ACL_OUT, 0, SD_OUT]
+        ),
+        0
+    );
+    check_descriptor(&mut guest);
+    narrow(&mut guest, "C:\\security.txt");
+    assert_eq!(
+        guest.call(
+            "GetNamedSecurityInfoA",
+            &[NAME, 1, OWNER_AND_DACL, OWNER_OUT, 0, ACL_OUT, 0, SD_OUT]
+        ),
+        0
+    );
+    check_descriptor(&mut guest);
+
+    // Validation errors are returned as status codes, before writing output.
+    guest.memory.write_u64(SD_OUT, 0x1234).unwrap();
+    for (handle, object_type, requested, output, status) in [
+        (0, 1, 1, SD_OUT, 6),
+        (file, 1, 0x10, SD_OUT, 50),
+        (file, 1, 1, 0, 87),
+        (file, 1, 1, u64::MAX, 87),
+        (file, 0, 1, SD_OUT, 50),
+    ] {
+        assert_eq!(
+            guest.call(
+                "GetSecurityInfo",
+                &[handle, object_type, requested, OWNER_OUT, 0, 0, 0, output]
+            ),
+            status
+        );
+        assert_eq!(guest.u64_at(SD_OUT), 0x1234);
+    }
+    assert_eq!(
+        guest.call(
+            "SetSecurityInfo",
+            &[file, 1, OWNER_AND_DACL, SID, 0, u64::MAX, 0]
+        ),
+        87
+    );
+    assert_eq!(guest.call("CloseHandle", &[file]), 1);
+    assert_eq!(
+        guest.call("GetSecurityInfo", &[file, 1, 1, OWNER_OUT, 0, 0, 0, SD_OUT]),
+        6
+    );
+
+    // Registry metadata survives querying through a different spelling and a
+    // real opened key handle. The machine hive remains immutable.
+    wide(&mut guest, "SecurityTest");
+    assert_eq!(
+        guest.call(
+            "RegCreateKeyExW",
+            &[0x8000_0001, NAME, 0, 0, 0, 0x000f_003f, 0, KEY, 0]
+        ),
+        0
+    );
+    let key = guest.u64_at(KEY);
+    narrow(&mut guest, "CURRENT_USER\\SecurityTest");
+    assert_eq!(
+        guest.call(
+            "SetNamedSecurityInfoA",
+            &[NAME, 4, OWNER_AND_DACL, SID, 0, ACL, 0]
+        ),
+        0
+    );
+    assert_eq!(
+        guest.call(
+            "GetSecurityInfo",
+            &[key, 4, OWNER_AND_DACL, OWNER_OUT, 0, ACL_OUT, 0, SD_OUT]
+        ),
+        0
+    );
+    check_descriptor(&mut guest);
+    wide(&mut guest, "HKEY_CURRENT_USER\\securitytest");
+    assert_eq!(
+        guest.call(
+            "GetNamedSecurityInfoW",
+            &[NAME, 4, OWNER_AND_DACL, OWNER_OUT, 0, ACL_OUT, 0, SD_OUT]
+        ),
+        0
+    );
+    check_descriptor(&mut guest);
+    wide(&mut guest, "HKEY_LOCAL_MACHINE");
+    assert_eq!(
+        guest.call("SetNamedSecurityInfoW", &[NAME, 4, 1, SID, 0, 0, 0]),
+        5
+    );
+    assert_eq!(
+        guest.call("SetSecurityInfo", &[0x8000_0002, 4, 1, SID, 0, 0, 0]),
+        5
+    );
+    assert_eq!(guest.call("RegCloseKey", &[key]), 0);
 }

@@ -2,8 +2,9 @@
 
 Headless PE applications can create process-local windows, post messages to
 another live thread in the same guest process, and run a blocking message
-loop driven by the deterministic guest clock. Nothing here has a host
-surface: there is no painting, activation, hardware input, z-order or menu.
+loop driven by the deterministic guest clock. The model provides headless
+[software painting and update regions](gdi32.md). Native window surfaces,
+activation, hardware input, z-order and menus are unsupported.
 The model is synthetic but follows the public Win64 signatures, structure
 layouts and error codes. It has not been compared with Windows or Xbox
 execution.

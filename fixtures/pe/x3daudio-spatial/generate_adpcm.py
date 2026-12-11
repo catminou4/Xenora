@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Regenerates adpcm_data.h deterministically. The encoder below is the
+independent oracle reference implementation of the IMA/DVI ADPCM block
+format from the public Microsoft Multimedia Data Standards Update, shared
+with crates/xaudio2/tests/x3daudio_oracle.py. Usage: generate_adpcm.py [--check]"""
+import sys, os, math, struct
+
+IMA_STEPS = [
+    7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45,
+    50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230,
+    253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963,
+    1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024,
+    3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493,
+    10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623,
+    27086, 29794, 32767,
+]
+IMA_INDEX = [-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8]
+
+
+def ima_decode_nibble(predictor, index, nibble):
+    step = IMA_STEPS[index]
+    diff = step >> 3
+    if nibble & 1:
+        diff += step >> 2
+    if nibble & 2:
+        diff += step >> 1
+    if nibble & 4:
+        diff += step
+    if nibble & 8:
+        predictor -= diff
+    else:
+        predictor += diff
+    predictor = max(-32768, min(32767, predictor))
+    index = max(0, min(88, index + IMA_INDEX[nibble]))
+    return predictor, index
+
+
+def ima_decode_block(block, channels, frames):
+    """Decode one interleaved IMA block to per-channel integer samples."""
+    state = []
+    per_channel = []
+    for channel in range(channels):
+        predictor = struct.unpack_from("<h", block, channel * 4)[0]
+        index = block[channel * 4 + 2]
+        assert index <= 88
+        state.append([predictor, index])
+        per_channel.append([predictor])
+    position = 4 * channels
+    while position + 4 * channels <= len(block) and len(per_channel[0]) < frames:
+        for channel in range(channels):
+            for word in range(4):
+                byte = block[position + channel * 4 + word]
+                for nibble in (byte & 0xF, byte >> 4):
+                    if len(per_channel[channel]) < frames:
+                        predictor, idx = ima_decode_nibble(
+                            state[channel][0], state[channel][1], nibble
+                        )
+                        state[channel] = [predictor, idx]
+                        per_channel[channel].append(predictor)
+        position += 4 * channels
+    out = []
+    for frame in range(frames):
+        for channel in range(channels):
+            sample = per_channel[channel][frame] if frame < len(per_channel[channel]) else 0
+            out.append(sample / 32768.0)
+    return out
+
+
+def ima_encode_block(samples, channels):
+    """Encode per-channel integer samples into one standard IMA block. The
+    first sample of every channel is the header predictor."""
+    frames = len(samples[0])
+    words = (frames - 1 + 7) // 8
+    block = bytearray()
+    state = []
+    for channel in range(channels):
+        predictor = samples[channel][0]
+        block += struct.pack("<hBB", predictor, 0, 0)
+        state.append([predictor, 0])
+    # Quantize the remaining samples per channel.
+    nibbles = [[] for _ in range(channels)]
+    for channel in range(channels):
+        for frame in range(1, frames):
+            predictor, index = state[channel]
+            step = IMA_STEPS[index]
+            difference = samples[channel][frame] - predictor
+            nibble = 8 if difference < 0 else 0
+            magnitude = abs(difference)
+            if magnitude >= step:
+                nibble |= 4
+                magnitude -= step
+            if magnitude >= step >> 1:
+                nibble |= 2
+                magnitude -= step >> 1
+            if magnitude >= step >> 2:
+                nibble |= 1
+            nibbles[channel].append(nibble)
+            state[channel] = list(ima_decode_nibble(predictor, index, nibble))
+        while len(nibbles[channel]) < words * 8:
+            nibbles[channel].append(0)
+    # Emit rounds of one 32-bit word per channel, low nibble first.
+    for round_index in range(words):
+        for channel in range(channels):
+            base = round_index * 8
+            value = 0
+            for position in range(8):
+                value |= nibbles[channel][base + position] << (position * 4)
+            block += struct.pack("<I", value)
+    return bytes(block)
+
+def content():
+    frames, spb = 5200, 505
+    samples = [int(10000 * math.sin(2 * math.pi * frame / 48.0)) for frame in range(frames)]
+    blocks = []
+    for start in range(0, frames, spb):
+        chunk = samples[start:start + spb]
+        if len(chunk) < spb:
+            chunk = chunk + [0] * (spb - len(chunk))
+        blocks.append(ima_encode_block([chunk], 1))
+    out = []
+    out.append("// SPDX-License-Identifier: GPL-3.0-or-later")
+    out.append("// Generated by generate_adpcm.py: 5200 frames of a 1 kHz mono sine")
+    out.append("// at 48 kHz in 505-sample IMA-ADPCM blocks (256 bytes each).")
+    out.append("#define ADPCM_BLOCKS %d" % len(blocks))
+    out.append("#define ADPCM_BLOCK_BYTES 256")
+    out.append("#define ADPCM_BLOCK_FRAMES 505")
+    out.append("static const u8 ADPCM_DATA[ADPCM_BLOCKS * ADPCM_BLOCK_BYTES] = {")
+    for block in blocks:
+        out.append("    " + " ".join("0x%02x," % byte for byte in block))
+    out.append("};")
+    return "\n".join(out) + "\n"
+
+def main():
+    here = os.path.dirname(os.path.abspath(__file__))
+    target = os.path.join(here, "adpcm_data.h")
+    if "--check" in sys.argv:
+        with open(target) as handle:
+            if handle.read() != content():
+                print("adpcm_data.h is not reproducible", file=sys.stderr)
+                sys.exit(1)
+        print("adpcm_data.h is reproducible")
+        return
+    with open(target, "w") as handle:
+        handle.write(content())
+    print("adpcm_data.h written")
+
+if __name__ == "__main__":
+    main()

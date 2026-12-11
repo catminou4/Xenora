@@ -101,10 +101,40 @@ where
 {
     fn frame(
         &mut self,
+        voice: VoiceId,
         buffer: &QueuedBuffer,
         cursor: u32,
         output: &mut [f32],
+    ) -> Result<(), RenderFailure> {
+        let mut context = buffer.desc.context;
+        self.read_frame(buffer, cursor, output, &mut context)
+            .map_err(|error| RenderFailure::source(error, voice, context))
+    }
+
+    fn read_frame(
+        &mut self,
+        buffer: &QueuedBuffer,
+        cursor: u32,
+        output: &mut [f32],
+        fault_context: &mut u64,
     ) -> Result<(), Error> {
+        if matches!(self.format.format, crate::SampleFormat::Xma2(_)) {
+            let mut state = buffer.xma.borrow_mut();
+            if state.is_none() {
+                *state = Some(std::sync::Arc::new(crate::voice::XmaPlayback::new(
+                    self.format,
+                    buffer.desc.audio_bytes,
+                )?));
+            }
+            let playback = state.as_mut().expect("initialized XMA2 state");
+            return std::sync::Arc::make_mut(playback).frame(
+                buffer,
+                cursor,
+                output,
+                self.read,
+                fault_context,
+            );
+        }
         let slot = if let Some(slot) = self.spans.iter().position(|entry| {
             entry
                 .as_ref()
@@ -267,24 +297,20 @@ where
             if source.callbacks_enabled {
                 return Err(Error::InvalidCall("dispatch buffer start before rendering").into());
             }
-            if events.len() == budget {
+            if buffer.contexts().len() > budget - events.len() {
                 return Err(Error::OutOfMemory("the playback event budget is exhausted").into());
             }
             buffer.notified_start = true;
-            events.push(Event::BufferStart {
-                context: buffer.desc.context,
-            });
+            events.extend(buffer.contexts().iter().map(|fragment| Event::BufferStart {
+                context: fragment.context,
+            }));
         }
-        reader
-            .frame(buffer, buffer.cursor, &mut current[..channels])
-            .map_err(|error| RenderFailure::source(error, voice, buffer.desc.context))?;
+        reader.frame(voice, buffer, buffer.cursor, &mut current[..channels])?;
         if source.mix_phase == 0 {
             frame.copy_from_slice(&current[..channels]);
         } else {
             if let Some((buffer, cursor)) = following_sample(source, 1) {
-                reader
-                    .frame(buffer, cursor, &mut next[..channels])
-                    .map_err(|error| RenderFailure::source(error, voice, buffer.desc.context))?;
+                reader.frame(voice, buffer, cursor, &mut next[..channels])?;
             } else {
                 next[..channels].copy_from_slice(&current[..channels]);
             }
@@ -299,22 +325,14 @@ where
                 }
                 Interpolation::Cubic => {
                     if let Some((buffer, cursor)) = previous_sample(source) {
-                        reader
-                            .frame(buffer, cursor, &mut previous[..channels])
-                            .map_err(|error| {
-                                RenderFailure::source(error, voice, buffer.desc.context)
-                            })?;
+                        reader.frame(voice, buffer, cursor, &mut previous[..channels])?;
                     } else if let Some(history) = source.previous_frame {
                         previous = history;
                     } else {
                         previous[..channels].copy_from_slice(&current[..channels]);
                     }
                     if let Some((buffer, cursor)) = following_sample(source, 2) {
-                        reader
-                            .frame(buffer, cursor, &mut following[..channels])
-                            .map_err(|error| {
-                                RenderFailure::source(error, voice, buffer.desc.context)
-                            })?;
+                        reader.frame(voice, buffer, cursor, &mut following[..channels])?;
                     } else {
                         following[..channels].copy_from_slice(&next[..channels]);
                     }
@@ -360,11 +378,7 @@ where
                     if reaches_buffer_end && front.desc.flags & XAUDIO2_END_OF_STREAM == 0 {
                         let cursor = front.play_end - 1;
                         let mut history = [0.0; MAX_CHANNELS];
-                        reader
-                            .frame(front, cursor, &mut history[..channels])
-                            .map_err(|error| {
-                                RenderFailure::source(error, voice, front.desc.context)
-                            })?;
+                        reader.frame(voice, front, cursor, &mut history[..channels])?;
                         predecessor = Some(history);
                     } else {
                         source.previous_frame = None;
@@ -373,7 +387,8 @@ where
             } else {
                 source.previous_frame = None;
             }
-            let playback = advance_bounded(source, step, budget - events.len())?;
+            let playback =
+                advance_read_bounded(voice, source, step, budget - events.len(), &mut reader)?;
             if predecessor.is_some() && !source.queue.is_empty() {
                 source.previous_frame = predecessor;
             }
@@ -395,6 +410,41 @@ where
         }
     }
     Ok((pcm, events))
+}
+
+// Decode every consumed XMA2 range before retiring the owning buffer, even
+// when rate conversion skips multiple complete buffers in one device frame.
+fn advance_read_bounded<F>(
+    voice: VoiceId,
+    source: &mut SourceState,
+    mut frames: u32,
+    budget: usize,
+    reader: &mut Reader<'_, F>,
+) -> Result<Vec<Event>, RenderFailure>
+where
+    F: FnMut(u64, &mut [u8]) -> Result<(), Error>,
+{
+    if !matches!(source.format.format, crate::SampleFormat::Xma2(_)) {
+        return Ok(advance_bounded(source, frames, budget)?);
+    }
+    let mut events = Vec::new();
+    let channels = usize::from(source.format.channels);
+    let mut skipped = [0.0; MAX_CHANNELS];
+    while frames != 0 {
+        let Some(buffer) = source.queue.front() else {
+            break;
+        };
+        let step = frames.min(buffer.frames_to_boundary());
+        reader.frame(
+            voice,
+            buffer,
+            buffer.cursor + step - 1,
+            &mut skipped[..channels],
+        )?;
+        events.extend(advance_bounded(source, step, budget - events.len())?);
+        frames -= step;
+    }
+    Ok(events)
 }
 
 /// Absolute sample indices corresponding to a device-time interval.
@@ -735,7 +785,22 @@ impl Runtime {
         &mut self,
         engine: EngineId,
     ) -> Result<Vec<(VoiceId, ProcessingEvent)>, Error> {
-        self.prepare_boundaries(engine, true)
+        self.prepare_render_events_with(engine, |_, _| {
+            Err(Error::Pointer(
+                "XMA2 residual advance requires audio memory",
+            ))
+        })
+        .map_err(|failure| failure.error)
+    }
+
+    /// Prepare callback boundaries, reading any compressed input skipped by
+    /// source rate conversion before allowing its ownership to end.
+    pub fn prepare_render_events_with(
+        &mut self,
+        engine: EngineId,
+        mut read: impl FnMut(u64, &mut [u8]) -> Result<(), Error>,
+    ) -> Result<Vec<(VoiceId, ProcessingEvent)>, RenderFailure> {
+        self.prepare_boundaries(engine, true, &mut read)
     }
 
     /// Settle residual source progress at the end of the device interval,
@@ -745,14 +810,30 @@ impl Runtime {
         &mut self,
         engine: EngineId,
     ) -> Result<Vec<(VoiceId, ProcessingEvent)>, Error> {
-        self.prepare_boundaries(engine, false)
+        self.finish_render_events_with(engine, |_, _| {
+            Err(Error::Pointer(
+                "XMA2 residual advance requires audio memory",
+            ))
+        })
+        .map_err(|failure| failure.error)
+    }
+
+    /// Finish callback boundaries using the guest memory reader for residual
+    /// compressed input advances.
+    pub fn finish_render_events_with(
+        &mut self,
+        engine: EngineId,
+        mut read: impl FnMut(u64, &mut [u8]) -> Result<(), Error>,
+    ) -> Result<Vec<(VoiceId, ProcessingEvent)>, RenderFailure> {
+        self.prepare_boundaries(engine, false, &mut read)
     }
 
     fn prepare_boundaries(
         &mut self,
         engine: EngineId,
         may_read: bool,
-    ) -> Result<Vec<(VoiceId, ProcessingEvent)>, Error> {
+        read: &mut impl FnMut(u64, &mut [u8]) -> Result<(), Error>,
+    ) -> Result<Vec<(VoiceId, ProcessingEvent)>, RenderFailure> {
         if !self.engine_clock_running(engine)? {
             return Ok(Vec::new());
         }
@@ -761,7 +842,7 @@ impl Runtime {
         let mut pending = Vec::new();
         for voice in sources {
             let VoiceKind::Source(source) = &self.voice(voice)?.kind else {
-                return Err(Error::InvalidCall("not a source voice"));
+                return Err(Error::InvalidCall("not a source voice").into());
             };
             if !source.started || !source.callbacks_enabled {
                 continue;
@@ -780,16 +861,34 @@ impl Runtime {
             if let Some(buffer) = source.queue.front_mut() {
                 if !buffer.notified_start && (may_read || source.pending_advance != 0) {
                     buffer.notified_start = true;
-                    events.push((
-                        voice,
-                        ProcessingEvent::Playback(Event::BufferStart {
-                            context: buffer.desc.context,
-                        }),
-                    ));
+                    if buffer.contexts().len() > MAX_PLAYBACK_EVENTS - events.len() {
+                        return Err(
+                            Error::OutOfMemory("the playback event budget is exhausted").into()
+                        );
+                    }
+                    events.extend(buffer.contexts().iter().map(|fragment| {
+                        (
+                            voice,
+                            ProcessingEvent::Playback(Event::BufferStart {
+                                context: fragment.context,
+                            }),
+                        )
+                    }));
                 } else if source.pending_advance != 0 {
                     let step = source.pending_advance.min(buffer.frames_to_boundary());
-                    let playback =
-                        advance_bounded(&mut source, step, MAX_PLAYBACK_EVENTS - events.len())?;
+                    let mut reader = Reader {
+                        read: &mut *read,
+                        format: source.format,
+                        spans: [None, None],
+                        replace: 0,
+                    };
+                    let playback = advance_read_bounded(
+                        voice,
+                        &mut source,
+                        step,
+                        MAX_PLAYBACK_EVENTS - events.len(),
+                        &mut reader,
+                    )?;
                     if playback
                         .iter()
                         .any(|event| matches!(event, Event::BufferEnd { .. }))

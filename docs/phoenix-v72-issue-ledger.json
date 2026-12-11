@@ -1,0 +1,49 @@
+{
+  "ledger_version": 1,
+  "campaign": "phoenix-v72",
+  "generated": "2026-12-09",
+  "baseline": {
+    "main": "1fce920e7",
+    "wave101_109_recovery": "950ad26be",
+    "merge_base": "8c1afc1abd51651f1f077f4e2593e7839741c095",
+    "integration_pr": {"number": 2481, "state": "open", "mergeable": "CONFLICTING"},
+    "conflicting_files": 75
+  },
+  "inventory": {
+    "xenora_issues": {"total": 1494, "open": 298, "closed": 1196, "titles_scanned": 1494, "read_in_depth": 25},
+    "xenora_prs": {"total": 1597, "open": 40, "merged": 1466, "closed_unmerged": 91},
+    "reference_issues_enumerated": 4186,
+    "reference_issues_read_in_depth": 24
+  },
+  "claims_respected": [
+    {"issue": 2648, "claimer": "catminou4", "state": "active", "note": "Vanguard frame pipeline; stacked PRs merged"},
+    {"issue": 2956, "claimer": "ranveersoni98", "state": "active", "note": "excluded from V72 scope"},
+    {"issue": 2434, "claimer": "catminou4", "state": "active", "note": "hazard tracking; not duplicated"},
+    {"issue": 2436, "claimer": "catminou4", "state": "active", "note": "residency controller; not duplicated"},
+    {"issue": 2610, "claimer": "catminou4", "state": "active", "note": "RTS0 wiring; not duplicated"},
+    {"issue": 3012, "claimer": "catminou4", "state": "active", "note": "V68 perf baselines; not duplicated"},
+    {"issue": 2336, "claimer": "catminou4", "state": "active", "note": "VOP3 f16 conversions"},
+    {"issue": 1898, "claimer": "catminou4", "state": "active", "note": "MUBUF width variants"},
+    {"issue": 3000, "claimer": "catminou4", "state": "active", "note": "d3d12 multipass + SwapChain3; integration partner, coordinate before editing same files"},
+    {"issue": 1614, "claimer": "other (per #2648 status)", "state": "active", "note": "device/descriptor-heap destruction lifetime"}
+  ],
+  "entries": [
+    {"id": "C1", "source": "MacosPorters/betterxen#831", "cluster": "stale-bindings", "priority": "P0", "owner": "K-verification", "evidence": "C", "dependencies": [], "reproducer": "authored fixture: record list with sampler table, rewrite sampler entry, execute twice, compare pixels per execution", "expected": "second execution observes the rewritten descriptor", "status": "proposed", "disposition": "implement in V72 batch 2"},
+    {"id": "C2", "source": "MacosPorters/betterxen#887 + #886", "cluster": "silent-skip", "priority": "P0", "owner": "F-metal + K", "evidence": "C", "dependencies": [], "reproducer": "force a translation refusal in an authored shader; assert explicit error propagation, no null-pipeline dispatch, counters separate unique pipelines from work calls", "expected": "explicit failure, zero silent skips", "status": "proposed", "disposition": "implement in V72 batch 2"},
+    {"id": "C3", "source": "0xjohnnydev/macbox-gdk#112", "cluster": "attachment-format-packing", "priority": "P0", "owner": "F-metal", "evidence": "C", "dependencies": [], "reproducer": "draw constant color to RGBA8 vs RG11B10Float vs RGB10A2 targets with declared pipeline formats; readback compare", "expected": "pixels packed for the active attachment format or explicit refusal at bind time", "status": "proposed", "disposition": "implement in V72 batch 2"},
+    {"id": "C4", "source": "0xjohnnydev/macbox-gdk#43", "cluster": "lifetime-race", "priority": "P0", "owner": "D-memory", "evidence": "C", "dependencies": ["xenora#1614 (claimed, untouched)"], "reproducer": "stress fixture cycling map/unmap/upload under in-flight submissions", "expected": "no stale texels; explicit ordering", "status": "proposed", "disposition": "implement in V72 batch 3"},
+    {"id": "C5", "source": "0xjohnnydev/macbox-gdk#73 #58 #84", "cluster": "residency-accounting", "priority": "P1", "owner": "D-memory", "evidence": "C", "dependencies": ["xenora#2436 claimed", "xenora#2434 claimed"], "reproducer": "memory accounting report on authored streaming workload", "expected": "logical/physical bytes reported separately; budget diagnostics", "status": "proposed", "disposition": "preserve counters; no duplicate implementation"},
+    {"id": "C6", "source": "0xjohnnydev/macbox-gdk#45", "cluster": "metal-archive-constraint", "priority": "P1", "owner": "F-metal", "evidence": "C", "dependencies": [], "reproducer": "unit test archiving a vertex-only render pipeline", "expected": "explicit exclusion or paired fragment stage; documented", "status": "proposed", "disposition": "implement when pipeline archiving is added"},
+    {"id": "C7", "source": "gamingwithhomie/larp#4382 + #4352", "cluster": "unbounded-input-security", "priority": "P0", "owner": "K-verification", "evidence": "C", "dependencies": [], "reproducer": "pe_parse fuzz seeds: crafted .pdata sizes, relocation directory overflows, traversal import spellings", "expected": "explicit rejection, in-bounds reads only", "status": "proposed", "disposition": "implement in V72 batch 2"},
+    {"id": "C8", "source": "VGLALALA/ReVictory-RDNA3#12", "cluster": "cache-identity", "priority": "P1", "owner": "I-performance", "evidence": "C", "dependencies": ["xenora#3012 claimed"], "reproducer": "cold/warm pipeline creation count comparison in benchmark harness", "expected": "complete versioned cache keys; nonzero warm hits", "status": "proposed", "disposition": "consumed via #2699 merged; verify counters"},
+    {"id": "C9", "source": "MacosPorters/betterxen#902 + Lesloo/longroad#5", "cluster": "workload-shapes", "priority": "P1", "owner": "F-metal", "evidence": "C", "dependencies": ["G5 gate first"], "reproducer": "authored fixtures: depth-stencil UAV refusal semantics, SV_VertexID rectangle list, indirect draw arguments", "expected": "either correct execution or explicit documented refusal", "status": "deferred", "disposition": "post-G5 candidates"},
+    {"id": "C10", "source": "VGLALALA/ReVictory-RDNA3#113 + 0xjohnnydev/macbox-gdk#58", "cluster": "long-session-degradation", "priority": "P1", "owner": "I-performance", "evidence": "C", "dependencies": ["G8 gate first"], "reproducer": "60s+ sustained interactive run with memory/frame-time series", "expected": "flat memory and frame-time curves or explicit diagnosed cause", "status": "proposed", "disposition": "G9 gate measurement"}
+  ],
+  "access_limitations": [
+    "ReTerryDavis/ReVIctory: issues disabled",
+    "srt54558/macbox-gdk: issues disabled",
+    "soggyramennoodle/betterxen: issues disabled",
+    "no binaries or releases downloaded; read-only API inspection",
+    "all reference evidence is class C until independently reproduced in Xenora"
+  ]
+}

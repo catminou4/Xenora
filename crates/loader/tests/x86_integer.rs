@@ -1050,6 +1050,10 @@ fn reference(m: &mut Machine, text: &str) -> Outcome {
         // memory for it, so its architectural result is no change at all.
         "nop" | "endbr32" | "endbr64" | "pause" | "lfence" | "mfence" | "sfence"
         | "prefetchnta" | "prefetcht0" | "prefetcht1" | "prefetcht2" => Outcome::Done(none),
+        // CLWB and CLFLUSHOPT manage caches: their architectural result is no
+        // change at all (Intel SDM Vol. 2 — the write-back/invalidate is not
+        // visible to the memory model of a single agent).
+        "clwb" | "clflushopt" => Outcome::Done(none),
         "fninit" => {
             // Intel SDM Vol. 2A, "FINIT/FNINIT", Operation: FPUControlWord :=
             // 037FH, FPUStatusWord := 0, FPUTagWord := FFFFH. Nothing else here
@@ -1405,6 +1409,11 @@ fn every_declared_form_is_executed_by_a_fixture() {
     // `tests/x86_cmpxchg_pair.rs`.
     let separate = [
         Op::Ldmxcsr,
+        // CLZERO writes 64 zero bytes at the cache-line-aligned RAX, so the
+        // randomized register file of this harness would virtually always
+        // point it at unmapped memory. It is executed against a mapped line
+        // in `clzero_zeroes_its_cache_line` below.
+        Op::Clzero,
         // RCP and RSQRT register and memory forms are exercised in both engines
         // by `tests/x86_reciprocal.rs`, whose IEEE results are checked against
         // Intel's published relative-error bound rather than a bit pattern.
@@ -1608,10 +1617,12 @@ fn faulting_read_modify_write_changes_nothing() {
             && !case.text.contains(&format!("{name} qword ptr"))
             // PREFETCHh names an address but accesses no memory. Its no-fault
             // control is `prefetch_hints_are_dual_engine_no_ops` in
-            // `tests/cpu_features.rs`.
+            // `tests/cpu_features.rs`. CLWB and CLFLUSHOPT read their line but
+            // never write it, so read-only memory is no fault for them either.
             || [
                 "cmp", "test", "bt", "mul", "imul", "div", "idiv", "push", "nop", "mulx",
                 "prefetchnta", "prefetcht0", "prefetcht1", "prefetcht2",
+                "clwb", "clflushopt",
             ]
             .contains(&name)
         {
@@ -2535,4 +2546,31 @@ fn segment_bases_apply_to_every_addressing_form_in_both_engines() {
         run_both(&machine, &[0x65, 0x48, 0x8D, 0x43, 0x10], 1)
     };
     assert_eq!(state.gpr[0], 0x3010);
+}
+
+/// CLZERO zeroes the 64-byte line containing RAX, rounding the address down
+/// to its line boundary; bytes past the line stay unchanged. The shared
+/// fixture harness cannot execute it because its randomized RAX virtually
+/// never lands in mapped memory.
+#[test]
+fn clzero_zeroes_its_cache_line() {
+    let code = [0x0f, 0x01, 0xfc];
+    let mut memory = GuestMemory::new();
+    memory
+        .map_region_with_data(ENTRY, code.len(), MemoryPermissions::READ_EXECUTE, &code)
+        .unwrap();
+    memory
+        .map_region(DATA, 0x100, MemoryPermissions::READ_WRITE)
+        .unwrap();
+    memory.write_bytes(DATA, &[0xa5u8; 0x100]).unwrap();
+    let mut cpu = CpuState::new(ENTRY, 0);
+    // The base of the line is DATA itself when RAX lands 1..=63 bytes into it.
+    cpu.gpr[0] = DATA + 17;
+    let outcome = Interpreter::new(cpu, &mut memory, 1).run();
+    assert_eq!(outcome.exit_reason, ExitReason::StepLimitExceeded);
+    let mut line = [0u8; 0x100];
+    memory.read_bytes(DATA, &mut line).unwrap();
+    let mut expected = [0xa5u8; 0x100];
+    expected[..64].fill(0);
+    assert_eq!(line, expected);
 }

@@ -28,8 +28,11 @@ use xenora_loader::services::{
 const BASE: u64 = 0x1_4000_0000;
 const CODE_RVA: u32 = 0x1000;
 const IDATA_RVA: u32 = 0x10000;
-/// One 16-byte call stub per import: room for 2048 imports.
-const CODE_LEN: usize = 0x8000;
+/// One 16-byte call stub per import: room for 3840 imports. The merged
+/// service registry of the convergence carries more than the 2048 stubs
+/// either parent's registry fit into. The section stays below the
+/// .idata RVA, so the budget cannot grow past 0xF000 here.
+const CODE_LEN: usize = 0xF000;
 const IDATA_RAW: usize = 0x200 + CODE_LEN;
 const IDATA_LEN: usize = 0x40000;
 const SCRATCH: u64 = 0x5_0000;
@@ -4031,7 +4034,7 @@ fn virtual_memory_is_mapped_released_and_bounded() {
         ([0, 0, COMMIT_RESERVE, 0x04], 87),
         ([0, 4096, 0x1000, 0x04], 487),
         ([0, 4096, 0x4000, 0x04], 87),
-        ([0, 4096, COMMIT_RESERVE, 0x40], 87),
+        ([0, 4096, COMMIT_RESERVE, 0x80], 87),
         ([address, 4096, COMMIT_RESERVE, 0x04], 487),
         ([0, u64::MAX, COMMIT_RESERVE, 0x04], 87),
         ([0, 1 << 40, COMMIT_RESERVE, 0x04], 8),
@@ -4168,7 +4171,7 @@ fn virtual_memory_protect_failures_leave_memory_unchanged() {
     const COMMIT_RESERVE: u64 = 0x3000;
     const NO_ACCESS: u64 = 0x01;
     const READ_WRITE: u64 = 0x04;
-    const EXECUTE_READWRITE: u64 = 0x40;
+    const EXECUTE_WRITECOPY: u64 = 0x80;
     let address = guest.call("VirtualAlloc", &[0, 0x2000, COMMIT_RESERVE, READ_WRITE]);
     assert_ne!(address, 0);
     guest.memory.write_u8(address, 0x77).unwrap();
@@ -4177,9 +4180,9 @@ fn virtual_memory_protect_failures_leave_memory_unchanged() {
         // Zero size and a null output pointer are invalid parameters.
         ([address, 0, READ_WRITE, SCRATCH + 0x40], 87),
         ([address, 0x1000, READ_WRITE, 0], 87),
-        // Executable translations need cache invalidation and are explicitly
-        // outside this non-executable protection slice.
-        ([address, 0x1000, EXECUTE_READWRITE, SCRATCH + 0x40], 50),
+        // Copy-on-write executable ownership remains explicitly outside the
+        // implemented protection slice.
+        ([address, 0x1000, EXECUTE_WRITECOPY, SCRATCH + 0x40], 50),
         ([address, 0x1000, 0xffff, SCRATCH + 0x40], 87),
         // The second page is committed but the third page is a hole, so this
         // range is not completely committed.
@@ -6317,7 +6320,8 @@ fn generated_metadata_matches_the_live_registry() {
 
 #[test]
 fn conflicting_or_invalid_registrations_are_refused() {
-    let handler = || Box::new(|_: &Win64Args, _: &mut CpuState, _: &mut GuestMemory| Ok(0));
+    let handler =
+        || std::sync::Arc::new(|_: &Win64Args, _: &mut CpuState, _: &mut GuestMemory| Ok(0));
     let mut registry = ImportRegistry::new();
     let mut add = |module: &str, name: ImportName| {
         registry.try_register(module, name, ServiceStatus::Stub, handler())
@@ -6411,7 +6415,7 @@ fn aliases_share_a_trampoline_and_ordinals_bind_only_ordinals() {
             "o.dll",
             ImportName::Ordinal(7),
             ServiceStatus::Partial,
-            Box::new(|_, _, _| Ok(77)),
+            std::sync::Arc::new(|_, _, _| Ok(77)),
         )
         .unwrap();
     let image = build(&[
@@ -6869,7 +6873,7 @@ fn inspection_and_binding_agree_on_damaged_tables() {
                 "o.dll",
                 ImportName::Ordinal(3),
                 ServiceStatus::Stub,
-                Box::new(|_, _, _| Ok(0)),
+                std::sync::Arc::new(|_, _, _| Ok(0)),
             )
             .unwrap();
         let pe = ParsedPe::parse(&image.bytes).unwrap();
@@ -7617,7 +7621,7 @@ fn the_locale_is_en_us_and_answers_its_strings() {
     assert_eq!(guest.memory.read_u16(CPBUF).unwrap(), u16::from(b'.'));
     // The failures: another locale, an unknown type, the number form.
     assert_eq!(
-        guest.call("GetLocaleInfoW", &[0x040C, 0x1001, CPBUF, 32]),
+        guest.call("GetLocaleInfoW", &[0x7FFF, 0x1001, CPBUF, 32]),
         0
     );
     assert_eq!(guest.last_error(), 87, "ERROR_INVALID_PARAMETER");
@@ -7713,13 +7717,13 @@ fn the_string_comparison_services_answer_in_byte_order() {
     ];
     assert_eq!(call6(&mut guest, "CompareStringW", &args), 2);
 
-    // Failures: another locale, unsupported flags.
-    let args = [0x040C, 0, SCRATCH, u64::MAX, SCRATCH, u64::MAX];
+    // Failures: an unknown locale, an unsupported flag.
+    let args = [0x7FFF, 0, SCRATCH, u64::MAX, SCRATCH, u64::MAX];
     assert_eq!(call6(&mut guest, "CompareStringA", &args), 0);
     assert_eq!(guest.last_error(), 87);
-    let args = [0x0409, 4, SCRATCH, u64::MAX, SCRATCH, u64::MAX];
+    let args = [0x0409, 0x4000_0000, SCRATCH, u64::MAX, SCRATCH, u64::MAX];
     assert_eq!(call6(&mut guest, "CompareStringA", &args), 0);
-    assert_eq!(guest.last_error(), 87);
+    assert_eq!(guest.last_error(), 1004);
 
     // GetStringTypeW classifies ASCII for CT_CTYPE1, terminator included for -1.
     let got = guest.call(
@@ -7735,13 +7739,13 @@ fn the_string_comparison_services_answer_in_byte_order() {
     assert_eq!(guest.memory.read_u16(SCRATCH + 0x84).unwrap(), upper_c);
     // The terminator is classified too for -1: U+0000 is a control character.
     assert_eq!(guest.memory.read_u16(SCRATCH + 0x86).unwrap(), 0x20);
-    // CT_CTYPE2 is refused.
+    // A type that is not one of CT_CTYPE1/2/3 is refused as flags.
     let got = guest.call(
         "GetStringTypeW",
-        &[2, SCRATCH + 0x30, u64::MAX, SCRATCH + 0x80],
+        &[8, SCRATCH + 0x30, u64::MAX, SCRATCH + 0x80],
     );
     assert_eq!(got, 0);
-    assert_eq!(guest.last_error(), 87);
+    assert_eq!(guest.last_error(), 1004);
 
     // LCMapStringW maps ASCII case, counts the terminator for -1, answers the
     // required size for a null destination, and fails a small buffer.
@@ -7773,14 +7777,14 @@ fn the_string_comparison_services_answer_in_byte_order() {
     );
     assert_eq!(small, 0);
     assert_eq!(guest.last_error(), 122);
-    // Sort keys and friends are refused.
+    // Title casing is refused; no word segmenter is modelled.
     let bad = call6(
         &mut guest,
         "LCMapStringW",
-        &[0x0409, 0x400, SCRATCH + 0x40, u64::MAX, SCRATCH + 0xA0, 8],
+        &[0x0409, 0x300, SCRATCH + 0x40, u64::MAX, SCRATCH + 0xA0, 8],
     );
     assert_eq!(bad, 0);
-    assert_eq!(guest.last_error(), 87);
+    assert_eq!(guest.last_error(), 1004);
 }
 
 #[test]
@@ -9546,6 +9550,104 @@ fn co_create_instance_ex_checks_the_bounded_interface_array() {
         guest.run("CoCreateInstanceEx", &[SCRATCH, 0, 1, 0]).1,
         ExitReason::Halt
     );
+}
+
+#[test]
+fn co_ps_clsid_round_trips_process_local_registration() {
+    let mut guest = Guest::new();
+    let iid = [
+        0x33, 0x22, 0x11, 0x00, 0x55, 0x44, 0x77, 0x66, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee,
+        0xff,
+    ];
+    let clsid = [
+        0xef, 0xcd, 0xab, 0x89, 0x67, 0x45, 0x23, 0x01, 0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd,
+        0xef,
+    ];
+    guest.memory.write_bytes(SCRATCH, &iid).unwrap();
+    guest.memory.write_bytes(SCRATCH + 16, &clsid).unwrap();
+
+    assert_eq!(
+        guest.call("CoGetPSClsid", &[SCRATCH, SCRATCH + 32]) as u32,
+        0x8004_0155
+    );
+    assert_eq!(guest.memory.read_u64(SCRATCH + 32).unwrap(), 0);
+    assert_eq!(guest.memory.read_u64(SCRATCH + 40).unwrap(), 0);
+
+    // Registration is process-local COM state; the documented contract does
+    // not require the calling thread to initialize an apartment first.
+    assert_eq!(guest.call("CoRegisterPSClsid", &[SCRATCH, SCRATCH + 16]), 0);
+    guest.memory.write_bytes(SCRATCH + 32, &[0xA5; 16]).unwrap();
+    assert_eq!(guest.call("CoGetPSClsid", &[SCRATCH, SCRATCH + 32]), 0);
+    let mut returned = [0; 16];
+    guest
+        .memory
+        .read_bytes(SCRATCH + 32, &mut returned)
+        .unwrap();
+    assert_eq!(returned, clsid);
+
+    // Repeating one IID is a deterministic Xenora replacement policy, not a
+    // Windows-verified duplicate-registration contract.
+    guest.memory.write_bytes(SCRATCH + 16, &[0x5A; 16]).unwrap();
+    assert_eq!(guest.call("CoRegisterPSClsid", &[SCRATCH, SCRATCH + 16]), 0);
+    assert_eq!(guest.call("CoGetPSClsid", &[SCRATCH, SCRATCH + 32]), 0);
+    guest
+        .memory
+        .read_bytes(SCRATCH + 32, &mut returned)
+        .unwrap();
+    assert_eq!(returned, [0x5A; 16]);
+}
+
+#[test]
+fn co_ps_clsid_validates_null_pointers() {
+    let mut guest = Guest::new();
+    assert_eq!(
+        guest.call("CoRegisterPSClsid", &[0, SCRATCH + 16]) as u32,
+        0x8007_0057
+    );
+    assert_eq!(
+        guest.call("CoRegisterPSClsid", &[SCRATCH, 0]) as u32,
+        0x8007_0057
+    );
+    assert_eq!(
+        guest.call("CoGetPSClsid", &[0, SCRATCH + 32]) as u32,
+        0x8007_0057
+    );
+    assert_eq!(
+        guest.call("CoGetPSClsid", &[SCRATCH, 0]) as u32,
+        0x8007_0057
+    );
+
+    guest.memory.write_bytes(SCRATCH, &[0x61; 16]).unwrap();
+    guest.memory.write_bytes(SCRATCH + 16, &[0xC7; 16]).unwrap();
+    assert_eq!(guest.call("CoRegisterPSClsid", &[SCRATCH, SCRATCH + 16]), 0);
+    guest
+        .memory
+        .map_region_with_data(CPBUF, 16, MemoryPermissions::READ_ONLY, &[0; 16])
+        .unwrap();
+    assert_ne!(
+        guest.run("CoGetPSClsid", &[SCRATCH, CPBUF]).1,
+        ExitReason::Halt
+    );
+}
+
+#[test]
+fn co_ps_clsid_registration_is_process_local() {
+    let mut first = Guest::new();
+    let mut second = Guest::new();
+    let iid = [0x61; 16];
+    let clsid = [0xC7; 16];
+    for guest in [&mut first, &mut second] {
+        guest.memory.write_bytes(SCRATCH, &iid).unwrap();
+        guest.memory.write_bytes(SCRATCH + 16, &clsid).unwrap();
+    }
+
+    assert_eq!(first.call("CoRegisterPSClsid", &[SCRATCH, SCRATCH + 16]), 0);
+    assert_eq!(first.call("CoGetPSClsid", &[SCRATCH, SCRATCH + 32]), 0);
+    assert_eq!(
+        second.call("CoGetPSClsid", &[SCRATCH, SCRATCH + 32]) as u32,
+        0x8004_0155
+    );
+    assert_eq!(second.memory.read_u64(SCRATCH + 32).unwrap(), 0);
 }
 
 /// The narrow `ctype.h` classification and case conversion of the C locale,

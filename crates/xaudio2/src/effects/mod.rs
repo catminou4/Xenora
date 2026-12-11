@@ -2,12 +2,19 @@
 
 //! The built-in effects and the effect chains of voices.
 //!
-//! Only the volume meter and the reverb of this module exist. A chain never
-//! holds code that a guest supplies.
+//! The volume meter, the reverb and the XAPOFX equalizer, echo and mastering
+//! limiter of this module exist. A chain never holds code that a guest
+//! supplies.
 
+mod echo;
+mod eq;
+mod limiter;
 mod meter;
 mod reverb;
 
+pub use echo::EchoParameters;
+pub use eq::EqParameters;
+pub use limiter::LimiterParameters;
 pub use meter::MeterLevels;
 pub use reverb::ReverbParameters;
 
@@ -16,6 +23,9 @@ use crate::hresult::Error;
 use crate::operations::Operation;
 use crate::runtime::Runtime;
 use crate::voice::{VoiceId, VoiceKind};
+use echo::Echo;
+use eq::Eq;
+use limiter::Limiter;
 use meter::Meter;
 use reverb::Reverb;
 
@@ -39,6 +49,60 @@ pub enum EffectKind {
     VolumeMeter,
     /// Adds a synthetic room response.
     Reverb,
+    /// The FXEQ four band equalizer.
+    FxEq,
+    /// The FXEcho delay line effect.
+    FxEcho,
+    /// The FXMasteringLimiter peak limiter.
+    FxMasteringLimiter,
+}
+
+/// The committed settings of one effect chain slot.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum ChainParameters {
+    /// Settings of a reverb.
+    Reverb(ReverbParameters),
+    /// Settings of an equalizer.
+    Eq(EqParameters),
+    /// Settings of an echo.
+    Echo(EchoParameters),
+    /// Settings of a limiter.
+    Limiter(LimiterParameters),
+}
+
+impl ChainParameters {
+    /// The default settings of one kind.
+    pub(crate) fn default_for(kind: EffectKind) -> Option<ChainParameters> {
+        Some(match kind {
+            EffectKind::VolumeMeter => return None,
+            EffectKind::Reverb => ChainParameters::Reverb(ReverbParameters::default()),
+            EffectKind::FxEq => ChainParameters::Eq(EqParameters::default()),
+            EffectKind::FxEcho => ChainParameters::Echo(EchoParameters::default()),
+            EffectKind::FxMasteringLimiter => {
+                ChainParameters::Limiter(LimiterParameters::default())
+            }
+        })
+    }
+
+    /// Validates the documented ranges of the settings.
+    pub(crate) fn validate(&self) -> Result<(), Error> {
+        match self {
+            ChainParameters::Reverb(parameters) => parameters.validate(),
+            ChainParameters::Eq(parameters) => parameters.validate(),
+            ChainParameters::Echo(parameters) => parameters.validate(),
+            ChainParameters::Limiter(parameters) => parameters.validate(),
+        }
+    }
+
+    /// The kind of effect these settings belong to.
+    pub(crate) fn kind(&self) -> EffectKind {
+        match self {
+            ChainParameters::Reverb(_) => EffectKind::Reverb,
+            ChainParameters::Eq(_) => EffectKind::FxEq,
+            ChainParameters::Echo(_) => EffectKind::FxEcho,
+            ChainParameters::Limiter(_) => EffectKind::FxMasteringLimiter,
+        }
+    }
 }
 
 /// One entry of an effect chain, as in XAUDIO2_EFFECT_DESCRIPTOR.
@@ -59,6 +123,12 @@ pub enum EffectReadout {
     VolumeMeter(MeterLevels),
     /// The committed settings of a reverb.
     Reverb(ReverbParameters),
+    /// The committed settings of an equalizer.
+    FxEq(EqParameters),
+    /// The committed settings of an echo.
+    FxEcho(EchoParameters),
+    /// The committed settings of a limiter.
+    FxMasteringLimiter(LimiterParameters),
 }
 
 /// One effect instance. It lives while the caller holds a reference or a voice
@@ -67,8 +137,8 @@ pub(crate) struct Effect {
     kind: EffectKind,
     references: u32,
     attached: Option<VoiceId>,
-    /// The settings of a reverb while no chain holds it.
-    parameters: ReverbParameters,
+    /// The settings while no chain holds the instance.
+    parameters: Option<ChainParameters>,
 }
 
 /// One effect in the chain of a voice, with its processing memory.
@@ -79,10 +149,16 @@ pub(crate) struct ChainSlot {
     pub enabled: bool,
     pub input: usize,
     pub output: usize,
-    pub parameters: ReverbParameters,
+    pub parameters: Option<ChainParameters>,
     meter: Meter,
     /// Allocated when the reverb first processes audio.
     reverb: Option<Box<Reverb>>,
+    /// Allocated when the equalizer first processes audio.
+    eq: Option<Box<Eq>>,
+    /// Allocated when the echo first processes audio.
+    echo: Option<Box<Echo>>,
+    /// Allocated when the limiter first processes audio.
+    limiter: Option<Box<Limiter>>,
 }
 
 impl ChainSlot {
@@ -90,6 +166,9 @@ impl ChainSlot {
     pub fn reset(&mut self) {
         self.meter = Meter::default();
         self.reverb = None;
+        self.eq = None;
+        self.echo = None;
+        self.limiter = None;
     }
 
     /// Whether processing silence could still change what the effect reports
@@ -100,7 +179,12 @@ impl ChainSlot {
                 || self
                     .reverb
                     .as_ref()
-                    .is_some_and(|reverb| reverb.is_ringing()))
+                    .is_some_and(|reverb| reverb.is_ringing())
+                || self.echo.as_ref().is_some_and(|echo| echo.is_ringing())
+                || self
+                    .limiter
+                    .as_ref()
+                    .is_some_and(|limiter| limiter.is_ringing()))
     }
 }
 
@@ -123,16 +207,73 @@ pub(crate) fn process_chain(
                     slot.reverb = Some(Box::new(Reverb::new(rate, slot.input, slot.output)));
                 }
                 let reverb = slot.reverb.as_mut().expect("allocated reverb");
-                signal = reverb.process(&slot.parameters, &signal)?;
+                let parameters = match slot.parameters {
+                    Some(ChainParameters::Reverb(parameters)) => parameters,
+                    _ => ReverbParameters::default(),
+                };
+                signal = reverb.process(&parameters, &signal)?;
+            }
+            EffectKind::FxEq => {
+                let parameters = match slot.parameters {
+                    Some(ChainParameters::Eq(parameters)) => parameters,
+                    _ => EqParameters::default(),
+                };
+                if !slot
+                    .eq
+                    .as_ref()
+                    .is_some_and(|eq| eq.matches(rate, slot.input, &parameters))
+                {
+                    slot.eq = Some(Box::new(Eq::new(rate, slot.input, &parameters)));
+                }
+                slot.eq.as_mut().expect("allocated eq").process(&mut signal);
+            }
+            EffectKind::FxEcho => {
+                let parameters = match slot.parameters {
+                    Some(ChainParameters::Echo(parameters)) => parameters,
+                    _ => EchoParameters::default(),
+                };
+                if !slot
+                    .echo
+                    .as_ref()
+                    .is_some_and(|echo| echo.matches(rate, slot.input))
+                {
+                    slot.echo = Some(Box::new(Echo::new(rate, slot.input)));
+                }
+                slot.echo
+                    .as_mut()
+                    .expect("allocated echo")
+                    .process(&parameters, &mut signal);
+            }
+            EffectKind::FxMasteringLimiter => {
+                let parameters = match slot.parameters {
+                    Some(ChainParameters::Limiter(parameters)) => parameters,
+                    _ => LimiterParameters::default(),
+                };
+                if !slot
+                    .limiter
+                    .as_ref()
+                    .is_some_and(|limiter| limiter.matches(rate, slot.input))
+                {
+                    slot.limiter = Some(Box::new(Limiter::new(rate, slot.input)));
+                }
+                slot.limiter
+                    .as_mut()
+                    .expect("allocated limiter")
+                    .process(&parameters, &mut signal);
             }
         }
     }
     Ok(signal)
 }
 
-/// Whether the reverb of a chain runs at this processing rate.
+/// Whether the effects of a chain run at this processing rate. The equalizer
+/// accepts the documented FXEQ frame rate range.
 pub(crate) fn chain_supports_rate(chain: &[ChainSlot], rate: u32) -> bool {
-    reverb::supports_rate(rate) || chain.iter().all(|slot| slot.kind != EffectKind::Reverb)
+    chain.iter().all(|slot| match slot.kind {
+        EffectKind::Reverb => reverb::supports_rate(rate),
+        EffectKind::FxEq => (eq::MIN_FRAMERATE..=eq::MAX_FRAMERATE).contains(&rate),
+        _ => true,
+    })
 }
 
 impl Runtime {
@@ -157,7 +298,7 @@ impl Runtime {
             kind,
             references: 1,
             attached: None,
-            parameters: ReverbParameters::default(),
+            parameters: ChainParameters::default_for(kind),
         });
         Ok(EffectId { slot, generation })
     }
@@ -236,6 +377,10 @@ impl Runtime {
                 EffectKind::Reverb => {
                     reverb::supports(channels, output) && reverb::supports_rate(rate)
                 }
+                EffectKind::FxEq => {
+                    output == channels && (eq::MIN_FRAMERATE..=eq::MAX_FRAMERATE).contains(&rate)
+                }
+                EffectKind::FxEcho | EffectKind::FxMasteringLimiter => output == channels,
             };
             // A disabled effect passes its input through.
             if !compatible || (!descriptor.initial_state && output != channels) {
@@ -288,6 +433,9 @@ impl Runtime {
                 parameters: effect.parameters,
                 meter: Meter::default(),
                 reverb: None,
+                eq: None,
+                echo: None,
+                limiter: None,
             });
             input = output;
         }
@@ -411,7 +559,57 @@ impl Runtime {
         operation_set: u32,
     ) -> Result<(), Error> {
         self.schedule(
-            Operation::Reverb(voice, index, Box::new(*parameters)),
+            Operation::EffectParameters(
+                voice,
+                index,
+                Box::new(ChainParameters::Reverb(*parameters)),
+            ),
+            operation_set,
+        )
+    }
+
+    /// Changes the settings of an equalizer in the chain of a voice.
+    pub fn set_eq_parameters(
+        &mut self,
+        voice: VoiceId,
+        index: usize,
+        parameters: &EqParameters,
+        operation_set: u32,
+    ) -> Result<(), Error> {
+        self.schedule(
+            Operation::EffectParameters(voice, index, Box::new(ChainParameters::Eq(*parameters))),
+            operation_set,
+        )
+    }
+
+    /// Changes the settings of an echo in the chain of a voice.
+    pub fn set_echo_parameters(
+        &mut self,
+        voice: VoiceId,
+        index: usize,
+        parameters: &EchoParameters,
+        operation_set: u32,
+    ) -> Result<(), Error> {
+        self.schedule(
+            Operation::EffectParameters(voice, index, Box::new(ChainParameters::Echo(*parameters))),
+            operation_set,
+        )
+    }
+
+    /// Changes the settings of a limiter in the chain of a voice.
+    pub fn set_limiter_parameters(
+        &mut self,
+        voice: VoiceId,
+        index: usize,
+        parameters: &LimiterParameters,
+        operation_set: u32,
+    ) -> Result<(), Error> {
+        self.schedule(
+            Operation::EffectParameters(
+                voice,
+                index,
+                Box::new(ChainParameters::Limiter(*parameters)),
+            ),
             operation_set,
         )
     }
@@ -421,7 +619,24 @@ impl Runtime {
         let slot = self.chain_slot(voice, index)?;
         Ok(match slot.kind {
             EffectKind::VolumeMeter => EffectReadout::VolumeMeter(slot.meter.levels(slot.input)),
-            EffectKind::Reverb => EffectReadout::Reverb(slot.parameters),
+            EffectKind::Reverb => match slot.parameters {
+                Some(ChainParameters::Reverb(parameters)) => EffectReadout::Reverb(parameters),
+                _ => EffectReadout::Reverb(ReverbParameters::default()),
+            },
+            EffectKind::FxEq => match slot.parameters {
+                Some(ChainParameters::Eq(parameters)) => EffectReadout::FxEq(parameters),
+                _ => EffectReadout::FxEq(EqParameters::default()),
+            },
+            EffectKind::FxEcho => match slot.parameters {
+                Some(ChainParameters::Echo(parameters)) => EffectReadout::FxEcho(parameters),
+                _ => EffectReadout::FxEcho(EchoParameters::default()),
+            },
+            EffectKind::FxMasteringLimiter => match slot.parameters {
+                Some(ChainParameters::Limiter(parameters)) => {
+                    EffectReadout::FxMasteringLimiter(parameters)
+                }
+                _ => EffectReadout::FxMasteringLimiter(LimiterParameters::default()),
+            },
         })
     }
 }

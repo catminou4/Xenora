@@ -250,6 +250,54 @@ fn command_line(arguments: &[impl AsRef<str>]) -> (String, usize) {
 }
 
 impl ServicesState {
+    pub(crate) fn peb_process_parameters(
+        &self,
+        default_name: &str,
+    ) -> crate::peb::ProcessParameters {
+        let args = self.crt_arguments().for_command_line();
+        let (line, _) = command_line(&args);
+        let image = self.spawn_image_name();
+        let name = if image.is_empty() {
+            args.first()
+                .filter(|name| !name.is_empty())
+                .map_or(default_name, String::as_str)
+        } else {
+            &image
+        };
+        let image_path = if !image.is_empty() {
+            match super::ObjectState::drive_path(image.as_bytes()) {
+                Some(key) if !key.is_empty() => format!("c:\\{key}"),
+                _ => image,
+            }
+        } else if name.contains(':') || name.starts_with('\\') {
+            name.to_owned()
+        } else {
+            format!("c:\\{name}")
+        };
+        let cwd = self.crt_streams().working_directory();
+        let mut console = self.console();
+        let standard_handles = [
+            console
+                .handle(super::console::STD_INPUT)
+                .unwrap_or_default(),
+            console
+                .handle(super::console::STD_OUTPUT)
+                .unwrap_or_default(),
+            console
+                .handle(super::console::STD_ERROR)
+                .unwrap_or_default(),
+        ];
+        crate::peb::ProcessParameters {
+            image_path,
+            command_line: line,
+            directory: format!("c:\\{cwd}"),
+            environment: self.environment_block_entries(),
+            standard_handles,
+        }
+    }
+}
+
+impl ServicesState {
     /// Give the guest process the startup information its creator would have
     /// passed to `CreateProcess`. Call it before running the guest: once the
     /// guest has read it, a change is refused.

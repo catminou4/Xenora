@@ -1,0 +1,16 @@
+[package]
+name = "xenora-hlsl"
+description = "Bounded clean-room HLSL Shader Model 5 compiler"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+gpu-tests = []
+
+[dependencies]
+xenora-dxbc = { path = "../dxbc" }

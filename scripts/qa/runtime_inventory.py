@@ -66,7 +66,7 @@ class RuntimeInventory:
 
 
 _SERVICE_HEAD = re.compile(
-    r"^(service|callback|module_service)(\s+module_service)?\s+(\S+)\s+(\S+)\((.*)\)\s*->\s*(\S+)\s*$"
+    r"^(service|callback|callback_variadic|module_service)(\s+module_service)?\s+(\S+)\s+(\S+)\((.*)\)\s*->\s*(\S+)\s*$"
 )
 _DATA_HEAD = re.compile(r"^data\s+(\S+)\s+(\S+)\s*$")
 
@@ -119,22 +119,25 @@ def parse_services_text(text: str) -> list[ServiceRecord]:
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
-        if line.startswith(("service ", "callback ", "module_service ")):
+        if line.startswith(("service ", "callback ", "callback_variadic ", "module_service ")):
             match = _SERVICE_HEAD.match(line)
             if not match:
                 raise ValueError(f"bad service header: {line}")
             kind, combined_module_service, library, symbol, params, result = match.groups()
-            if combined_module_service and kind != "callback":
+            if combined_module_service and kind not in ("callback", "callback_variadic"):
                 raise ValueError(f"bad service header: {line}")
-            if kind == "callback":
+            if kind in ("callback", "callback_variadic"):
                 _validate_callback_parameters(params)
+            signature_params = params
+            if kind == "callback_variadic":
+                signature_params = f"{params}, ..." if params else "..."
             current = ServiceRecord(
                 library=library,
                 symbol=symbol,
-                signature=f"({params}) -> {result}",
+                signature=f"({signature_params}) -> {result}",
                 handler="",
                 status="",
-                callback=kind == "callback",
+                callback=kind in ("callback", "callback_variadic"),
                 module_service=kind == "module_service" or bool(combined_module_service),
             )
             services.append(current)

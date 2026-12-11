@@ -19,6 +19,9 @@
 //!   and `Cleanup` 4 in declaration order.
 
 use super::ServicesState;
+use super::gdk_queue::{
+    CallbackKind, SubmissionOutcome, finish_submission, schedule_callback_plan,
+};
 use crate::cpu::ExitReason;
 use crate::imports::{
     CallbackStart, CallbackStep, CallbackTask, ImportRegistry, ServiceStatus, Win64Args,
@@ -175,6 +178,12 @@ fn xasync_begin_start(
     memory
         .read_bytes(block, header.as_flattened_mut())
         .map_err(ExitReason::MemoryFault)?;
+    // Validate the completion routine before resolving a queue, writing
+    // provider data or publishing the operation. Match XAsyncRun's checks.
+    let callback = u64::from_le_bytes(header[2]);
+    if callback != 0 && memory.fetch_instruction_byte(callback).is_err() {
+        return Ok(CallbackStart::Return(E_INVALIDARG));
+    }
     let block_queue = u64::from_le_bytes(header[0]);
     let queue = match resolve_queue(state, block_queue) {
         Ok(queue) => queue,
@@ -217,6 +226,198 @@ struct ProviderCallTask {
     answer: u64,
 }
 
+/// A terminal operation without a result payload has no GetResult phase.
+/// Retain its final status for the caller while releasing provider context.
+struct CompleteCleanupTask {
+    state: Arc<ServicesState>,
+    block: u64,
+}
+
+impl CallbackTask for CompleteCleanupTask {
+    fn resume(
+        &mut self,
+        _result: u64,
+        _teb: u64,
+        _memory: &mut GuestMemory,
+    ) -> Result<CallbackStep, ExitReason> {
+        if let Some(op) = self
+            .state
+            .xasync_ops
+            .lock()
+            .expect("XAsync operation table")
+            .ops
+            .get_mut(&self.block)
+        {
+            op.provider = 0;
+        }
+        Ok(CallbackStep::Return(0))
+    }
+}
+
+struct CompleteCleanupChainTask {
+    state: Arc<ServicesState>,
+    block: u64,
+    provider: u64,
+    data: u64,
+    started_cleanup: bool,
+}
+
+impl CallbackTask for CompleteCleanupChainTask {
+    fn resume(
+        &mut self,
+        _result: u64,
+        _teb: u64,
+        _memory: &mut GuestMemory,
+    ) -> Result<CallbackStep, ExitReason> {
+        if !self.started_cleanup {
+            self.started_cleanup = true;
+            return Ok(CallbackStep::Call {
+                entry: self.provider,
+                args: [OP_CLEANUP, self.data, 0, 0],
+            });
+        }
+        if let Some(op) = self
+            .state
+            .xasync_ops
+            .lock()
+            .expect("XAsync operation table")
+            .ops
+            .get_mut(&self.block)
+        {
+            op.provider = 0;
+        }
+        Ok(CallbackStep::Return(0))
+    }
+}
+
+fn xasync_run_start(
+    state: &Arc<ServicesState>,
+    args: &Win64Args,
+    teb: u64,
+    memory: &mut GuestMemory,
+) -> Result<CallbackStart, ExitReason> {
+    let block = args.rcx;
+    let work = args.rdx;
+    if block == 0 || work == 0 || memory.fetch_instruction_byte(work).is_err() {
+        return Ok(CallbackStart::Return(E_INVALIDARG));
+    }
+    let mut header = [0u8; 56];
+    memory
+        .read_bytes(block, &mut header)
+        .map_err(ExitReason::MemoryFault)?;
+    let callback = u64::from_le_bytes(header[16..24].try_into().unwrap());
+    if callback != 0 && memory.fetch_instruction_byte(callback).is_err() {
+        return Ok(CallbackStart::Return(E_INVALIDARG));
+    }
+    let block_queue = u64::from_le_bytes(header[..8].try_into().unwrap());
+    let queue = match resolve_queue(state, block_queue) {
+        Ok(queue) => queue,
+        Err(error) => return Ok(CallbackStart::Return(error)),
+    };
+    {
+        let mut ops = state.xasync_ops.lock().expect("XAsync operation table");
+        if ops.ops.contains_key(&block) || ops.ops.len() >= 256 {
+            return Ok(CallbackStart::Return(E_INVALIDARG));
+        }
+        ops.ops.insert(
+            block,
+            AsyncOp {
+                provider: 0,
+                context: work,
+                identity: 0,
+                result: None,
+                result_size: 0,
+                queue,
+            },
+        );
+    }
+    let submission = schedule_callback_plan(
+        state,
+        teb,
+        memory,
+        queue,
+        0,
+        work,
+        [block, 0, 0, 0],
+        Some([block, 0, 0, 0]),
+        0,
+        CallbackKind::XAsyncRunWork { block },
+        guest_hresult_err(995),
+    );
+    finish_run_submission(state, block, submission)
+}
+
+// Only a successfully submitted operation may remain pending. Preserve the
+// scheduler's original error on either failure path; do not fabricate success.
+fn finish_run_submission(
+    state: &Arc<ServicesState>,
+    block: u64,
+    submission: Result<Result<SubmissionOutcome, u64>, ExitReason>,
+) -> Result<CallbackStart, ExitReason> {
+    match submission {
+        Ok(Ok(outcome)) => finish_submission(state, outcome, None, HResult::OK.guest_return()),
+        failure => {
+            state
+                .xasync_ops
+                .lock()
+                .expect("XAsync operation table")
+                .ops
+                .remove(&block);
+            match failure {
+                Ok(Err(hr)) => Ok(CallbackStart::Return(hr)),
+                Err(reason) => Err(reason),
+                Ok(Ok(_)) => unreachable!(),
+            }
+        }
+    }
+}
+
+pub(super) fn complete_from_run(
+    state: &ServicesState,
+    teb: u64,
+    memory: &mut GuestMemory,
+    block: u64,
+    result: u64,
+) -> Result<Option<SubmissionOutcome>, ExitReason> {
+    let queue = {
+        let mut ops = state.xasync_ops.lock().expect("XAsync operation table");
+        let Some(op) = ops.ops.get_mut(&block) else {
+            return Ok(None);
+        };
+        if op.result.is_some() {
+            return Ok(None);
+        }
+        op.result = Some(result);
+        op.queue
+    };
+    let callback = memory
+        .read_u64(block_field(block, BLOCK_CALLBACK)?)
+        .map_err(ExitReason::MemoryFault)?;
+    let outcome = if callback != 0 {
+        let scheduled = super::gdk_queue::schedule_async_callback(
+            state,
+            teb,
+            memory,
+            queue,
+            1,
+            callback,
+            [block, 0, 0, 0],
+            0,
+        )?;
+        match scheduled {
+            Ok(outcome) => {
+                state.gdk_queue_changed.notify_all();
+                Some(outcome)
+            }
+            Err(_) => None,
+        }
+    } else {
+        None
+    };
+    state.hooks.signal();
+    Ok(outcome)
+}
+
 impl CallbackTask for ProviderCallTask {
     fn resume(
         &mut self,
@@ -241,24 +442,24 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
     // work port. The delay is the same millisecond delay the delayed task
     // queue submission models.
     let schedule = Arc::clone(state);
-    registry.register_with_status(
+    registry.register_callback_task(
         MODULE,
         "XAsyncSchedule",
         ServiceStatus::Partial,
-        move |args, cpu, memory| {
+        move |args, teb, memory, _| {
             let block = args.rcx;
             let delay = args.rdx as u32;
             let (provider, queue) = {
                 let ops = schedule.xasync_ops.lock().expect("XAsync operation table");
                 match ops.ops.get(&block) {
-                    Some(op) if op.result.is_none() => (op.provider, op.queue),
-                    _ => return Ok(E_INVALIDARG),
+                    Some(op) if op.result.is_none() && op.provider != 0 => (op.provider, op.queue),
+                    _ => return Ok(CallbackStart::Return(E_INVALIDARG)),
                 }
             };
             let data = block_field(block, BLOCK_INTERNAL)?;
             match super::gdk_queue::schedule_async_callback(
                 &schedule,
-                cpu.gs_base,
+                teb,
                 memory,
                 queue,
                 0,
@@ -266,13 +467,21 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
                 [OP_DO_WORK, data, 0, 0],
                 delay,
             )? {
-                Ok(()) => {
+                Ok(outcome) => {
                     schedule.gdk_queue_changed.notify_all();
-                    Ok(HResult::OK.guest_return())
+                    finish_submission(&schedule, outcome, None, HResult::OK.guest_return())
                 }
-                Err(error) => Ok(guest_hresult_err(error)),
+                Err(error) => Ok(CallbackStart::Return(guest_hresult_err(error))),
             }
         },
+    );
+
+    let run_svc = Arc::clone(state);
+    registry.register_callback_task(
+        MODULE,
+        "XAsyncRun",
+        ServiceStatus::Partial,
+        move |args, teb, memory, _| xasync_run_start(&run_svc, args, teb, memory),
     );
 
     // XAsyncComplete: E_PENDING keeps the operation running; anything else
@@ -280,52 +489,92 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
     // completion port with the block as its argument. The buffer size is
     // recorded for a success and ignored for an error, as the page states.
     let complete = Arc::clone(state);
-    registry.register_with_status(
+    registry.register_callback_task(
         MODULE,
         "XAsyncComplete",
         ServiceStatus::Partial,
-        move |args, cpu, memory| {
+        move |args, teb, memory, _scratch| {
             let block = args.rcx;
             let result = args.rdx & 0xffff_ffff;
             let size = args.r8;
             if result == E_PENDING {
-                return Ok(0);
+                return Ok(CallbackStart::Return(0));
             }
-            let callback = memory
-                .read_u64(block_field(block, BLOCK_CALLBACK)?)
-                .map_err(ExitReason::MemoryFault)?;
-            let queue = {
-                let mut ops = complete.xasync_ops.lock().expect("XAsync operation table");
-                let Some(op) = ops.ops.get_mut(&block) else {
-                    return Ok(0);
+            let callback_address = block_field(block, BLOCK_CALLBACK)?;
+            let (provider, context, queue) = {
+                let ops = complete.xasync_ops.lock().expect("XAsync operation table");
+                let Some(op) = ops.ops.get(&block) else {
+                    return Ok(CallbackStart::Return(0));
                 };
                 if op.result.is_some() {
-                    return Ok(0);
+                    return Ok(CallbackStart::Return(0));
                 }
-                op.result = Some(result);
-                if (result as u32 as i32) >= 0 {
-                    op.result_size = size;
-                }
-                op.queue
+                (op.provider, op.context, op.queue)
             };
-            if callback != 0
-                && memory.fetch_instruction_byte(callback).is_ok()
-                && super::gdk_queue::schedule_async_callback(
+            let callback = memory
+                .read_u64(callback_address)
+                .map_err(ExitReason::MemoryFault)?;
+            let outcome = if callback != 0 {
+                let scheduled = super::gdk_queue::schedule_async_callback(
                     &complete,
-                    cpu.gs_base,
+                    teb,
                     memory,
                     queue,
                     1,
                     callback,
                     [block, 0, 0, 0],
                     0,
-                )?
-                .is_ok()
-            {
+                )?;
+                let Ok(outcome) = scheduled else {
+                    return Err(ExitReason::ServiceAbiViolation);
+                };
                 complete.gdk_queue_changed.notify_all();
+                Some(outcome)
+            } else {
+                None
+            };
+            {
+                let mut ops = complete.xasync_ops.lock().expect("XAsync operation table");
+                let op = ops
+                    .ops
+                    .get_mut(&block)
+                    .ok_or(ExitReason::ServiceAbiViolation)?;
+                op.result = Some(result);
+                if (result as u32 as i32) >= 0 {
+                    op.result_size = size;
+                }
             }
             complete.hooks.signal();
-            Ok(0)
+            let needs_cleanup = provider != 0 && ((result as u32 as i32) < 0 || size == 0);
+            if needs_cleanup {
+                let data = write_provider_data(memory, block, 0, 0, context)?;
+                let has_calls = outcome
+                    .as_ref()
+                    .is_some_and(|o| !o.monitors.is_empty() || o.immediate.is_some());
+                if has_calls {
+                    let post = Box::new(CompleteCleanupChainTask {
+                        state: Arc::clone(&complete),
+                        block,
+                        provider,
+                        data,
+                        started_cleanup: false,
+                    });
+                    finish_submission(&complete, outcome.unwrap(), Some(post), 0)
+                } else {
+                    Ok(CallbackStart::Call {
+                        task: Box::new(CompleteCleanupTask {
+                            state: Arc::clone(&complete),
+                            block,
+                        }),
+                        entry: provider,
+                        args: [OP_CLEANUP, data, 0, 0],
+                    })
+                }
+            } else if let Some(outcome) = outcome {
+                finish_submission(&complete, outcome, None, 0)
+            } else {
+                Ok(CallbackStart::Return(0))
+            }
         },
     );
 
@@ -373,6 +622,9 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
                     _ => return Ok(CallbackStart::Return(0)),
                 }
             };
+            if provider == 0 {
+                return Ok(CallbackStart::Return(0));
+            }
             let data = write_provider_data(memory, block, 0, 0, context)?;
             Ok(CallbackStart::Call {
                 task: Box::new(ProviderCallTask { answer: 0 }),
@@ -456,13 +708,35 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
                 }
                 (op.provider, op.context, result, op.result_size)
             };
+            // A provider must never receive a result buffer smaller than
+            // the recorded payload. Keep the operation intact for a retry.
+            // ERROR_INSUFFICIENT_BUFFER is our bounded Win32-style error;
+            // this is not a measured private runtime error contract.
+            if buffer_size < result_size {
+                return Ok(CallbackStart::Return(guest_hresult_err(122)));
+            }
+            if buffer == 0 || provider == 0 {
+                return Ok(CallbackStart::Return(E_INVALIDARG));
+            }
+            let required = usize::try_from(result_size)
+                .map_err(|_| ExitReason::MemoryFault(MemoryError::Overflow))?;
+            memory
+                .check_write(buffer, required)
+                .map_err(ExitReason::MemoryFault)?;
+            // Preflight both writable ranges before changing provider data
+            // or publishing bufferUsed. No state changes on rejection.
+            if buffer_used != 0 {
+                memory
+                    .check_write(buffer_used, 8)
+                    .map_err(ExitReason::MemoryFault)?;
+            }
+            let _ = result;
+            let data = write_provider_data(memory, block, buffer_size, buffer, context)?;
             if buffer_used != 0 {
                 memory
                     .write_u64(buffer_used, result_size)
                     .map_err(ExitReason::MemoryFault)?;
             }
-            let _ = result;
-            let data = write_provider_data(memory, block, buffer_size, buffer, context)?;
             Ok(CallbackStart::Call {
                 task: Box::new(GetResultTask {
                     block,
@@ -480,8 +754,8 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
 }
 
 /// GetResult is the operation's last interaction: the provider answers with
-/// its own HRESULT, a successful retrieval continues to the Cleanup
-/// invocation, and the operation leaves the table as the block ceases to be
+/// its own HRESULT, then retrieval continues to the Cleanup invocation
+/// for either success or failure, and the operation leaves the table as the block ceases to be
 /// associated with the call. The task carries its own step because the
 /// callback machinery resumes the same task after each invocation.
 struct GetResultTask {
@@ -502,9 +776,6 @@ impl CallbackTask for GetResultTask {
     ) -> Result<CallbackStep, ExitReason> {
         if self.step == 0 {
             self.answer = result & 0xffff_ffff;
-            if (self.answer as u32 as i32) < 0 {
-                return Ok(CallbackStep::Return(self.answer));
-            }
             // Cleanup is the operation's final provider invocation.
             let data = write_provider_data(memory, self.block, 0, 0, self.context)?;
             self.step = 1;
@@ -576,15 +847,21 @@ mod tests {
         let state = Arc::new(ServicesState::new(Arc::new(MockClock::new(0))));
         let mut registry = ImportRegistry::new();
         register_standard_services(&mut registry, state);
-        let complete = registry
-            .resolve(MODULE, &ImportName::Name("XAsyncComplete".into()))
-            .unwrap();
-        let mut cpu = CpuState::new(0, 0);
-        let mut args = Win64Args::new(&cpu);
+        let args_cpu = CpuState::new(0, 0);
+        let mut args = Win64Args::new(&args_cpu);
         args.rcx = u64::MAX;
         assert_eq!(
-            (complete.handler)(&args, &mut cpu, &mut GuestMemory::new()),
-            Err(ExitReason::MemoryFault(MemoryError::Overflow))
+            registry
+                .start_callback_task(
+                    MODULE,
+                    &ImportName::Name("XAsyncComplete".into()),
+                    &args,
+                    0,
+                    &mut GuestMemory::new(),
+                    0,
+                )
+                .err(),
+            Some(ExitReason::MemoryFault(MemoryError::Overflow))
         );
     }
 
@@ -618,6 +895,104 @@ mod tests {
     }
 
     #[test]
+    fn lxxx_run_submission_errors_rollback_only_the_failed_operation() {
+        let (state, _memory, _args, queue) = begin_fixture();
+        let failed = 0x1400;
+        let retained = 0x1500;
+        let insert = |block| {
+            state.xasync_ops.lock().unwrap().ops.insert(
+                block,
+                AsyncOp {
+                    provider: 0,
+                    context: 0x3000,
+                    identity: 0,
+                    result: None,
+                    result_size: 0,
+                    queue,
+                },
+            );
+        };
+        insert(retained);
+        insert(failed);
+        let rejected = guest_hresult_err(995);
+        assert!(matches!(
+            finish_run_submission(&state, failed, Ok(Err(rejected))),
+            Ok(CallbackStart::Return(hr)) if hr == rejected
+        ));
+        assert!(!state.xasync_ops.lock().unwrap().ops.contains_key(&failed));
+        insert(failed);
+        assert!(matches!(
+            finish_run_submission(&state, failed, Err(ExitReason::ServiceAbiViolation)),
+            Err(ExitReason::ServiceAbiViolation)
+        ));
+        let ops = state.xasync_ops.lock().unwrap();
+        assert!(!ops.ops.contains_key(&failed));
+        assert!(ops.ops.contains_key(&retained));
+        assert_eq!(ops.active_runtime_resources(), 1);
+    }
+
+    #[test]
+    fn lxxx_run_invalid_completion_callback_never_publishes_operation() {
+        let (state, mut memory, mut args, queue) = begin_fixture();
+        let block = 0x1400;
+        args.rcx = block;
+        args.rdx = 0x3000;
+        memory.write_u64(block, queue).unwrap();
+        memory
+            .write_u64(block + BLOCK_CALLBACK, 0xdead0000)
+            .unwrap();
+        assert!(matches!(
+            xasync_run_start(&state, &args, 0, &mut memory),
+            Ok(CallbackStart::Return(E_INVALIDARG))
+        ));
+        assert!(!state.xasync_ops.lock().unwrap().ops.contains_key(&block));
+        // The same block is usable after correcting the invalid pointer.
+        memory.write_u64(block + BLOCK_CALLBACK, 0).unwrap();
+        assert!(matches!(
+            xasync_run_start(&state, &args, 0, &mut memory),
+            Ok(CallbackStart::Return(0))
+        ));
+        assert!(state.xasync_ops.lock().unwrap().ops.contains_key(&block));
+    }
+
+    #[test]
+    fn lxxxi_begin_rejects_invalid_completion_without_mutation() {
+        let (state, mut memory, mut args, queue) = begin_fixture();
+        let block = 0x1400;
+        args.rcx = block;
+        memory.write_u64(block, queue).unwrap();
+        let sentinel = [0xa5; 32];
+        memory
+            .write_bytes(block + BLOCK_INTERNAL, &sentinel)
+            .unwrap();
+        // One mapped but non-executable address and one unmapped address.
+        for invalid in [0x1500, 0xdead0000] {
+            memory.write_u64(block + BLOCK_CALLBACK, invalid).unwrap();
+            assert!(matches!(
+                xasync_begin_start(&state, &args, &mut memory),
+                Ok(CallbackStart::Return(E_INVALIDARG))
+            ));
+            assert!(!state.xasync_ops.lock().unwrap().ops.contains_key(&block));
+            let mut observed = [0; 32];
+            memory
+                .read_bytes(block + BLOCK_INTERNAL, &mut observed)
+                .unwrap();
+            assert_eq!(observed, sentinel);
+        }
+        // Correct the pointer and reuse the exact same block.
+        memory.write_u64(block + BLOCK_CALLBACK, 0x3000).unwrap();
+        assert!(matches!(
+            xasync_begin_start(&state, &args, &mut memory),
+            Ok(CallbackStart::Call { entry: 0x3000, .. })
+        ));
+        assert_eq!(
+            state.xasync_ops.lock().unwrap().active_runtime_resources(),
+            1
+        );
+        assert_eq!(memory.read_u64(block + BLOCK_INTERNAL).unwrap(), block);
+    }
+
+    #[test]
     fn waiting_status_blocks_only_pending_operations() {
         let (state, mut memory, mut args, queue) = begin_fixture();
         let block = 0x1300;
@@ -626,9 +1001,16 @@ mod tests {
         let status = registry
             .resolve(MODULE, &ImportName::Name("XAsyncGetStatus".into()))
             .unwrap();
-        let complete = registry
-            .resolve(MODULE, &ImportName::Name("XAsyncComplete".into()))
-            .unwrap();
+        let complete = |args: &Win64Args, memory: &mut GuestMemory| {
+            registry.start_callback_task(
+                MODULE,
+                &ImportName::Name("XAsyncComplete".into()),
+                args,
+                0,
+                memory,
+                0,
+            )
+        };
         let mut cpu = CpuState::new(0, args.rsp);
         memory.write_u64(block, queue).unwrap();
         args.rcx = block;
@@ -653,19 +1035,134 @@ mod tests {
         );
         args.rcx = block;
         args.rdx = E_PENDING;
-        assert_eq!((complete.handler)(&args, &mut cpu, &mut memory), Ok(0));
+        assert!(matches!(
+            complete(&args, &mut memory),
+            Ok(CallbackStart::Return(0))
+        ));
         args.rdx = 1;
         assert_eq!(
             (status.handler)(&args, &mut cpu, &mut memory),
             Err(ExitReason::GuestBlocked)
         );
         args.rdx = E_INVALIDARG;
-        assert_eq!((complete.handler)(&args, &mut cpu, &mut memory), Ok(0));
+        let CallbackStart::Call {
+            mut task,
+            args: callback_args,
+            ..
+        } = complete(&args, &mut memory).unwrap()
+        else {
+            panic!("failed operation must invoke Cleanup");
+        };
+        assert_eq!(callback_args[0], OP_CLEANUP);
+        assert!(matches!(
+            task.resume(0, 0, &mut memory),
+            Ok(CallbackStep::Return(0))
+        ));
         for wait in [0, 1] {
             args.rdx = wait;
             assert_eq!(
                 (status.handler)(&args, &mut cpu, &mut memory),
                 Ok(E_INVALIDARG)
+            );
+        }
+    }
+
+    #[test]
+    fn lxxix_result_buffer_rejection_preserves_operation() {
+        for provider_result in [0u64, E_INVALIDARG] {
+            let (state, mut memory, mut args, queue) = begin_fixture();
+            let block = 0x1400;
+            let buffer = 0x1500;
+            let used = 0x1600;
+            let mut registry = ImportRegistry::new();
+            register_standard_services(&mut registry, Arc::clone(&state));
+            state.xasync_ops.lock().unwrap().ops.insert(
+                block,
+                AsyncOp {
+                    provider: 0x3000,
+                    context: 0x55,
+                    identity: 0,
+                    result: Some(0),
+                    result_size: 16,
+                    queue,
+                },
+            );
+            memory.write_u64(args.rsp + 40, used).unwrap();
+            memory.write_u64(used, u64::MAX).unwrap();
+            let sentinel = [0xa5; 32];
+            memory
+                .write_bytes(block + BLOCK_INTERNAL, &sentinel)
+                .unwrap();
+            args.rcx = block;
+            args.rdx = 0;
+            args.r8 = 8;
+            args.r9 = buffer;
+            let invoke = |args: &Win64Args, memory: &mut GuestMemory| {
+                registry.start_callback_task(
+                    MODULE,
+                    &ImportName::Name("XAsyncGetResult".into()),
+                    args,
+                    0,
+                    memory,
+                    0,
+                )
+            };
+            assert!(matches!(
+                invoke(&args, &mut memory),
+                Ok(CallbackStart::Return(0x8007_007a))
+            ));
+            assert_eq!(memory.read_u64(used).unwrap(), u64::MAX);
+            let mut observed = [0; 32];
+            memory
+                .read_bytes(block + BLOCK_INTERNAL, &mut observed)
+                .unwrap();
+            assert_eq!(observed, sentinel);
+            assert_eq!(
+                state.xasync_ops.lock().unwrap().active_runtime_resources(),
+                1
+            );
+            args.r8 = 16;
+            args.r9 = 0;
+            assert!(matches!(
+                invoke(&args, &mut memory),
+                Ok(CallbackStart::Return(E_INVALIDARG))
+            ));
+            args.r9 = 0xdead0000;
+            assert!(matches!(
+                invoke(&args, &mut memory),
+                Err(ExitReason::MemoryFault(_))
+            ));
+            assert_eq!(memory.read_u64(used).unwrap(), u64::MAX);
+            args.r9 = buffer;
+            let CallbackStart::Call {
+                mut task, args: cb, ..
+            } = invoke(&args, &mut memory).unwrap()
+            else {
+                panic!("valid retry must invoke provider")
+            };
+            assert_eq!(cb[0], OP_GET_RESULT);
+            assert_eq!(memory.read_u64(used).unwrap(), 16);
+            // A preflight rejection must not retire the operation. Once the
+            // provider is invoked, its result is terminal, including failure.
+            assert!(matches!(
+                task.resume(provider_result, 0, &mut memory),
+                Ok(CallbackStep::Call {
+                    args: [OP_CLEANUP, _, _, _],
+                    ..
+                })
+            ));
+            assert_eq!(
+                state.xasync_ops.lock().unwrap().active_runtime_resources(),
+                1
+            );
+            assert!(matches!(
+                task.resume(0, 0, &mut memory),
+                Ok(CallbackStep::Return(hr)) if hr == provider_result
+            ));
+            assert!(!state.xasync_ops.lock().unwrap().ops.contains_key(&block));
+            assert_eq!(
+                state.xasync_ops.lock().unwrap().active_runtime_resources(),
+                0
             );
         }
     }
@@ -829,5 +1326,256 @@ mod wave75_tests {
         let state = ServicesState::new(Arc::new(MockClock::new(0)));
 
         assert_eq!(resolve_queue(&state, 0xdeadbeef), Err(E_INVALIDARG));
+    }
+
+    #[test]
+    fn xasync_run_executes_work_and_completion_on_manual_and_immediate_ports() {
+        use crate::cpu::CpuState;
+        use crate::import_table::ImportName;
+        use crate::memory::MemoryPermissions;
+        use crate::services::register_standard_services;
+
+        let state = Arc::new(ServicesState::new(Arc::new(MockClock::new(0))));
+        let mut registry = ImportRegistry::new();
+        register_standard_services(&mut registry, Arc::clone(&state));
+        let mut memory = GuestMemory::new();
+        memory
+            .map_region(0x1000, 0x1000, MemoryPermissions::READ_WRITE)
+            .unwrap();
+        memory
+            .map_region_with_data(0x3000, 0x1000, MemoryPermissions::READ_EXECUTE, &[0xc3])
+            .unwrap();
+        let mut cpu = CpuState::new(0x1000, 0x1800);
+        let create = registry
+            .binding(MODULE, "XTaskQueueCreate")
+            .unwrap()
+            .handler
+            .clone();
+        let get_status = registry
+            .binding(MODULE, "XAsyncGetStatus")
+            .unwrap()
+            .handler
+            .clone();
+
+        // 1) MANUAL queue: XAsyncRun queues work on port 0, completion on port 1.
+        assert_eq!(
+            create(
+                &Win64Args {
+                    rcx: 0,
+                    rdx: 0,
+                    r8: 0x1000,
+                    r9: 0,
+                    rsp: 0x1800,
+                },
+                &mut cpu,
+                &mut memory,
+            )
+            .unwrap(),
+            0
+        );
+        let q_manual = memory.read_u64(0x1000).unwrap();
+        let block = 0x1200;
+        memory.write_u64(block, q_manual).unwrap();
+        memory.write_u64(block + 16, 0x3000).unwrap();
+
+        assert!(matches!(
+            registry
+                .start_callback_task(
+                    MODULE,
+                    &ImportName::Name("XAsyncRun".into()),
+                    &Win64Args {
+                        rcx: block,
+                        rdx: 0x3000,
+                        r8: 0,
+                        r9: 0,
+                        rsp: 0x1800,
+                    },
+                    0,
+                    &mut memory,
+                    0,
+                )
+                .unwrap(),
+            CallbackStart::Return(0)
+        ));
+        assert_eq!(
+            get_status(
+                &Win64Args {
+                    rcx: block,
+                    rdx: 0,
+                    r8: 0,
+                    r9: 0,
+                    rsp: 0x1800,
+                },
+                &mut cpu,
+                &mut memory,
+            )
+            .unwrap(),
+            E_PENDING
+        );
+        // XAsyncCancel on XAsyncRun is safe and does not fault.
+        assert!(matches!(
+            registry
+                .start_callback_task(
+                    MODULE,
+                    &ImportName::Name("XAsyncCancel".into()),
+                    &Win64Args {
+                        rcx: block,
+                        rdx: 0,
+                        r8: 0,
+                        r9: 0,
+                        rsp: 0x1800,
+                    },
+                    0,
+                    &mut memory,
+                    0,
+                )
+                .unwrap(),
+            CallbackStart::Return(0)
+        ));
+
+        // Dispatch port 0 -> runs work(block), returns 0x80004005 (E_FAIL) -> queues completion on port 1.
+        let CallbackStart::Call {
+            mut task,
+            entry,
+            args,
+        } = registry
+            .start_callback_task(
+                MODULE,
+                &ImportName::Name("XTaskQueueDispatch".into()),
+                &Win64Args {
+                    rcx: q_manual,
+                    rdx: 0,
+                    r8: 0,
+                    r9: 0,
+                    rsp: 0x1800,
+                },
+                0,
+                &mut memory,
+                0,
+            )
+            .unwrap()
+        else {
+            panic!("expected XAsyncRun work callback");
+        };
+        assert_eq!(entry, 0x3000);
+        assert_eq!(args, [block, 0, 0, 0]);
+        assert!(matches!(
+            task.resume(0x8000_4005, 0, &mut memory).unwrap(),
+            CallbackStep::Return(1)
+        ));
+        assert_eq!(
+            get_status(
+                &Win64Args {
+                    rcx: block,
+                    rdx: 0,
+                    r8: 0,
+                    r9: 0,
+                    rsp: 0x1800,
+                },
+                &mut cpu,
+                &mut memory,
+            )
+            .unwrap(),
+            0x8000_4005
+        );
+        let CallbackStart::Call {
+            mut task,
+            entry,
+            args,
+        } = registry
+            .start_callback_task(
+                MODULE,
+                &ImportName::Name("XTaskQueueDispatch".into()),
+                &Win64Args {
+                    rcx: q_manual,
+                    rdx: 1,
+                    r8: 0,
+                    r9: 0,
+                    rsp: 0x1800,
+                },
+                0,
+                &mut memory,
+                0,
+            )
+            .unwrap()
+        else {
+            panic!("expected completion callback on port 1");
+        };
+        assert_eq!(entry, 0x3000);
+        assert_eq!(args, [block, 0, 0, 0]);
+        assert!(matches!(
+            task.resume(0, 0, &mut memory).unwrap(),
+            CallbackStep::Return(1)
+        ));
+
+        // 2) IMMEDIATE queue: XAsyncRun invokes work then completion synchronously.
+        assert_eq!(
+            create(
+                &Win64Args {
+                    rcx: 3,
+                    rdx: 3,
+                    r8: 0x1008,
+                    r9: 0,
+                    rsp: 0x1800,
+                },
+                &mut cpu,
+                &mut memory,
+            )
+            .unwrap(),
+            0
+        );
+        let q_imm = memory.read_u64(0x1008).unwrap();
+        let block2 = 0x1280;
+        memory.write_u64(block2, q_imm).unwrap();
+        memory.write_u64(block2 + 16, 0x3000).unwrap();
+        let CallbackStart::Call {
+            mut task,
+            entry,
+            args,
+        } = registry
+            .start_callback_task(
+                MODULE,
+                &ImportName::Name("XAsyncRun".into()),
+                &Win64Args {
+                    rcx: block2,
+                    rdx: 0x3000,
+                    r8: 0,
+                    r9: 0,
+                    rsp: 0x1800,
+                },
+                0,
+                &mut memory,
+                0,
+            )
+            .unwrap()
+        else {
+            panic!("expected immediate XAsyncRun work call");
+        };
+        assert_eq!(entry, 0x3000);
+        assert_eq!(args, [block2, 0, 0, 0]);
+        let CallbackStep::Call { entry, args } = task.resume(0, 0, &mut memory).unwrap() else {
+            panic!("expected immediate completion callback after work");
+        };
+        assert_eq!(entry, 0x3000);
+        assert_eq!(args, [block2, 0, 0, 0]);
+        assert!(matches!(
+            task.resume(0, 0, &mut memory).unwrap(),
+            CallbackStep::Return(0)
+        ));
+        assert_eq!(
+            get_status(
+                &Win64Args {
+                    rcx: block2,
+                    rdx: 0,
+                    r8: 0,
+                    r9: 0,
+                    rsp: 0x1800,
+                },
+                &mut cpu,
+                &mut memory,
+            )
+            .unwrap(),
+            0
+        );
     }
 }

@@ -43,7 +43,11 @@ fn backing(state: &ServicesState) -> u64 {
     state.local_heap_backing.load(Ordering::Relaxed)
 }
 
-fn is_public_heap(state: &ServicesState, memory: &crate::memory::GuestMemory, handle: u64) -> bool {
+pub(super) fn is_public_heap(
+    state: &ServicesState,
+    memory: &crate::memory::GuestMemory,
+    handle: u64,
+) -> bool {
     handle != backing(state) && memory.has_heap(handle)
 }
 
@@ -148,7 +152,13 @@ pub(super) fn heap_create_typed(
         return state.fail(teb, ERROR_NOT_SUPPORTED, 0);
     }
     match memory.create_private_heap(initial) {
-        Some(handle) => Ok(handle),
+        Some(handle) => {
+            if let Err(error) = crate::peb::record_heap(memory, handle, true) {
+                memory.destroy_private_heap(handle);
+                return Err(ExitReason::MemoryFault(error));
+            }
+            Ok(handle)
+        }
         None => state.fail(teb, ERROR_NOT_ENOUGH_MEMORY, 0),
     }
 }
@@ -163,6 +173,7 @@ pub(super) fn heap_destroy_typed(
     if !is_public_heap(state, memory, handle) || !memory.destroy_private_heap(handle) {
         return state.fail(teb, ERROR_INVALID_HANDLE, 0);
     }
+    crate::peb::record_heap(memory, handle, false).map_err(ExitReason::MemoryFault)?;
     Ok(1)
 }
 
@@ -233,7 +244,11 @@ const ERROR_NO_MORE_ITEMS: u32 = 259;
 /// cannot assume that every committed region belongs to a heap or that every
 /// heap block has nonzero length. Exact ownership and size come from the
 /// existing heap metadata, even when several region markers share a base.
-fn next_heap_block(memory: &GuestMemory, heap: u64, previous: u64) -> Option<(u64, usize)> {
+pub(super) fn next_heap_block(
+    memory: &GuestMemory,
+    heap: u64,
+    previous: u64,
+) -> Option<(u64, usize)> {
     let mut search = if previous == 0 {
         0
     } else {

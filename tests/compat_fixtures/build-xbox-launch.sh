@@ -8,13 +8,8 @@ mkdir -p "$out"
 out=$(cd "$out" && pwd)
 clang=${CLANG:-$(xcrun --find clang)}
 rust_lib=$(rustc --print sysroot)/lib
-if [ -n "${LLD_LINK:-}" ]; then
-linker=$(sh "$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/../../scripts/find-win64-linker.sh")
-    set --
-else
-    linker=$rust_lib/rustlib/aarch64-apple-darwin/bin/rust-lld
-    set -- -flavor link
-fi
+linker=$(sh scripts/find-win64-linker.sh)
+set --
 
 if [ "$(uname -m)" != arm64 ]; then
     echo "Build the startup fixtures on native ARM64 macOS." >&2
@@ -56,3 +51,43 @@ done
 "$linker" "$@" /timestamp:0 /machine:x64 /entry:launch_entry /subsystem:console \
     /nodefaultlib /out:scarlett-runtime.exe scarlett-runtime.obj scarlett-runtime.lib
 cp "$src/MicrosoftGame.config" "$out/MicrosoftGame.config"
+"$linker" "$@" /lib /machine:x64 "/def:$src/authored-runtime.def" /out:authored-runtime.lib
+"$linker" "$@" /lib /machine:x64 "/def:$src/authored-runtime-ordinal.def" /out:authored-runtime-ordinal.lib
+"$clang" -target x86_64-pc-windows-msvc -ffreestanding -O2 \
+    -c "$src/authored-runtime.c" -o authored-runtime.obj
+"$linker" "$@" /timestamp:0 /machine:x64 /entry:launch_entry /subsystem:console \
+    /nodefaultlib /out:authored-runtime.exe authored-runtime.obj \
+    authored-runtime.lib authored-runtime-ordinal.lib
+cat > authored-ole32.def <<'DEF'
+LIBRARY ole32.dll
+EXPORTS
+    CoInitializeEx
+    CoUninitialize
+DEF
+"$linker" "$@" /lib /machine:x64 /def:authored-ole32.def /out:authored-ole32.lib
+"$clang" -target x86_64-pc-windows-msvc -ffreestanding -O2 \
+    -DAUTHORED_VALUE_PROVIDER -c "$src/authored-runtime.c" -o authored-runtime-value.obj
+"$linker" "$@" /timestamp:0 /machine:x64 /entry:launch_entry /subsystem:console \
+    /nodefaultlib /out:authored-runtime-value.exe authored-runtime-value.obj \
+    authored-runtime.lib authored-runtime-ordinal.lib authored-ole32.lib
+"$clang" -target x86_64-pc-windows-msvc -ffreestanding -O2 \
+    -c "$src/authored-runtime-diagnostics.c" -o authored-runtime-diagnostics.obj
+"$linker" "$@" /timestamp:0 /machine:x64 /entry:launch_entry /subsystem:console \
+    /nodefaultlib /out:authored-runtime-diagnostics.exe authored-runtime-diagnostics.obj \
+    authored-runtime.lib authored-runtime-ordinal.lib
+"$linker" "$@" /lib /machine:x64 "/def:$src/authored-kernel32.def" /out:authored-kernel32.lib
+"$clang" -target x86_64-pc-windows-msvc -ffreestanding -O2 \
+    -c "$src/authored-runtime-dynamic.c" -o authored-runtime-dynamic.obj
+"$linker" "$@" /timestamp:0 /machine:x64 /entry:launch_entry /subsystem:console \
+    /nodefaultlib /out:authored-runtime-dynamic.exe authored-runtime-dynamic.obj \
+    authored-kernel32.lib
+"$clang" -target x86_64-pc-windows-msvc -ffreestanding -O2 \
+    -c "$src/authored-runtime-public.c" -o authored-runtime-public.obj
+"$linker" "$@" /timestamp:0 /machine:x64 /entry:launch_entry /subsystem:console \
+    /nodefaultlib /out:authored-runtime-public.exe authored-runtime-public.obj \
+    authored-kernel32.lib
+"$clang" -target x86_64-pc-windows-msvc -ffreestanding -O2 \
+    -c "$src/authored-runtime-private.c" -o authored-runtime-private.obj
+"$linker" "$@" /timestamp:0 /machine:x64 /entry:launch_entry /subsystem:console \
+    /nodefaultlib /out:authored-runtime-private.exe authored-runtime-private.obj \
+    authored-kernel32.lib

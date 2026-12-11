@@ -56,39 +56,15 @@ pub(super) fn expand_environment_strings_typed(
     // Expand each %name% against the process environment. A name that
     // resolves to nothing keeps its percent signs verbatim, the documented
     // behaviour.
-    let mut output: Vec<u16> = Vec::new();
-    let mut index = 0;
-    while index < input.len() {
-        if input[index] == u16::from(b'%')
-            && let Some(end) = input[index + 1..]
-                .iter()
-                .position(|&unit| unit == u16::from(b'%'))
-        {
-            let close = index + 1 + end;
-            // Only decode the token name. Literal units stay in their
-            // original encoding even when a lookup cannot be made.
-            let name_units = &input[index + 1..close];
-            let name = if wide {
-                String::from_utf16(name_units).ok()
-            } else {
-                let bytes = name_units.iter().map(|&unit| unit as u8).collect();
-                String::from_utf8(bytes).ok()
-            };
-            if let Some(name) = name.filter(|name| !name.is_empty())
-                && let Some(value) = state.environment_variable_value(&name)
-            {
-                if wide {
-                    output.extend(value.encode_utf16());
-                } else {
-                    output.extend(value.bytes().map(u16::from));
-                }
-                index = close + 1;
-                continue;
-            }
-        }
-        output.push(input[index]);
-        index += 1;
-    }
+    let output = expand_units(&input, wide, |name_units| {
+        let name = if wide {
+            String::from_utf16(name_units).ok()
+        } else {
+            String::from_utf8(name_units.iter().map(|&unit| unit as u8).collect()).ok()
+        };
+        name.filter(|name| !name.is_empty())
+            .and_then(|name| state.environment_variable_value(&name))
+    });
 
     let mut bytes: Vec<u8> = Vec::new();
     for unit in &output {
@@ -108,6 +84,40 @@ pub(super) fn expand_environment_strings_typed(
     bytes.extend_from_slice(if wide { &[0, 0] } else { &[0] });
     memory.write_bytes(target, &bytes).map_err(fault)?;
     Ok(needed)
+}
+
+/// Expand each `%name%` token of `input`. A name that resolves to nothing
+/// keeps its percent signs verbatim, the documented behaviour, and literal
+/// units stay in their original encoding. `wide` selects how a resolved value
+/// is written back: UTF-16 units, or the bytes of its synthetic narrow form.
+pub(super) fn expand_units(
+    input: &[u16],
+    wide: bool,
+    mut resolve: impl FnMut(&[u16]) -> Option<String>,
+) -> Vec<u16> {
+    let mut output: Vec<u16> = Vec::with_capacity(input.len());
+    let mut index = 0;
+    while index < input.len() {
+        if input[index] == u16::from(b'%')
+            && let Some(end) = input[index + 1..]
+                .iter()
+                .position(|&unit| unit == u16::from(b'%'))
+        {
+            let close = index + 1 + end;
+            if let Some(value) = resolve(&input[index + 1..close]) {
+                if wide {
+                    output.extend(value.encode_utf16());
+                } else {
+                    output.extend(value.bytes().map(u16::from));
+                }
+                index = close + 1;
+                continue;
+            }
+        }
+        output.push(input[index]);
+        index += 1;
+    }
+    output
 }
 
 /// GetEnvironmentStringsW hands the caller its own copy of the environment
@@ -235,7 +245,12 @@ pub(super) fn set_environment_variable_typed(
         }
         Some(value.into_owned())
     };
+    let previous = state.environment_variable_value(&name);
     state.set_environment_variable(&name, value.as_deref());
+    if let Err(error) = crate::peb::refresh_environment(memory, state) {
+        state.set_environment_variable(&name, previous.as_deref());
+        return Err(ExitReason::MemoryFault(error));
+    }
     Ok(1)
 }
 

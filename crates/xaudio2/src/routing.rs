@@ -217,7 +217,10 @@ fn default_matrix(source: usize, destination: usize) -> Vec<f32> {
     } else if destination == 1 && source >= 2 {
         matrix[0] = 0.5;
         matrix[1] = 0.5;
-        if source == 6 {
+        if source == 4 {
+            matrix[2] = 0.5 * core::f32::consts::FRAC_1_SQRT_2;
+            matrix[3] = matrix[2];
+        } else if source == 6 {
             matrix[2] = core::f32::consts::FRAC_1_SQRT_2;
             matrix[4] = 0.5 * core::f32::consts::FRAC_1_SQRT_2;
             matrix[5] = matrix[4];
@@ -226,7 +229,17 @@ fn default_matrix(source: usize, destination: usize) -> Vec<f32> {
         for index in 0..source.min(destination) {
             matrix[index * source + index] = 1.0;
         }
-        if source == 6 && destination == 2 {
+        if source == 4 && destination == 2 {
+            let gain = core::f32::consts::FRAC_1_SQRT_2;
+            matrix[2] = gain;
+            matrix[source + 3] = gain;
+        } else if source == 4 && destination == 6 {
+            // Quad's last two channels are back left/right, not center/LFE.
+            matrix[2 * source + 2] = 0.0;
+            matrix[3 * source + 3] = 0.0;
+            matrix[4 * source + 2] = 1.0;
+            matrix[5 * source + 3] = 1.0;
+        } else if source == 6 && destination == 2 {
             let gain = core::f32::consts::FRAC_1_SQRT_2;
             matrix[2] = gain;
             matrix[4] = gain;

@@ -10,10 +10,9 @@
 //! is deliberately not performed here either; the returned initializer
 //! sequence is consumed by the callback-task layer in the module services.
 //!
-//! Data imports from services are honestly refused rather than bound: their
-//! providers are host closures inside the registry that this layer cannot
-//! reach. Runtime-loaded modules importing service data cells fail before
-//! mutation with an explicit error.
+//! Explicitly opted-in memory-local data providers are captured alongside
+//! function keys and resolved inside the memory preparation transaction.
+//! All other service data providers remain unsupported at runtime.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fmt;
@@ -100,6 +99,7 @@ pub(crate) fn map_module_data(
 /// loads importing the same service never consume extra trampoline state.
 pub(crate) struct RuntimeServiceKeys {
     keys: HashMap<(String, ImportName), (usize, ServiceStatus, bool)>,
+    data_providers: HashMap<usize, crate::imports::RuntimeDataProvider>,
     trampolines: DynamicTrampolines,
 }
 
@@ -116,6 +116,7 @@ impl RuntimeServiceKeys {
         }
         Self {
             keys,
+            data_providers: registry.runtime_data_providers(),
             trampolines: registry.dynamic_trampolines(),
         }
     }
@@ -178,6 +179,14 @@ pub(crate) enum RuntimeLoadError {
         module: String,
         symbol: String,
     },
+    MissingImageExport {
+        module: String,
+        symbol: String,
+    },
+    BindingFailures {
+        failures: Vec<String>,
+        code: u32,
+    },
     UnwrittenSlots {
         written: usize,
         total: usize,
@@ -229,6 +238,17 @@ impl fmt::Display for RuntimeLoadError {
                 f,
                 "import {module}!{symbol} is a service data cell, unsupported at runtime"
             ),
+            Self::MissingImageExport { module, symbol } => {
+                write!(f, "provisioned image {module:?} does not export {symbol}")
+            }
+            Self::BindingFailures { failures, .. } => {
+                write!(
+                    f,
+                    "{} import binding failures:\n{}",
+                    failures.len(),
+                    failures.join("\n")
+                )
+            }
             Self::UnwrittenSlots { written, total } => {
                 write!(f, "{written} of {total} import slots were written")
             }
@@ -338,14 +358,23 @@ pub(crate) fn prepare_runtime_module_load(
     other_tls_bases: &[u64],
     memory: &mut GuestMemory,
 ) -> Result<RuntimeLoadPreparation, RuntimeLoadError> {
-    let all_modules: Vec<_> = store.modules().collect();
-    let all_package: Vec<PackageModule<'_>> = all_modules
-        .iter()
+    let resident_inputs = memory.package_module_inputs.clone();
+    let mut all_package: Vec<PackageModule<'_>> = store
+        .modules()
+        .filter(|module| {
+            !resident_inputs
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case(module.name()))
+        })
         .map(|module| PackageModule {
             file_name: module.name(),
             bytes: module.bytes(),
         })
         .collect();
+    all_package.extend(resident_inputs.iter().map(|(name, bytes)| PackageModule {
+        file_name: name,
+        bytes,
+    }));
     let all_graph = ModuleGraph::build(&all_package).map_err(RuntimeLoadError::Graph)?;
 
     let canonical = root.to_ascii_lowercase();
@@ -374,26 +403,30 @@ pub(crate) fn prepare_runtime_module_load(
     // Admission and execution may use different registry instances.
     // Every module must retain exactly one authoritative owner.
     for &index in &selected {
-        let module = all_modules[index];
-
-        if services.owns_module(module.canonical_name()) {
+        let module = &all_graph.modules()[index];
+        if services.owns_module(&module.canonical_file_name)
+            && !resident_inputs
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case(&module.canonical_file_name))
+            && !store.is_runtime_image(&module.canonical_file_name)
+        {
             return Err(RuntimeLoadError::Registration {
                 detail: format!(
                     "module identity {:?} belongs to the active service registry",
-                    module.canonical_name()
+                    module.canonical_file_name
                 ),
             });
         }
     }
 
-    let selected_package: Vec<PackageModule<'_>> = selected
-        .iter()
-        .map(|&index| PackageModule {
-            file_name: all_modules[index].name(),
-            bytes: all_modules[index].bytes(),
-        })
-        .collect();
+    let selected_package: Vec<PackageModule<'_>> =
+        selected.iter().map(|&index| all_package[index]).collect();
     let graph = ModuleGraph::build(&selected_package).map_err(RuntimeLoadError::Graph)?;
+    let image_names: BTreeSet<_> = graph
+        .modules()
+        .iter()
+        .map(|module| module.canonical_file_name.as_str())
+        .collect();
     let cyclic_batch = graph
         .dependency_order()
         .iter()
@@ -415,7 +448,7 @@ pub(crate) fn prepare_runtime_module_load(
     let resident_bases: Vec<_> = graph
         .modules()
         .iter()
-        .map(|node| catalog.handle_for_normalized(&node.canonical_file_name))
+        .map(|node| catalog.handle_for_memory(memory, &node.canonical_file_name))
         .collect();
     for (index, base) in resident_bases.iter().enumerate() {
         if let Some(base) = base {
@@ -523,6 +556,8 @@ pub(crate) fn prepare_runtime_module_load(
     // Candidates mirror the startup path: the terminal forwarder target
     // first, then the graph-normalized module spelling.
     let mut service_slots = Vec::new();
+    let mut failures = Vec::new();
+    let mut failure_code = 1114;
     for resolution in binding_plan.slots() {
         if !fresh.contains(&resolution.consumer.index) {
             continue;
@@ -532,46 +567,86 @@ pub(crate) fn prepare_runtime_module_load(
             BindingOutcome::Resolved(_) => continue,
             BindingOutcome::Unresolved(UnresolvedBindingReason::Import(_)) => {}
             BindingOutcome::Unresolved(reason) => {
-                return Err(RuntimeLoadError::StructuralSlot {
-                    module: resolution.requested_module.clone(),
-                    symbol: resolution.requested_symbol.to_string(),
-                    detail: format!("{reason:?}"),
-                });
+                failures.push(
+                    RuntimeLoadError::StructuralSlot {
+                        module: resolution.requested_module.clone(),
+                        symbol: resolution.requested_symbol.to_string(),
+                        detail: format!("{reason:?}"),
+                    }
+                    .to_string(),
+                );
+                continue;
             }
         }
         let slot_address = bases[resolution.consumer.index]
             .checked_add(u64::from(resolution.slot_rva))
             .ok_or(RuntimeLoadError::ArithmeticOverflow)?;
-        let mut candidates: Vec<(String, ImportName)> = Vec::new();
-        if let Some(step) = resolution.forwarder_chain.last() {
-            candidates.push((
+        let (module, name) = if let Some(step) = resolution.forwarder_chain.last() {
+            (
                 step.target_module.clone(),
                 crate::package::export_key_to_import_name(&step.target_export),
+            )
+        } else {
+            (
+                resolution.normalized_module.clone(),
+                resolution.requested_symbol.clone(),
+            )
+        };
+        // A selected image is the authoritative owner of its own exports.
+        // Service fallback for a missing symbol would manufacture a hybrid
+        // provider with an image handle and service-owned code.
+        if image_names.contains(module.to_ascii_lowercase().as_str()) {
+            failure_code = 127;
+            failures.push(
+                RuntimeLoadError::MissingImageExport {
+                    module,
+                    symbol: name.to_string(),
+                }
+                .to_string(),
+            );
+            continue;
+        }
+        let Some((index, status, data)) = services.lookup(&module, &name) else {
+            failures.push(format!(
+                "consumer={} slot={:#x} requested={}!{} unresolved={:?}",
+                resolution.consumer.file_name,
+                resolution.slot_rva,
+                module,
+                name,
+                resolution.outcome
             ));
-        }
-        candidates.push((
-            resolution.normalized_module.clone(),
-            resolution.requested_symbol.clone(),
-        ));
-        for (module, name) in candidates {
-            let Some((index, status, data)) = services.lookup(&module, &name) else {
-                continue;
-            };
-            if status == ServiceStatus::Stub {
-                return Err(RuntimeLoadError::StubService {
+            continue;
+        };
+        if status == ServiceStatus::Stub {
+            failure_code = 50;
+            failures.push(
+                RuntimeLoadError::StubService {
                     module: module.clone(),
                     symbol: name.to_string(),
-                });
-            }
-            if data {
-                return Err(RuntimeLoadError::UnsupportedDataImport {
+                }
+                .to_string(),
+            );
+            continue;
+        }
+        if data && !services.data_providers.contains_key(&index) {
+            failure_code = 50;
+            failures.push(
+                RuntimeLoadError::UnsupportedDataImport {
                     module: module.clone(),
                     symbol: name.to_string(),
-                });
-            }
-            service_slots.push((index, slot_address));
-            break;
+                }
+                .to_string(),
+            );
+            continue;
         }
+        service_slots.push((index, slot_address));
+    }
+
+    if !failures.is_empty() {
+        return Err(RuntimeLoadError::BindingFailures {
+            failures,
+            code: failure_code,
+        });
     }
 
     // Validate every catalog registration before the memory transaction, so
@@ -694,9 +769,15 @@ pub(crate) fn prepare_runtime_module_load(
             // of the same service. A rolled-back preparation therefore leaves
             // no exploitable guest-visible state behind — nothing in guest
             // memory references the trampoline.
-            let trampoline = services.trampolines.expose(index);
+            // Data imports point to actual writable guest cells, never code.
+            // Their providers are memory-local and participate in rollback.
+            let address = if let Some(provider) = services.data_providers.get(&index) {
+                provider(memory).map_err(RuntimeLoadError::Memory)?
+            } else {
+                services.trampolines.expose(index)
+            };
             memory
-                .write_u64_bypass(slot_address, trampoline)
+                .write_u64_bypass(slot_address, address)
                 .map_err(RuntimeLoadError::Memory)?;
         }
         let written = iat_report.written_slot_count() + service_slots.len();
@@ -830,6 +911,12 @@ impl crate::imports::CallbackTask for RuntimeLoadTask {
         _teb: u64,
         memory: &mut GuestMemory,
     ) -> Result<CallbackStep, ExitReason> {
+        if std::env::var_os("XENORA_MODULE_TRACE").is_some() {
+            eprintln!(
+                "[module-init] handle={:#x} in_flight={:#x} result={:#x} dll_main={} unwinding={}",
+                self.handle, self.in_flight, result, self.pending_dll_main, self.unwinding
+            );
+        }
         if let Some(task) = &mut self.failure_unload {
             match task.resume(result, _teb, memory)? {
                 CallbackStep::Call { entry, args } => {
@@ -850,7 +937,8 @@ impl crate::imports::CallbackTask for RuntimeLoadTask {
         }
         if self.pending_dll_main {
             self.pending_dll_main = false;
-            if result == 0 {
+            // DllMain returns a 32-bit BOOL; upper RAX bits are unspecified.
+            if result as u32 == 0 {
                 self.calls.clear();
                 self.state.set_last_error(_teb, ERROR_DLL_INIT_FAILED);
                 self.unwinding = true;
@@ -873,6 +961,9 @@ impl crate::imports::CallbackTask for RuntimeLoadTask {
             } else {
                 self.mark_initialized();
             }
+        }
+        if let Some(modules) = self.catalog.get() {
+            modules.sync_peb(memory).map_err(ExitReason::MemoryFault)?;
         }
         match self.calls.pop_front() {
             Some(call) => {
@@ -910,6 +1001,7 @@ impl crate::imports::CallbackTask for RuntimeLoadTask {
                             let _name = modules.remove_dynamic(base);
                             memory.release_module_image(base);
                         }
+                        modules.sync_peb(memory).map_err(ExitReason::MemoryFault)?;
                     }
                     return self.release_resident_references(_teb, memory);
                 }
@@ -926,6 +1018,7 @@ impl crate::imports::CallbackTask for RuntimeLoadTask {
                         modules
                             .set_dynamic_phase(base, crate::services::modules::ModulePhase::Ready);
                     }
+                    modules.sync_peb(memory).map_err(ExitReason::MemoryFault)?;
                 }
                 Ok(CallbackStep::Return(self.handle))
             }
@@ -962,6 +1055,9 @@ impl RuntimeLoadTask {
                     return Ok(CallbackStep::Call { entry, args });
                 }
             }
+        }
+        if let Some(modules) = self.catalog.get() {
+            modules.sync_peb(memory).map_err(ExitReason::MemoryFault)?;
         }
         self.state.set_last_error(teb, ERROR_DLL_INIT_FAILED);
         Ok(CallbackStep::Return(0))
@@ -1077,6 +1173,9 @@ impl crate::imports::CallbackTask for RuntimeUnloadTask {
         // teardown, or cascades to the next batch member whose batch
         // reference was its last.
         loop {
+            if let Some(modules) = self.catalog.get() {
+                modules.sync_peb(memory).map_err(ExitReason::MemoryFault)?;
+            }
             if let Some(call) = self.calls.pop_front() {
                 return Ok(CallbackStep::Call {
                     entry: call.entry,
@@ -1103,6 +1202,9 @@ impl crate::imports::CallbackTask for RuntimeUnloadTask {
             // it down on the next pass.
             loop {
                 let Some(member) = self.cascade.pop() else {
+                    if let Some(modules) = self.catalog.get() {
+                        modules.sync_peb(memory).map_err(ExitReason::MemoryFault)?;
+                    }
                     return Ok(CallbackStep::Return(1));
                 };
                 let Some(modules) = self.catalog.get() else {
@@ -1141,6 +1243,8 @@ pub(crate) fn release_process_modules(
             modules.remove_dynamic(base);
             memory.release_module_image(base);
         }
+        // No guest executes after this terminal cleanup.
+        let _ = modules.sync_peb(memory);
     }
 }
 
@@ -1811,6 +1915,15 @@ mod tests {
     /// and image memory all leave.
     #[test]
     fn refused_attach_detaches_initialized_members_before_teardown() {
+        check_refused_attach(0);
+    }
+
+    #[test]
+    fn phoenix_xvii_batch04_attach_false_ignores_upper_rax_bits() {
+        check_refused_attach(1u64 << 32);
+    }
+
+    fn check_refused_attach(initial_result: u64) {
         use crate::services::modules::{DetachInit, DynamicModuleRegistration};
 
         let mut registry = ImportRegistry::new();
@@ -1868,7 +1981,7 @@ mod tests {
         use crate::imports::CallbackTask;
 
         let mut sequence = Vec::new();
-        let mut result = 0u64;
+        let mut result = initial_result;
         loop {
             match task.resume(result, 0, &mut memory).expect("task steps") {
                 crate::imports::CallbackStep::Call { entry, args } => {
@@ -1900,5 +2013,23 @@ mod tests {
             assert!(modules.detach_init(base).is_none(), "catalog {base:x}");
             assert!(memory.read_u64(base).is_err(), "memory {base:x}");
         }
+    }
+}
+
+#[cfg(test)]
+mod phoenix_runtime_data_rollback {
+    use crate::memory::GuestMemory;
+    #[test]
+    fn snapshot_rollback_restores_locale_cell_allocation_state() {
+        let mut memory = GuestMemory::new();
+        let before = memory.clone();
+        let first = memory.phoenix_locale_id_cell(0).unwrap();
+        memory.write_u64(first, 99).unwrap();
+        memory = before;
+        assert!(memory.read_u64(first).is_err());
+        let new = memory.phoenix_locale_id_cell(0).unwrap();
+        assert_eq!(memory.read_u64(new).unwrap(), 0);
+        assert_eq!(memory.phoenix_locale_id_cell(0).unwrap(), new);
+        assert_ne!(memory.phoenix_locale_id_cell(1).unwrap(), new);
     }
 }

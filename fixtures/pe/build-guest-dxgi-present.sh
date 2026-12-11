@@ -35,11 +35,17 @@ EXPORTS
     RegisterClassExW
     CreateWindowExW
     DefWindowProcW
+    GetClientRect
     MoveWindow
     DestroyWindow
     PostMessageW
     GetMessageW
     DispatchMessageW
+DEF
+cat > d3d11.def <<'DEF'
+LIBRARY d3d11.dll
+EXPORTS
+    D3D11CreateDevice
 DEF
 cat > dxgi.def <<'DEF'
 LIBRARY dxgi.dll
@@ -51,7 +57,7 @@ DEF
     echo 'EXPORTS'
     sed -n 's/^IMPORT u32 \(Xenora[^ (]*\)(.*/    \1/p' "$here/guest-dxgi-present.c"
 } > xenora_graphics.def
-for module in kernel32 user32 dxgi xenora_graphics; do
+for module in kernel32 user32 dxgi d3d11 xenora_graphics; do
     link /lib "/def:$module.def" /machine:x64 "/out:$module.lib"
 done
 shader() {
@@ -67,7 +73,7 @@ arch -arm64 "$clang" --target=x86_64-pc-windows-msvc -O1 -Wall -Wextra -Werror \
     -ffreestanding -fno-builtin -fno-stack-protector -fno-vectorize -fno-slp-vectorize \
     -I. -c "$here/guest-dxgi-present.c" -o guest.obj
 link /entry:entry /subsystem:console /nodefaultlib /timestamp:0 /machine:x64 \
-    /out:guest-dxgi-present.exe guest.obj kernel32.lib user32.lib dxgi.lib xenora_graphics.lib
+    /out:guest-dxgi-present.exe guest.obj kernel32.lib user32.lib dxgi.lib d3d11.lib xenora_graphics.lib
 if "$check"; then
     cmp guest-dxgi-present.exe "$here/guest-dxgi-present.exe"
 else

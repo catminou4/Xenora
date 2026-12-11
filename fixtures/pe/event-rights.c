@@ -18,6 +18,7 @@ typedef u32 (*Worker)(void *);
 #define WAIT_FAILED 0xffffffffu
 #define ERROR_ACCESS_DENIED 5u
 #define ERROR_NOT_SUPPORTED 50u
+#define ERROR_NOACCESS 998u
 #define ERROR_INVALID_PARAMETER 87u
 #define CURRENT_PROCESS (~0ull)
 #define ROUNDS 4u
@@ -73,7 +74,7 @@ void entry(void) {
     CHECK(CreateEventExA((void *)1, 0, 0, EVENT_ALL_ACCESS) == 0);
     CHECK(GetLastError() == ERROR_NOT_SUPPORTED);
     CHECK(CreateEventExW(0, (const unsigned short *)1, 0, EVENT_ALL_ACCESS) == 0);
-    CHECK(GetLastError() == ERROR_NOT_SUPPORTED);
+    CHECK(GetLastError() == ERROR_NOACCESS);
 
     u64 no_rights = CreateEventExA(0, 0, INITIAL_SET, 0);
     CHECK(no_rights != 0);

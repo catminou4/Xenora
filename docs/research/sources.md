@@ -29,6 +29,17 @@ no source file was copied into Xenora from these projects.
 | `ivall/xcl` at `bb9a6b4bfc7632b09f3a633e983c86cd72b0fa8f` | Public reconstruction review only. | License and file-level compatibility would need verification before reuse; no code imported. |
 | AMD RDNA 2 ISA PDF at `https://www.amd.com/content/dam/amd/en/documents/radeon-tech-docs/instruction-set-architectures/rdna2-instruction-set-architecture.pdf` | Requested specification for the graphics research lane. | Unavailable: HTTP/2 internal error, then a timeout with HTTP/1.1. Recorded as an unavailable source and research task. No retries after the explicit stop instruction and no claim based on that PDF. |
 
+The D3D11 desktop guest runtime (#2946) consults [Microsoft Learn D3D11
+interfaces](https://learn.microsoft.com/en-us/windows/win32/api/d3d11/),
+the public [Win32 metadata D3D11
+declarations](https://github.com/microsoft/win32metadata/blob/main/generation/WinSDK/RecompiledIdlHeaders/um/d3d11.h),
+[DXGI declarations](https://github.com/microsoft/win32metadata/blob/main/generation/WinSDK/RecompiledIdlHeaders/shared/dxgi.h),
+[Shader Model 5 assembly](https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/shader-model-5-assembly--directx-hlsl-)
+and the public [Direct3D 11.3 functional specification](https://microsoft.github.io/DirectX-Specs/d3d/archive/D3D11_3_FunctionalSpec.htm).
+These describe desktop ABI, resource, binding, raster and shader semantics.
+The original implementation imports no upstream source files. Console
+hardware behavior remains unknown.
+
 Verification requirements for this ledger:
 
 - Every revision above is an observed public revision on 2026-11-28, not a

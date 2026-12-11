@@ -235,3 +235,20 @@ pub fn decode_archive(input: &[u8]) -> Result<Vec<u8>, DecodeError> {
     output.truncate(total);
     Ok(output)
 }
+
+/// Decode one complete RFC 1950 zlib stream to exactly `decoded_len` bytes.
+/// Native macOS zlib verifies the stream checksum, rejects preset dictionaries,
+/// and must consume the entire input. The extra output byte detects overflow.
+/// Both compressed input and decoded output have hard allocation limits.
+pub fn decode_zlib_exact(input: &[u8], decoded_len: usize) -> Result<Vec<u8>, DecodeError> {
+    const MAX_OUTPUT: usize = 256 * 1024 * 1024;
+    if input.len() > MAX_ARCHIVE_BYTES || decoded_len > MAX_OUTPUT {
+        return Err(DecodeError::SizeLimit);
+    }
+    let mut output = zeroed_bytes(decoded_len + 1)?;
+    if !decode::inflate(input, &mut output, true) {
+        return Err(DecodeError::InvalidChunkData { chunk: 0 });
+    }
+    output.truncate(decoded_len);
+    Ok(output)
+}

@@ -42,6 +42,10 @@ pub fn resolve_api_set_canonical(module: &str) -> &'static str {
 pub fn get_api_sets_for_canonical(canonical: &str) -> &'static [&'static str] {
     match canonical {
         "kernel32.dll" => &[
+            // The core-path set carries the PathCch family; kernelbase.dll is
+            // its implementation module on real Windows, so the catalog maps
+            // those services to kernelbase as a compatibility module.
+            "api-ms-win-core-path-l1-1-0.dll",
             // The heap sets carry the heapapi.h allocation services
             // (HeapAlloc, HeapFree, GetProcessHeap and the obsolete
             // Global/Local allocation family) and forward to kernel32 in the
@@ -95,6 +99,7 @@ pub fn get_api_sets_for_canonical(canonical: &str) -> &'static [&'static str] {
             "api-ms-win-core-rtlsupport-l1-2-1.dll",
             "api-ms-win-core-rtlsupport-l1-2-2.dll",
             "api-ms-win-core-psapi-l1-1-0.dll",
+            "api-ms-win-core-psapi-ansi-l1-1-0.dll",
             "api-ms-win-core-psapi-obsolete-l1-1-0.dll",
             "api-ms-win-core-file-l1-1-0.dll",
             "api-ms-win-core-file-l2-1-0.dll",
@@ -107,6 +112,12 @@ pub fn get_api_sets_for_canonical(canonical: &str) -> &'static [&'static str] {
             "api-ms-win-core-string-obsolete-l1-1-0.dll",
             "api-ms-win-core-localization-l1-2-0.dll",
             "api-ms-win-core-localization-l1-2-3.dll",
+            // Public Win32 API-set contracts for NLS and Unicode normalization.
+            // https://learn.microsoft.com/en-us/uwp/win32-and-com/win32-apis
+            "api-ms-win-core-localization-l1-2-1.dll",
+            "api-ms-win-core-localization-l1-2-2.dll",
+            "api-ms-win-core-localization-l2-1-0.dll",
+            "api-ms-win-core-normalization-l1-1-0.dll",
             "api-ms-win-core-console-l1-1-0.dll",
             "api-ms-win-core-console-l1-2-0.dll",
             "api-ms-win-core-console-l2-1-0.dll",
@@ -116,6 +127,9 @@ pub fn get_api_sets_for_canonical(canonical: &str) -> &'static [&'static str] {
             "api-ms-win-core-handle-l1-1-0.dll",
             "api-ms-win-core-interlocked-l1-1-0.dll",
             "api-ms-win-core-fibers-l1-1-0.dll",
+            "api-ms-win-core-threadpool-legacy-l1-1-0.dll",
+            "api-ms-win-core-threadpool-l1-1-0.dll",
+            "api-ms-win-core-threadpool-l1-2-0.dll",
             "api-ms-win-core-datetime-l1-1-1.dll",
             "api-ms-win-core-timezone-l1-1-0.dll",
             "api-ms-win-core-realtime-l1-1-0.dll",
@@ -156,8 +170,11 @@ pub fn get_api_sets_for_canonical(canonical: &str) -> &'static [&'static str] {
         ],
         // PSAPI's unprefixed exports share these API-set module names with
         // kernel32's K32-prefixed exports. Individual aliases remain explicit.
+        // The ANSI set carries the narrow module-name exports; Microsoft's
+        // "Windows API sets" page lists it beside the supported PSAPI set.
         "psapi.dll" => &[
             "api-ms-win-core-psapi-l1-1-0.dll",
+            "api-ms-win-core-psapi-ansi-l1-1-0.dll",
             "api-ms-win-core-psapi-obsolete-l1-1-0.dll",
         ],
         "advapi32.dll" => &[
@@ -197,6 +214,8 @@ pub fn get_compat_modules_for_canonical(canonical: &str) -> &'static [&'static s
     match canonical {
         "ucrtbase.dll" => &["msvcrt.dll"],
         "combase.dll" => &["ole32.dll"],
+        // Explicit Xenora SSPI compatibility aliases for registered TLS entries.
+        "secur32.dll" => &["schannel.dll", "sspicli.dll"],
         // kernelbase.dll is the modern implementation module: on real Windows
         // it genuinely exports the entry points kernel32 forwards, so serving
         // it with the same implementation is exact, not an approximation.

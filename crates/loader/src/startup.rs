@@ -468,6 +468,28 @@ fn run_startup_with(
         layout.tls_base,
         stack_base,
     )?;
+    let name = imports
+        .process_state
+        .as_ref()
+        .map(|state| state.spawn_image_name())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "program.exe".to_owned());
+    crate::peb::initialize(
+        memory,
+        imports.process_state.as_deref(),
+        teb_base,
+        vec![crate::peb::LoaderModule {
+            name,
+            base: layout.image_base,
+            size: pe.size_of_image,
+            entry: image.entry_point,
+            dll: false,
+            references: u32::MAX,
+            initialized: None,
+            disable_threads: false,
+            static_tls: tls.is_some(),
+        }],
+    )?;
     #[cfg(test)]
     stage_finished(StartupStage::SetupTls);
     let bound_imports = imports.bind_imports(pe, bytes, layout.image_base, memory)?;

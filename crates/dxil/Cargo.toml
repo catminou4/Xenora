@@ -1,0 +1,26 @@
+[package]
+name = "xenora-dxil"
+description = "Bounded public LLVM DXIL shader decoding and native Metal lowering"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+gpu-tests = []
+
+[dependencies]
+xenora-dxbc = { path = "../dxbc" }
+
+[dev-dependencies]
+xenora-metal = { path = "../metal" }
+xenora-ref = { path = "../ref" }
+xenora-texture = { path = "../texture" }
+
+[[test]]
+name = "native_metal"
+path = "tests/native_metal.rs"
+required-features = ["gpu-tests"]

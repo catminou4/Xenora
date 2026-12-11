@@ -4,6 +4,7 @@
 //! resolve at once blocks the guest thread if a scheduler is attached, and is
 //! unsupported otherwise.
 
+use super::session_namespace::{NamedObject, read_name};
 use super::threads::{Pending, PendingWait};
 use super::{
     ERROR_ACCESS_DENIED, ERROR_INVALID_HANDLE, ERROR_INVALID_PARAMETER, ERROR_NOACCESS,
@@ -11,7 +12,7 @@ use super::{
 };
 use crate::cpu::ExitReason;
 use crate::memory::{GuestMemory, MemoryError};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex};
 
 const CREATE_EVENT_MANUAL_RESET: u32 = 0x0001;
 const CREATE_EVENT_INITIAL_SET: u32 = 0x0002;
@@ -27,9 +28,7 @@ const WAIT_ABANDONED_0: u64 = 0x80;
 
 const SEMAPHORE_ALL_ACCESS: u32 = 0x001f_0003;
 const SEMAPHORE_MODIFY_STATE: u32 = 2;
-const MAX_SEMAPHORE_NAME_UNITS: usize = 260;
 const ERROR_FILE_NOT_FOUND: u32 = 2;
-const ERROR_INVALID_NAME: u32 = 123;
 const ERROR_ALREADY_EXISTS: u32 = 183;
 const ERROR_TOO_MANY_POSTS: u32 = 298;
 
@@ -47,29 +46,26 @@ pub(super) enum Waitable {
         maximum: i32,
         name: Option<SemaphoreName>,
     },
-    /// Owned by a guest TEB; the owner may acquire it recursively.
+    /// Owned by a process and guest TEB; the owner may acquire it recursively.
     Mutex {
-        owner: Option<u64>,
+        owner: Option<(u32, u64)>,
         recursion: u32,
         /// The owner ended without releasing it.
         abandoned: bool,
+        name: Option<SemaphoreName>,
     },
     /// Signaled for good once the guest thread has ended.
     Thread {
         id: u32,
         exit_code: Option<u32>,
+        /// The original guest entry address remains valid as metadata until
+        /// the last handle closes, after the thread's stack and TEB retire.
+        start_address: u64,
     },
 }
 
-pub(super) struct SemaphoreName {
-    // Spawned guests share the backing object table. Their namespaces are
-    // distinct, and a weak reference does not keep an ended guest alive.
-    owner: Weak<ServicesState>,
-    text: String,
-}
-
 impl Waitable {
-    fn is_ready(&self, teb: u64) -> bool {
+    pub(super) fn is_ready(&self, teb: (u32, u64)) -> bool {
         match self {
             Self::Event { signaled, .. } => *signaled,
             Self::Semaphore { count, .. } => *count > 0,
@@ -79,7 +75,7 @@ impl Waitable {
     }
 
     /// Take the signal; true if it was an abandoned mutex.
-    fn consume(&mut self, teb: u64) -> bool {
+    pub(super) fn consume(&mut self, teb: (u32, u64)) -> bool {
         match self {
             Self::Event {
                 manual_reset,
@@ -90,6 +86,7 @@ impl Waitable {
                 owner,
                 recursion,
                 abandoned,
+                ..
             } => {
                 *owner = Some(teb);
                 *recursion += 1;
@@ -141,82 +138,168 @@ fn insert_waitable_handle(
     Ok(handle)
 }
 
-fn read_semaphore_name(memory: &GuestMemory, address: u64, wide: bool) -> Result<String, u32> {
-    // A narrow guest string uses the console's UTF-8 code page. Three bytes
-    // per UTF-16 unit cover every valid UTF-8 name within the wide limit.
-    let (limit, unit_size) = if wide {
-        (MAX_SEMAPHORE_NAME_UNITS, 2)
-    } else {
-        (MAX_SEMAPHORE_NAME_UNITS * 3, 1)
-    };
-    let mut units = Vec::new();
-    for index in 0..=limit {
-        let at = address
-            .checked_add(index as u64 * unit_size)
-            .ok_or(ERROR_NOACCESS)?;
-        let unit = if wide {
-            memory.read_u16(at)
-        } else {
-            memory.read_u8(at).map(u16::from)
-        }
-        .map_err(|_| ERROR_NOACCESS)?;
-        if unit != 0 {
-            units.push(unit);
-            continue;
-        }
-        let name = if wide {
-            String::from_utf16(&units).map_err(|_| ERROR_INVALID_NAME)?
-        } else {
-            let bytes = units.into_iter().map(|unit| unit as u8).collect();
-            String::from_utf8(bytes).map_err(|_| ERROR_INVALID_NAME)?
-        };
-        if name.is_empty() || name.encode_utf16().count() > MAX_SEMAPHORE_NAME_UNITS {
-            return Err(ERROR_INVALID_NAME);
-        }
-        if name.contains('\\') {
-            return Err(ERROR_NOT_SUPPORTED);
-        }
-        return Ok(name);
-    }
-    Err(ERROR_INVALID_NAME)
+fn owner_key(state: &ServicesState, teb: u64) -> (u32, u64) {
+    (state.process_id, teb)
 }
 
-fn find_semaphore(
-    objects: &ObjectState,
-    owner: &ServicesState,
-    name: &str,
-) -> Option<Arc<Mutex<Waitable>>> {
-    // Search only the bounded handle table. A blocked wait can retain the
-    // object after its last handle closes, but cannot keep its name available.
-    objects.handles.values().find_map(|object| {
-        let GuestObject::Waitable { state, .. } = object else {
-            return None;
-        };
-        let waitable = state.lock().expect("guest waitable state");
-        match &*waitable {
-            Waitable::Semaphore {
-                name: Some(existing),
-                ..
-            } if std::ptr::eq(existing.owner.as_ptr(), owner) && existing.text == name => {
-                Some(Arc::clone(state))
-            }
-            _ => None,
-        }
-    })
-}
-
-fn insert_mutex(
+fn insert_named_waitable(
     state: &ServicesState,
+    memory: &GuestMemory,
     teb: u64,
-    initial_owner: bool,
+    name: u64,
+    wide: bool,
+    object: Waitable,
     access: u32,
 ) -> Result<u64, ExitReason> {
-    let object = Waitable::Mutex {
-        owner: initial_owner.then_some(teb),
-        recursion: u32::from(initial_owner),
-        abandoned: false,
+    create_named_waitable(state, memory, teb, name, wide, object, access, true)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn create_named_waitable(
+    state: &ServicesState,
+    memory: &GuestMemory,
+    teb: u64,
+    name: u64,
+    wide: bool,
+    object: Waitable,
+    access: u32,
+    valid: bool,
+) -> Result<u64, ExitReason> {
+    if name == 0 {
+        if !valid {
+            return state.fail(teb, ERROR_INVALID_PARAMETER, 0);
+        }
+        return insert_waitable(state, teb, object, access);
+    }
+    // The witness namespace contract: the unprefixed namespace is Local,
+    // its explicit prefix aliases it, and Global or nested separators are
+    // outside the modeled namespace — read_waitable_name carries exactly
+    // that surface, unlike the session map reader which admits a global key.
+    let name = match read_waitable_name(memory, name, wide, true) {
+        Ok(name) => name,
+        Err(error) => return state.fail(teb, error, 0),
     };
-    insert_waitable(state, teb, object, access)
+    let mut named = state.session.named.lock().expect("session namespace");
+    let mut objects = state.objects.lock().expect("guest object state");
+    if let Some(existing) = named.get(&name) {
+        let NamedObject::Waitable(existing) = existing else {
+            return state.fail(teb, ERROR_INVALID_HANDLE, 0);
+        };
+        if let Some(existing) = existing.upgrade() {
+            if std::mem::discriminant(&*existing.lock().expect("guest waitable state"))
+                != std::mem::discriminant(&object)
+            {
+                return state.fail(teb, ERROR_INVALID_HANDLE, 0);
+            }
+            let handle = insert_waitable_handle(&mut objects, state, teb, existing, access)?;
+            if handle != 0 {
+                state.set_last_error(teb, ERROR_ALREADY_EXISTS);
+            }
+            return Ok(handle);
+        }
+    }
+    // Paging-file mappings created through the batch203 surface live in the
+    // object-state table rather than the session namespace, but the guest
+    // namespace is one: a waitable may not take a live mapping's name.
+    if super::file_mapping::named_mapping203(&objects, state, &name).is_some() {
+        return state.fail(teb, ERROR_INVALID_HANDLE, 0);
+    }
+    if !valid {
+        return state.fail(teb, ERROR_INVALID_PARAMETER, 0);
+    }
+    let tag = Some(SemaphoreName {
+        owner: state.process_id,
+        text: name.clone(),
+    });
+    let object = match object {
+        Waitable::Mutex {
+            owner,
+            recursion,
+            abandoned,
+            ..
+        } => Waitable::Mutex {
+            owner,
+            recursion,
+            abandoned,
+            name: tag.clone(),
+        },
+        Waitable::Semaphore { count, maximum, .. } => Waitable::Semaphore {
+            count,
+            maximum,
+            name: tag,
+        },
+        other => other,
+    };
+    let object = Arc::new(Mutex::new(object));
+    if let Err(error) = named.insert(name, NamedObject::Waitable(Arc::downgrade(&object))) {
+        return state.fail(teb, error, 0);
+    }
+    let handle = insert_waitable_handle(&mut objects, state, teb, object, access)?;
+    if handle != 0 {
+        state.set_last_error(teb, 0);
+    }
+    Ok(handle)
+}
+
+#[derive(Clone, Copy)]
+enum WaitableType {
+    Event,
+    Mutex,
+    Semaphore,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn open_named_waitable(
+    state: &ServicesState,
+    memory: &GuestMemory,
+    teb: u64,
+    access: u64,
+    inherit: u64,
+    name: u64,
+    wide: bool,
+    kind: WaitableType,
+) -> Result<u64, ExitReason> {
+    let access = access as u32;
+    let allowed = match kind {
+        WaitableType::Event => EVENT_ALL_ACCESS,
+        WaitableType::Mutex => MUTEX_ALL_ACCESS,
+        WaitableType::Semaphore => SEMAPHORE_ALL_ACCESS,
+    };
+    if inherit != 0 || access & !allowed != 0 {
+        return state.fail(teb, ERROR_NOT_SUPPORTED, 0);
+    }
+    if name == 0 {
+        return state.fail(teb, ERROR_INVALID_NAME, 0);
+    }
+    // The witness namespace contract: the unprefixed namespace is Local,
+    // its explicit prefix aliases it, and Global or nested separators are
+    // outside the modeled namespace — read_waitable_name carries exactly
+    // that surface, unlike the session map reader which admits a global key.
+    let name = match read_waitable_name(memory, name, wide, true) {
+        Ok(name) => name,
+        Err(error) => return state.fail(teb, error, 0),
+    };
+    let mut named = state.session.named.lock().expect("session namespace");
+    let Some(existing) = named.get(&name) else {
+        return state.fail(teb, ERROR_FILE_NOT_FOUND, 0);
+    };
+    let NamedObject::Waitable(existing) = existing else {
+        return state.fail(teb, ERROR_INVALID_HANDLE, 0);
+    };
+    let Some(existing) = existing.upgrade() else {
+        return state.fail(teb, ERROR_FILE_NOT_FOUND, 0);
+    };
+    let correct_type = matches!(
+        (kind, &*existing.lock().expect("guest waitable state")),
+        (WaitableType::Event, Waitable::Event { .. })
+            | (WaitableType::Mutex, Waitable::Mutex { .. })
+            | (WaitableType::Semaphore, Waitable::Semaphore { .. })
+    );
+    if !correct_type {
+        return state.fail(teb, ERROR_INVALID_HANDLE, 0);
+    }
+    let mut objects = state.objects.lock().expect("guest object state");
+    insert_waitable_handle(&mut objects, state, teb, existing, access)
 }
 
 /// `WaitForSingleObject`/`WaitForSingleObjectEx`: park the caller until the
@@ -239,6 +322,22 @@ pub(super) fn wait_for_single(
         return state.fail(teb, ERROR_NOT_SUPPORTED, WAIT_FAILED as u32);
     }
     run_pending_children_for_wait(state, &[handle], memory);
+    if timeout != 0 {
+        if let Err(error) = state
+            .graphics
+            .lock()
+            .expect("guest graphics state")
+            .wait_for_native_fence_event(
+                handle,
+                std::time::Duration::from_millis(u64::from(timeout.min(1_000))),
+            )
+        {
+            if std::env::var_os("XENORA_MODULE_TRACE").is_some() {
+                eprintln!("[graphics-fence-wait] {error:?}");
+            }
+            return state.fail(teb, ERROR_NOT_SUPPORTED, WAIT_FAILED as u32);
+        }
+    }
     wait_for_objects(state, teb, &[handle], false, timeout).map(|value| value as u32)
 }
 
@@ -298,7 +397,7 @@ pub(super) fn wait_for_multiple(
     wait_for_objects(state, teb, handles, all != 0, timeout).map(|value| value as u32)
 }
 
-fn waitable_for_handle(
+pub(super) fn waitable_for_handle(
     object: Option<&GuestObject>,
     handle: u64,
 ) -> Result<&Arc<Mutex<Waitable>>, u32> {
@@ -330,11 +429,14 @@ fn signal_and_wait(
         let Some(GuestObject::Waitable {
             state: signal,
             access,
-        }) = objects.handles.get(&signal_handle)
+        }) = objects.owned_handle(signal_handle, state.process_id)
         else {
             return state.fail(teb, ERROR_INVALID_HANDLE, WAIT_FAILED);
         };
-        let wait = match waitable_for_handle(objects.handles.get(&wait_handle), wait_handle) {
+        let wait = match waitable_for_handle(
+            objects.owned_handle(wait_handle, state.process_id),
+            wait_handle,
+        ) {
             Ok(wait) => wait,
             Err(error) => return state.fail(teb, error, WAIT_FAILED),
         };
@@ -343,7 +445,7 @@ fn signal_and_wait(
     let wake = match signal_waitable(
         &mut signal.lock().expect("guest waitable state"),
         access,
-        teb,
+        owner_key(state, teb),
     ) {
         Ok(wake) => wake,
         Err(error) => return state.fail(teb, error, WAIT_FAILED),
@@ -356,7 +458,7 @@ fn signal_and_wait(
     wait_for_resolved_objects(state, teb, &[&wait], false, timeout)
 }
 
-fn signal_waitable(object: &mut Waitable, access: u32, teb: u64) -> Result<bool, u32> {
+fn signal_waitable(object: &mut Waitable, access: u32, teb: (u32, u64)) -> Result<bool, u32> {
     match object {
         Waitable::Event { signaled, .. } => {
             if access & EVENT_MODIFY_STATE == 0 {
@@ -405,7 +507,7 @@ pub(super) fn run_pending_children_for_wait(
     for handle in handles {
         let process_id = {
             let objects = state.objects.lock().expect("guest object state");
-            match objects.handles.get(handle) {
+            match objects.owned_handle(*handle, state.process_id) {
                 Some(GuestObject::ChildProcess(process)) => Some(process.id),
                 _ => None,
             }
@@ -423,6 +525,7 @@ pub(super) fn wait_for_objects(
     all: bool,
     timeout: u32,
 ) -> Result<u64, ExitReason> {
+    poll_graphics_fence_events(state);
     // The object table remains locked through validation and consumption.
     let objects = state.objects.lock().expect("guest object state");
     let mut waitables: Vec<&Arc<Mutex<Waitable>>> = Vec::with_capacity(handles.len());
@@ -430,10 +533,11 @@ pub(super) fn wait_for_objects(
         if handles[..index].contains(handle) {
             return state.fail(teb, ERROR_INVALID_PARAMETER, WAIT_FAILED);
         }
-        let event = match waitable_for_handle(objects.handles.get(handle), *handle) {
-            Ok(event) => event,
-            Err(error) => return state.fail(teb, error, WAIT_FAILED),
-        };
+        let event =
+            match waitable_for_handle(objects.owned_handle(*handle, state.process_id), *handle) {
+                Ok(event) => event,
+                Err(error) => return state.fail(teb, error, WAIT_FAILED),
+            };
         if all
             && waitables
                 .iter()
@@ -453,7 +557,7 @@ fn wait_for_resolved_objects(
     all: bool,
     timeout: u32,
 ) -> Result<u64, ExitReason> {
-    if let Some(result) = try_satisfy(waitables, all, teb) {
+    if let Some(result) = try_satisfy(waitables, all, owner_key(state, teb)) {
         return result;
     }
     if timeout == 0 {
@@ -482,6 +586,7 @@ fn wait_for_resolved_objects(
 /// directly after a signal, so an object found signaled once the deadline has
 /// passed was signaled too late and is left alone.
 pub(super) fn resume_wait(state: &ServicesState, teb: u64) -> Option<Result<u64, ExitReason>> {
+    poll_graphics_fence_events(state);
     let mut table = state.threads.lock().expect("guest thread table");
     let Some(Pending::Objects(pending)) = table.waits.get(&teb) else {
         return None;
@@ -493,7 +598,7 @@ pub(super) fn resume_wait(state: &ServicesState, teb: u64) -> Option<Result<u64,
         Some(Ok(WAIT_TIMEOUT))
     } else {
         let objects: Vec<&Arc<Mutex<Waitable>>> = pending.objects.iter().collect();
-        try_satisfy(&objects, pending.all, teb)
+        try_satisfy(&objects, pending.all, owner_key(state, teb))
     };
     if result.is_some() {
         table.waits.remove(&teb);
@@ -505,7 +610,7 @@ pub(super) fn resume_wait(state: &ServicesState, teb: u64) -> Option<Result<u64,
 fn try_satisfy(
     waitables: &[&Arc<Mutex<Waitable>>],
     all: bool,
-    teb: u64,
+    teb: (u32, u64),
 ) -> Option<Result<u64, ExitReason>> {
     let mut ready = Vec::with_capacity(waitables.len());
     for (index, object) in waitables.iter().enumerate() {
@@ -544,6 +649,14 @@ fn try_satisfy(
 impl ServicesState {
     /// Release every mutex owned by a guest thread that has ended.
     pub(super) fn abandon_mutexes(&self, teb: u64) {
+        self.abandon_owned_mutexes(Some(teb));
+    }
+
+    pub(super) fn abandon_process_mutexes(&self) {
+        self.abandon_owned_mutexes(None);
+    }
+
+    fn abandon_owned_mutexes(&self, teb: Option<u64>) {
         let objects = self.objects.lock().expect("guest object state");
         let table = self.threads.lock().expect("guest thread table");
         let handles = objects.handles.values().filter_map(|object| match object {
@@ -560,10 +673,14 @@ impl ServicesState {
                 owner,
                 recursion,
                 abandoned,
+                ..
             } = &mut *object.lock().expect("guest waitable state")
-                && *owner == Some(teb)
+                && owner.is_some_and(|(process, thread)| {
+                    process == self.process_id && teb.is_none_or(|teb| thread == teb)
+                })
             {
                 (*owner, *recursion, *abandoned) = (None, 0, true);
+                self.hooks.signal();
             }
         }
     }
@@ -610,7 +727,13 @@ pub(super) fn create_semaphore_ex_typed(
     flags: u64,
     access: u64,
 ) -> Result<u64, ExitReason> {
-    if flags != 0 {
+    if std::env::var_os("XENORA_SEMAPHORE_TRACE").is_some() {
+        eprintln!(
+            "[semaphore-ex] attributes={:#x} count={} maximum={} name={:#x} flags_raw={:#x} flags32={:#x} access={:#x}",
+            attributes, count, maximum, name, flags, flags as u32, access
+        );
+    }
+    if (flags as u32) != 0 {
         return state.fail(teb, ERROR_INVALID_PARAMETER, 0);
     }
     create_semaphore_inner(
@@ -654,44 +777,24 @@ fn create_semaphore_inner(
     if attributes != 0 || access & !SEMAPHORE_ALL_ACCESS != 0 {
         return state.fail(teb, ERROR_NOT_SUPPORTED, 0);
     }
-    let name = match name {
-        0 => None,
-        address => match read_semaphore_name(memory, address, wide) {
-            Ok(text) => Some(text),
-            Err(error) => return state.fail(teb, error, 0),
+    create_named_waitable(
+        state,
+        memory,
+        teb,
+        name,
+        wide,
+        Waitable::Semaphore {
+            count,
+            maximum,
+            name: None,
         },
-    };
-    let mut objects = state.objects.lock().expect("guest object state");
-    if let Some(text) = &name
-        && let Some(object) = find_semaphore(&objects, state, text)
-    {
-        let handle = insert_waitable_handle(&mut objects, state, teb, object, access)?;
-        if handle != 0 {
-            state.set_last_error(teb, ERROR_ALREADY_EXISTS);
-        }
-        return Ok(handle);
-    }
-    if maximum <= 0 || count < 0 || count > maximum {
-        return state.fail(teb, ERROR_INVALID_PARAMETER, 0);
-    }
-    let named = name.is_some();
-    let object = Arc::new(Mutex::new(Waitable::Semaphore {
-        count,
-        maximum,
-        name: name.map(|text| SemaphoreName {
-            owner: Arc::downgrade(state),
-            text,
-        }),
-    }));
-    let handle = insert_waitable_handle(&mut objects, state, teb, object, access)?;
-    if named && handle != 0 {
-        state.set_last_error(teb, 0);
-    }
-    Ok(handle)
+        access,
+        maximum > 0 && count >= 0 && count <= maximum,
+    )
 }
 
 pub(super) fn open_semaphore_typed(
-    state: &Arc<ServicesState>,
+    state: &ServicesState,
     memory: &GuestMemory,
     teb: u64,
     access: u64,
@@ -699,22 +802,58 @@ pub(super) fn open_semaphore_typed(
     name: u64,
     wide: bool,
 ) -> Result<u64, ExitReason> {
-    let access = access as u32;
-    if inherit != 0 || access & !SEMAPHORE_ALL_ACCESS != 0 {
-        return state.fail(teb, ERROR_NOT_SUPPORTED, 0);
-    }
-    if name == 0 {
-        return state.fail(teb, ERROR_INVALID_NAME, 0);
-    }
-    let text = match read_semaphore_name(memory, name, wide) {
-        Ok(name) => name,
-        Err(error) => return state.fail(teb, error, 0),
-    };
-    let mut objects = state.objects.lock().expect("guest object state");
-    let Some(object) = find_semaphore(&objects, state, &text) else {
-        return state.fail(teb, ERROR_FILE_NOT_FOUND, 0);
-    };
-    insert_waitable_handle(&mut objects, state, teb, object, access)
+    open_named_waitable(
+        state,
+        memory,
+        teb,
+        access,
+        inherit,
+        name,
+        wide,
+        WaitableType::Semaphore,
+    )
+}
+
+pub(super) fn open_event_typed(
+    state: &ServicesState,
+    memory: &GuestMemory,
+    teb: u64,
+    access: u64,
+    inherit: u64,
+    name: u64,
+    wide: bool,
+) -> Result<u64, ExitReason> {
+    open_named_waitable(
+        state,
+        memory,
+        teb,
+        access,
+        inherit,
+        name,
+        wide,
+        WaitableType::Event,
+    )
+}
+
+pub(super) fn open_mutex_typed(
+    state: &ServicesState,
+    memory: &GuestMemory,
+    teb: u64,
+    access: u64,
+    inherit: u64,
+    name: u64,
+    wide: bool,
+) -> Result<u64, ExitReason> {
+    open_named_waitable(
+        state,
+        memory,
+        teb,
+        access,
+        inherit,
+        name,
+        wide,
+        WaitableType::Mutex,
+    )
 }
 
 pub(super) fn release_semaphore_typed(
@@ -732,7 +871,7 @@ pub(super) fn release_semaphore_typed(
     let Some(GuestObject::Waitable {
         state: waitable,
         access,
-    }) = objects.handles.get(&handle)
+    }) = objects.owned_handle(handle, state.process_id)
     else {
         return state.fail(teb, ERROR_INVALID_HANDLE, 0);
     };
@@ -754,20 +893,26 @@ pub(super) fn release_semaphore_typed(
     Ok(1)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn create_event_typed(
     state: &ServicesState,
+    memory: &GuestMemory,
     teb: u64,
     attributes: u64,
     manual_reset: u64,
     signaled: u64,
     name: u64,
+    wide: bool,
 ) -> Result<u64, ExitReason> {
-    if attributes != 0 || name != 0 {
+    if attributes != 0 {
         return state.fail(teb, ERROR_NOT_SUPPORTED, 0);
     }
-    insert_waitable(
+    insert_named_waitable(
         state,
+        memory,
         teb,
+        name,
+        wide,
         Waitable::Event {
             manual_reset: manual_reset as u32 != 0,
             signaled: signaled as u32 != 0,
@@ -776,25 +921,31 @@ pub(super) fn create_event_typed(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn create_event_ex_typed(
     state: &ServicesState,
+    memory: &GuestMemory,
     teb: u64,
     attributes: u64,
     name: u64,
     flags: u64,
     access: u64,
+    wide: bool,
 ) -> Result<u64, ExitReason> {
     let flags = flags as u32;
     let access = access as u32;
-    if attributes != 0 || name != 0 || access & !EVENT_ALL_ACCESS != 0 {
+    if attributes != 0 || access & !EVENT_ALL_ACCESS != 0 {
         return state.fail(teb, ERROR_NOT_SUPPORTED, 0);
     }
     if flags & !(CREATE_EVENT_MANUAL_RESET | CREATE_EVENT_INITIAL_SET) != 0 {
         return state.fail(teb, ERROR_INVALID_PARAMETER, 0);
     }
-    insert_waitable(
+    insert_named_waitable(
         state,
+        memory,
         teb,
+        name,
+        wide,
         Waitable::Event {
             manual_reset: flags & CREATE_EVENT_MANUAL_RESET != 0,
             signaled: flags & CREATE_EVENT_INITIAL_SET != 0,
@@ -813,7 +964,7 @@ pub(super) fn set_or_reset_event_typed(
     let Some(GuestObject::Waitable {
         state: event,
         access,
-    }) = objects.handles.get(&handle)
+    }) = objects.owned_handle(handle, state.process_id)
     else {
         return state.fail(teb, ERROR_INVALID_HANDLE, 0);
     };
@@ -897,7 +1048,7 @@ pub(super) fn resolve_event_handle(state: &ServicesState, handle: u64) -> Result
     let Some(GuestObject::Waitable {
         state: object,
         access,
-    }) = objects.handles.get(&handle)
+    }) = objects.owned_handle(handle, state.process_id)
     else {
         return Err(ERROR_INVALID_HANDLE);
     };
@@ -978,31 +1129,51 @@ impl DxgiLatencySignal {
 /// Remove one runtime-owned handle. Used when a queue releases its error
 /// event; an already closed guest handle is not an error.
 pub(super) fn remove_runtime_handle(state: &ServicesState, handle: u64) {
-    state
-        .objects
-        .lock()
-        .expect("guest object state")
-        .handles
-        .remove(&handle);
+    let mut objects = state.objects.lock().expect("guest object state");
+    if objects.owned_handle(handle, state.process_id).is_some() {
+        objects.handles.remove(&handle);
+    }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn create_mutex_ex_typed(
     state: &ServicesState,
+    memory: &GuestMemory,
     teb: u64,
     attributes: u64,
     name: u64,
     flags: u64,
     access: u64,
+    wide: bool,
 ) -> Result<u64, ExitReason> {
     let flags = flags as u32;
     let access = access as u32;
-    if attributes != 0 || name != 0 || access & !MUTEX_ALL_ACCESS != 0 {
+    if std::env::var_os("XENORA_MUTEX_TRACE").is_some() {
+        eprintln!(
+            "[mutex-ex] attributes={attributes:#x} name={name:#x} flags={flags:#x} access={access:#x} wide={wide}"
+        );
+    }
+    if attributes != 0 || access & !MUTEX_ALL_ACCESS != 0 {
         return state.fail(teb, ERROR_NOT_SUPPORTED, 0);
     }
     if flags & !CREATE_MUTEX_INITIAL_OWNER != 0 {
         return state.fail(teb, ERROR_INVALID_PARAMETER, 0);
     }
-    insert_mutex(state, teb, flags & CREATE_MUTEX_INITIAL_OWNER != 0, access)
+    let owned = flags & CREATE_MUTEX_INITIAL_OWNER != 0;
+    insert_named_waitable(
+        state,
+        memory,
+        teb,
+        name,
+        wide,
+        Waitable::Mutex {
+            owner: owned.then_some(owner_key(state, teb)),
+            recursion: u32::from(owned),
+            abandoned: false,
+            name: None,
+        },
+        access,
+    )
 }
 
 pub(super) fn release_mutex_typed(
@@ -1013,7 +1184,7 @@ pub(super) fn release_mutex_typed(
     let objects = state.objects.lock().expect("guest object state");
     let Some(GuestObject::Waitable {
         state: waitable, ..
-    }) = objects.handles.get(&handle)
+    }) = objects.owned_handle(handle, state.process_id)
     else {
         return state.fail(teb, ERROR_INVALID_HANDLE, 0);
     };
@@ -1024,7 +1195,7 @@ pub(super) fn release_mutex_typed(
     else {
         return state.fail(teb, ERROR_INVALID_HANDLE, 0);
     };
-    if *owner != Some(teb) {
+    if *owner != Some(owner_key(state, teb)) {
         return state.fail(teb, ERROR_NOT_OWNER, 0);
     }
     *recursion -= 1;
@@ -1035,17 +1206,50 @@ pub(super) fn release_mutex_typed(
     Ok(1)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn create_mutex_typed(
     state: &ServicesState,
+    memory: &GuestMemory,
     teb: u64,
     attributes: u64,
     initial_owner: u64,
     name: u64,
+    wide: bool,
 ) -> Result<u64, ExitReason> {
-    if attributes != 0 || name != 0 {
+    if attributes != 0 {
         return state.fail(teb, ERROR_NOT_SUPPORTED, 0);
     }
-    insert_mutex(state, teb, initial_owner as u32 != 0, MUTEX_ALL_ACCESS)
+    let owned = initial_owner as u32 != 0;
+    insert_named_waitable(
+        state,
+        memory,
+        teb,
+        name,
+        wide,
+        Waitable::Mutex {
+            owner: owned.then_some(owner_key(state, teb)),
+            recursion: u32::from(owned),
+            abandoned: false,
+            name: None,
+        },
+        MUTEX_ALL_ACCESS,
+    )
+}
+
+/// Signal a guest event object by handle, for subsystems (D3D12 fences)
+/// that complete waits outside the syscall layer. Unknown handles are
+/// ignored, matching a fence that outlives its event.
+pub(super) fn set_event(state: &ServicesState, handle: u64) {
+    let objects = state.objects.lock().expect("guest object state");
+    if let Some(GuestObject::Waitable { state: event, .. }) =
+        objects.owned_handle(handle, state.process_id)
+        && let Ok(mut waitable) = event.lock()
+        && let Waitable::Event { signaled, .. } = &mut *waitable
+    {
+        *signaled = true;
+        drop(waitable);
+        state.hooks.signal();
+    }
 }
 
 #[cfg(test)]
@@ -1054,27 +1258,403 @@ mod tests {
     use crate::services::MockClock;
 
     #[test]
-    fn semaphore_names_follow_process_and_live_handles() {
+    fn named_semaphore_follows_session_and_live_objects() {
         let parent = Arc::new(ServicesState::new(Arc::new(MockClock::new(0))));
         let child = parent.child_for_spawn();
-        assert!(Arc::ptr_eq(&parent.objects, &child.objects));
-        let name = "SharedTable";
+        assert!(Arc::ptr_eq(&parent.session, &child.session));
         let object = Arc::new(Mutex::new(Waitable::Semaphore {
             count: 1,
-            maximum: 1,
-            name: Some(SemaphoreName {
-                owner: Arc::downgrade(&parent),
-                text: name.into(),
-            }),
+            maximum: 2,
+            name: None,
         }));
-        let mut objects = parent.objects.lock().unwrap();
-        let handle =
-            insert_waitable_handle(&mut objects, &parent, 0, object.clone(), SYNCHRONIZE).unwrap();
-        assert!(find_semaphore(&objects, &parent, name).is_some());
-        assert!(find_semaphore(&objects, &child, name).is_none());
-        objects.handles.remove(&handle).unwrap();
-        assert!(find_semaphore(&objects, &parent, name).is_none());
-        // A retained pending wait can still see the old object.
-        assert!(object.lock().unwrap().is_ready(0));
+        let mut names = parent.session.named.lock().unwrap();
+        names
+            .insert(
+                "SharedTable".into(),
+                NamedObject::Waitable(Arc::downgrade(&object)),
+            )
+            .unwrap();
+        assert!(names.get("SharedTable").is_some());
+        assert!(object.lock().unwrap().is_ready(owner_key(&parent, 0)));
+        drop(object);
+        assert!(names.get("SharedTable").is_none());
+        assert_ne!(owner_key(&child, 0), owner_key(&parent, 0));
     }
+    #[test]
+    fn child_opens_shared_waitables_and_mutex_ownership_is_process_specific() {
+        let parent = Arc::new(ServicesState::new(Arc::new(MockClock::new(0))));
+        let child = parent.child_for_spawn();
+        let mut memory = GuestMemory::new();
+        memory
+            .map_region(0x1000, 4096, crate::memory::MemoryPermissions::READ_WRITE)
+            .unwrap();
+        memory.write_bytes(0x1000, b"Local\\Event\0").unwrap();
+        memory.write_bytes(0x1100, b"Event\0").unwrap();
+        memory.write_bytes(0x1200, b"Mutex\0").unwrap();
+        parent.activate_process();
+        let event = create_event_typed(&parent, &memory, 0, 0, 1, 0, 0x1000, false).unwrap();
+        assert_ne!(event, 0);
+        assert_eq!(
+            wait_for_objects(&child, 0, &[event], false, 0).unwrap(),
+            WAIT_FAILED
+        );
+        assert_eq!(child.last_error(0), ERROR_INVALID_HANDLE);
+        assert_eq!(set_or_reset_event_typed(&child, 0, event, true).unwrap(), 0);
+        assert_eq!(child.last_error(0), ERROR_INVALID_HANDLE);
+        child.activate_process();
+        let opened =
+            open_event_typed(&child, &memory, 0, SYNCHRONIZE as u64, 0, 0x1100, false).unwrap();
+        assert_ne!(opened, 0);
+        assert_eq!(
+            set_or_reset_event_typed(&child, 0, opened, true).unwrap(),
+            0
+        );
+        assert_eq!(child.last_error(0), ERROR_ACCESS_DENIED);
+        let duplicate = create_event_typed(&child, &memory, 0, 0, 0, 1, 0x1100, false).unwrap();
+        assert_ne!(duplicate, 0);
+        assert_eq!(child.last_error(0), ERROR_ALREADY_EXISTS);
+        assert_eq!(
+            wait_for_objects(&child, 0, &[opened], false, 0).unwrap(),
+            WAIT_TIMEOUT
+        );
+        assert_eq!(
+            set_or_reset_event_typed(&parent, 0, event, true).unwrap(),
+            1
+        );
+        assert_eq!(
+            wait_for_objects(&child, 0, &[opened], false, 0).unwrap(),
+            WAIT_OBJECT_0
+        );
+        assert_eq!(
+            create_mutex_typed(&child, &memory, 0, 0, 0, 0x1100, false).unwrap(),
+            0
+        );
+        assert_eq!(child.last_error(0), ERROR_INVALID_HANDLE);
+        parent.activate_process();
+        let mutex = create_mutex_typed(&parent, &memory, 0, 0, 1, 0x1200, false).unwrap();
+        assert_ne!(mutex, 0);
+        child.activate_process();
+        let opened_mutex = open_mutex_typed(
+            &child,
+            &memory,
+            0,
+            MUTEX_ALL_ACCESS as u64,
+            0,
+            0x1200,
+            false,
+        )
+        .unwrap();
+        assert_ne!(opened_mutex, 0);
+        assert_eq!(
+            wait_for_objects(&child, 0, &[opened_mutex], false, 0).unwrap(),
+            WAIT_TIMEOUT
+        );
+        assert_eq!(release_mutex_typed(&child, 0, opened_mutex).unwrap(), 0);
+        assert_eq!(child.last_error(0), ERROR_NOT_OWNER);
+        parent.abandon_process_mutexes();
+        assert_eq!(
+            wait_for_objects(&child, 0, &[opened_mutex], false, 0).unwrap(),
+            WAIT_ABANDONED_0
+        );
+    }
+}
+
+pub(super) fn open_mutex_batch198(
+    state: &Arc<ServicesState>,
+    m: &GuestMemory,
+    teb: u64,
+    access: u64,
+    inherit: u64,
+    name: u64,
+) -> Result<u64, ExitReason> {
+    let access = access as u32;
+    if inherit != 0 || access & !MUTEX_ALL_ACCESS != 0 {
+        return state.fail(teb, ERROR_NOT_SUPPORTED, 0);
+    }
+    if name == 0 {
+        return state.fail(teb, ERROR_INVALID_NAME, 0);
+    }
+    let text = match read_waitable_name(m, name, true, true) {
+        Ok(v) => v,
+        Err(e) => return state.fail(teb, e, 0),
+    };
+    let mut o = state.objects.lock().expect("guest object state");
+    let Some(obj) = find_named_mutex(&o, state, &text) else {
+        return state.fail(teb, ERROR_FILE_NOT_FOUND, 0);
+    };
+    insert_waitable_handle(&mut o, state, teb, obj, access)
+}
+
+// PHOENIX 200: named events use the same waitable object and access checks.
+fn find_named_event200(
+    o: &ObjectState,
+    s: &ServicesState,
+    name: &str,
+) -> Option<Arc<Mutex<Waitable>>> {
+    let object = o
+        .named_events200
+        .get(&(s.process_id, name.to_owned()))?
+        .upgrade()?;
+    o.handles
+        .values()
+        .any(|v| matches!(v,GuestObject::Waitable{state,..} if Arc::ptr_eq(state,&object)))
+        .then_some(object)
+}
+pub(super) fn create_named_event200(
+    s: &ServicesState,
+    m: &GuestMemory,
+    teb: u64,
+    attrs: u64,
+    name: u64,
+    flags: u32,
+    access: u32,
+) -> Result<u64, ExitReason> {
+    if name == 0 {
+        return create_event_ex_typed(s, m, teb, attrs, name, flags as u64, access as u64, true);
+    }
+    if attrs != 0 || access & !EVENT_ALL_ACCESS != 0 {
+        return s.fail(teb, ERROR_NOT_SUPPORTED, 0);
+    }
+    if flags & !3 != 0 {
+        return s.fail(teb, ERROR_INVALID_PARAMETER, 0);
+    }
+    if !m.can_read(name, 2) {
+        return s.fail(teb, ERROR_NOT_SUPPORTED, 0);
+    }
+    let name = match read_waitable_name(m, name, true, true) {
+        Ok(v) => v,
+        Err(e) => return s.fail(teb, e, 0),
+    };
+    let mut o = s.objects.lock().expect("guest object state");
+    if find_named_mutex(&o, s, &name).is_some()
+        || find_semaphore(&o, s, &name).is_some()
+        || super::file_mapping::named_mapping203(&o, s, &name).is_some()
+    {
+        return s.fail(teb, ERROR_INVALID_HANDLE, 0);
+    }
+    if let Some(object) = find_named_event200(&o, s, &name) {
+        let h = insert_waitable_handle(&mut o, s, teb, object, access)?;
+        if h != 0 {
+            s.set_last_error(teb, ERROR_ALREADY_EXISTS);
+        }
+        return Ok(h);
+    }
+    o.named_events200.retain(|_, w| w.strong_count() != 0);
+    if o.named_events200.len() >= 128 {
+        return s.fail(teb, ERROR_NOT_ENOUGH_MEMORY, 0);
+    }
+    let object = Arc::new(Mutex::new(Waitable::Event {
+        manual_reset: flags & 1 != 0,
+        signaled: flags & 2 != 0,
+    }));
+    let h = insert_waitable_handle(&mut o, s, teb, Arc::clone(&object), access)?;
+    if h != 0 {
+        o.named_events200
+            .insert((s.process_id, name), Arc::downgrade(&object));
+        s.set_last_error(teb, 0);
+    }
+    Ok(h)
+}
+pub(super) fn register_named_event200(
+    r: &mut crate::imports::ImportRegistry,
+    state: &Arc<ServicesState>,
+) {
+    let module = "api-ms-win-core-synch-l1-1-0.dll";
+    if r.binding(module, "OpenEventW").is_some() {
+        return;
+    }
+    let s = Arc::clone(state);
+    r.register_with_status(
+        module,
+        "OpenEventW",
+        crate::imports::ServiceStatus::Partial,
+        move |a, c, m| {
+            let access = a.rcx as u32;
+            if a.rdx != 0 || access & !EVENT_ALL_ACCESS != 0 {
+                return s.fail(c.gs_base, ERROR_NOT_SUPPORTED, 0);
+            }
+            if a.r8 == 0 {
+                return s.fail(c.gs_base, ERROR_INVALID_NAME, 0);
+            }
+            let name = match read_waitable_name(m, a.r8, true, true) {
+                Ok(v) => v,
+                Err(e) => return s.fail(c.gs_base, e, 0),
+            };
+            let mut o = s.objects.lock().expect("guest object state");
+            let Some(object) = find_named_event200(&o, &s, &name) else {
+                return s.fail(c.gs_base, ERROR_FILE_NOT_FOUND, 0);
+            };
+            insert_waitable_handle(&mut o, &s, c.gs_base, object, access)
+        },
+    );
+}
+
+// Named kernel-object namespace collision check for paging-file mappings.
+pub(super) fn named_waitable_exists203(o: &ObjectState, s: &ServicesState, name: &str) -> bool {
+    find_named_mutex(o, s, name).is_some()
+        || find_semaphore(o, s, name).is_some()
+        || find_named_event200(o, s, name).is_some()
+}
+
+const ERROR_INVALID_NAME: u32 = 123;
+
+pub(super) fn read_waitable_name(
+    memory: &GuestMemory,
+    address: u64,
+    wide: bool,
+    allow_local: bool,
+) -> Result<String, u32> {
+    // A narrow guest string uses the console's UTF-8 code page. Three bytes
+    // per UTF-16 unit cover every valid UTF-8 name within the wide limit.
+    let (limit, unit_size) = if wide {
+        (MAX_SEMAPHORE_NAME_UNITS, 2)
+    } else {
+        (MAX_SEMAPHORE_NAME_UNITS * 3, 1)
+    };
+    let mut units = Vec::new();
+    for index in 0..=limit {
+        let at = address
+            .checked_add(index as u64 * unit_size)
+            .ok_or(ERROR_NOACCESS)?;
+        let unit = if wide {
+            memory.read_u16(at)
+        } else {
+            memory.read_u8(at).map(u16::from)
+        }
+        .map_err(|_| ERROR_NOACCESS)?;
+        if unit != 0 {
+            units.push(unit);
+            continue;
+        }
+        let name = if wide {
+            String::from_utf16(&units).map_err(|_| ERROR_INVALID_NAME)?
+        } else {
+            let bytes = units.into_iter().map(|unit| unit as u8).collect();
+            String::from_utf8(bytes).map_err(|_| ERROR_INVALID_NAME)?
+        };
+        if name.is_empty() || name.encode_utf16().count() > MAX_SEMAPHORE_NAME_UNITS {
+            return Err(ERROR_INVALID_NAME);
+        }
+        // The modeled namespace is private to the current guest. Its
+        // explicit Local prefix and unqualified spelling are equivalent.
+        let name = if allow_local {
+            name.strip_prefix("Local\\").unwrap_or(&name)
+        } else {
+            &name
+        };
+        if name.is_empty() {
+            return Err(ERROR_INVALID_NAME);
+        }
+        if name.contains('\\') {
+            return Err(ERROR_NOT_SUPPORTED);
+        }
+        return Ok(name.to_owned());
+    }
+    Err(ERROR_INVALID_NAME)
+}
+
+pub(super) fn find_named_mutex(
+    objects: &ObjectState,
+    owner: &ServicesState,
+    name: &str,
+) -> Option<Arc<Mutex<Waitable>>> {
+    objects.handles.values().find_map(|object| {
+        let GuestObject::Waitable { state, .. } = object else {
+            return None;
+        };
+        let waitable = state.lock().expect("guest waitable state");
+        match &*waitable {
+            Waitable::Mutex {
+                name: Some(existing),
+                ..
+            } if existing.owner == owner.process_id && existing.text == name => {
+                Some(Arc::clone(state))
+            }
+            _ => None,
+        }
+    })
+}
+
+pub(super) fn find_semaphore(
+    objects: &ObjectState,
+    owner: &ServicesState,
+    name: &str,
+) -> Option<Arc<Mutex<Waitable>>> {
+    // Search only the bounded handle table. A blocked wait can retain the
+    // object after its last handle closes, but cannot keep its name available.
+    objects.handles.values().find_map(|object| {
+        let GuestObject::Waitable { state, .. } = object else {
+            return None;
+        };
+        let waitable = state.lock().expect("guest waitable state");
+        match &*waitable {
+            Waitable::Semaphore {
+                name: Some(existing),
+                ..
+            } if existing.owner == owner.process_id && existing.text == name => {
+                Some(Arc::clone(state))
+            }
+            _ => None,
+        }
+    })
+}
+
+pub(super) fn poll_graphics_fence_events(state: &ServicesState) {
+    let ready = {
+        let mut graphics = state.graphics.lock().expect("guest graphics state");
+        graphics.poll_ready_fence_events().unwrap_or_default()
+    };
+    for handle in ready {
+        signal_event_handle(state, handle);
+    }
+}
+
+pub(super) fn signal_event_handle(state: &ServicesState, handle: u64) -> bool {
+    let objects = state.objects.lock().expect("guest object state");
+    let Some(GuestObject::Waitable {
+        state: event,
+        access,
+    }) = objects.handles.get(&handle)
+    else {
+        return false;
+    };
+    if access & EVENT_MODIFY_STATE == 0 {
+        return false;
+    }
+    let mut event = event.lock().expect("guest waitable state");
+    let Waitable::Event {
+        signaled: current, ..
+    } = &mut *event
+    else {
+        return false;
+    };
+    *current = true;
+    state.hooks.signal();
+    true
+}
+
+pub(super) fn validate_event_handle(state: &ServicesState, handle: u64) -> bool {
+    let objects = state.objects.lock().expect("guest object state");
+    let Some(GuestObject::Waitable {
+        state: event,
+        access,
+    }) = objects.handles.get(&handle)
+    else {
+        return false;
+    };
+    if access & EVENT_MODIFY_STATE == 0 {
+        return false;
+    }
+    matches!(
+        &*event.lock().expect("guest waitable state"),
+        Waitable::Event { .. }
+    )
+}
+
+pub(crate) const MAX_SEMAPHORE_NAME_UNITS: usize = 260;
+
+#[derive(Clone)]
+pub(super) struct SemaphoreName {
+    owner: u32,
+    text: String,
 }

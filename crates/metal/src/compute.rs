@@ -1,10 +1,10 @@
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::c_void;
 use std::fmt;
 use std::mem::size_of_val;
 use std::ptr::{NonNull, copy_nonoverlapping};
 use std::sync::{
-    Mutex, MutexGuard, PoisonError,
+    Arc, Mutex, MutexGuard, PoisonError,
     atomic::{AtomicU64, AtomicUsize, Ordering},
 };
 use std::time::Instant;
@@ -34,8 +34,12 @@ use xenora_texture::{
 mod graphics_pass;
 #[path = "render.rs"]
 mod render;
+pub(crate) use render::DxbcStageBindings;
 #[path = "translated_adapter.rs"]
 mod translated_adapter;
+pub use translated_adapter::{
+    TranslatedSurfaceBindings, TranslatedSurfaceCache, TranslatedSurfaceCacheStats,
+};
 
 pub use graphics_pass::{
     ConstantBufferBinding, GraphicsColorFormat, GraphicsColorTarget, GraphicsPass,
@@ -43,11 +47,14 @@ pub use graphics_pass::{
 };
 pub use render::{
     BlendDraw, BlendFactor, BlendOperation, BlendPass, BlendState, ColorWriteMask, DepthCompare,
-    DepthDraw, DepthFill, DepthOutput, DepthPass, DepthState, IndexBuffer, IndexedDraw,
-    IndexedPass, MAX_TRANSLATED_CONSTANT_BUFFER_BYTES, MAX_TRANSLATED_SCENE_HEIGHT,
-    MAX_TRANSLATED_SCENE_WIDTH, TranslatedColorAttachment, TranslatedConstantBuffer,
-    TranslatedDepth, TranslatedDepthAttachment, TranslatedIndexedOutput, TranslatedIndexedPass,
-    TranslatedIndexedPassOutput, TranslatedIndexedScene, TranslatedLoad,
+    DepthDraw, DepthFill, DepthOutput, DepthPass, DepthState, DxbcCullMode, IndexBuffer,
+    IndexedDraw, IndexedPass, MAX_TRANSLATED_CONSTANT_BUFFER_BYTES, MAX_TRANSLATED_SCENE_HEIGHT,
+    MAX_TRANSLATED_SCENE_WIDTH, MetalBufferStream, MetalRenderFence, MetalResourceStage,
+    MetalSamplerBinding, MetalTextureBinding, PhoenixV366DepthDraw, PreparedBlendAttachment,
+    PreparedDepthFormat, PreparedPipelineDesc, PreparedRenderPipeline, PreparedRenderTargetFormat,
+    TranslatedColorAttachment, TranslatedConstantBuffer, TranslatedDepth,
+    TranslatedDepthAttachment, TranslatedIndexedOutput, TranslatedIndexedPass,
+    TranslatedIndexedPassOutput, TranslatedIndexedScene, TranslatedLoad, TranslatedSampledTexture,
     TranslatedStencilAttachment, TranslatedStencilFace, TranslatedStencilOperation,
 };
 
@@ -413,6 +420,9 @@ pub struct NativeCompute {
     pipeline_misses: AtomicU64,
     render_pipeline_hits: AtomicU64,
     render_pipeline_misses: AtomicU64,
+    // Prepared native render pipelines keyed by shader + attachment + blend + sample state.
+    prepared_render_pipelines:
+        Mutex<HashMap<render::PreparedPipelineKey, Arc<PreparedRenderPipeline>>>,
     // Optional persistent MTLBinaryArchive cache synchronized after compute_pipelines.
     binary_archive: Mutex<Option<crate::archive::PipelineBinaryArchive>>,
     // Number of buffer barriers encoded by the most recent successful batch.
@@ -675,6 +685,10 @@ impl Drop for NativeCompute {
                 .get_mut()
                 .unwrap_or_else(PoisonError::into_inner)
                 .clear();
+            self.prepared_render_pipelines
+                .get_mut()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clear();
             *self
                 .binary_archive
                 .get_mut()
@@ -719,6 +733,7 @@ impl NativeCompute {
                 pipeline_misses: AtomicU64::new(0),
                 render_pipeline_hits: AtomicU64::new(0),
                 render_pipeline_misses: AtomicU64::new(0),
+                prepared_render_pipelines: Mutex::default(),
                 binary_archive: Mutex::default(),
                 batch_barriers: AtomicUsize::new(0),
             })
@@ -1477,6 +1492,234 @@ kernel void sample_rgba8(texture2d<float, access::sample> tex [[texture(0)]],
         })
     }
 
+    /// Run a trusted preflighted DXBC compute translation with independent
+    /// constant, structured input and writable output apertures. Buffer slots
+    /// 0, 1 and 2 carry those ranges respectively. The output starts from its
+    /// supplied contents; exactly the requested full one-dimensional groups
+    /// execute. CPU callers must verify bounds and compare all output words.
+    ///
+    /// # Errors
+    /// Refuses invalid sizes, unsupported device limits, shader compilation,
+    /// allocation, dispatch or completion failures.
+    pub fn run_dxbc_compute(
+        &self,
+        source: &str,
+        constants: &[u32],
+        input: &[u32],
+        output: &[u32],
+        group_width: usize,
+        groups: usize,
+    ) -> Result<Vec<u32>, MetalError> {
+        self.run_dxbc_compute_3d(
+            source,
+            constants,
+            input,
+            output,
+            [group_width, 1, 1],
+            [groups, 1, 1],
+        )
+    }
+
+    /// Run a CPU-preflighted DXBC compute translation with three-dimensional
+    /// threadgroup and dispatch geometry. Uses the same three buffer binding
+    /// contract as the one-dimensional adapter.
+    pub fn run_dxbc_compute_3d(
+        &self,
+        source: &str,
+        constants: &[u32],
+        input: &[u32],
+        output: &[u32],
+        group: [usize; 3],
+        groups: [usize; 3],
+    ) -> Result<Vec<u32>, MetalError> {
+        self.run_dxbc_compute_apertures(source, &[constants, input], &[output], group, groups, None)
+            .map(|mut outputs| outputs.remove(0))
+    }
+
+    /// Execute a CPU-preflighted multi-slot compute translation. Metal
+    /// buffers 0..7, 8..15 and 16..23 carry the eight independent CBVs,
+    /// SRVs and initialized UAVs respectively. Read back every UAV.
+    pub fn run_dxbc_compute_slots(
+        &self,
+        source: &str,
+        constants: [&[u32]; 8],
+        structured: [&[u32]; 8],
+        outputs: [&[u32]; 8],
+        group: [usize; 3],
+        groups: [usize; 3],
+    ) -> Result<[Vec<u32>; 8], MetalError> {
+        let inputs: Vec<_> = constants.into_iter().chain(structured).collect();
+        self.run_dxbc_compute_apertures(source, &inputs, &outputs, group, groups, None)?
+            .try_into()
+            .map_err(|_| MetalError::new("DXBC compute", "unexpected output slot count"))
+    }
+
+    /// Execute a CPU-preflighted multi-slot DXBC compute translation with
+    /// independent native texture and sampler apertures at t0..t7 and s0..s7.
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_dxbc_compute_slots_sampled(
+        &self,
+        source: &str,
+        constants: [&[u32]; 8],
+        structured: [&[u32]; 8],
+        outputs: [&[u32]; 8],
+        group: [usize; 3],
+        groups: [usize; 3],
+        sampling: &crate::dxbc::GraphicsStageSamplingInput<'_>,
+    ) -> Result<[Vec<u32>; 8], MetalError> {
+        let inputs: Vec<_> = constants.into_iter().chain(structured).collect();
+        self.run_dxbc_compute_apertures(source, &inputs, &outputs, group, groups, Some(sampling))?
+            .try_into()
+            .map_err(|_| MetalError::new("DXBC compute", "unexpected output slot count"))
+    }
+
+    fn run_dxbc_compute_apertures(
+        &self,
+        source: &str,
+        inputs: &[&[u32]],
+        outputs: &[&[u32]],
+        group: [usize; 3],
+        groups: [usize; 3],
+        sampling: Option<&crate::dxbc::GraphicsStageSamplingInput<'_>>,
+    ) -> Result<Vec<Vec<u32>>, MetalError> {
+        const ENTRY: &str = "dxbc_compute";
+        const MAX_WORDS: usize = 65536;
+        let product =
+            |dimensions: [usize; 3]| dimensions.into_iter().try_fold(1usize, usize::checked_mul);
+        let group_threads = product(group).filter(|threads| (1..=256).contains(threads));
+        if group_threads.is_none()
+            || groups.contains(&0)
+            || groups.iter().any(|&count| count > 65535)
+            || group_threads
+                .zip(product(groups))
+                .and_then(|(threads, count)| threads.checked_mul(count))
+                .is_none_or(|lanes| outputs.iter().all(|words| words.len() < lanes))
+            || inputs
+                .iter()
+                .chain(outputs)
+                .any(|words| words.len() > MAX_WORDS)
+        {
+            return Err(MetalError::new(
+                "DXBC compute",
+                "dispatch or buffer extent outside profile",
+            ));
+        }
+        validate_source(source, &[ENTRY])?;
+        autoreleasepool(|_| {
+            let mut layout = (0..inputs.len() + outputs.len())
+                .try_fold(BindingLayout::empty(), |layout, slot| {
+                    layout.with_buffer(slot)
+                })?;
+            let textures = sampling
+                .map(|sampling| crate::dxbc::upload_stage_textures(self, sampling))
+                .transpose()?;
+            let samplers = sampling
+                .map(|sampling| crate::dxbc::upload_stage_samplers(self, sampling))
+                .transpose()?;
+            if let Some(textures) = &textures {
+                for (slot, texture) in textures.iter().enumerate() {
+                    if texture.is_some() {
+                        layout = layout.with_texture(slot)?;
+                    }
+                }
+            }
+            if let Some(samplers) = &samplers {
+                for (slot, sampler) in samplers.iter().enumerate() {
+                    if sampler.is_some() {
+                        layout = layout.with_sampler(slot)?;
+                    }
+                }
+            }
+            let (pipeline, _, _) = self.prepare_compute_pipeline(source, ENTRY, layout)?;
+            let limit = self.device.maxThreadsPerThreadgroup();
+            if group[0] > limit.width
+                || group[1] > limit.height
+                || group[2] > limit.depth
+                || group_threads
+                    .is_none_or(|threads| threads > pipeline.maxTotalThreadsPerThreadgroup())
+            {
+                return Err(MetalError::new(
+                    "DXBC compute",
+                    "device or pipeline threadgroup geometry unavailable",
+                ));
+            }
+            let mut buffers = Vec::with_capacity(inputs.len() + outputs.len());
+            for &words in inputs.iter().chain(outputs) {
+                let words = if words.is_empty() { &[0][..] } else { words };
+                if size_of_val(words) > self.device.maxBufferLength() {
+                    return Err(MetalError::new(
+                        "DXBC compute",
+                        "buffer exceeds maxBufferLength",
+                    ));
+                }
+                buffers.push(self.new_buffer(words)?);
+            }
+            let command = self.queue.commandBuffer().ok_or_else(|| {
+                MetalError::new("DXBC compute", "command buffer allocation failed")
+            })?;
+            let encoder = command
+                .computeCommandEncoder()
+                .ok_or_else(|| MetalError::new("DXBC compute", "encoder allocation failed"))?;
+            encoder.setComputePipelineState(&pipeline);
+            // SAFETY: Each retained buffer matches the generated binding
+            // contract and sizes checked by the CPU preflight. An unused
+            // aperture still has a live dummy word. Work is synchronous.
+            unsafe {
+                for (slot, buffer) in buffers.iter().enumerate() {
+                    encoder.setBuffer_offset_atIndex(Some(buffer), 0, slot);
+                }
+            }
+            // SAFETY: Every uploaded sampled resource is owned by this
+            // device, has the generated slot, and remains alive until
+            // this synchronous dispatch completes.
+            unsafe {
+                if let Some(textures) = &textures {
+                    for (slot, texture) in textures.iter().enumerate() {
+                        if let Some(texture) = texture {
+                            encoder.setTexture_atIndex(Some(texture), slot);
+                        }
+                    }
+                }
+                if let Some(samplers) = &samplers {
+                    for (slot, sampler) in samplers.iter().enumerate() {
+                        if let Some(sampler) = sampler {
+                            encoder.setSamplerState_atIndex(Some(sampler.raw()), slot);
+                        }
+                    }
+                }
+            }
+            let geometry = |[width, height, depth]: [usize; 3]| MTLSize {
+                width,
+                height,
+                depth,
+            };
+            encoder.dispatchThreadgroups_threadsPerThreadgroup(geometry(groups), geometry(group));
+            encoder.endEncoding();
+            complete_command(&command)?;
+            Ok(outputs
+                .iter()
+                .enumerate()
+                .map(|(slot, words)| {
+                    let mut result = vec![0u32; words.len()];
+                    // SAFETY: The command completed. The corresponding retained
+                    // allocation contains exactly the caller's output word range
+                    // (one dummy word for a logically empty range).
+                    unsafe {
+                        copy_nonoverlapping(
+                            buffers[inputs.len() + slot]
+                                .contents()
+                                .cast::<u32>()
+                                .as_ptr(),
+                            result.as_mut_ptr(),
+                            result.len(),
+                        );
+                    }
+                    result
+                })
+                .collect())
+        })
+    }
+
     /// Run trusted MSL with the output buffer zero-initialized instead of the
     /// diagnostic poison fill used by [`Self::run_words`].
     ///
@@ -2196,6 +2439,29 @@ kernel void sample_rgba8(texture2d<float, access::sample> tex [[texture(0)]],
         self.run_profiled_words(source, entry, input, Some(width))
     }
 
+    /// Run a trusted four-word-per-invocation Wave64 prepass with an exact
+    /// threadgroup width. Input includes all padded lanes. Callers must validate
+    /// the returned execution status or finite vertex positions before use.
+    pub fn run_words_flat_with_group_width(
+        &self,
+        source: &str,
+        entry: &str,
+        input: &[u32],
+        width: usize,
+    ) -> Result<Vec<u32>, MetalError> {
+        validate_words(source, entry, input)?;
+        if width != 64 || input.is_empty() || input.len() % 64 != 0 {
+            return Err(MetalError::new(
+                "wave64 prepass",
+                "expected complete 64-lane workgroups",
+            ));
+        }
+        autoreleasepool(|_| {
+            self.run_sized(source, entry, ComputeInput::FlatWords(input), Some(width))
+                .map(|profile| profile.output)
+        })
+    }
+
     /// Find or compile the kernel and report the smaller of the device and pipeline width limits.
     ///
     /// Input size and threadgroup count are checked separately at dispatch.
@@ -2209,6 +2475,174 @@ kernel void sample_rgba8(texture2d<float, access::sample> tex [[texture(0)]],
             let (pipeline, _, _) =
                 self.prepare_compute_pipeline(source, entry, BindingLayout::compute_words())?;
             Ok(self.pipeline_group_width_limit(&pipeline))
+        })
+    }
+
+    /// Execute a trusted generated resource kernel using an explicit narrow
+    /// ABI: fault buffer 0, read-only input buffer 1, writable texture 0.
+    /// Exactly 64 lanes, independently bounded; no guest command state inferred.
+    pub fn phoenix_v18_dispatch_resource_wave64(
+        &self,
+        source: &str,
+        input: &[u32],
+        texture: &crate::texture_pipeline::MetalRgba8Texture,
+    ) -> Result<Vec<u32>, MetalError> {
+        let entry = "phoenix_native_resources_v15";
+        validate_source(source, &[entry])?;
+        if input.len() < 4 || input.len() > 16384 {
+            return Err(MetalError::new("resource dispatch", "input bounds"));
+        }
+        autoreleasepool(|_| {
+            let (p, _, _) = self.prepare_compute_pipeline(source, entry, BindingLayout::empty())?;
+            if self.pipeline_group_width_limit(&p) < 64 {
+                return Err(MetalError::new(
+                    "resource dispatch",
+                    "Wave64 width unsupported",
+                ));
+            }
+            let data = self.new_buffer(input)?;
+            let fault = self.new_buffer(&[u32::MAX; 64])?;
+            let cmd = self
+                .queue
+                .commandBuffer()
+                .ok_or_else(|| MetalError::new("resource dispatch", "command buffer"))?;
+            let enc = cmd
+                .computeCommandEncoder()
+                .ok_or_else(|| MetalError::new("resource dispatch", "compute encoder"))?;
+            enc.setComputePipelineState(&p);
+            // SAFETY: explicit caller ABI, retained buffers and texture, exact group width.
+            unsafe {
+                enc.setBuffer_offset_atIndex(Some(&fault), 0, 0);
+                enc.setBuffer_offset_atIndex(Some(&data), 0, 1);
+                enc.setTexture_atIndex(Some(texture.raw()), 0);
+            }
+            enc.dispatchThreads_threadsPerThreadgroup(size(64), size(64));
+            enc.endEncoding();
+            complete_command(&cmd)?;
+            // SAFETY: the 64-word shared buffer is live and GPU completion was checked.
+            let result =
+                unsafe { std::slice::from_raw_parts(fault.contents().cast::<u32>().as_ptr(), 64) }
+                    .to_vec();
+            if result.iter().any(|&x| x != 0) {
+                return Err(MetalError::new(
+                    "resource dispatch",
+                    format!(
+                        "{} shader fault lanes",
+                        result.iter().filter(|&&x| x != 0).count()
+                    ),
+                ));
+            }
+            Ok(result)
+        })
+    }
+
+    /// Native singleton texture sampler witness, taking an explicit snapshot.
+    /// No inference of guest shader bindings or sampler state is performed.
+    pub fn phoenix_v21_sample_singletons(
+        &self,
+        dimension: u32,
+        pixels: &[[u8; 4]],
+    ) -> Result<Vec<u32>, MetalError> {
+        use objc2_metal::MTLTextureType;
+        let n = pixels.len();
+        if !(2..=64).contains(&n)
+            || !match dimension {
+                5 => true,
+                9 => n == 6,
+                10 => n >= 12 && n % 6 == 0,
+                _ => false,
+            }
+        {
+            return Err(MetalError::new("singleton array", "unsupported view shape"));
+        }
+        autoreleasepool(|_| {
+            let desc = MTLTextureDescriptor::new();
+            desc.setPixelFormat(MTLPixelFormat::RGBA8Unorm);
+            desc.setTextureType(match dimension {
+                5 => MTLTextureType::Type2DArray,
+                9 => MTLTextureType::TypeCube,
+                _ => MTLTextureType::TypeCubeArray,
+            });
+            // SAFETY: 1x1, one mip, array length consistent with type and bound.
+            unsafe {
+                desc.setWidth(1);
+                desc.setHeight(1);
+                desc.setArrayLength(if dimension == 5 { n } else { n / 6 });
+            }
+            desc.setStorageMode(MTLStorageMode::Shared);
+            desc.setResourceOptions(MTLResourceOptions::StorageModeShared);
+            desc.setUsage(MTLTextureUsage::ShaderRead);
+            let texture = self
+                .device
+                .newTextureWithDescriptor(&desc)
+                .ok_or_else(|| MetalError::new("singleton array", "native texture allocation"))?;
+            let region = MTLRegion {
+                origin: MTLOrigin { x: 0, y: 0, z: 0 },
+                size: MTLSize {
+                    width: 1,
+                    height: 1,
+                    depth: 1,
+                },
+            };
+            for (i, pixel) in pixels.iter().enumerate() {
+                // SAFETY: exact one RGBA8 texel per valid face/array slice.
+                unsafe {
+                    texture.replaceRegion_mipmapLevel_slice_withBytes_bytesPerRow_bytesPerImage(
+                        region,
+                        0,
+                        i,
+                        NonNull::from(pixel).cast(),
+                        4,
+                        4,
+                    );
+                }
+            }
+            let (ty, expr) = match dimension {
+                5 => (
+                    "texture2d_array<float>",
+                    "tex.sample(s,float2(0.5f),gid,level(0.0f))",
+                ),
+                9 => (
+                    "texturecube<float>",
+                    "tex.sample(s,dir[gid%6u],level(0.0f))",
+                ),
+                _ => (
+                    "texturecube_array<float>",
+                    "tex.sample(s,dir[gid%6u],gid/6u,level(0.0f))",
+                ),
+            };
+            let source = format!(
+                "#include <metal_stdlib>\nusing namespace metal;\nkernel void phoenix_v21_sample(device uint* out [[buffer(0)]], {ty} tex [[texture(0)]],uint gid [[thread_position_in_grid]]) {{ constexpr sampler s(coord::normalized,address::clamp_to_edge,filter::nearest); const float3 dir[6]={{float3(1,0,0),float3(-1,0,0),float3(0,1,0),float3(0,-1,0),float3(0,0,1),float3(0,0,-1)}}; uint4 p=uint4(round(clamp({expr},0.0f,1.0f)*255.0f)); out[gid]=p.x|(p.y<<8)|(p.z<<16)|(p.w<<24); }}"
+            );
+            let (pipe, _, _) = self.prepare_compute_pipeline(
+                &source,
+                "phoenix_v21_sample",
+                BindingLayout::empty(),
+            )?;
+            let result = self.new_buffer(&vec![0u32; n])?;
+            let cmd = self
+                .queue
+                .commandBuffer()
+                .ok_or_else(|| MetalError::new("singleton array", "command buffer"))?;
+            let enc = cmd
+                .computeCommandEncoder()
+                .ok_or_else(|| MetalError::new("singleton array", "encoder"))?;
+            enc.setComputePipelineState(&pipe);
+            unsafe {
+                enc.setBuffer_offset_atIndex(Some(&result), 0, 0);
+                enc.setTexture_atIndex(Some(&texture), 0);
+            }
+            let width = n.min(self.pipeline_group_width_limit(&pipe));
+            if width == 0 {
+                return Err(MetalError::new("singleton array", "group width"));
+            }
+            enc.dispatchThreads_threadsPerThreadgroup(size(n), size(width));
+            enc.endEncoding();
+            complete_command(&cmd)?;
+            Ok(
+                unsafe { std::slice::from_raw_parts(result.contents().cast::<u32>().as_ptr(), n) }
+                    .to_vec(),
+            )
         })
     }
 
@@ -2895,8 +3329,6 @@ fn validate_image_binding(
     texture: &crate::texture_pipeline::MetalRgba8Texture,
     sampler: &crate::sampler::MetalSampler,
 ) -> Result<(), MetalError> {
-    use xenora_ref::texture_sampling;
-
     let last_level = validate_image_resource_binding(input, texture)?;
     let sampler_words: [u32; 4] = input
         .get(8..12)
@@ -2908,7 +3340,7 @@ fn validate_image_binding(
         })?
         .try_into()
         .expect("a slice of length four");
-    texture_sampling::validate_sampler_descriptor(sampler_words, last_level)
+    xenora_ref::texture_sampling::validate_sampler_descriptor(sampler_words, last_level)
         .map_err(|error| MetalError::new("image sampler descriptor", error.to_string()))?;
 
     let state = sampler.desc();
@@ -2981,7 +3413,7 @@ pub(crate) fn compile_options() -> Result<Retained<MTLCompileOptions>, MetalErro
     Ok(options)
 }
 
-fn find_function(
+pub(crate) fn find_function(
     library: &ProtocolObject<dyn MTLLibrary>,
     entry: &str,
 ) -> Result<Retained<ProtocolObject<dyn MTLFunction>>, MetalError> {
@@ -3105,5 +3537,231 @@ fragment float4 f() { return float4(1.0); }
             (stats.render_pipeline_misses, stats.render_pipeline_hits),
             (3, 2)
         );
+    }
+}
+
+// V15: real standalone native Metal MSAA attachment allocation. This does
+// not bind an Xbox VA or resolve the guest color/depth alias. Its caller must
+// hold the returned texture and synchronize it with guest-backed storage.
+impl NativeCompute {
+    pub fn phoenix_v15_msaa_attachment(
+        &self,
+        width: usize,
+        height: usize,
+        samples: usize,
+        depth: bool,
+    ) -> Result<Retained<ProtocolObject<dyn MTLTexture>>, MetalError> {
+        if width == 0
+            || height == 0
+            || !matches!(samples, 2 | 4 | 8)
+            || width
+                .checked_mul(height)
+                .and_then(|n| n.checked_mul(samples))
+                .and_then(|n| n.checked_mul(if depth { 8 } else { 4 }))
+                .is_none_or(|n| n > 128 * 1024 * 1024)
+        {
+            return Err(MetalError::new(
+                "MSAA bounds",
+                "invalid attachment dimensions or budget",
+            ));
+        }
+        if !self.device.supportsTextureSampleCount(samples) {
+            return Err(MetalError::new(
+                "MSAA capability",
+                "sample count unsupported",
+            ));
+        }
+        let format = if depth {
+            MTLPixelFormat::Depth32Float_Stencil8
+        } else {
+            MTLPixelFormat::RGBA8Unorm
+        };
+        let desc = MTLTextureDescriptor::new();
+        desc.setTextureType(objc2_metal::MTLTextureType::Type2DMultisample);
+        desc.setPixelFormat(format);
+        // SAFETY: all extents are positive, bounded, and the sample count is supported.
+        unsafe {
+            desc.setWidth(width);
+            desc.setHeight(height);
+            desc.setSampleCount(samples);
+        }
+        desc.setStorageMode(MTLStorageMode::Private);
+        desc.setUsage(MTLTextureUsage::RenderTarget | MTLTextureUsage::ShaderRead);
+        let texture = self
+            .device
+            .newTextureWithDescriptor(&desc)
+            .ok_or_else(|| MetalError::new("MSAA texture", "Metal allocation failed"))?;
+        if texture.sampleCount() != samples
+            || texture.width() != width
+            || texture.height() != height
+            || texture.pixelFormat() != format
+        {
+            return Err(MetalError::new(
+                "MSAA texture",
+                "native descriptor mismatch",
+            ));
+        }
+        Ok(texture)
+    }
+}
+
+// PHOENIX_FIRST_LIGHT_V15
+
+// PHOENIX_FIRST_LIGHT_V18
+
+// PHOENIX_FIRST_LIGHT_V21
+
+// PHOENIX_V37_4_NATIVE_BINDINGS
+/// Explicit buffer-only compute ABI for trusted MSL produced by a validated
+/// translator or an independently authored test. The extent is a contract:
+/// this API does not infer memory accesses from source code.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MetalComputeBufferLayout {
+    pub slot: u8,
+    pub words: usize,
+    pub writable: bool,
+}
+
+/// A real prepared native compute pipeline. Retained with the compiling
+/// NativeCompute context's device, not a guest-visible D3D12 handle.
+pub struct PreparedComputeBindings {
+    pipeline: ComputePipeline,
+    device: Retained<ProtocolObject<dyn MTLDevice>>,
+    layouts: Vec<MetalComputeBufferLayout>,
+    group: [usize; 3],
+}
+
+impl NativeCompute {
+    /// The caller must validate the shader's buffer ABI and access bounds.
+    /// Supports multidimensional workgroups and sparse explicit buffer slots.
+    pub fn prepare_compute_bindings(
+        &self,
+        source: &str,
+        entry: &str,
+        group: [usize; 3],
+        layouts: &[MetalComputeBufferLayout],
+    ) -> Result<PreparedComputeBindings, MetalError> {
+        validate_source(source, &[entry])?;
+        let fail = |s| MetalError::new("compute binding ABI", s);
+        if layouts.is_empty() || layouts.len() > 31 {
+            return Err(fail("invalid buffer count"));
+        }
+        let mut used = [false; 31];
+        let mut words = 0usize;
+        for b in layouts {
+            if b.slot > 30 || b.words == 0 || used[usize::from(b.slot)] {
+                return Err(fail("invalid or duplicate slot"));
+            }
+            used[usize::from(b.slot)] = true;
+            words = words
+                .checked_add(b.words)
+                .ok_or_else(|| fail("buffer size overflow"))?;
+        }
+        if words > 16 * 1024 * 1024 {
+            return Err(fail("buffer budget"));
+        }
+        let product = group
+            .into_iter()
+            .try_fold(1usize, |a, b| a.checked_mul(b))
+            .filter(|&n| n > 0)
+            .ok_or_else(|| fail("invalid group"))?;
+        let limits = self.device.maxThreadsPerThreadgroup();
+        if group[0] > limits.width || group[1] > limits.height || group[2] > limits.depth {
+            return Err(fail("group dimension exceeds device"));
+        }
+        let (pipeline, _, _) =
+            self.prepare_compute_pipeline(source, entry, BindingLayout::empty())?;
+        if product > pipeline.maxTotalThreadsPerThreadgroup() {
+            return Err(fail("group exceeds pipeline capacity"));
+        }
+        Ok(PreparedComputeBindings {
+            pipeline,
+            device: self.device.clone(),
+            layouts: layouts.to_vec(),
+            group,
+        })
+    }
+
+    /// Dispatch whole groups and return completed writable buffers by slot.
+    /// Every declared slot must be initialized with the exact declared size.
+    /// No guest memory is modified or success published before completion.
+    pub fn dispatch_compute_bindings(
+        &self,
+        prepared: &PreparedComputeBindings,
+        groups: [usize; 3],
+        inputs: &[(u8, &[u32])],
+    ) -> Result<Vec<(u8, Vec<u32>)>, MetalError> {
+        let fail = |s| MetalError::new("compute binding dispatch", s);
+        if !std::ptr::eq(&*prepared.device, &*self.device) {
+            return Err(fail("pipeline belongs to another device"));
+        }
+        let threads = groups
+            .into_iter()
+            .chain(prepared.group)
+            .try_fold(1usize, |a, b| a.checked_mul(b))
+            .filter(|&n| n > 0 && n <= 16 * 1024 * 1024)
+            .ok_or_else(|| fail("dispatch budget"))?;
+        let _ = threads;
+        if inputs.len() != prepared.layouts.len() {
+            return Err(fail("wrong binding count"));
+        }
+        for b in &prepared.layouts {
+            let mut found = inputs.iter().filter(|(s, _)| *s == b.slot);
+            let (_, data) = found.next().ok_or_else(|| fail("missing binding"))?;
+            if found.next().is_some() || data.len() != b.words {
+                return Err(fail("duplicate binding or extent mismatch"));
+            }
+        }
+        autoreleasepool(|_| {
+            let mut buffers = Vec::with_capacity(inputs.len());
+            for &(slot, data) in inputs {
+                buffers.push((slot, self.new_buffer(data)?));
+            }
+            let cmd = self
+                .queue
+                .commandBuffer()
+                .ok_or_else(|| fail("command buffer"))?;
+            let enc = cmd.computeCommandEncoder().ok_or_else(|| fail("encoder"))?;
+            enc.setComputePipelineState(&prepared.pipeline);
+            for (slot, b) in &buffers {
+                // SAFETY: validated slots and retained initialized buffers.
+                unsafe {
+                    enc.setBuffer_offset_atIndex(Some(b), 0, usize::from(*slot));
+                }
+            }
+            let [width, height, depth] = groups;
+            let [gw, gh, gd] = prepared.group;
+            unsafe {
+                enc.dispatchThreadgroups_threadsPerThreadgroup(
+                    MTLSize {
+                        width,
+                        height,
+                        depth,
+                    },
+                    MTLSize {
+                        width: gw,
+                        height: gh,
+                        depth: gd,
+                    },
+                );
+            }
+            enc.endEncoding();
+            complete_command(&cmd)?;
+            let mut output = Vec::new();
+            for layout in prepared.layouts.iter().filter(|l| l.writable) {
+                let (_, b) = buffers
+                    .iter()
+                    .find(|(s, _)| *s == layout.slot)
+                    .expect("validated binding");
+                // SAFETY: GPU completed and shared allocation contains exactly
+                // layout.words initialized u32 elements.
+                let data = unsafe {
+                    std::slice::from_raw_parts(b.contents().cast::<u32>().as_ptr(), layout.words)
+                }
+                .to_vec();
+                output.push((layout.slot, data));
+            }
+            Ok(output)
+        })
     }
 }

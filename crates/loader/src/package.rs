@@ -449,15 +449,101 @@ pub fn run_package_startup(
 /// `Leaving`, including a scheduler refusal, before any normal detach
 /// callbacks. The actual main TEB is available in `Entering` because package
 /// initializers and detach callbacks can use the same TEB as the executable.
+#[derive(Clone, Copy)]
+enum PackageStartupEngineMode {
+    Dbt,
+    Interpreted,
+    Parallel(usize),
+}
+
 pub fn run_package_startup_with_entry_observer(
+    package: &[PackageModule<'_>],
+    layout: PackageStartupLayout,
+    entry_image: usize,
+    imports: ImportRegistry,
+    entry_budget: usize,
+    scheduler: Option<(Arc<ServicesState>, usize)>,
+    observe: impl FnMut(PackageEntryEvent),
+) -> Result<PackageStartupResult, PackageStartupError> {
+    run_package_startup_impl(
+        package,
+        layout,
+        entry_image,
+        imports,
+        entry_budget,
+        scheduler,
+        PackageStartupEngineMode::Dbt,
+        observe,
+    )
+}
+
+/// Parallel-scheduler variant of [`run_package_startup_with_entry_observer`].
+/// The entry point runs under `Scheduler::run_parallel` with `workers` native
+/// workers while package initialization and detach callbacks keep their
+/// existing single-threaded semantics. `workers` uses the same contract as
+/// the standalone startup path.
+#[allow(clippy::too_many_arguments)]
+pub fn run_package_startup_parallel_with_entry_observer(
+    package: &[PackageModule<'_>],
+    layout: PackageStartupLayout,
+    entry_image: usize,
+    imports: ImportRegistry,
+    entry_budget: usize,
+    scheduler: Option<(Arc<ServicesState>, usize)>,
+    workers: usize,
+    observe: impl FnMut(PackageEntryEvent),
+) -> Result<PackageStartupResult, PackageStartupError> {
+    run_package_startup_impl(
+        package,
+        layout,
+        entry_image,
+        imports,
+        entry_budget,
+        scheduler,
+        PackageStartupEngineMode::Parallel(workers),
+        observe,
+    )
+}
+
+/// Execute package initializers, entry, scheduled worker/runtime callbacks and
+/// package shutdown callbacks through the interpreter.
+pub fn run_package_startup_interpreted(
+    package: &[PackageModule<'_>],
+    layout: PackageStartupLayout,
+    entry_image: usize,
+    imports: ImportRegistry,
+    entry_budget: usize,
+    scheduler: Option<(Arc<ServicesState>, usize)>,
+) -> Result<PackageStartupResult, PackageStartupError> {
+    if scheduler.is_none() {
+        return Err(PackageStartupError::InvalidLayout(
+            "interpreted package startup requires a scheduler".to_owned(),
+        ));
+    }
+    run_package_startup_impl(
+        package,
+        layout,
+        entry_image,
+        imports,
+        entry_budget,
+        scheduler,
+        PackageStartupEngineMode::Interpreted,
+        |_| {},
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_package_startup_impl(
     package: &[PackageModule<'_>],
     layout: PackageStartupLayout,
     entry_image: usize,
     mut imports: ImportRegistry,
     entry_budget: usize,
     scheduler: Option<(Arc<ServicesState>, usize)>,
+    mode: PackageStartupEngineMode,
     mut observe: impl FnMut(PackageEntryEvent),
 ) -> Result<PackageStartupResult, PackageStartupError> {
+    let interpreted = matches!(mode, PackageStartupEngineMode::Interpreted);
     if package.is_empty() {
         return Err(PackageStartupError::InvalidLayout(
             "the package has no images".to_owned(),
@@ -738,6 +824,73 @@ pub fn run_package_startup_with_entry_observer(
         .map_err(PackageStartupError::InitializationPlan)?;
     let order = initialization_order(&init_plan)?;
 
+    let root_reservation = reservations
+        .iter()
+        .find(|r| r.image_index == entry_image)
+        .expect("validated package root reservation");
+    let root_base = root_reservation.base;
+    memory.main_image = Some(crate::memory::MainImage {
+        base: root_base,
+        size: parsed[entry_image].size_of_image,
+        entry_point: root_base + u64::from(parsed[entry_image].entry_point_rva),
+    });
+    let mut static_modules = Vec::new();
+    for index in
+        std::iter::once(entry_image).chain((0..package.len()).filter(|&i| i != entry_image))
+    {
+        let reservation = reservations
+            .iter()
+            .find(|r| r.image_index == index)
+            .expect("validated package reservation");
+        let pe = &parsed[index];
+        static_modules.push(crate::peb::LoaderModule {
+            name: package[index].file_name.to_owned(),
+            base: reservation.base,
+            size: pe.size_of_image,
+            entry: if pe.entry_point_rva == 0 {
+                0
+            } else {
+                reservation.base + u64::from(pe.entry_point_rva)
+            },
+            dll: index != entry_image,
+            references: u32::MAX,
+            initialized: None,
+            disable_threads: false,
+            static_tls: tls
+                .iter()
+                .any(|report| report.image_index == index && report.prepared.is_some()),
+        });
+    }
+    crate::peb::initialize(
+        &mut memory,
+        imports.process_state.as_deref(),
+        teb_base,
+        static_modules,
+    )
+    .map_err(PackageStartupError::Memory)?;
+    if let Some(modules) = imports.module_catalog.get() {
+        modules.pin_static_images(reservations.iter().map(|reservation| reservation.base));
+    }
+    if imports
+        .process_state
+        .as_ref()
+        .is_some_and(|state| state.provisioned_modules().is_some())
+    {
+        let raw_bytes = package
+            .iter()
+            .try_fold(0usize, |total, module| {
+                total.checked_add(module.bytes.len())
+            })
+            .ok_or(PackageStartupError::Memory(MemoryError::AllocationFailed))?;
+        if raw_bytes as u64 > crate::module_store::MAX_PROVISIONED_TOTAL_BYTES {
+            return Err(PackageStartupError::Memory(MemoryError::AllocationFailed));
+        }
+        memory.package_module_inputs = package
+            .iter()
+            .map(|module| (module.file_name.to_owned(), Arc::<[u8]>::from(module.bytes)))
+            .collect();
+    }
+
     let mut engine = DbtEngine::new_hosted().map_err(PackageStartupError::Jit)?;
     engine.set_import_registry(imports);
     let mut cpu = CpuState::new(0, layout.stack_top);
@@ -753,16 +906,42 @@ pub fn run_package_startup_with_entry_observer(
         for (callback_index, &address) in metadata.tls_callbacks.iter().enumerate() {
             // Report each callback before the next can fault or exit. The
             // prepared address is already rebased, so the bases agree.
-            let outcome = match execute_tls_callbacks_with_reason(
-                std::slice::from_ref(&address),
-                base,
-                base,
-                layout.stack_top,
-                DLL_PROCESS_ATTACH,
-                &mut cpu,
-                &mut memory,
-                &mut engine,
-            ) {
+            let tls_result = if interpreted {
+                call_guest_callback(
+                    &mut engine,
+                    &mut memory,
+                    address,
+                    layout.stack_top,
+                    teb_base,
+                    [base, DLL_PROCESS_ATTACH, 0],
+                    &mut cpu,
+                    100_000,
+                    true,
+                )
+                .map(|result| match result.outcome {
+                    CallbackOutcome::Returned(_) => Ok(1),
+                    CallbackOutcome::ProcessExit(status) => Err(TlsError::CallbackExecutionFault(
+                        ExitReason::ProcessExit(status),
+                    )),
+                    CallbackOutcome::Fault(reason) => Err(TlsError::CallbackExecutionFault(reason)),
+                })
+                .map_err(|detail| PackageStartupError::Initialization {
+                    detail,
+                    diagnostics: Box::new(diagnostics.clone()),
+                })?
+            } else {
+                execute_tls_callbacks_with_reason(
+                    std::slice::from_ref(&address),
+                    base,
+                    base,
+                    layout.stack_top,
+                    DLL_PROCESS_ATTACH,
+                    &mut cpu,
+                    &mut memory,
+                    &mut engine,
+                )
+            };
+            let outcome = match tls_result {
                 Ok(_) => InitializationOutcome::Completed,
                 Err(TlsError::CallbackExecutionFault(ExitReason::ProcessExit(status))) => {
                     InitializationOutcome::ProcessExit(status)
@@ -807,6 +986,28 @@ pub fn run_package_startup_with_entry_observer(
             // The entry image has a process entry, not a DllMain. Its attach
             // phase is the process entry itself and it never detaches.
             attached.push(order_index);
+            if metadata.package_index != entry_image {
+                crate::peb::mark_static_initialized(&mut memory, base, order_index);
+                if let Some(modules) = engine
+                    .import_registry
+                    .as_ref()
+                    .and_then(|r| r.module_catalog.get())
+                {
+                    modules.register_static_notification(
+                        base,
+                        crate::services::modules::DetachInit {
+                            tls_callbacks: metadata.tls_callbacks.clone(),
+                            dll_main: 0,
+                        },
+                    );
+                    modules
+                        .sync_peb(&mut memory)
+                        .map_err(PackageStartupError::Memory)?;
+                } else {
+                    crate::peb::sync_modules(&mut memory, &[])
+                        .map_err(PackageStartupError::Memory)?;
+                }
+            }
             continue;
         };
         let call = call_guest_callback(
@@ -818,6 +1019,7 @@ pub fn run_package_startup_with_entry_observer(
             [base, DLL_PROCESS_ATTACH, 0],
             &mut cpu,
             INITIALIZATION_STEP_BUDGET,
+            interpreted,
         );
         match call {
             Ok(CallbackResult {
@@ -843,6 +1045,26 @@ pub fn run_package_startup_with_entry_observer(
                     });
                 }
                 attached.push(order_index);
+                crate::peb::mark_static_initialized(&mut memory, base, order_index);
+                if let Some(modules) = engine
+                    .import_registry
+                    .as_ref()
+                    .and_then(|r| r.module_catalog.get())
+                {
+                    modules.register_static_notification(
+                        base,
+                        crate::services::modules::DetachInit {
+                            tls_callbacks: metadata.tls_callbacks.clone(),
+                            dll_main: address,
+                        },
+                    );
+                    modules
+                        .sync_peb(&mut memory)
+                        .map_err(PackageStartupError::Memory)?;
+                } else {
+                    crate::peb::sync_modules(&mut memory, &[])
+                        .map_err(PackageStartupError::Memory)?;
+                }
             }
             Ok(CallbackResult {
                 steps,
@@ -917,8 +1139,25 @@ pub fn run_package_startup_with_entry_observer(
             main_teb: entry_cpu.gs_base,
         });
         let result = if let Some((state, quantum)) = scheduler {
-            crate::scheduler::Scheduler::new(state, quantum)
-                .run(&mut engine, &mut memory, &entry_cpu, entry_budget)
+            let scheduler = crate::scheduler::Scheduler::new(state, quantum);
+            let scheduled = match mode {
+                PackageStartupEngineMode::Parallel(workers) => {
+                    scheduler.run_parallel(&engine, &mut memory, &entry_cpu, entry_budget, workers)
+                }
+                PackageStartupEngineMode::Interpreted => scheduler.run_interpreter(
+                    engine
+                        .import_registry
+                        .as_ref()
+                        .expect("package import registry"),
+                    &mut memory,
+                    &entry_cpu,
+                    entry_budget,
+                ),
+                PackageStartupEngineMode::Dbt => {
+                    scheduler.run(&mut engine, &mut memory, &entry_cpu, entry_budget)
+                }
+            };
+            scheduled
                 .map(|report| ExecutionResult {
                     instructions_executed: report.instructions,
                     final_state: report.main,
@@ -956,6 +1195,7 @@ pub fn run_package_startup_with_entry_observer(
         layout.stack_top,
         teb_base,
         &mut diagnostics.shutdown,
+        interpreted,
     ) {
         return Err(PackageStartupError::Initialization {
             detail,
@@ -1296,6 +1536,7 @@ fn call_guest_callback(
     args: [u64; 3],
     cpu: &mut CpuState,
     budget: usize,
+    interpreted: bool,
 ) -> Result<CallbackResult, String> {
     memory
         .fetch_instruction_byte(address)
@@ -1314,7 +1555,19 @@ fn call_guest_callback(
     let mut steps = 0usize;
     while steps < budget {
         let slice = (budget - steps).min(INITIALIZATION_SLICE);
-        let result = engine.run(cpu, memory, slice);
+        let result = if interpreted {
+            crate::scheduler::run_interpreted_callback_slice(
+                engine
+                    .import_registry
+                    .as_deref()
+                    .expect("package import registry"),
+                cpu,
+                memory,
+                slice,
+            )
+        } else {
+            engine.run(cpu, memory, slice)
+        };
         steps += result.instructions_executed;
         if result.exit_reason == ExitReason::CallbackReturned
             && cpu.rip == crate::tls::TLS_CALLBACK_RETURN
@@ -1356,6 +1609,7 @@ fn run_detach(
     stack_top: u64,
     teb_base: u64,
     records: &mut Vec<InitializationRecord>,
+    interpreted: bool,
 ) -> Result<(), String> {
     // Detach runs after the guest requested process exit, which latches the
     // engine. A fresh engine continues cleanup with the same registry and
@@ -1372,16 +1626,38 @@ fn run_detach(
         let metadata = order[order_index];
         let base = metadata_base(metadata, reservations);
         for (callback_index, &address) in metadata.tls_callbacks.iter().enumerate() {
-            let outcome = match execute_tls_callbacks_with_reason(
-                std::slice::from_ref(&address),
-                base,
-                base,
-                stack_top,
-                DLL_PROCESS_DETACH,
-                &mut cpu,
-                memory,
-                &mut cleanup,
-            ) {
+            let tls_result = if interpreted {
+                call_guest_callback(
+                    &mut cleanup,
+                    memory,
+                    address,
+                    stack_top,
+                    teb_base,
+                    [base, DLL_PROCESS_DETACH, 0],
+                    &mut cpu,
+                    100_000,
+                    true,
+                )
+                .map(|result| match result.outcome {
+                    CallbackOutcome::Returned(_) => Ok(1),
+                    CallbackOutcome::ProcessExit(status) => Err(TlsError::CallbackExecutionFault(
+                        ExitReason::ProcessExit(status),
+                    )),
+                    CallbackOutcome::Fault(reason) => Err(TlsError::CallbackExecutionFault(reason)),
+                })?
+            } else {
+                execute_tls_callbacks_with_reason(
+                    std::slice::from_ref(&address),
+                    base,
+                    base,
+                    stack_top,
+                    DLL_PROCESS_DETACH,
+                    &mut cpu,
+                    memory,
+                    &mut cleanup,
+                )
+            };
+            let outcome = match tls_result {
                 Ok(_) => InitializationOutcome::Completed,
                 Err(TlsError::CallbackExecutionFault(ExitReason::ProcessExit(status))) => {
                     InitializationOutcome::ProcessExit(status)
@@ -1418,6 +1694,7 @@ fn run_detach(
                 [base, DLL_PROCESS_DETACH, 1],
                 &mut cpu,
                 INITIALIZATION_STEP_BUDGET,
+                interpreted,
             );
             let (steps, outcome) = match result {
                 Ok(CallbackResult { steps, outcome }) => (

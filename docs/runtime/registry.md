@@ -22,6 +22,45 @@ Guest imports resolve through one lookup, `ImportRegistry::resolve`. Binding, th
 - Binding resolves every import before it writes any slot. A malformed table or an unresolved import leaves every slot unbound.
 - A service call reads its return address first, and stops the guest with `ServiceAbiViolation` if the service changed a nonvolatile register, including XMM6 to XMM15.
 
+## Guest advapi32 registry exports
+
+`crates/loader/src/services/registry.rs` implements the guest registry behind
+the typed `advapi32.dll` entries in `services.txt`. The guest-facing contract,
+including every status and size rule, is documented under
+[guest registry](../interfaces.md#guest-registry).
+
+| Group | Exports |
+| --- | --- |
+| Open and create | `RegOpenKeyA/W`, `RegOpenKeyExA/W`, `RegCreateKeyExA/W`, `RegCloseKey` |
+| Write | `RegSetValueExA/W`, `RegSetKeyValueA/W` |
+| Read | `RegQueryValueExA/W`, `RegGetValueA/W` |
+| Enumerate | `RegEnumKeyExA/W`, `RegEnumValueA/W`, `RegQueryInfoKeyA/W` |
+| Delete | `RegDeleteValueA/W`, `RegDeleteKeyA/W`, `RegDeleteKeyExA/W`, `RegDeleteTreeA/W` |
+| Flush | `RegFlushKey` |
+
+Values keep their documented type: `REG_NONE`, `REG_SZ`, `REG_EXPAND_SZ`,
+`REG_BINARY`, `REG_DWORD`, `REG_MULTI_SZ` and `REG_QWORD`. String data is held
+as UTF-16LE with its terminators; the narrow calls use the guest's synthetic
+UTF-8 encoding rather than an ANSI code page. `HKEY_CURRENT_USER` is the
+writable session hive. `HKEY_LOCAL_MACHINE` is seeded deterministically from
+`GuestSystemProfile` and rebuilt when its processor count changes; every write
+path refuses it with `ERROR_ACCESS_DENIED`. `RegGetValueA/W` applies its
+`RRF_RT_*` type filter, expands `REG_EXPAND_SZ` unless `RRF_NOEXPAND` is set and
+reports it as `REG_SZ` when expanded, reports the required size and type on a
+filter mismatch, and honours `RRF_ZEROONFAILURE` (clearing at most the first
+1 MiB of the buffer). An explicit `RRF_RT_REG_EXPAND_SZ` filter requires
+`RRF_NOEXPAND`.
+
+The store is bounded to 128 keys, 256 values, 128 live handles, 32 key levels,
+1,024 UTF-16 code units for a value name or a full key path, 255 characters per
+key segment, and 65,536 bytes per value. Failure zeroing is capped at 1 MiB. It never reads or
+writes the host registry. The original witness in
+`fixtures/pe/advapi-registry/` is built reproducibly with Clang and LLD and runs
+on the ARM64 dynamic binary translator at scheduler quanta 1 and 64 and on the
+x86-64 interpreter; `crates/loader/tests/runtime_registry_extended.rs` covers the
+handler boundary. These are local synthetic checks, not a comparison with
+Windows or Xbox, and independent acceptance is pending.
+
 ## Manual registrations and implementation status
 
 The typed table is only part of the standard registry. Manual code also registers services in the same `ImportRegistry`: Win32 services that do not yet have typed adapters, legacy CRT entry points and data imports, Winsock, C++ support libraries, module-loader services, the fixture graphics, task and platform services, `XMemAlloc` and exact-base XMem-owned `XMemFree` release. The Itanium C++ ABI guard-variable services are typed entries, not manual C++ support registrations. The generated live inventory is the authoritative current list; do not maintain a second list here.

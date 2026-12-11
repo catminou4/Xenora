@@ -281,6 +281,7 @@ impl XAudio2 {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn prepare_render_events(
         &mut self,
         engines: &[EngineId],
@@ -294,14 +295,51 @@ impl XAudio2 {
         Ok(events)
     }
 
-    pub(crate) fn finish_render_events(
+    pub(crate) fn prepare_render_events_with(
         &mut self,
         engines: &[EngineId],
+        memory: &GuestMemory,
+        finishing: bool,
     ) -> Result<Vec<(VoiceId, ProcessingEvent)>, Error> {
         let mut events = Vec::new();
         for &engine in engines {
-            if self.runtime.processing_pass_active(engine) {
-                events.extend(self.runtime.finish_render_events(engine)?);
+            if !self.runtime.processing_pass_active(engine) {
+                continue;
+            }
+            loop {
+                let read = |address, output: &mut [u8]| {
+                    memory
+                        .read_bytes(address, output)
+                        .map_err(|_| Error::Pointer("queued audio memory is no longer readable"))
+                };
+                let result = if finishing {
+                    self.runtime.finish_render_events_with(engine, read)
+                } else {
+                    self.runtime.prepare_render_events_with(engine, read)
+                };
+                match result {
+                    Ok(boundaries) => {
+                        events.extend(boundaries);
+                        break;
+                    }
+                    Err(failure) => {
+                        self.output.diagnostics.failures =
+                            self.output.diagnostics.failures.saturating_add(1);
+                        if let Some(voice) = failure.voice {
+                            self.runtime.stop_failed_source(voice)?;
+                            events.push((
+                                voice,
+                                ProcessingEvent::VoiceError {
+                                    context: failure.context,
+                                    error: failure.error.hresult(),
+                                },
+                            ));
+                        } else {
+                            self.runtime.stop_engine(engine)?;
+                            break;
+                        }
+                    }
+                }
             }
         }
         Ok(events)

@@ -20,6 +20,7 @@ use crate::MetalError;
 pub struct MetalSampler {
     sampler: Retained<ProtocolObject<dyn MTLSamplerState>>,
     desc: SamplerDesc,
+    comparison: Option<crate::DepthCompare>,
 }
 
 impl MetalSampler {
@@ -32,6 +33,25 @@ impl MetalSampler {
     pub fn new(
         device: &ProtocolObject<dyn MTLDevice>,
         desc: SamplerDesc,
+    ) -> Result<Self, MetalError> {
+        Self::new_comparison(device, desc, None)
+    }
+
+    /// Create an ordinary or depth comparison sampler.
+    pub fn new_comparison(
+        device: &ProtocolObject<dyn MTLDevice>,
+        desc: SamplerDesc,
+        comparison: Option<crate::DepthCompare>,
+    ) -> Result<Self, MetalError> {
+        Self::new_with_address_w(device, desc, comparison, AddressMode::ClampToEdge)
+    }
+
+    /// Create a sampler with an explicitly selected third-dimensional address mode.
+    pub fn new_with_address_w(
+        device: &ProtocolObject<dyn MTLDevice>,
+        desc: SamplerDesc,
+        comparison: Option<crate::DepthCompare>,
+        address_w: AddressMode,
     ) -> Result<Self, MetalError> {
         desc.validate()
             .map_err(|err: SamplerError| MetalError::new("sampler validation", err.to_string()))?;
@@ -50,14 +70,7 @@ impl MetalSampler {
                 FilterMode::Linear => MTLSamplerMipFilter::Linear,
             };
 
-            let s_address = match desc.address_u {
-                AddressMode::ClampToEdge => MTLSamplerAddressMode::ClampToEdge,
-                AddressMode::Wrap => MTLSamplerAddressMode::Repeat,
-                AddressMode::Mirror => MTLSamplerAddressMode::MirrorRepeat,
-                AddressMode::MirrorOnce => MTLSamplerAddressMode::MirrorClampToEdge,
-                AddressMode::ClampToBorder => MTLSamplerAddressMode::ClampToBorderColor,
-            };
-            let t_address = match desc.address_v {
+            let address = |mode| match mode {
                 AddressMode::ClampToEdge => MTLSamplerAddressMode::ClampToEdge,
                 AddressMode::Wrap => MTLSamplerAddressMode::Repeat,
                 AddressMode::Mirror => MTLSamplerAddressMode::MirrorRepeat,
@@ -73,9 +86,9 @@ impl MetalSampler {
             descriptor.setMinFilter(min_filter);
             descriptor.setMagFilter(mag_filter);
             descriptor.setMipFilter(mip_filter);
-            descriptor.setSAddressMode(s_address);
-            descriptor.setTAddressMode(t_address);
-            descriptor.setRAddressMode(MTLSamplerAddressMode::ClampToEdge);
+            descriptor.setSAddressMode(address(desc.address_u));
+            descriptor.setTAddressMode(address(desc.address_v));
+            descriptor.setRAddressMode(address(address_w));
             descriptor.setBorderColor(border_color);
 
             // Normalized coordinates: normalized UV sampling in [0.0, 1.0].
@@ -84,6 +97,10 @@ impl MetalSampler {
             // Validated LOD bounds.
             descriptor.setLodMinClamp(desc.min_lod);
             descriptor.setLodMaxClamp(desc.max_lod);
+
+            if let Some(comparison) = comparison {
+                descriptor.setCompareFunction(comparison.metal());
+            }
 
             let sampler = device
                 .newSamplerStateWithDescriptor(&descriptor)
@@ -94,7 +111,11 @@ impl MetalSampler {
                     )
                 })?;
 
-            Ok(Self { sampler, desc })
+            Ok(Self {
+                sampler,
+                desc,
+                comparison,
+            })
         })
     }
 
@@ -102,6 +123,11 @@ impl MetalSampler {
     #[inline]
     pub fn raw(&self) -> &ProtocolObject<dyn MTLSamplerState> {
         &self.sampler
+    }
+
+    /// Access the requested depth comparison function.
+    pub fn comparison(&self) -> Option<crate::DepthCompare> {
+        self.comparison
     }
 
     /// Access the source sampler descriptor.

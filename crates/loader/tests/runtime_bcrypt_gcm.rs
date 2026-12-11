@@ -350,18 +350,24 @@ fn bcrypt_aes_gcm_lifecycle_and_size_queries() {
     let mut guest = Guest::new(IMPORTS, &[]);
     let provider = open(&mut guest, "AES");
 
-    // GCM must be selected before a key exists; CBC/ECB/CFB are unsupported.
-    guest
-        .memory
-        .write_bytes(SECRET, &bytes("00000000000000000000000000000000"))
-        .unwrap();
+    // A key created before GCM is selected uses the provider's default CBC
+    // mode, which refuses authenticated cipher info.
+    let chained = generate_key(
+        &mut guest,
+        provider,
+        &bytes("00000000000000000000000000000000"),
+        0,
+        0,
+    );
+    auth_info(&mut guest, &bytes("cafebabefacedbaddecaf888"), &[], TAG, 16);
     assert_eq!(
         guest.call(
-            "BCryptGenerateSymmetricKey",
-            &[provider, KEY_OUT, 0, 0, SECRET, 16, 0]
+            "BCryptEncrypt",
+            &[chained, INPUT, 16, AUTH, 0, 0, OUTPUT, 0x100, RESULT_LEN, 0]
         ),
-        STATUS_NOT_SUPPORTED
+        STATUS_INVALID_PARAMETER
     );
+    assert_eq!(guest.call("BCryptDestroyKey", &[chained]), STATUS_SUCCESS);
 
     wide(&mut guest, PROPERTY, "ObjectLength");
     assert_eq!(
@@ -489,9 +495,10 @@ fn bcrypt_aes_gcm_rejects_bad_modes_tags_and_buffers() {
     let provider = open(&mut guest, "AES");
 
     for (mode, expected) in [
-        ("ChainingModeCBC", STATUS_NOT_SUPPORTED),
-        ("ChainingModeECB", STATUS_NOT_SUPPORTED),
-        ("ChainingModeCFB", STATUS_NOT_SUPPORTED),
+        ("ChainingModeCBC", STATUS_SUCCESS),
+        ("ChainingModeECB", STATUS_SUCCESS),
+        ("ChainingModeCFB", STATUS_SUCCESS),
+        ("ChainingModeCCM", STATUS_INVALID_PARAMETER),
         ("ChainingModeXYZ", STATUS_INVALID_PARAMETER),
     ] {
         assert_eq!(

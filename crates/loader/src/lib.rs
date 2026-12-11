@@ -7,17 +7,24 @@
 
 pub mod arm64;
 pub(crate) mod bvh_reference;
+pub mod cci;
+pub mod com_rpc;
+pub mod com_wire;
 pub mod compat_report;
 pub mod cpu;
 pub mod dbt;
 pub mod dbt_cache;
+mod dbt_pressure;
 pub(crate) mod exceptions;
 pub mod export_table;
 pub mod graphics;
+pub mod graphics_pipeline;
+mod host_memory;
 pub mod import_table;
 pub mod imports;
 pub mod jit;
 pub mod memory;
+pub mod memory_ledger;
 pub mod module_binding;
 pub mod module_exceptions;
 pub mod module_graph;
@@ -32,12 +39,16 @@ pub mod output_path;
 pub mod package;
 pub mod parallel;
 pub mod pe;
+pub mod pipeline_stream;
 pub mod probe;
 pub mod reloc;
 pub(crate) mod root_signature_codec;
 pub mod runtime;
+#[cfg(feature = "native-xsd")]
+pub mod xml_schema;
 #[rustfmt::skip]
 pub mod runtime_table;
+pub(crate) mod peb;
 pub mod scheduler;
 pub mod services;
 pub mod session_report;
@@ -55,6 +66,7 @@ pub mod x86_simd;
 pub mod x86_strings;
 #[rustfmt::skip]
 pub mod x86_table;
+pub mod zlib;
 
 pub use arm64::Arm64Assembler;
 pub use compat_report::{

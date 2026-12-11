@@ -45,6 +45,7 @@ required-features = ["gpu-tests"]
 xenora-shader = { path = "../shader" }
 
 [target.'cfg(all(target_arch = "aarch64", target_os = "macos"))'.dependencies]
+xenora-d3d9 = { path = "../d3d9" }
 xenora-ref = { path = "../ref" }
 xenora-texture = { path = "../texture" }
 xenora-frame = { path = "../frame" }
@@ -73,6 +74,7 @@ objc2-metal = { version = "=0.3.2", default-features = false, features = [
     "MTLCommandQueue",
     "MTLComputeCommandEncoder",
     "MTLComputePipeline",
+    "MTLDataType",
     "MTLDepthStencil",
     "MTLDevice",
     "MTLEvent",
@@ -88,5 +90,6 @@ objc2-metal = { version = "=0.3.2", default-features = false, features = [
     "MTLSampler",
     "MTLTexture",
     "MTLTypes",
+    "MTLVertexDescriptor",
     "objc2-core-foundation",
 ] }

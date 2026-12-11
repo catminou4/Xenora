@@ -121,7 +121,7 @@ fn gamepad_keyboard_and_mouse_readings_reach_the_guest_abi() {
     assert_ne!(reading, 0);
     assert_eq!(
         input(&mut h, "ReadingGetInputKind", [reading, 0, 0, 0]) as u32,
-        0x4000e
+        0x40000
     );
     assert_eq!(
         input(
@@ -302,8 +302,9 @@ fn temporal_and_relative_queries_use_the_retained_reading_history() {
     assert_ne!(temporal, 0);
     assert_eq!(
         input(&mut h, "ReadingGetTimestamp", [temporal, 0, 0, 0]),
-        1,
-        "the first XInput mirror reading is published at the bounded nonzero timestamp"
+        0,
+        "the first XInput mirror reading reports its true zero timestamp \
+         although the host model stores it clamped"
     );
 }
 
@@ -360,7 +361,7 @@ fn reading_devices_expose_bounded_info_and_find_device_from_id() {
     assert_ne!(device, 0);
     assert_eq!(
         input(&mut h, "DeviceGetDeviceStatus", [device, 0, 0, 0]),
-        1 | 2 | 4
+        1 | 2
     );
     let info = input(&mut h, "DeviceGetDeviceInfo", [device, 0, 0, 0]);
     assert_ne!(info, 0);
@@ -382,7 +383,7 @@ fn reading_devices_expose_bounded_info_and_find_device_from_id() {
     assert_ne!(found, 0);
     assert_eq!(
         input(&mut h, "DeviceGetDeviceStatus", [found, 0, 0, 0]),
-        1 | 2 | 4
+        1 | 2
     );
     h.memory
         .write_u64(OUT, 0)

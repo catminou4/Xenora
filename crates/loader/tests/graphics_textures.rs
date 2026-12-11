@@ -635,10 +635,10 @@ fn unsupported_objects_fail_at_creation() {
     for (desc, case) in [
         (
             SamplerDesc {
-                filter: 0x15,
+                filter: 0x55,
                 ..point
             },
-            "linear filter",
+            "anisotropic filter",
         ),
         (
             SamplerDesc {
@@ -658,10 +658,10 @@ fn unsupported_objects_fail_at_creation() {
         ),
         (
             SamplerDesc {
-                mip_lod_bias: 0.5,
+                mip_lod_bias: 16.0,
                 ..point
             },
-            "LOD bias",
+            "out-of-range LOD bias",
         ),
     ] {
         unsupported(ctx.create_sampler(&desc, dest), case);
@@ -896,6 +896,57 @@ fn bad_bindings_fail_and_never_draw() {
     // The same rig draws once its binding is valid.
     run(&mut rig, SLOT_0).expect("valid binding draws");
     assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+/// Linear filtering, LOD bias and MinLOD are legal descriptors because
+/// translated draws implement them. The authored draw point-samples one level,
+/// so it must refuse the list instead of ignoring them.
+#[test]
+fn a_textured_draw_refuses_an_advanced_sampler() {
+    let mut rig = rig();
+    let slot_0 = rig
+        .ctx
+        .cpu_descriptor_handle_for_heap_start(rig.sampler_heap)
+        .unwrap();
+    let point = SamplerDesc::point_clamp();
+    for (desc, case) in [
+        (
+            SamplerDesc {
+                filter: 0x15,
+                ..point
+            },
+            "linear filter",
+        ),
+        (
+            SamplerDesc {
+                mip_lod_bias: 1.0,
+                ..point
+            },
+            "LOD bias",
+        ),
+        (
+            SamplerDesc {
+                min_lod: 1.0,
+                ..point
+            },
+            "nonzero MinLOD",
+        ),
+    ] {
+        rig.ctx.create_sampler(&desc, slot_0).expect(case);
+        assert_eq!(
+            run(&mut rig, SLOT_0),
+            Err(GraphicsError::Unsupported(
+                "advanced sampler on legacy draw"
+            )),
+            "{case}"
+        );
+    }
+    // The same rig draws once the sampler is a point sampler again.
+    rig.ctx.create_sampler(&point, slot_0).unwrap();
+    assert_eq!(
+        run(&mut rig, SLOT_0).expect("point draw").pixels,
+        texture_a()
+    );
 }
 
 /// Off-centre and out-of-range coordinates: point sampling with clamping
@@ -1628,9 +1679,24 @@ fn native_metal_textured_draw_matches_references() {
         let (width, height) = (draw.texture.width as usize, draw.texture.height as usize);
         let extent = [draw.viewport.0, draw.viewport.1];
         match draw.texture.format {
-            TextureFormat::Rgba8Unorm => {
+            TextureFormat::Rgba8Unorm | TextureFormat::R8Unorm => {
+                let expanded;
+                let bytes = if draw.texture.format == TextureFormat::R8Unorm {
+                    if draw.texture.bytes.len() != width * height {
+                        return Err(GraphicsError::InvalidDescriptor);
+                    }
+                    expanded = draw
+                        .texture
+                        .bytes
+                        .iter()
+                        .flat_map(|&r| [r, 0, 0, 255])
+                        .collect::<Vec<u8>>();
+                    expanded.as_slice()
+                } else {
+                    draw.texture.bytes
+                };
                 let desc = Rgba8TextureDesc::new(width, height, 1).map_err(metal_error)?;
-                let level = Rgba8MipLevel::new_packed(0, width, height, draw.texture.bytes);
+                let level = Rgba8MipLevel::new_packed(0, width, height, bytes);
                 let texture = MetalRgba8Texture::upload(backend.device(), desc, &[level])
                     .map_err(metal_error)?;
                 backend.render_rgba8_sampled(
@@ -1643,6 +1709,10 @@ fn native_metal_textured_draw_matches_references() {
                     Some((&texture, &sampler)),
                 )
             }
+            TextureFormat::R32Uint => Err(xenora_metal::MetalError {
+                operation: "integer texture format",
+                detail: "R32_UINT sampling is unsupported by the safe fixture backend".into(),
+            }),
             TextureFormat::Bc1Unorm => {
                 let row_pitch = width.div_ceil(4) * 8;
                 let desc = Bc1UploadDesc {
@@ -1667,6 +1737,11 @@ fn native_metal_textured_draw_matches_references() {
                     &upload,
                     &sampler,
                 )
+            }
+            _ => {
+                return Err(GraphicsError::Unsupported(
+                    "texture format on legacy authored draw",
+                ));
             }
         }
         .map_err(metal_error)
@@ -1761,6 +1836,10 @@ fn mip_chains_and_view_levels_are_bounded() {
         (64, 7, DXGI_FORMAT_R8G8B8A8_UNORM, true),
         (64, 8, DXGI_FORMAT_R8G8B8A8_UNORM, false),
         (16, 3, DXGI_FORMAT_BC1_UNORM, true),
+        // Tail levels of a block-aligned BC1 base use one rounded block.
+        (16, 5, DXGI_FORMAT_BC1_UNORM, true),
+        (16, 6, DXGI_FORMAT_BC1_UNORM, false),
+        (6, 2, DXGI_FORMAT_BC1_UNORM, false),
         // Level 3 of a 16 by 16 BC1 texture is 2 by 2.
         (16, 4, DXGI_FORMAT_BC1_UNORM, false),
     ] {

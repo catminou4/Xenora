@@ -1504,6 +1504,8 @@ db e3 | fninit
 0f 18 4c be 10 | prefetcht0 byte ptr [rsi + 4*rdi + 16]
 0f 18 54 be 10 | prefetcht1 byte ptr [rsi + 4*rdi + 16]
 0f 18 5c be 10 | prefetcht2 byte ptr [rsi + 4*rdi + 16]
+66 0f ae 74 be 10 | clwb byte ptr [rsi + 4*rdi + 16]
+66 0f ae 7c be 10 | clflushopt byte ptr [rsi + 4*rdi + 16]
 0f c3 5c be 10 | movnti dword ptr [rsi + 4*rdi + 16], ebx
 48 0f c3 5c be 10 | movnti qword ptr [rsi + 4*rdi + 16], rbx
 44 0f c3 4c be 10 | movnti dword ptr [rsi + 4*rdi + 16], r9d

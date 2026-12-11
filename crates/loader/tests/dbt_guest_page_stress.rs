@@ -196,7 +196,7 @@ fn partial_writes_at_a_16_kib_mapping_boundary() {
 }
 
 #[test]
-fn guest_virtual_allocation_lifecycle_supports_non_executable_pages() {
+fn guest_virtual_allocation_lifecycle_supports_data_and_executable_pages() {
     const IMPORTS: &[(&str, &str)] = &[
         ("kernel32.dll", "VirtualAlloc"),
         ("kernel32.dll", "VirtualProtect"),
@@ -212,11 +212,11 @@ fn guest_virtual_allocation_lifecycle_supports_non_executable_pages() {
     let mut guest = Guest::new(IMPORTS, &[]);
     let size = 2 * PAGE as u64;
 
-    assert_eq!(
-        guest.call("VirtualAlloc", &[0, size, COMMIT_RESERVE, EXECUTE_READ]),
-        0
-    );
-    assert_eq!(guest.error(), 87); // ERROR_INVALID_PARAMETER
+    let executable = guest.call("VirtualAlloc", &[0, size, COMMIT_RESERVE, EXECUTE_READ]);
+    assert_ne!(executable, 0);
+    assert_eq!(guest.error(), 0);
+    assert!(guest.memory.fetch_instruction_byte(executable).is_ok());
+    assert_eq!(guest.call("VirtualFree", &[executable, 0, RELEASE]), 1);
 
     let base = guest.call("VirtualAlloc", &[0, size, COMMIT_RESERVE, READ_WRITE]);
     assert_ne!(base, 0);
@@ -228,10 +228,19 @@ fn guest_virtual_allocation_lifecycle_supports_non_executable_pages() {
             "VirtualProtect",
             &[second, PAGE as u64, EXECUTE_READ, SCRATCH]
         ),
-        0
+        1
     );
-    assert_eq!(guest.error(), 50); // ERROR_NOT_SUPPORTED
+    assert_eq!(guest.u32_at(SCRATCH), READ_WRITE as u32);
     assert_eq!(guest.memory.read_u16(second), Ok(0x1234));
+    assert!(guest.memory.fetch_instruction_byte(second).is_ok());
+    assert!(guest.memory.write_u16(second, 0).is_err());
+    assert_eq!(
+        guest.call(
+            "VirtualProtect",
+            &[second, PAGE as u64, READ_WRITE, SCRATCH]
+        ),
+        1
+    );
     guest.memory.write_u16(second, 0xabcd).unwrap();
 
     assert_eq!(

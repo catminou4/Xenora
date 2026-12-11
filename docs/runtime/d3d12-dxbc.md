@@ -1,0 +1,117 @@
+# Desktop `d3d12.dll` runtime: device, command lists, fences (in progress)
+
+Xenora implements a first slice of the public desktop Direct3D 12 API on top
+of the Xenora DXBC reference interpreter. This document states precisely
+what is implemented, how the Win64 COM ABI is handled, and what remains open.
+
+## Implemented surface (Class D: implemented, synthetically exercised)
+
+- `d3d12.dll!D3D12CreateDevice` (feature levels 11_0 through 12_1, exact
+  IID validation) and `D3D12GetDebugInterface` (`ID3D12Debug` with
+  `EnableDebugLayer`).
+- `ID3D12Device`: command queue/allocator/list/fence creation, committed
+  resources on `DEFAULT`/`UPLOAD`/`READBACK` heaps, descriptor heaps,
+  root signatures decoded from real `RTS0` blobs through the existing
+  root signature codec, compute pipeline state creation with eager DXBC
+  validation, `GetCopyableFootprints` with the documented 256-byte row
+  pitch and 512-byte placement alignment, constant/shader/unordered
+  access view creation into `CBV_SRV_UAV` heaps.
+- `ID3D12Resource`: `Map`/`Unmap` restricted to upload and readback heaps
+  (`DEFAULT` fails with `E_INVALIDARG` as documented), synthetic 256-aligned
+  GPU virtual addresses, `GetDesc`/`GetGPUVirtualAddress`.
+- `ID3D12Device::CreateGraphicsPipelineState`: eager DXBC validation of
+  the vertex and pixel stages through `validate_graphics_stage`, input
+  layout elements decoded from guest memory and validated against the
+  vertex-shader input signature (a mismatched layout fails creation, as
+  documented), rasterizer cull/front-face state, render-target formats
+  and the render-target write mask. The desc-struct offsets are pinned
+  by static assertions in the witness fixture at the documented x64
+  layout. `CreateRenderTargetView` writes views into `RTV` heaps.
+- `ID3D12GraphicsCommandList`: recording of pipeline/root/constant/table/
+  direct bindings, `ResourceBarrier` transitions, buffer copies and
+  `Dispatch`; `Close`/`Reset` lifecycle. Graphics recording covers
+  `OMSetRenderTargets`, `RSSetViewports`, `ClearRenderTargetView`,
+  `IASetVertexBuffers`, `IASetPrimitiveTopology`, graphics root constants,
+  `DrawInstanced` and `CopyTextureRegion` for full-resource copies between
+  a texture and a linear buffer footprint at the documented row pitch.
+- `ID3D12CommandQueue::ExecuteCommandLists` validates that lists are closed,
+  validates barrier before-states and copy/dispatch resource states, runs
+  compute dispatches through `xenora_dxbc::interp::execute_compute_bound`
+  with constant/SRV/UAV apertures bound per the root signature, applies
+  copies, and retires allocators. `Signal`/`Wait` ordering is enforced.
+  Graphics execution gathers input-assembler streams from the bound
+  vertex buffers per the input layout, runs the vertex and pixel stages
+  through `xenora_dxbc::interp::render_bound` with root constant buffers
+  bound per the root signature, and commits the rasterized color output
+  to the render-target resource — with the barrier state machine enforced
+  (`RENDER_TARGET` for drawing and clearing, `COPY_SOURCE`/`COPY_DEST`
+  for texture copies).
+- `ID3D12Fence`: CPU and queue signals with `SetEventOnCompletion` wired to
+  real guest event objects so `WaitForSingleObject` wakes waiters.
+
+## Win64 `sret` ABI conventions
+
+Methods returning structures larger than 8 bytes by value (`GetDesc` on
+resources, `GetResourceAllocationInfo`, `GetCopyableFootprints` layouts)
+receive a hidden return pointer in `RCX`, shifting `this` into `RDX` and
+subsequent arguments further right — verified empirically below, after an
+earlier draft of this implementation placed the pointer in `RDX` and the
+witness caught the mismatch.
+`D3D12_CPU_DESCRIPTOR_HANDLE` and `D3D12_GPU_DESCRIPTOR_HANDLE` are 8-byte
+trivially-copyable structs and are returned in `RAX` with no hidden pointer,
+matching the clang `x86_64-pc-windows` behaviour the witness toolchain
+produces. This is verified empirically: the witness is compiled by clang
+with `--target=x86_64-pc-windows-msvc`, treats both descriptor-handle
+getters as ordinary scalar-returning calls, and the returned heap-start
+values round-trip correctly through view creation, table binding and the
+verified dispatch output — a hidden-pointer (`sret`) convention would
+misread the handle and fail those checks. The larger-than-8-byte
+`D3D12_RESOURCE_DESC` getter follows the hidden-`RCX`-pointer convention
+with `this` in `RDX`; the witness exercises it through a
+plain-function-pointer vtable call compiled by clang and roundtrips the
+texture dimension, extent and format exactly.
+
+## Verification so far
+
+- `fixtures/pe/d3d12-runtime/witness.exe` is an original freestanding PE32+
+  guest (Clang/LLD, reproducible `--check`). It drives the real public
+  surface: debug layer, device, command objects, an RTS0 root signature,
+  a compute pipeline state (with damaged-bytecode rejection), committed
+  resources on all three heap types, upload through `Map`, the exact
+  barrier sequence, a one-group DXBC compute dispatch with root constants
+  and direct root SRV/UAV descriptors, copy-back into a readback heap,
+  queue signal plus `SetEventOnCompletion` waited through a real guest
+  event, and exact verification of all four output words. Negative probes
+  cover `Map` on `DEFAULT`, executing an open list, resetting a busy
+  allocator and a graphics input layout that mismatches the shader
+  signature. The witness then creates a graphics pipeline state from
+  original vertex/pixel DXBC (assembled by the fixture generator),
+  renders one constant-color triangle through the input assembler with
+  a root-constant vertex transform, clears, copies the render target
+  through `CopyTextureRegion` at pitch 256 and verifies exact pixels —
+  the covered center carries the magenta vertex color while the corner
+  keeps the opaque-black clear, and a pixel inside the untransformed
+  triangle but outside the scale-0.5 result keeps the clear color,
+  making the transform load-bearing. A second frame on the same render
+  target with scale-1.0 constants flips that pixel to magenta through
+  its own execute/fence/readback cycle, verifying per-frame constant
+  animation. The witness passes on the x86-64 interpreter and the ARM64
+  DBT at quanta 1 and 64 (two harness tests, green).
+- The witness caught real defects during development: three argument
+  indexing bugs, the transition-barrier struct offsets and the
+  root-descriptor aperture mapping, each fixed at the root.
+- Four host-side integration tests drive the same dispatch end to end
+  for the copy pipeline, allocator lifecycle and barrier-violation
+  diagnostics.
+
+## Honest gaps (not implemented in this slice)
+
+- Graphics is a bounded slice: one render target, no depth/stencil
+  rasterization, no indexed or instanced draws, no scissor, no blending
+  (write mask honoured), no pixel-shader textures or samplers, and
+  `CopyTextureRegion` admits only full-resource copies. No swapchain
+  integration (`IDXGISwapChain3` for D3D12 queues) or present rotation.
+- No Metal execution path: dispatches and draws run on the CPU reference
+  interpreter only.
+- Sampler heaps and static samplers are accepted but not yet bound.
+These gaps are tracked in issue #2963 and define the follow-up slices.

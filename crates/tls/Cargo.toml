@@ -1,0 +1,15 @@
+[package]
+name = "xenora-tls"
+description = "Bounded clean-room TLS 1.2 and local X.509 validation for Xenora"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+sha2 = "0.10"
+hmac = "0.12.1"
+aes-gcm = "0.10"

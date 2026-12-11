@@ -13,6 +13,9 @@ typedef struct { method *vtable; } Object;
 #define CHECK(x) do { if (!(x)) ExitProcess(__LINE__); } while (0)
 #define IMPORT __declspec(dllimport)
 #define INVALID_CALL 0x887a0001u
+#define MORE_DATA 0x887a0003u
+#define UNSUPPORTED 0x887a0004u
+#define INVALID_ARGUMENT 0x80070057u
 #define NOT_FOUND 0x887a0002u
 #define POINTER_ERROR 0x80004003u
 #define LATENCY_FLAG 64u
@@ -21,6 +24,10 @@ typedef struct { method *vtable; } Object;
 
 struct Guid { u32 a; u16 b,c; unsigned char d[8]; };
 static const struct Guid factory4 = {0x1bc6ea02,0xef36,0x464f,{0xbf,0x0c,0x21,0xca,0x39,0xe5,0x16,0x8a}};
+static const struct Guid factory5 = {0x7632e1f5,0xee65,0x4dca,{0x87,0xfd,0x84,0xcd,0x75,0xf8,0x83,0x8d}};
+static const struct Guid device11 = {0xdb6f6ddb,0xac77,0x4e88,{0x82,0x53,0x81,0x9d,0xf9,0xbb,0xf1,0x40}};
+static const struct Guid dxgi_device = {0x54ec77fa,0x1377,0x44e6,{0x8c,0x32,0x88,0xfd,0x5f,0x44,0xc8,0x4c}};
+static const struct Guid texture2d = {0x6f15aaf2,0xd208,0x4e89,{0x9a,0xb4,0x48,0x95,0x35,0xd3,0x4f,0x9c}};
 static const struct Guid adapter1 = {0x29038f61,0x3839,0x4626,{0x91,0xfd,0x08,0x68,0x79,0x01,0x1a,0x05}};
 static const struct Guid swapchain3 = {0x94d99bdb,0xf1f8,0x4ab0,{0xb2,0x36,0x7d,0xa0,0x17,0x0e,0xda,0xb1}};
 static const struct Guid surface = {0xcafcb56c,0x6ac3,0x4889,{0xbf,0x47,0x9e,0x23,0xbb,0xd2,0x60,0xec}};
@@ -36,6 +43,7 @@ struct WindowClass {
 struct Message { u64 hwnd; u32 id; u64 wparam; i64 lparam; u32 time; int x,y; u32 private_data; };
 struct SwapDesc { u32 width,height,format,stereo,samples,quality,usage,count,scaling,effect,alpha,flags; };
 struct ModeDesc { u32 width,height,refresh_numerator,refresh_denominator,format,scanline,scaling; };
+struct FullscreenDesc { u32 numerator,denominator,scanline,scaling,windowed; };
 struct LegacySwapDesc {
     struct ModeDesc mode;
     u32 samples,quality,usage,count;
@@ -61,12 +69,14 @@ IMPORT u32 CloseHandle(u64);
 IMPORT u16 RegisterClassExW(const struct WindowClass*);
 IMPORT u64 CreateWindowExW(u32,const u16*,const u16*,u32,int,int,int,int,u64,u64,u64,void*);
 IMPORT i64 DefWindowProcW(u64,u32,u64,i64);
+IMPORT u32 GetClientRect(u64,int*);
 IMPORT u32 MoveWindow(u64,int,int,int,int,u32);
 IMPORT u32 DestroyWindow(u64);
 IMPORT u32 PostMessageW(u64,u32,u64,i64);
 IMPORT int GetMessageW(struct Message*,u64,u32,u32);
 IMPORT i64 DispatchMessageW(const struct Message*);
 IMPORT u32 CreateDXGIFactory2(u32,const struct Guid*,Object**);
+IMPORT u32 D3D11CreateDevice(Object*,u32,u64,u32,const u32*,u32,u32,Object**,u32*,Object**);
 IMPORT u32 XenoraCreateDevice(u64*);
 IMPORT u32 XenoraCreateCommandQueue(u64,u32,u64*);
 IMPORT u32 XenoraCreateCommandAllocator(u64,u32,u64*);
@@ -153,6 +163,12 @@ void entry(void) {
     CHECK(CreateDXGIFactory2(0,&factory4,0)==POINTER_ERROR);
     CHECK(CreateDXGIFactory2(0,&factory4,&factory)==0);
     CHECK(CALL(factory,13,0ULL)==1);
+    Object *factory_version;
+    CHECK(CALL(factory,0,&factory5,&factory_version)==0 && factory_version==factory);
+    u32 tearing=1;
+    CHECK(CALL(factory_version,28,0ULL,&tearing,4ULL)==0 && tearing==0);
+    CHECK(CALL(factory_version,28,0ULL,&tearing,8ULL)==INVALID_ARGUMENT);
+    CHECK(RELEASE(factory_version)==1);
     CHECK(CALL(factory,12,0ULL,&adapter)==0);
     CHECK(CALL(factory,12,1ULL,&reject)==NOT_FOUND && !reject);
     struct AdapterDesc1 adapter_desc;
@@ -167,10 +183,18 @@ void entry(void) {
     CHECK(CALL(output,7,&monitor)==0);
     CHECK(monitor.right-monitor.left==1920 && monitor.bottom-monitor.top==1080 && monitor.attached);
     u32 mode_count=0;
-    struct ModeDesc mode;
-    CHECK(CALL(output,8,28ULL,0ULL,&mode_count,0ULL)==0 && mode_count==1);
-    CHECK(CALL(output,8,28ULL,0ULL,&mode_count,&mode)==0 && mode_count==1);
-    CHECK(mode.width==1920 && mode.height==1080 && mode.format==28);
+    struct ModeDesc modes[6], mode;
+    CHECK(CALL(output,8,28ULL,0ULL,&mode_count,0ULL)==0 && mode_count==6);
+    mode_count=1;
+    CHECK(CALL(output,8,28ULL,0ULL,&mode_count,&mode)==MORE_DATA && mode_count==6);
+    CHECK(CALL(output,8,28ULL,0ULL,&mode_count,modes)==0 && mode_count==6);
+    CHECK(modes[0].width==640 && modes[0].height==480 && modes[0].format==28);
+    CHECK(modes[5].width==1920 && modes[5].height==1080 && modes[5].format==28);
+    CHECK(CALL(output,8,87ULL,0ULL,&mode_count,modes)==0 && mode_count==6);
+    CHECK(modes[3].width==1280 && modes[3].height==720 && modes[3].format==87);
+    struct ModeDesc target={1270,730,0,0,87,0,0};
+    CHECK(CALL(output,9,&target,&mode,0ULL)==0);
+    CHECK(mode.width==1280 && mode.height==720 && mode.format==87 && mode.refresh_numerator==60 && mode.refresh_denominator==1);
     CHECK(CALL(factory,8,hwnd,0ULL)==0);
     u64 associated=0;
     CHECK(CALL(factory,9,&associated)==0 && associated==hwnd);
@@ -193,7 +217,10 @@ void entry(void) {
     desc.width=513;
     CHECK(CALL(factory,15,queue,hwnd,&desc,0ULL,0ULL,&reject)==INVALID_CALL);
     desc.width=0;
-    CHECK(CALL(factory,15,queue,hwnd,&desc,0ULL,0ULL,&chain1)==0);
+    struct FullscreenDesc fs={60,1,1,1,0};
+    CHECK(CALL(factory,15,queue,hwnd,&desc,&fs,0ULL,&reject)==UNSUPPORTED && !reject);
+    fs.windowed=1;
+    CHECK(CALL(factory,15,queue,hwnd,&desc,&fs,0ULL,&chain1)==0);
     CHECK(CALL(chain1,0,&swapchain3,&chain)==0);
     CHECK(RELEASE(chain1)==1);
     CHECK(CALL(chain,18,&desc)==0 && desc.width==128 && desc.height==96 && desc.count==3);
@@ -201,6 +228,17 @@ void entry(void) {
     u64 chain_hwnd=0;
     CHECK(CALL(chain,12,&legacy)==0 && legacy.hwnd==hwnd && legacy.mode.width==128 && legacy.mode.height==96 && legacy.count==3);
     CHECK(CALL(chain,20,&chain_hwnd)==0 && chain_hwnd==hwnd);
+    struct FullscreenDesc fs_read;
+    CHECK(CALL(chain,19,&fs_read)==0 && fs_read.numerator==60 && fs_read.denominator==1
+          && fs_read.scanline==1 && fs_read.scaling==1 && fs_read.windowed==1);
+    u32 fullscreen=1;
+    Object *fullscreen_output=output;
+    CHECK(CALL(chain,11,&fullscreen,&fullscreen_output)==0 && !fullscreen && !fullscreen_output);
+    struct ModeDesc resize_target={129,97,0,0,28,0,0};
+    int client_rect[4];
+    CHECK(CALL(chain,14,&resize_target)==0);
+    CHECK(GetClientRect(hwnd,client_rect) && client_rect[2]==129 && client_rect[3]==97);
+    CHECK(CALL(chain,18,&desc)==0 && desc.width==128 && desc.height==96);
     CHECK(XenoraDestroyCommandQueue(queue)!=0);
     CHECK(CALL(chain,9,3ULL,&surface,&reject)==INVALID_CALL && !reject);
     CHECK(CALL(chain,9,0ULL,&surface,0ULL)==POINTER_ERROR);
@@ -278,6 +316,42 @@ void entry(void) {
     CHECK(RELEASE(chain)==0);
     CHECK(RELEASE(chain)==0);
     CHECK(XenoraDestroyCommandQueue(queue)==0);
+    // Device created from the enumerated adapter shares its factory.
+    // Create a separate D3D11 chain directly on that device and check that
+    // the retained controlling device and logical texture remain usable.
+    CHECK(CALL(factory,12,0ULL,&adapter)==0);
+    Object *d3d,*dxgi,*device_adapter,*texture,*same_device;
+    u32 level=0;
+    CHECK(D3D11CreateDevice(adapter,0,0,0,0,0,7,&d3d,&level,0)==0 && level==0xb000);
+    CHECK(CALL(adapter,7,0ULL,&output)==0);
+    target.format=0;
+    CHECK(CALL(output,9,&target,&mode,0ULL)==INVALID_CALL);
+    CHECK(CALL(output,9,&target,&mode,d3d)==0 && mode.format==28);
+    CHECK(RELEASE(output)==0);
+    CHECK(CALL(d3d,0,&dxgi_device,&dxgi)==0);
+    CHECK(CALL(dxgi,7,&device_adapter)==0 && device_adapter==adapter);
+    CHECK(CALL(device_adapter,6,&factory4,&parent)==0 && parent==factory);
+    RELEASE(parent);
+    RELEASE(device_adapter);
+    RELEASE(dxgi);
+    hwnd=CreateWindowExW(0,cls,title,0,0,0,32,32,0,0,0,0);
+    CHECK(hwnd);
+    struct SwapDesc direct={32,32,28,0,1,0,32,2,0,4,0,0};
+    CHECK(CALL(factory,15,d3d,hwnd,&direct,0ULL,0ULL,&chain)==0);
+    CHECK(CALL(chain,7,&device11,&same_device)==0 && same_device==d3d);
+    RELEASE(same_device);
+    RELEASE(d3d);
+    CHECK(CALL(chain,9,0ULL,&texture2d,&texture)==0);
+    CHECK(RELEASE(texture)==0);
+    CHECK(CALL(chain,13,2ULL,2049ULL,2048ULL,28ULL,0ULL)==INVALID_CALL);
+    CHECK(CALL(chain,13,2ULL,2048ULL,2048ULL,28ULL,0ULL)==0);
+    struct SwapDesc enlarged;
+    CHECK(CALL(chain,18,&enlarged)==0 && enlarged.width==2048 && enlarged.height==2048);
+    CHECK(CALL(chain,9,0ULL,&texture2d,&texture)==0);
+    CHECK(RELEASE(texture)==0);
+    CHECK(RELEASE(chain)==0);
+    CHECK(RELEASE(adapter)==0);
+    CHECK(DestroyWindow(hwnd));
     CHECK(RELEASE(factory)==0);
     ExitProcess(0);
 }

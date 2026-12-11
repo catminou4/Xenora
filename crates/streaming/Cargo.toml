@@ -30,6 +30,9 @@ name = "gpu_pipeline"
 path = "tests/gpu_pipeline.rs"
 required-features = ["gpu-tests"]
 
+[dependencies]
+xenora-compress = { path = "../compress" }
+
 [target.'cfg(all(target_arch = "aarch64", target_os = "macos"))'.dependencies]
 xenora-metal = { path = "../metal", optional = true }
 block2 = { version = "=0.6.2", optional = true }

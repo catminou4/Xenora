@@ -357,6 +357,7 @@ pub enum GraphicsExportTarget {
     Depth { done: bool },
     Position0,
     Parameter(u8),
+    Null,
 }
 
 /// First or second phase of the paired RDNA interpolation instructions.
@@ -474,6 +475,7 @@ pub enum Op {
     MoveScalar(u8, u8),
     /// VOPC 32-bit integer compare writing the Wave32 mask to `vcc_lo`.
     Compare(Comparison, CompareSource, u8),
+    GraphicsCompareExec(Comparison, CompareWidth, CompareSource, u8),
     /// VOP3A compare writing a Wave32 mask to SDST. `abs` and `neg` carry the
     /// binary32 input modifier bits for SRC0/SRC1 in bits 0 and 1; integer
     /// forms require both masks to be zero.
@@ -793,6 +795,22 @@ pub enum Op {
         resource: u8,
         sampler: u8,
         dmask: u8,
+    },
+    ImageSampleGraphics {
+        dst: u8,
+        coord: u8,
+        resource: u8,
+        sampler: u8,
+        dmask: u8,
+        dimension: u8,
+        opcode: u8,
+    },
+    ImageGetResInfoGraphics {
+        dst: u8,
+        coord: u8,
+        resource: u8,
+        dmask: u8,
+        dimension: u8,
     },
     End,
 }
@@ -1765,25 +1783,38 @@ pub enum VectorAlu {
 /// section 12.7). None has a carry-in or carry-out.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum VectorInteger {
+    MixedBitwise(VectorAlu),
     /// 1: select S1 when the lane's VCC bit is set.
     Select,
     /// 40: unsigned add with carry input and output.
     AddCarry,
     /// 41 / 42: unsigned subtract with borrow input and output.
-    SubtractBorrow { reversed: bool },
+    SubtractBorrow {
+        reversed: bool,
+    },
     /// 9 / 11: D = low 32 bits of S0[23:0] * S1[23:0], sign-extended from
     /// bit 23 when `signed`.
-    Multiply24 { signed: bool },
+    Multiply24 {
+        signed: bool,
+    },
     /// 10 / 12: D = bits 63:32 of the same 48-bit product.
-    MultiplyHigh24 { signed: bool },
+    MultiplyHigh24 {
+        signed: bool,
+    },
     /// VOP3 361: D = low 32 bits of S0 * S1.
     Multiply,
     /// VOP3 362 / 364: D = bits 63:32 of S0 * S1 (signed when `signed`).
-    MultiplyHigh { signed: bool },
+    MultiplyHigh {
+        signed: bool,
+    },
     /// 17 / 19: D = S0 < S1 ? S0 : S1.
-    Minimum { signed: bool },
+    Minimum {
+        signed: bool,
+    },
     /// 18 / 20: D = S0 >= S1 ? S0 : S1.
-    Maximum { signed: bool },
+    Maximum {
+        signed: bool,
+    },
     /// 30: D = ~(S0 ^ S1).
     Xnor,
     /// 37: D = S0 + S1.
@@ -1815,6 +1846,12 @@ impl VectorInteger {
             18 => Self::Maximum { signed: true },
             19 => Self::Minimum { signed: false },
             20 => Self::Maximum { signed: false },
+            22 => Self::MixedBitwise(VectorAlu::ShiftRight),
+            24 => Self::MixedBitwise(VectorAlu::ArithmeticShiftRight),
+            26 => Self::MixedBitwise(VectorAlu::ShiftLeft),
+            27 => Self::MixedBitwise(VectorAlu::And),
+            28 => Self::MixedBitwise(VectorAlu::Or),
+            29 => Self::MixedBitwise(VectorAlu::Xor),
             30 => Self::Xnor,
             37 => Self::Add,
             38 => Self::Subtract,
@@ -1889,6 +1926,7 @@ impl VectorInteger {
                     b
                 }
             }
+            Self::MixedBitwise(op) => vector_alu(op, a, b),
             Self::Xnor => !(a ^ b),
             Self::Add => a.wrapping_add(b),
             Self::Subtract => a.wrapping_sub(b),
@@ -3418,7 +3456,16 @@ pub fn decode(code: &[u8]) -> Result<Vec<DecodedInstruction>, ReferenceError> {
                 let done = first & (1 << 11) != 0;
                 let valid_mask = first & (1 << 12) != 0;
                 let reserved = first & 0x03ff_e000 != 0;
-                let target = if enable == 0xf && !compressed && !reserved {
+                let target = if target_index == 9
+                    && enable == 0
+                    && done
+                    && valid_mask
+                    && !compressed
+                    && !reserved
+                    && sources == [0; 4]
+                {
+                    Some(GraphicsExportTarget::Null)
+                } else if enable == 0xf && !compressed && !reserved {
                     match target_index {
                         0..=3 if valid_mask => Some(GraphicsExportTarget::RenderTarget {
                             index: target_index,
@@ -3686,7 +3733,7 @@ pub fn decode(code: &[u8]) -> Result<Vec<DecodedInstruction>, ReferenceError> {
             }
             [0x70, 0x3f, 0x8c, 0xbf, ..] => (Op::WaitRead, 4),
             [0x7f, 0xc0, 0x8c, 0xbf, ..] => (Op::WaitScalar, 4),
-            [_, _, 0x20 | 0x24 | 0x28, 0xf4] => {
+            [_, _, 0x20 | 0x24 | 0x28 | 0x2c | 0x30, 0xf4] => {
                 return Err(error(offset, "truncated scalar load"));
             }
             // SMEM (guide 13.2.1): byte 3 is the encoding and opcode bits 6-7,
@@ -3695,7 +3742,7 @@ pub fn decode(code: &[u8]) -> Result<Vec<DecodedInstruction>, ReferenceError> {
             [
                 low,
                 middle @ 0..=0x1f,
-                opcode @ (0x20 | 0x24 | 0x28),
+                opcode @ (0x20 | 0x24 | 0x28 | 0x2c | 0x30),
                 0xf4,
                 first,
                 second,
@@ -3703,10 +3750,14 @@ pub fn decode(code: &[u8]) -> Result<Vec<DecodedInstruction>, ReferenceError> {
                 selector,
                 ..,
             ] if low & 1 == 0 && selector & 1 == 0 => {
-                let dwords = 1 << ((opcode >> 2) & 3);
+                // Opcode byte bits 2-7 are the SMEM op: 8, 9, 10, 11, 12 map
+                // to widths 1, 2, 4, 8, 16 (guide Tables 73/74).
+                let dwords = 1u8 << ((opcode >> 2) - 8);
                 let data = (middle << 2) | (low >> 6);
                 let resource = (low & 0x3f) * 2;
-                if data % dwords != 0 || data + dwords > 106 || resource > 100 {
+                // Guide table 27: two dwords need an even register, four or
+                // more need a multiple of four — never a multiple of width.
+                if data % dwords.min(4) != 0 || data + dwords > 106 || resource > 100 {
                     return Err(error(offset, "unsupported scalar load registers"));
                 }
                 let register = match selector >> 1 {
@@ -4484,24 +4535,35 @@ pub fn decode(code: &[u8]) -> Result<Vec<DecodedInstruction>, ReferenceError> {
                 if CompareWidth::from_opcode(
                     (u16::from(*tag & 1) << 7) | u16::from(*upper >> 1),
                 )
-                .is_some() =>
+                .is_some()
+                    || matches!(
+                        (u16::from(*tag & 1) << 7) | u16::from(*upper >> 1),
+                        17..=20 | 22
+                    ) =>
             {
                 let opcode = (u16::from(*tag & 1) << 7) | u16::from(*upper >> 1);
-                let (comparison, width) = CompareWidth::from_opcode(opcode).unwrap();
+                let kill_compare = matches!(opcode, 17..=20 | 22);
+                let (comparison, width) =
+                    CompareWidth::from_opcode(if kill_compare { opcode - 16 } else { opcode })
+                        .unwrap();
                 let vsrc1 = (packed >> 1) | ((upper & 1) << 7);
                 let selector = u16::from(*lo) | (u16::from(packed & 1) << 8);
                 // docs/shaders/vector-compare.md subset: no literal for 16-bit;
                 // 64-bit takes v[n:n+1] (n <= 254), s[2k:2k+1] (k <= 52) or
                 // an inline integer, with VSRC1 v[m:m+1] (m <= 254).
-                let accepted = match width {
-                    CompareWidth::Half => selector != 255,
-                    CompareWidth::Word => true,
-                    // No integer inline constant for a float compare (#786).
-                    CompareWidth::Binary32 => !(128..=208).contains(&selector),
-                    CompareWidth::Double => {
-                        vsrc1 != 255
-                            && matches!(selector, 0..=104 | 128..=208 | 256..=510)
-                            && (selector >= 128 || selector % 2 == 0)
+                let accepted = if kill_compare && selector < 256 {
+                    false
+                } else {
+                    match width {
+                        CompareWidth::Half => selector != 255,
+                        CompareWidth::Word => true,
+                        // No integer inline constant for a float compare (#786).
+                        CompareWidth::Binary32 => !(128..=208).contains(&selector),
+                        CompareWidth::Double => {
+                            vsrc1 != 255
+                                && matches!(selector, 0..=104 | 128..=208 | 256..=510)
+                                && (selector >= 128 || selector % 2 == 0)
+                        }
                     }
                 };
                 if !accepted {
@@ -4509,7 +4571,9 @@ pub fn decode(code: &[u8]) -> Result<Vec<DecodedInstruction>, ReferenceError> {
                 }
                 let (src0, length) =
                     decode_vector_source(*lo, *packed, tail, offset, "unsupported VOPC source")?;
-                let op = if width == CompareWidth::Word {
+                let op = if kill_compare {
+                    Op::GraphicsCompareExec(comparison, width, src0, vsrc1)
+                } else if width == CompareWidth::Word {
                     Op::Compare(comparison, src0, vsrc1)
                 } else {
                     Op::WideCompare(comparison, width, src0, vsrc1)
@@ -4604,6 +4668,7 @@ pub fn decode(code: &[u8]) -> Result<Vec<DecodedInstruction>, ReferenceError> {
                         Source::Immediate(0_u32.wrapping_sub(u32::from(selector - 192))),
                         4,
                     ),
+                    240 => (Source::Immediate(0.5f32.to_bits()), 4),
                     242 => (Source::Immediate(1.0f32.to_bits()), 4),
                     255 => {
                         let literal = tail
@@ -5029,6 +5094,7 @@ pub fn decode(code: &[u8]) -> Result<Vec<DecodedInstruction>, ReferenceError> {
                     Sample { explicit_lod: bool, biased: bool },
                     SampleD,
                     Gather4,
+                    Comparison,
                 }
                 let kind = match opcode {
                     0 => MimgKind::Load {
@@ -5054,19 +5120,34 @@ pub fn decode(code: &[u8]) -> Result<Vec<DecodedInstruction>, ReferenceError> {
                         biased: false,
                     },
                     64 => MimgKind::Gather4,
+                    40 | 44 | 47 => MimgKind::Comparison,
                     _ => return Err(error(offset, "unsupported MIMG opcode")),
                 };
                 let typed = matches!(
                     kind,
                     MimgKind::Load { .. } | MimgKind::Store { .. } | MimgKind::ResInfo
                 );
-                // Bounded scope (guide Table 41, printed page 69): non-NSA, DIM
-                // 2D, DLC/GLC/DA/R128/TFE/LWE clear, a nonzero DMASK, and clear
+                // Bounded scope (guide Table 41, printed page 69): non-NSA,
+                // 2D, cube or 2D array DIM for graphics-compatible forms,
+                // DLC/GLC/DA/R128/TFE/LWE clear, a nonzero DMASK, and clear
                 // reserved/A16/D16 bits. Samples require normalized addressing
                 // (UNORM clear); integer texel loads require UNORM set.
                 let dmask = *flags & 0xf;
                 let expected_flags = if typed { 0x10 } else { 0 };
-                if *low & 0xfe != 0x08
+                let dimension = (*low >> 3) & 7;
+                let multidimensional = dimension != 1;
+                let extended = multidimensional || matches!(kind, MimgKind::Comparison);
+                if !matches!(dimension, 1 | 3 | 5)
+                    || *low & 0xc6 != 0
+                    || (multidimensional
+                        && !matches!(
+                            kind,
+                            MimgKind::Sample { biased: false, .. }
+                                | MimgKind::Gather4
+                                | MimgKind::ResInfo
+                                | MimgKind::Comparison
+                        ))
+                    || (matches!(kind, MimgKind::Comparison) && dmask != 1)
                     || *flags & 0xf0 != expected_flags
                     || dmask == 0
                     || (matches!(kind, MimgKind::ResInfo) && dmask != 0xf)
@@ -5081,17 +5162,25 @@ pub fn decode(code: &[u8]) -> Result<Vec<DecodedInstruction>, ReferenceError> {
                 if resource > 98 || (!typed && sampler > 102) || (typed && sampler != 0) {
                     return Err(error(offset, "unsupported MIMG descriptor registers"));
                 }
-                let address_dwords = match kind {
-                    MimgKind::Load { explicit_mip } if explicit_mip => 3,
-                    MimgKind::Load { .. } => 2,
-                    MimgKind::Store { explicit_mip } if explicit_mip => 3,
-                    MimgKind::Store { .. } => 2,
-                    MimgKind::ResInfo => 1,
-                    MimgKind::Gather4 => 2,
-                    MimgKind::SampleD => 6,
-                    MimgKind::Sample { explicit_lod, .. } if explicit_lod => 3,
-                    MimgKind::Sample { .. } => 2,
-                };
+                let address_dwords =
+                    match kind {
+                        MimgKind::Load { explicit_mip } if explicit_mip => 3,
+                        MimgKind::Load { .. } => 2,
+                        MimgKind::Store { explicit_mip } if explicit_mip => 3,
+                        MimgKind::Store { .. } => 2,
+                        MimgKind::ResInfo => 1,
+                        MimgKind::Gather4 => 2,
+                        MimgKind::SampleD => 6,
+                        MimgKind::Sample { explicit_lod, .. } if explicit_lod => 3,
+                        MimgKind::Sample { .. } => 2,
+                        MimgKind::Comparison => {
+                            if opcode == 44 {
+                                4
+                            } else {
+                                3
+                            }
+                        }
+                    } + u32::from(multidimensional && !matches!(kind, MimgKind::ResInfo));
                 let data_dwords = if matches!(kind, MimgKind::Gather4) {
                     4
                 } else {
@@ -5118,6 +5207,13 @@ pub fn decode(code: &[u8]) -> Result<Vec<DecodedInstruction>, ReferenceError> {
                             dmask,
                             explicit_mip,
                         },
+                        MimgKind::ResInfo if multidimensional => Op::ImageGetResInfoGraphics {
+                            dst: *vdata,
+                            coord: *vaddr,
+                            resource,
+                            dmask,
+                            dimension,
+                        },
                         MimgKind::ResInfo => Op::ImageGetResInfo {
                             dst: *vdata,
                             coord: *vaddr,
@@ -5131,6 +5227,20 @@ pub fn decode(code: &[u8]) -> Result<Vec<DecodedInstruction>, ReferenceError> {
                             sampler,
                             dmask,
                         },
+                        MimgKind::Gather4 | MimgKind::Sample { .. } | MimgKind::Comparison
+                            if extended =>
+                        {
+                            Op::ImageSampleGraphics {
+                                dst: *vdata,
+                                coord: *vaddr,
+                                resource,
+                                sampler,
+                                dmask,
+                                dimension,
+                                opcode: opcode as u8,
+                            }
+                        }
+                        MimgKind::Comparison => unreachable!(),
                         MimgKind::Gather4 => Op::ImageGather4 {
                             dst: *vdata,
                             coord: *vaddr,
@@ -8677,7 +8787,11 @@ fn execute_wave(
                     registers[lane][usize::from(dst)] = Some(value);
                 }
             }
-            Op::GraphicsExport { .. } | Op::GraphicsInterpolate { .. } => {
+            Op::GraphicsExport { .. }
+            | Op::GraphicsInterpolate { .. }
+            | Op::ImageSampleGraphics { .. }
+            | Op::ImageGetResInfoGraphics { .. }
+            | Op::GraphicsCompareExec(..) => {
                 return Err(error(
                     offset,
                     "graphics-only instruction in compute execution",

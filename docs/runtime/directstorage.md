@@ -31,9 +31,9 @@ performs automatic submission at half the queue capacity, following the public
 DirectStorage queue description. The scheduler is caller-driven and
 deterministic: `process_next` completes one already submitted command, chooses
 the highest-priority ready queue, breaks same-priority ties by submission
-sequence, and keeps FIFO order inside each queue. Real DirectStorage does not
-promise cross-request completion ordering; this FIFO order is a Xenora test
-model, not compatibility behavior.
+sequence, and publishes completed requests in FIFO order inside each queue.
+The public DirectStorage overview distinguishes ordered completion
+notifications from the order in which work starts.
 
 Queue markers cover:
 
@@ -41,7 +41,7 @@ Queue markers cover:
 - set a manual- or auto-reset `StreamEvent` shared with independent waiters;
 - complete one bounded status-array entry.
 
-A status entry cannot be reused while incomplete. A failed request records the
+A status entry cannot be reused while a queued marker owns it. A failed request records the
 first failure and failure count in its queue error record and signals the queue
 error event. Retrieval returns and clears that record and event. The status
 entry receives the first failure since the preceding status entry in the same
@@ -77,13 +77,15 @@ belongs to the queue and is obtained through `IDStorageQueue::GetErrorEvent`.
 
 `DSTORAGE_REQUEST_DESTINATION_MEMORY`, `BUFFER`, `TEXTURE_REGION` and
 `MULTIPLE_SUBRESOURCES` are accepted; `TILES` requests are refused explicitly,
-as is a non-null `ID3D12Device` in the queue descriptor.
-`DSTORAGE_COMPRESSION_FORMAT_GDEFLATE` is decoded by the clean-room tiled
-decoder in `xenora-streaming`; Zstandard is refused on this CPU-only path.
+when it is neither null nor a live COM `ID3D12Device` returned by Xenora's
+`d3d12.dll` implementation. `DSTORAGE_COMPRESSION_FORMAT_GDEFLATE` is decoded
+by the clean-room tiled decoder in `xenora-streaming`; Zstandard is decoded by
+the bounded RFC 8878 CPU decoder in `xenora-compress`.
 
-The GPU destinations write into `xenora_graphics.dll` resources. Because
-Xenora models Direct3D 12 resources as opaque graphics handles rather than
-COM objects, the `Resource` field of `DSTORAGE_DESTINATION_BUFFER`,
+The GPU destinations first recognize live COM `ID3D12Resource` objects and
+write through their registered backing store. The legacy synthetic path writes
+into `xenora_graphics.dll` resources. Because those legacy resources are
+opaque graphics handles rather than COM objects, the `Resource` field of `DSTORAGE_DESTINATION_BUFFER`,
 `DSTORAGE_DESTINATION_TEXTURE_REGION` and
 `DSTORAGE_DESTINATION_MULTIPLE_SUBRESOURCES` carries the opaque
 `xenora_graphics.dll` resource handle value directly in the pointer-sized
@@ -99,6 +101,15 @@ Multiple-subresources destinations fill the mip chain sequentially from
 `FirstSubresource` and require the exact total byte count of the targeted
 subresources. The writes land in the resource backing before the request
 completes, so later draws observe them.
+
+When the resource pointer is a live COM object, the registered type is
+authoritative. Buffers accept byte ranges inside their extent; texture regions
+and multiple subresources use the tightly packed Xenora mip/slice backing
+layout documented in `dstorage-zstd.md`. `EnqueueSignal` similarly prefers a
+live COM `ID3D12Fence` and advances that exact object, waking completions
+registered by `SetEventOnCompletion`, before falling back to an opaque legacy
+graphics fence. Released and foreign pointers never fall through to the legacy
+handle interpretation.
 
 The public Windows enum has no ZLIB or LZ4 built-in. Xenora maps zlib, raw LZ4
 block and LZ4 frame to application-defined custom-format slots
@@ -135,6 +146,119 @@ those requests complete at `Submit`, so `XenoraGetFenceCompletedValue` and
 markers because they carry no request state. Released COM objects remain as bounded
 guest-memory tombstones so a later method call is rejected deterministically
 instead of reaching freed host state.
+discards its outstanding queued work. Closing that queue or dropping its
+factory releases unpublished status reservations. A discarded slot stays
+incomplete and can be reserved by a later marker.
+
+## Asynchronous host storage
+
+Create an opt-in host factory with `StorageFactory::new_async(worker_count)`
+for 1 through 4 native workers. A submission can start positioned reads and
+decoding immediately. The owner calls `poll_next` to retrieve a completed
+buffer or publish a status, fence, or event without waiting for worker I/O.
+The opt-in factory's `process_next` performs the same nonblocking poll.
+
+A single queue can use multiple workers for consecutive submitted requests
+until the next status, fence, or event marker. Priority and submission order
+select among eligible queues. The owner publishes only the earliest remaining
+request in each queue. A marker waits for all preceding flights to retire,
+and ready work from independent queues can still publish.
+
+Queue capacity and factory byte charges include dispatched jobs. Cancellation
+and close discard their pending results and release their charges when the
+owner polls and reaps them. Factory destruction joins outstanding workers.
+A blocked host file read can delay destruction.
+
+The pending byte budgets count declared request sizes. Asynchronous worker
+admission also reserves actual decoder output capacity. Each LZ4 frame or
+GDeflate job reserves its decoder's full 64 MiB output limit even if the
+request declares fewer bytes. The staging limit applies to the requested
+output size. The workers share a 128 MiB output-buffer budget plus one extra
+overflow byte per worker for DEFLATE. Codec scratch is separately
+bounded by the decoder. Workers return owned buffers to the host scheduler.
+
+## Phoenix guest CPU batches
+
+The experimental guest DirectStorage service defaults to inline CPU file and
+memory transfer. An inline drain reuses one input buffer and releases it on
+return. Compressed requests can also allocate a decoded buffer. Input and
+output are each capped at 16 MiB per transfer.
+
+Short reads and invalid zlib streams leave the destination unchanged. A
+failure in one submit remains pending until the next status marker, whose
+result covers the transfers since the previous marker. The next marker
+starts a new interval. The tests exercise these boundaries with synthetic
+requests on the loader service.
+
+Set `XENORA_DS_FILE_WORKERS` to an integer from 1 to 4 to use file workers
+with `XENORA_DSTORAGE_FACTORY_X=1`. The loader starts one pool per factory at
+the first file queue. Each worker accepts one pinned positioned read or zlib
+job at a time, with up to 16 MiB of input and 16 MiB of decoded output per
+worker. Each active worker slot reuses one input buffer across batches
+in the current drain. An exact plain read uses those bytes directly.
+A zlib job still returns a separate decoded buffer. The drain releases
+reusable input buffers when it returns. Entering 0 selects the default
+inline path. An invalid value fails file queue creation. Memory-source
+queues always use the guest executor.
+
+The executor dispatches groups of file jobs and publishes results in queue
+order, before each following status or event marker. Workers have no
+guest-memory access. Guest `Submit` waits for the batch. Cancellation
+removes staged copies, and closing a queue discards its unsubmitted work. Reads from the same
+backing share its lock. With `XENORA_DS_REQUEST_TRACE`, the drain reports the
+observed worker job and batch counts, fully read and decoded bytes, read and
+decode time summed across workers, and total elapsed drain time.
+`worker_input_growths` counts successful increases in input-buffer capacity.
+A growth can count even if a later read, decode, or guest write fails.
+The ordinary PE regression reads from an admitted native file and checks
+two capacity increases across four requests on two workers. An earlier
+successful write survives a later short read to the same destination.
+
+### Guest queue inspection
+
+The experimental guest table exposes `QueueQuery` and `QueueQuery1` at
+its existing slots 11 and 13. Both return the admitted source type, capacity,
+priority and original guest name pointer. The extended record also returns
+the queue's auto-submit option. The name pointer remains a guest value and
+the query never reads its target. The returned empty-slot count reserves one
+slot as described by the public query contract. The experimental queue's
+existing admission still permits entries up to its configured capacity.
+For automatic queues, `RequestCountUntilAutoSubmit` counts toward the
+queue's existing rounded-up half-capacity trigger. Xenora reports zero in
+that field for queues with automatic submission disabled.
+
+The ordinary authored PE verifies both record sizes and their surrounding
+bytes, checks the counts after cancellation and submission, and exercises
+automatic and manual queues. The slot assignments describe Xenora's
+experimental table. The record layouts are derived from public declarations
+and standard Win64 alignment. [Queue info](https://learn.microsoft.com/en-us/gaming/gdk/docs/reference/system/dstorage/structs/dstorage_queue_info) · [Extended queue info](https://learn.microsoft.com/en-us/gaming/gdk/docs/reference/system/dstorage/structs/dstorage_queue_info1)
+
+### Guest Win32 event markers
+
+The experimental queue's `QueueSetEvent` entry (slot 12 in Xenora's table)
+accepts a live Win32 event handle with modify access. The queue retains the
+event object until the marker retires. Closing or recycling the original
+handle cannot redirect the signal. The executor publishes earlier copies
+and status entries before signaling the event and waking guest waiters.
+An event marker leaves the first failure available to the following status
+entry. Auto-reset events are consumed by a successful wait. Manual-reset
+events stay signaled until reset. Closing the queue discards unsubmitted
+event markers without signaling them.
+
+The original PE fixtures exercise `xenora run`. The memory fixture checks
+zero-time waits before submission, exact payload bytes, failed zlib input,
+both event reset modes, and queue closure. The file fixture runs two workers
+on plain and compressed reads from a synthetic guest file. It releases the
+file object and removes the path before submission, then checks the exact
+bytes, status, event, and worker trace. The existing factory and queue
+identity policy remains experimental. The public contract for event markers
+is described in [Microsoft's EnqueueSetEvent reference](https://learn.microsoft.com/en-us/gaming/gdk/docs/reference/system/dstorage/interfaces/idstoragequeuex1/methods/idstoragequeuex_enqueuesetevent).
+
+```sh
+cargo test --locked -p xenora --test guest_dstorage_events
+cargo test --locked -p xenora-loader --lib services::dstorage_identity::
+cargo test --locked -p xenora-streaming --test dstorage
+```
 
 ## Compression slice
 
@@ -147,6 +271,8 @@ Each request is independently decodable. The host model currently supports:
 - public tiled GDeflate (`DSTORAGE_COMPRESSION_FORMAT_GDEFLATE`) through the
   existing clean-room decoder, validated byte-exactly against independently
   generated vectors.
+- one complete LZ4 frame through the safe-Rust frame decoder;
+- a tiled GDeflate stream through Xenora's existing scalar CPU decoder.
 
 The LZ4 frame decoder validates the public frame magic, descriptor version,
 reserved bits, block-size code, optional content size, header checksum,
@@ -158,7 +284,7 @@ matching the public console-facing compressed-input rule. LZ4 frame support is
 a Xenora host middleware addition, not a claim that it is a built-in Xbox
 DirectStorage compression format.
 
-Zstandard decompression, LZ4-frame GPU decoding, GPU-private
+Zstandard GPU decoding, LZ4-frame GPU decoding, GPU-private
 (not guest-backed) buffer or texture destinations, the `TILES` destination,
 custom decompression callbacks, background
 latency hiding and recall of dispatched Metal commands are not implemented in
@@ -195,6 +321,18 @@ logical in-flight cancellation mechanism: another thread can set the shared
 token while the owner is blocked in the synchronous call, and completion is
 then suppressed even though the bounded GPU work runs to completion. This is
 not command recall, preemption, background worker scheduling or latency hiding.
+For `Compression::GDeflate`, a valid stream must decode to the exact
+requested byte count. A valid stream with a different decoded size produces
+`StorageFailure::SizeMismatch`. A malformed stream carries the decoder's
+error through `StorageFailure::GDeflate`. The path works in both inline
+and asynchronous host factories. The tests decode a memory request inline
+and an aligned file range asynchronously, comparing every returned byte with
+the original vector's plaintext.
+[Public format description](https://github.com/microsoft/DirectStorage/blob/main/GDeflate/GDeflate/README.md)
+
+Zstandard, GPU destinations, custom decompression callbacks, descriptor
+arrays, and hardware decoding remain outside this host queue's contract.
+Guest DirectStorage has its own decoder and request formats.
 
 ## Bounds and evidence
 
@@ -250,3 +388,7 @@ background worker scheduling, recall of dispatched GPU commands, real title
 assets, and any claim of compatibility with commercial software or console
 hardware. The guest COM path is local DBT and interpreter evidence only;
 independent acceptance remains pending.
+The host factory has a Rust API. Guest work uses a separate experimental
+service with synchronous submission. Authentic Xbox interface layout, GPU
+destinations, real title assets, and commercial or console compatibility
+remain unverified or unsupported.

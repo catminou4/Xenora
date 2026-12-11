@@ -61,7 +61,7 @@ fn current_thread(state: &ServicesState, teb: u64, handle: u64) -> bool {
         }
         Some(GuestObject::Waitable { state, access }) => {
             access & THREAD_QUERY_RIGHTS != 0
-                && matches!(*state.lock().expect("guest waitable state"), Waitable::Thread { id: thread, exit_code: None } if thread == id)
+                && matches!(*state.lock().expect("guest waitable state"), Waitable::Thread { id: thread, exit_code: None, .. } if thread == id)
         }
         _ => false,
     }

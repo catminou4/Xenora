@@ -528,14 +528,18 @@ type Handler = fn(&mut Automation, &Win64Args, &mut GuestMemory) -> Hr<u64>;
 
 fn register_handler(
     registry: &mut ImportRegistry,
+    module: &'static str,
     state: &Arc<Mutex<Automation>>,
     name: &'static str,
     handler: Handler,
     pointer_result: bool,
 ) {
+    if registry.binding(module, name).is_some() {
+        return;
+    }
     let state = Arc::clone(state);
     registry.register_with_status(
-        "xenora_automation_fixture.dll",
+        module,
         name,
         ServiceStatus::Partial,
         move |args, _, memory| {
@@ -558,6 +562,14 @@ fn register_handler(
 }
 
 pub(super) fn register(registry: &mut ImportRegistry) {
+    register_subset(registry, "xenora_automation_fixture.dll", false);
+}
+
+pub(super) fn register_arrays(registry: &mut ImportRegistry) {
+    register_subset(registry, "oleaut32.dll", true);
+}
+
+fn register_subset(registry: &mut ImportRegistry, module: &'static str, arrays_only: bool) {
     let state = Arc::new(Mutex::new(Automation::default()));
     let handlers: &[(&str, Handler, bool)] = &[
         (
@@ -782,7 +794,9 @@ pub(super) fn register(registry: &mut ImportRegistry) {
         ),
     ];
     for &(name, handler, pointer_result) in handlers {
-        register_handler(registry, &state, name, handler, pointer_result);
+        if !arrays_only || name.starts_with("SafeArray") {
+            register_handler(registry, module, &state, name, handler, pointer_result);
+        }
     }
 }
 

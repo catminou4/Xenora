@@ -60,7 +60,10 @@ fn retains_sample_resource_interface_and_coordinate_dependencies() {
     let (_, pixel_ir) = shader.ir.split_once("pixel:\n").unwrap();
     let (_, pixel_msl) = shader.msl.split_once("fragment PixelOutput").unwrap();
     assert_assignments(pixel_ir, pixel_msl, &[0, 1, 2, 3, 4, 5], &[7, 8, 9, 10]);
-    assert!(pixel_msl.contains("float4 t6 = tex0.sample(samp0, float2(t5, t1), level(t4))"));
+    assert!(
+        pixel_msl
+            .contains("t6 = tex0.sample(samp0, float2(t5, t1), level(t4 + xenora_lod_bias[0]))")
+    );
     assert!(pixel_msl.contains("texture2d<float, access::sample> tex0 [[texture(0)]]"));
     assert!(pixel_msl.contains("sampler samp0 [[sampler(0)]]"));
 }

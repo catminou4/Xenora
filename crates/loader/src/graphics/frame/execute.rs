@@ -22,7 +22,7 @@ use super::{
     MAX_PENDING_SUBMISSIONS, Storage, TEXTURE_PITCH_ALIGNMENT, TEXTURE_PLACEMENT_ALIGNMENT, View,
 };
 use crate::graphics::{
-    CommandListType, FenceOperation, GraphicsContext, GraphicsHandle, IndexFormat, ResourceStates,
+    FenceOperation, GraphicsContext, GraphicsHandle, IndexFormat, ResourceStates,
 };
 use crate::memory::GuestMemory;
 
@@ -1082,16 +1082,16 @@ impl GraphicsContext {
         memory: &GuestMemory,
     ) -> Result<Plan, FrameError> {
         self.check_frame_backend()?;
-        let queue_info = self
+        let queue_entry = self
             .queues
             .get(&queue)
             .ok_or(FrameError::InvalidHandle("command queue"))?;
-        if queue_info.list_type != CommandListType::Direct {
-            return Err(FrameError::Invalid(
-                "frame execution requires a direct queue",
-            ));
+        // Frame execution renders and copies through the general-purpose
+        // path; compute and copy queues cannot carry it.
+        if queue_entry.list_type != crate::graphics::CommandListType::Direct {
+            return Err(FrameError::Invalid("command queue type"));
         }
-        let device = queue_info.device;
+        let device = queue_entry.device;
         let entry = self
             .frame
             .lists

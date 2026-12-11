@@ -472,7 +472,7 @@ static u32 run(void) {
     outcome.create_sampler = XenoraCreateSamplerFromDesc(device_handle, outcome.sampler_heap, 0,
                                                         sampler_desc);
     // A refused replacement may not erase the sampler that the draw will use.
-    static const u32 unsupported_filter[13] = {0x15,3,3,3,0,1,1,0,0,0,0,0,0};
+    static const u32 unsupported_filter[13] = {0x55,3,3,3,0,1,1,0,0,0,0,0,0};
     if ((u32)XenoraCreateSamplerFromDesc(device_handle, outcome.sampler_heap, 0,
                                         unsupported_filter) != 0x80070057u)
         return 8;

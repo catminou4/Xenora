@@ -3,6 +3,9 @@
 #[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
 compile_error!("Xenora's Metal backend requires ARM64 macOS");
 
+pub mod d3d9;
+pub mod dxbc;
+
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 mod compute;
 
@@ -32,25 +35,37 @@ pub use cache_key::{
 pub use compute::{
     BlendDraw, BlendFactor, BlendOperation, BlendPass, BlendState, ColorWriteMask,
     ConstantBufferBinding, DepthCompare, DepthDraw, DepthFill, DepthOutput, DepthPass, DepthState,
-    GraphicsColorFormat, GraphicsColorTarget, GraphicsPass, GraphicsPassDraw, GraphicsPassOutput,
-    GuestBuffer, GuestBufferView, IndexBuffer, IndexedDraw, IndexedPass,
+    DxbcCullMode, GraphicsColorFormat, GraphicsColorTarget, GraphicsPass, GraphicsPassDraw,
+    GraphicsPassOutput, GuestBuffer, GuestBufferView, IndexBuffer, IndexedDraw, IndexedPass,
     MAX_TRANSLATED_CONSTANT_BUFFER_BYTES, MAX_TRANSLATED_SCENE_HEIGHT, MAX_TRANSLATED_SCENE_WIDTH,
-    MetalError, NativeCompute, PipelineCacheStats, RunProfile, Submission, SubmissionGate,
-    TranslatedColorAttachment, TranslatedConstantBuffer, TranslatedDepth,
-    TranslatedDepthAttachment, TranslatedIndexedOutput, TranslatedIndexedPass,
-    TranslatedIndexedPassOutput, TranslatedIndexedScene, TranslatedLoad,
+    MetalBufferStream, MetalComputeBufferLayout, MetalError, MetalRenderFence, MetalResourceStage,
+    MetalSamplerBinding, MetalTextureBinding, NativeCompute, PhoenixV366DepthDraw,
+    PipelineCacheStats, PreparedBlendAttachment, PreparedComputeBindings, PreparedDepthFormat,
+    PreparedPipelineDesc, PreparedRenderPipeline, PreparedRenderTargetFormat, RunProfile,
+    Submission, SubmissionGate, TranslatedColorAttachment, TranslatedConstantBuffer,
+    TranslatedDepth, TranslatedDepthAttachment, TranslatedIndexedOutput, TranslatedIndexedPass,
+    TranslatedIndexedPassOutput, TranslatedIndexedScene, TranslatedLoad, TranslatedSampledTexture,
     TranslatedStencilAttachment, TranslatedStencilFace, TranslatedStencilOperation,
+    TranslatedSurfaceBindings, TranslatedSurfaceCache, TranslatedSurfaceCacheStats,
     validate_msl_source,
 };
 
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 pub use presentation::{
-    MAX_PRESENT_DIMENSION, MAX_PRESENT_FRAMES_IN_FLIGHT, MetalPresenter, PresentFrame,
-    PresentedFrame,
+    DEFAULT_PRESENT_HEIGHT, DEFAULT_PRESENT_WIDTH, HIGH_QUALITY_PRESENT_HEIGHT,
+    HIGH_QUALITY_PRESENT_WIDTH, MAX_PRESENT_DIMENSION, MAX_PRESENT_FRAMES_IN_FLIGHT,
+    MetalPresenter, PresentFrame, PresentationPostProcessor, PresentationPreset,
+    PresentationResolution, PresentationStageDesc, PresentationStats, PresentedFrame,
+    UpscaleFilter, fit_aspect_rect, is_16_by_9, retina_drawable_extent,
 };
 
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 pub use sampler::MetalSampler;
+
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+mod device_memory;
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+pub use device_memory::MetalDeviceMemory;
 
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 pub use frame::{BindingStats, MetalFrameBackend};

@@ -10,14 +10,23 @@
 //! is the observable behavior of the API.
 
 mod bcrypt;
+pub(crate) mod lookup;
+pub(crate) mod object_security;
+pub(crate) mod security;
+pub(crate) mod token_state;
+mod tokens;
+
+pub(crate) use bcrypt::asymmetric;
+pub(crate) use bcrypt::asymmetric::{bcrypt_import_public_key, bcrypt_key_material};
+pub(crate) use bcrypt::register_asym209;
 
 pub(crate) use bcrypt::{
     CngState, bcrypt_close_algorithm_provider_typed, bcrypt_create_hash_typed,
-    bcrypt_decrypt_typed, bcrypt_destroy_hash_typed, bcrypt_destroy_key_typed,
-    bcrypt_duplicate_hash_typed, bcrypt_encrypt_typed, bcrypt_finish_hash_typed,
-    bcrypt_gen_random_typed, bcrypt_generate_symmetric_key_typed, bcrypt_get_property_typed,
-    bcrypt_hash_data_typed, bcrypt_hash_typed, bcrypt_open_algorithm_provider_typed,
-    bcrypt_set_property_typed,
+    bcrypt_decrypt_typed, bcrypt_derive_key_pbkdf2_typed, bcrypt_destroy_hash_typed,
+    bcrypt_destroy_key_typed, bcrypt_duplicate_hash_typed, bcrypt_encrypt_typed,
+    bcrypt_finish_hash_typed, bcrypt_gen_random_typed, bcrypt_generate_symmetric_key_typed,
+    bcrypt_get_property_typed, bcrypt_hash_data_typed, bcrypt_hash_typed,
+    bcrypt_open_algorithm_provider_typed, bcrypt_set_property_typed,
 };
 
 use super::{ERROR_INVALID_HANDLE, ERROR_INVALID_PARAMETER, ServicesState};
@@ -180,30 +189,13 @@ pub(super) fn get_user_name_a_typed(
     Ok(1)
 }
 
-// The security-token surface of a machine with exactly one identity.
-// There is one user, one logon session, one token: every process token is
-// that token, duplication yields the same identity, and the information
-// classes answer its fixed contents. AccessCheck follows the same machine
-// truth as the SAFER surface below: nothing on the machine is restricted,
-// so the one fully trusted identity is never denied. That is not security
-// theater - it is what unrestricted execution on a machine without
-// privilege separation truthfully answers. What it does not do is evaluate
-// a DACL, because the machine models no access control lists; the grant
-// is the machine's, not the descriptor's.
-
 const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
 
-// The SAFER surface and the remaining token queries. The machine has one
-// identity and no privilege separation: every token is the fully trusted
-// one because nothing on the machine is restricted. The SAFER bookkeeping
-// is real - level handles validate, their levels are remembered, closing
-// ends them - but a computed token is the machine's one token, which is
-// what unrestricted execution on a machine without privilege separation
-// truthfully is. SetTokenInformation would reprogram the one fixed
-// identity, so it is honestly unsupported.
+// SAFER level handles remain bounded and process-local. Their computed
+// identity is represented by the same live guest token table as Advapi32.
 
 /// The machine's one token handle, shared with the token surface above.
-const MACHINE_TOKEN: u64 = 0x70C0DE;
+pub(super) const MACHINE_TOKEN: u64 = 0x70C0DE;
 /// The machine user's SID bytes: revision 1, one sub-authority, NT
 /// authority (5), RID 1000 - the layout GetTokenInformation answers.
 const MACHINE_SID: [u8; 12] = [1, 1, 0, 0, 0, 0, 0, 5, 0xE8, 0x03, 0, 0];
@@ -213,67 +205,6 @@ const MACHINE_SID: [u8; 12] = [1, 1, 0, 0, 0, 0, 0, 5, 0xE8, 0x03, 0, 0];
 pub(crate) struct SaferLevels {
     next: u64,
     live: std::collections::BTreeMap<u64, u32>,
-}
-
-// ---- typed security-descriptor query, one per catalog handler ----
-
-/// GetSecurityInfo answers the machine's one identity for the owner and
-/// group shapes exactly as documented, allocating the fixed SID copies from
-/// the process heap. The ACL shapes are honestly refused because the machine
-/// models no access control lists: an empty DACL means "deny everyone", a
-/// null DACL means "allow everyone", and neither is true here. The service
-/// answers the error code itself rather than zero on failure.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn get_security_info_typed(
-    state: &ServicesState,
-    memory: &mut crate::memory::GuestMemory,
-    teb: u64,
-    handle: u64,
-    requested: u64,
-    owner_out: u64,
-    group_out: u64,
-    _dacl_out: u64,
-    _sacl_out: u64,
-    descriptor_out: u64,
-) -> Result<u64, ExitReason> {
-    use crate::memory::PROCESS_HEAP;
-    const OWNER_SECURITY_INFORMATION: u32 = 1;
-    const GROUP_SECURITY_INFORMATION: u32 = 2;
-    const DACL_SECURITY_INFORMATION: u32 = 4;
-    const SACL_SECURITY_INFORMATION: u32 = 8;
-    let requested = requested as u32;
-    let fail = |error: u32| state.fail(teb, error, error as u64);
-    if handle == 0 {
-        return fail(ERROR_INVALID_PARAMETER);
-    }
-    let modelled = OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION;
-    if requested & !(modelled | DACL_SECURITY_INFORMATION | SACL_SECURITY_INFORMATION) != 0 {
-        return fail(ERROR_INVALID_PARAMETER);
-    }
-    if requested & (DACL_SECURITY_INFORMATION | SACL_SECURITY_INFORMATION) != 0
-        || descriptor_out != 0
-    {
-        return fail(ERROR_NOT_SUPPORTED);
-    }
-    for (bit, out) in [
-        (OWNER_SECURITY_INFORMATION, owner_out),
-        (GROUP_SECURITY_INFORMATION, group_out),
-    ] {
-        if requested & bit == 0 {
-            continue;
-        }
-        if out == 0 {
-            return fail(ERROR_INVALID_PARAMETER);
-        }
-        let sid = match memory.map_heap_allocation(PROCESS_HEAP, MACHINE_SID.len()) {
-            Ok(base) => base,
-            Err(_) => return fail(8), // ERROR_NOT_ENOUGH_MEMORY
-        };
-        if memory.write_bytes(sid, &MACHINE_SID).is_err() || memory.write_u64(out, sid).is_err() {
-            return fail(ERROR_INVALID_PARAMETER);
-        }
-    }
-    Ok(0)
 }
 
 // ---- typed SAFER level services, one per catalog handler ----
@@ -315,32 +246,14 @@ pub(super) fn safer_create_level_typed(
     Ok(1)
 }
 
-/// SaferComputeTokenFromLevel answers the machine's one token for a valid
-/// level handle exactly as documented: there is no privilege separation to
-/// compute into, so the machine token is what restriction truthfully
-/// computes to here. The input token, when given, must be that same token.
-pub(super) fn safer_compute_token_from_level_typed(
-    state: &ServicesState,
-    memory: &mut crate::memory::GuestMemory,
-    teb: u64,
-    level: u64,
-    token: u64,
-    output: u64,
-) -> Result<u64, ExitReason> {
-    if output == 0 {
-        return state.fail(teb, ERROR_INVALID_PARAMETER, 0);
-    }
-    let live = state.safer_levels.lock().expect("SAFER level state");
-    if !live.live.contains_key(&level) {
-        return state.fail(teb, ERROR_INVALID_HANDLE, 0);
-    }
-    if token != 0 && token != MACHINE_TOKEN {
-        return state.fail(teb, ERROR_INVALID_HANDLE, 0);
-    }
-    memory
-        .write_u64(output, MACHINE_TOKEN)
-        .map_err(ExitReason::MemoryFault)?;
-    Ok(1)
+/// Validate the live SAFER level before creating a guest token handle.
+pub(super) fn safer_level_is_live(state: &ServicesState, level: u64) -> bool {
+    state
+        .safer_levels
+        .lock()
+        .expect("SAFER level state")
+        .live
+        .contains_key(&level)
 }
 
 /// SaferCloseLevel ends the handle's life exactly as documented; a second
@@ -431,7 +344,7 @@ fn crypto_randomness_is_real_and_the_provider_lifecycle_validates() {
 
 #[cfg(test)]
 #[test]
-fn the_fixed_identity_token_answers_its_information_classes() {
+fn opened_token_answers_information_classes_and_preserves_output_canary() {
     use crate::cpu::{CpuState, Register};
     use crate::import_table::ImportName;
     use crate::imports::Win64Args;
@@ -460,34 +373,45 @@ fn the_fixed_identity_token_answers_its_information_classes() {
                 .unwrap();
         }
         let descriptor = registry
-            .resolve(MODULE, &ImportName::Name(symbol.to_owned()))
+            .resolve(
+                if symbol == "CloseHandle" {
+                    "kernel32.dll"
+                } else {
+                    MODULE
+                },
+                &ImportName::Name(symbol.to_owned()),
+            )
             .unwrap();
         (descriptor.handler)(&Win64Args::new(&cpu), &mut cpu, memory)
     };
     let call = |memory: &mut GuestMemory, symbol: &str, args: &[u64]| {
         try_call(memory, symbol, args).unwrap()
     };
-    // The current process opens its one token; a foreign handle fails.
+    // Open a primary token with TOKEN_QUERY and TOKEN_DUPLICATE.
     assert_eq!(
-        call(&mut memory, "OpenProcessToken", &[u64::MAX, 0, 0x1100]),
+        call(&mut memory, "OpenProcessToken", &[u64::MAX, 10, 0x1100]),
         1
     );
-    assert_eq!(memory.read_u64(0x1100).unwrap(), 0x70C0DE);
+    let primary = memory.read_u64(0x1100).unwrap();
+    assert_ne!(primary, 0);
     assert_eq!(
         call(&mut memory, "OpenProcessToken", &[0xDEAD, 0, 0x1100]),
         0
     );
-    // Duplication yields the same fixed identity.
+    // Duplication produces a separately closable impersonation token.
     assert_eq!(
-        call(&mut memory, "DuplicateToken", &[0x70C0DE, 0, 0x1100]),
+        call(&mut memory, "DuplicateToken", &[primary, 2, 0x1100]),
         1
     );
-    // TokenUser answers the fixed SID with its size contract.
+    let token = memory.read_u64(0x1100).unwrap();
+    assert_ne!(token, primary);
+    assert_ne!(token, 0);
+    // TokenUser answers the synthetic SID with its size contract.
     assert_eq!(
         call(
             &mut memory,
             "GetTokenInformation",
-            &[0x70C0DE, 1, 0x1200, 64, 0x1180]
+            &[token, 1, 0x1200, 64, 0x1180]
         ),
         1
     );
@@ -504,7 +428,7 @@ fn the_fixed_identity_token_answers_its_information_classes() {
         call(
             &mut memory,
             "GetTokenInformation",
-            &[0x70C0DE, 1, 0x1200, 4, 0x1180]
+            &[token, 1, 0x1200, 4, 0x1180]
         ),
         0
     );
@@ -518,7 +442,7 @@ fn the_fixed_identity_token_answers_its_information_classes() {
         try_call(
             &mut memory,
             "GetTokenInformation",
-            &[MACHINE_TOKEN, 1, 0x2ff0, 28, 0x1180]
+            &[token, 1, 0x2ff0, 28, 0x1180]
         ),
         Err(ExitReason::MemoryFault(_))
     ));
@@ -533,11 +457,13 @@ fn the_fixed_identity_token_answers_its_information_classes() {
     assert_eq!(call(&mut memory, "EqualSid", &[0x1300, 0x1310]), 1);
     memory.write_u8(0x1318, 0xE9).unwrap();
     assert_eq!(call(&mut memory, "EqualSid", &[0x1300, 0x1310]), 0);
+    assert_eq!(call(&mut memory, "CloseHandle", &[token]), 1);
+    assert_eq!(call(&mut memory, "CloseHandle", &[primary]), 1);
 }
 
 #[cfg(test)]
 #[test]
-fn the_safer_levels_validate_and_compute_the_one_token() {
+fn the_safer_levels_validate_and_compute_a_live_token() {
     use crate::cpu::{CpuState, Register};
     use crate::import_table::ImportName;
     use crate::imports::Win64Args;
@@ -566,7 +492,14 @@ fn the_safer_levels_validate_and_compute_the_one_token() {
                 .unwrap();
         }
         let descriptor = registry
-            .resolve(MODULE, &ImportName::Name(symbol.to_owned()))
+            .resolve(
+                if symbol == "CloseHandle" {
+                    "kernel32.dll"
+                } else {
+                    MODULE
+                },
+                &ImportName::Name(symbol.to_owned()),
+            )
             .unwrap();
         (descriptor.handler)(&Win64Args::new(&cpu), &mut cpu, memory).unwrap()
     };
@@ -587,8 +520,8 @@ fn the_safer_levels_validate_and_compute_the_one_token() {
         0,
         "an unknown level is refused"
     );
-    // Computing over the level answers the machine's one token, and the
-    // input token validates when given.
+    // The synthetic SAFER level returns a live token handle and validates
+    // a non-null input token.
     assert_eq!(
         call(
             &mut memory,
@@ -597,7 +530,23 @@ fn the_safer_levels_validate_and_compute_the_one_token() {
         ),
         1
     );
-    assert_eq!(memory.read_u64(0x1100).unwrap(), MACHINE_TOKEN);
+    let primary = memory.read_u64(0x1100).unwrap();
+    assert_ne!(primary, 0);
+    assert_eq!(
+        call(
+            &mut memory,
+            "GetTokenInformation",
+            &[primary, 1, 0x1200, 64, 0x1180]
+        ),
+        1
+    );
+    assert_eq!(memory.read_u32(0x1180).unwrap(), 28);
+    assert_eq!(
+        call(&mut memory, "DuplicateToken", &[primary, 2, 0x1100]),
+        1
+    );
+    let token = memory.read_u64(0x1100).unwrap();
+    assert_ne!(token, primary);
     assert_eq!(
         call(
             &mut memory,
@@ -634,7 +583,7 @@ fn the_safer_levels_validate_and_compute_the_one_token() {
         call(
             &mut memory,
             "CheckTokenMembership",
-            &[MACHINE_TOKEN, 0x1300, 0x1180]
+            &[token, 0x1300, 0x1180]
         ),
         1
     );
@@ -647,24 +596,23 @@ fn the_safer_levels_validate_and_compute_the_one_token() {
         ),
         0
     );
-    // SetTokenInformation validates its token and then honestly refuses.
+    // TokenUser is a query-only information class.
     assert_eq!(
-        call(
-            &mut memory,
-            "SetTokenInformation",
-            &[0x70C0DE, 1, 0x1200, 4]
-        ),
+        call(&mut memory, "SetTokenInformation", &[primary, 1, 0x1200, 4]),
         0
     );
     assert_eq!(
         call(&mut memory, "SetTokenInformation", &[0xDEAD, 1, 0x1200, 4]),
         0
     );
+    assert_eq!(call(&mut memory, "CloseHandle", &[token]), 1);
+    assert_eq!(call(&mut memory, "CloseHandle", &[primary]), 1);
+    assert_eq!(call(&mut memory, "CloseHandle", &[primary]), 0);
 }
 
 #[cfg(test)]
 #[test]
-fn security_info_answers_the_one_identity_and_refuses_acls() {
+fn security_info_round_trips_waitable_metadata() {
     use super::ServicesState;
     use crate::cpu::{CpuState, Register};
     use crate::import_table::ImportName;
@@ -700,46 +648,78 @@ fn security_info_answers_the_one_identity_and_refuses_acls() {
         (descriptor.handler)(&Win64Args::new(&cpu), &mut cpu, memory).unwrap()
     };
 
-    // Owner and group of any object are the machine's one identity.
-    let result = call(
-        &mut memory,
-        MODULE,
-        "GetSecurityInfo",
-        &[0x70C0DE, 1, 3, 0x1100, 0x1108, 0, 0, 0],
+    let event = call(&mut memory, "kernel32.dll", "CreateEventW", &[0, 0, 0, 0]);
+    assert_ne!(event, 0);
+    let owner_in = [1, 1, 0, 0, 0, 0, 0, 5, 42, 0, 0, 0];
+    memory.write_bytes(0x1200, &owner_in).unwrap();
+    let acl_in = [2, 0, 8, 0, 0, 0, 0, 0];
+    memory.write_bytes(0x1300, &acl_in).unwrap();
+    assert_eq!(
+        call(
+            &mut memory,
+            MODULE,
+            "SetSecurityInfo",
+            &[event, 6, 5, 0x1200, 0, 0x1300, 0]
+        ),
+        0
     );
-    assert_eq!(result, 0, "ERROR_SUCCESS for the modelled query");
+    assert_eq!(
+        call(
+            &mut memory,
+            MODULE,
+            "GetSecurityInfo",
+            &[event, 6, 5, 0x1100, 0, 0x1108, 0, 0x1110]
+        ),
+        0
+    );
     let owner = memory.read_u64(0x1100).unwrap();
-    let group = memory.read_u64(0x1108).unwrap();
-    assert_ne!(owner, 0);
-    assert_ne!(group, 0);
-    let mut sid = vec![0u8; MACHINE_SID.len()];
+    let acl = memory.read_u64(0x1108).unwrap();
+    let descriptor = memory.read_u64(0x1110).unwrap();
+    assert_eq!(
+        owner,
+        descriptor + u64::from(memory.read_u32(descriptor + 4).unwrap())
+    );
+    assert_eq!(
+        acl,
+        descriptor + u64::from(memory.read_u32(descriptor + 16).unwrap())
+    );
+    let mut sid = [0; 12];
     memory.read_bytes(owner, &mut sid).unwrap();
+    assert_eq!(sid, owner_in);
+    let mut acl_bytes = [0; 8];
+    memory.read_bytes(acl, &mut acl_bytes).unwrap();
+    assert_eq!(acl_bytes, acl_in);
     assert_eq!(
-        sid[..],
-        MACHINE_SID[..],
-        "the owner is the machine identity"
+        call(&mut memory, "kernel32.dll", "LocalFree", &[descriptor]),
+        0
     );
-    memory.read_bytes(group, &mut sid).unwrap();
     assert_eq!(
-        sid[..],
-        MACHINE_SID[..],
-        "the group is the machine identity"
+        call(
+            &mut memory,
+            MODULE,
+            "GetSecurityInfo",
+            &[event, 6, 0x10, 0x1100, 0, 0, 0, 0x1110]
+        ),
+        50
     );
-    // A DACL query is the honest refusal: the machine models no ACLs, and
-    // the error comes back in the return value itself.
-    const ERROR_NOT_SUPPORTED: u32 = 50;
-    let result = call(
-        &mut memory,
-        MODULE,
-        "GetSecurityInfo",
-        &[0x70C0DE, 1, 4, 0x1100, 0, 0x1110, 0, 0],
+    assert_eq!(
+        call(&mut memory, "kernel32.dll", "CloseHandle", &[event]),
+        1
     );
-    assert_eq!(result, ERROR_NOT_SUPPORTED as u64);
+    assert_eq!(
+        call(
+            &mut memory,
+            MODULE,
+            "GetSecurityInfo",
+            &[event, 6, 1, 0x1100, 0, 0, 0, 0x1110]
+        ),
+        6
+    );
 }
 
 #[cfg(test)]
 #[test]
-fn access_check_grants_the_one_identity_and_validates_exactly() {
+fn access_check_uses_a_descriptor_and_mapped_access_mask() {
     use crate::cpu::{CpuState, Register};
     use crate::import_table::ImportName;
     use crate::imports::Win64Args;
@@ -753,7 +733,7 @@ fn access_check_grants_the_one_identity_and_validates_exactly() {
     memory
         .map_region(0x1000, 8192, MemoryPermissions::READ_WRITE)
         .unwrap();
-    let call = |memory: &mut GuestMemory, args: &[u64]| {
+    let invoke = |memory: &mut GuestMemory, symbol: &str, args: &[u64]| {
         let mut cpu = CpuState::default();
         for (reg, &value) in [Register::Rcx, Register::Rdx, Register::R8, Register::R9]
             .into_iter()
@@ -768,28 +748,49 @@ fn access_check_grants_the_one_identity_and_validates_exactly() {
                 .unwrap();
         }
         let descriptor = registry
-            .resolve(MODULE, &ImportName::Name("AccessCheck".to_owned()))
+            .resolve(
+                if symbol == "CloseHandle" {
+                    "kernel32.dll"
+                } else {
+                    MODULE
+                },
+                &ImportName::Name(symbol.to_owned()),
+            )
             .unwrap();
         (descriptor.handler)(&Win64Args::new(&cpu), &mut cpu, memory).unwrap()
     };
-    // A self-relative descriptor header, the generic mapping of a file
-    // object, and the output slots.
-    memory.write_u32(0x1100, 1).unwrap(); // descriptor revision presence
+    let call = |memory: &mut GuestMemory, args: &[u64]| invoke(memory, "AccessCheck", args);
+    assert_eq!(
+        invoke(&mut memory, "OpenProcessToken", &[u64::MAX, 10, 0x1600]),
+        1
+    );
+    let primary = memory.read_u64(0x1600).unwrap();
+    assert_eq!(
+        invoke(&mut memory, "DuplicateToken", &[primary, 2, 0x1600]),
+        1
+    );
+    let token = memory.read_u64(0x1600).unwrap();
+    assert_ne!(token, primary);
+    // Owner SY, group BU, DACL granting Everyone the file-read bits and bit 4.
+    // The MS-DTYP offsets and ACE size are explicit wire values.
+    let descriptor = [
+        1, 0, 4, 128, 20, 0, 0, 0, 32, 0, 0, 0, 0, 0, 0, 0, 48, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 5,
+        18, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 0x21, 2, 0, 0, 2, 0, 28, 0, 1, 0, 0, 0,
+        0, 0, 20, 0, 0x8d, 0, 0x12, 0, 1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0,
+    ];
+    memory.write_bytes(0x1100, &descriptor).unwrap();
     memory.write_u32(0x1200, 0x0012_0089).unwrap(); // generic read
     memory.write_u32(0x1204, 0x0012_0116).unwrap(); // generic write
     memory.write_u32(0x1208, 0x0012_00A0).unwrap(); // generic execute
     memory.write_u32(0x120C, 0x001F_01FF).unwrap(); // generic all
     memory.write_u32(0x1300, 64).unwrap(); // privilege buffer length
-    // GENERIC_READ alone maps to the file-read bits and is granted.
+    // The caller maps generic rights before AccessCheck.
+    memory.write_u32(0x1608, 0x8000_0000).unwrap();
+    let _ = invoke(&mut memory, "MapGenericMask", &[0x1608, 0x1200]);
+    let desired = u64::from(memory.read_u32(0x1608).unwrap());
+    assert_eq!(desired, 0x0012_0089);
     let args = [
-        0x1100,
-        MACHINE_TOKEN,
-        0x8000_0000,
-        0x1200,
-        0x1400,
-        0x1300,
-        0x1500,
-        0x1504,
+        0x1100, token, desired, 0x1200, 0x1400, 0x1300, 0x1500, 0x1504,
     ];
     assert_eq!(call(&mut memory, &args), 1);
     assert_eq!(memory.read_u32(0x1500).unwrap(), 0x0012_0089, "mapped read");
@@ -802,16 +803,13 @@ fn access_check_grants_the_one_identity_and_validates_exactly() {
         "length of the empty set"
     );
     // Specific bits pass through unmapped, combined with generic mapping.
+    memory.write_u32(0x1608, 0x8000_0004).unwrap();
+    let _ = invoke(&mut memory, "MapGenericMask", &[0x1608, 0x1200]);
+    let desired = u64::from(memory.read_u32(0x1608).unwrap());
+    assert_eq!(desired, 0x0012_008d);
     memory.write_u32(0x1300, 64).unwrap();
     let args = [
-        0x1100,
-        MACHINE_TOKEN,
-        0x8000_0004,
-        0x1200,
-        0x1400,
-        0x1300,
-        0x1500,
-        0x1504,
+        0x1100, token, desired, 0x1200, 0x1400, 0x1300, 0x1500, 0x1504,
     ];
     assert_eq!(call(&mut memory, &args), 1);
     assert_eq!(
@@ -830,27 +828,13 @@ fn access_check_grants_the_one_identity_and_validates_exactly() {
     // A foreign token is a bad handle; a null descriptor is invalid.
     memory.write_u32(0x1300, 64).unwrap();
     let bad_token = [
-        0x1100,
-        0xDEAD,
-        0x8000_0000,
-        0x1200,
-        0x1400,
-        0x1300,
-        0x1500,
-        0x1504,
+        0x1100, 0xDEAD, desired, 0x1200, 0x1400, 0x1300, 0x1500, 0x1504,
     ];
     assert_eq!(call(&mut memory, &bad_token), 0);
-    let null_sd = [
-        0,
-        MACHINE_TOKEN,
-        0x8000_0000,
-        0x1200,
-        0x1400,
-        0x1300,
-        0x1500,
-        0x1504,
-    ];
+    let null_sd = [0, token, desired, 0x1200, 0x1400, 0x1300, 0x1500, 0x1504];
     assert_eq!(call(&mut memory, &null_sd), 0);
+    assert_eq!(invoke(&mut memory, "CloseHandle", &[token]), 1);
+    assert_eq!(invoke(&mut memory, "CloseHandle", &[primary]), 1);
 }
 
 pub(super) fn check_token_membership_typed(
@@ -862,7 +846,7 @@ pub(super) fn check_token_membership_typed(
     output: u64,
 ) -> Result<u64, ExitReason> {
     if token != 0 && token != MACHINE_TOKEN {
-        return state.fail(teb, ERROR_INVALID_HANDLE, 0);
+        return super::win32_compat_batch208::membership(state, memory, teb, token, sid, output);
     }
     if sid == 0 || output == 0 {
         return state.fail(teb, ERROR_INVALID_PARAMETER, 0);
@@ -1037,7 +1021,16 @@ pub(super) fn get_token_information_typed(
     return_length: u64,
 ) -> Result<u64, ExitReason> {
     if token != MACHINE_TOKEN {
-        return state.fail(teb, ERROR_INVALID_HANDLE, 0);
+        return super::win32_compat_batch208::information(
+            state,
+            memory,
+            teb,
+            token,
+            class,
+            output,
+            length,
+            return_length,
+        );
     }
     if class != 1 {
         return state.fail(teb, ERROR_INVALID_PARAMETER, 0);
@@ -1063,4 +1056,106 @@ pub(super) fn get_token_information_typed(
         .write_bytes(output, &record)
         .map_err(ExitReason::MemoryFault)?;
     Ok(1)
+}
+
+fn phoenix_account_text(
+    memory: &crate::memory::GuestMemory,
+    p: u64,
+) -> Result<Option<String>, ExitReason> {
+    if p == 0 {
+        return Ok(None);
+    }
+    let mut units = Vec::new();
+    for i in 0..1024u64 {
+        let address = p.checked_add(2 * i).ok_or(ExitReason::MemoryFault(
+            crate::memory::MemoryError::Overflow,
+        ))?;
+        let unit = memory.read_u16(address).map_err(ExitReason::MemoryFault)?;
+        if unit == 0 {
+            return Ok(String::from_utf16(&units).ok());
+        }
+        units.push(unit);
+    }
+    Ok(None)
+}
+
+pub(super) fn register_phoenix_account_lookup(
+    registry: &mut crate::imports::ImportRegistry,
+    state: &std::sync::Arc<ServicesState>,
+) {
+    use crate::imports::ServiceStatus;
+    let state = std::sync::Arc::clone(state);
+    registry.register_with_status(
+        "api-ms-win-security-lsalookup-l2-1-0.dll",
+        "LookupAccountNameW",
+        ServiceStatus::Partial,
+        move |a, c, m| {
+            let teb = c.gs_base;
+            if a.rdx == 0 || a.r9 == 0 {
+                return state.fail(teb, 87, 0);
+            }
+            let domain = a.get(4, m).map_err(ExitReason::MemoryFault)?;
+            let domain_len = a.get(5, m).map_err(ExitReason::MemoryFault)?;
+            let use_out = a.get(6, m).map_err(ExitReason::MemoryFault)?;
+            if domain_len == 0 || use_out == 0 {
+                return state.fail(teb, 87, 0);
+            }
+            if a.rcx != 0 {
+                let Some(system) = phoenix_account_text(m, a.rcx)? else {
+                    return state.fail(teb, 87, 0);
+                };
+                if !system.is_empty() && system != "." && !system.eq_ignore_ascii_case("XENORA") {
+                    return state.fail(teb, 50, 0); // no remote domain lookup
+                }
+            }
+            let Some(account) = phoenix_account_text(m, a.rdx)? else {
+                return state.fail(teb, 87, 0);
+            };
+            if !["xenora", "xenora\\xenora", ".\\xenora"]
+                .iter()
+                .any(|n| account.eq_ignore_ascii_case(n))
+            {
+                return state.fail(teb, 1332, 0);
+            }
+            let cb = m.read_u32(a.r9).map_err(ExitReason::MemoryFault)?;
+            let cch = m.read_u32(domain_len).map_err(ExitReason::MemoryFault)?;
+            if (a.r8 == 0 && cb != 0) || (domain == 0 && cch != 0) {
+                return state.fail(teb, 87, 0);
+            }
+            m.validate_access(a.r9, 4, "write")
+                .map_err(ExitReason::MemoryFault)?;
+            m.validate_access(domain_len, 4, "write")
+                .map_err(ExitReason::MemoryFault)?;
+            let sid_len = MACHINE_SID.len() as u32;
+            let name = "XENORA"
+                .encode_utf16()
+                .chain([0])
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<u8>>();
+            let need = (name.len() / 2) as u32;
+            if cb < sid_len || cch < need {
+                m.write_u32(a.r9, sid_len)
+                    .map_err(ExitReason::MemoryFault)?;
+                m.write_u32(domain_len, need)
+                    .map_err(ExitReason::MemoryFault)?;
+                return state.fail(teb, 122, 0);
+            }
+            m.validate_access(a.r8, sid_len as usize, "write")
+                .map_err(ExitReason::MemoryFault)?;
+            m.validate_access(domain, name.len(), "write")
+                .map_err(ExitReason::MemoryFault)?;
+            m.validate_access(use_out, 4, "write")
+                .map_err(ExitReason::MemoryFault)?;
+            m.write_bytes(a.r8, &MACHINE_SID)
+                .map_err(ExitReason::MemoryFault)?;
+            m.write_bytes(domain, &name)
+                .map_err(ExitReason::MemoryFault)?;
+            m.write_u32(a.r9, sid_len)
+                .map_err(ExitReason::MemoryFault)?;
+            m.write_u32(domain_len, need - 1)
+                .map_err(ExitReason::MemoryFault)?;
+            m.write_u32(use_out, 1).map_err(ExitReason::MemoryFault)?; // SidTypeUser
+            Ok(1)
+        },
+    );
 }

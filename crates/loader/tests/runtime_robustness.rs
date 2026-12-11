@@ -126,6 +126,19 @@ fn encoded_call(index: usize, args: [(u16, u8); 7]) -> Vec<u8> {
 }
 
 #[test]
+fn threadpool_environment_pointer_overflow_faults_without_panicking() {
+    let driver = Driver::new();
+    let index = driver
+        .service_index("kernel32.dll", "CreateThreadpoolWork")
+        .expect("CreateThreadpoolWork");
+    let mut args = [(0, ARG_ZERO); 7];
+    args[0] = (0, ARG_ALL_ONES); // nonzero callback
+    args[2] = (0, ARG_ALL_ONES); // pcbe near the top of the address space
+    let stats = driver.run(&encoded_call(index, args));
+    assert_eq!(stats.calls, 1, "{stats:?}");
+}
+
+#[test]
 fn mutex_and_xmem_services_reject_hostile_pointer_arithmetic() {
     let driver = Driver::new();
     let mut input = Vec::new();

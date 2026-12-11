@@ -3,8 +3,8 @@
 //! The level services have no compiled coverage; the internal unit test
 //! validates them through the handwritten registry. This witness pins their
 //! contracts exactly as the generated integration harness would invoke them:
-//! the documented validation, the level lifecycle and the one-token answer
-//! of a machine without privilege separation.
+//! the documented validation, the level lifecycle and a live guest token
+//! handle returned by the synthetic SAFER model.
 
 use std::sync::Arc;
 
@@ -72,7 +72,7 @@ fn last_error(harness: &mut Harness) -> u64 {
 }
 
 #[test]
-fn the_level_lifecycle_validates_and_computes_the_one_token() {
+fn the_level_lifecycle_validates_and_computes_a_live_token() {
     let mut harness = harness();
 
     // Invalid scope, unknown level or a reserved parameter are invalid parameters.
@@ -111,7 +111,7 @@ fn the_level_lifecycle_validates_and_computes_the_one_token() {
     );
     assert_eq!(last_error(&mut harness), ERROR_INVALID_HANDLE);
 
-    // A valid level computes the machine's one token.
+    // A valid level publishes a closable synthetic token.
     assert_eq!(
         invoke(
             &mut harness,
@@ -121,7 +121,39 @@ fn the_level_lifecycle_validates_and_computes_the_one_token() {
         ),
         1
     );
-    assert_ne!(harness.memory.read_u64(OUT).unwrap(), 0);
+    let token = harness.memory.read_u64(OUT).unwrap();
+    assert_ne!(token, 0);
+    assert_eq!(
+        invoke(
+            &mut harness,
+            "GetTokenInformation",
+            [token, 1, 0x2200, 28],
+            0x2300
+        ),
+        1
+    );
+    assert_eq!(harness.memory.read_u32(0x2300).unwrap(), 28);
+    assert_eq!(harness.memory.read_u64(0x2200).unwrap(), 0x2210);
+    let close = harness
+        .registry
+        .binding("kernel32.dll", "CloseHandle")
+        .unwrap();
+    let args = Win64Args {
+        rcx: token,
+        rdx: 0,
+        r8: 0,
+        r9: 0,
+        rsp: 0x8000,
+    };
+    assert_eq!(
+        (close.handler)(&args, &mut harness.cpu, &mut harness.memory).unwrap(),
+        1
+    );
+    assert_eq!(
+        (close.handler)(&args, &mut harness.cpu, &mut harness.memory).unwrap(),
+        0
+    );
+    assert_eq!(last_error(&mut harness), ERROR_INVALID_HANDLE);
 
     // Closing ends the handle: a second close is the documented invalid handle.
     assert_eq!(

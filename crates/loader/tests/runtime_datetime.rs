@@ -146,11 +146,16 @@ fn explicit_pictures_are_formatted_with_quotes_and_escapes() {
     assert_eq!(string_at(&guest, TEXT), "2024/02");
 
     wide_at(&mut guest, PICTURE, "MM ''''yy");
+    assert_eq!(date(&mut guest, 0, PICTURE, TEXT, 16), 7);
+    assert_eq!(string_at(&guest, TEXT), "02 '24");
+
+    // LOCALE_NOUSEROVERRIDE is legal only when the caller asks for the
+    // locale's default picture; supplying a picture makes it an invalid flag.
     assert_eq!(
         date(&mut guest, LOCALE_NOUSEROVERRIDE, PICTURE, TEXT, 16),
-        7
+        0
     );
-    assert_eq!(string_at(&guest, TEXT), "02 '24");
+    assert_eq!(guest.error(), ERROR_INVALID_FLAGS);
 }
 
 #[test]
@@ -218,22 +223,23 @@ fn date_flags_calendars_and_capacities_are_refused_explicitly() {
     assert_eq!(date(&mut guest, 0x0000_0100, 0, TEXT, 64), 0);
     assert_eq!(guest.error(), ERROR_INVALID_FLAGS);
 
-    // Alternate calendar, right-to-left reading, year/month and month/day are
-    // documented flags whose locale data Xenora does not model.
-    for flags in [
-        DATE_USE_ALT_CALENDAR,
-        DATE_RTLREADING,
-        DATE_YEARMONTH,
-        DATE_MONTHDAY,
-    ] {
+    // Alternate calendars and right-to-left reading have no modelled locale
+    // data and fail explicitly.
+    for flags in [DATE_USE_ALT_CALENDAR, DATE_RTLREADING] {
         assert_eq!(date(&mut guest, flags, 0, TEXT, 64), 0);
         assert_eq!(guest.error(), ERROR_INVALID_PARAMETER);
     }
 
-    // An era picture needs a CAL_SERASTRING the model does not carry.
+    // Year/month and month/day selectors are served from the catalogue.
+    assert_eq!(date(&mut guest, DATE_YEARMONTH, 0, TEXT, 64), 14);
+    assert_eq!(string_at(&guest, TEXT), "February 2024");
+    assert_eq!(date(&mut guest, DATE_MONTHDAY, 0, TEXT, 64), 12);
+    assert_eq!(string_at(&guest, TEXT), "February 29");
+
+    // The era picture uses the catalogue's era name.
     wide_at(&mut guest, PICTURE, "gg yyyy");
-    assert_eq!(date(&mut guest, 0, PICTURE, TEXT, 64), 0);
-    assert_eq!(guest.error(), ERROR_INVALID_PARAMETER);
+    assert_eq!(date(&mut guest, 0, PICTURE, TEXT, 64), 10);
+    assert_eq!(string_at(&guest, TEXT), "A.D. 2024");
 
     // The reserved calendar argument is documented as "must set to NULL".
     wide_at(&mut guest, CALENDAR, "gregorian");
@@ -254,7 +260,7 @@ fn date_flags_calendars_and_capacities_are_refused_explicitly() {
     assert_eq!(date(&mut guest, 0, 0, 0, 0), 10);
 
     // An unsupported locale and an out-of-range date fail explicitly.
-    wide_at(&mut guest, LOCALE, "fr-FR");
+    wide_at(&mut guest, LOCALE, "zz-ZZ");
     assert_eq!(date(&mut guest, 0, 0, TEXT, 64), 0);
     assert_eq!(guest.error(), ERROR_INVALID_PARAMETER);
     wide_at(&mut guest, LOCALE, "en-US");

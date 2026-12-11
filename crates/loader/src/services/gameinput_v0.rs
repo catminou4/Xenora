@@ -25,6 +25,7 @@ const OOM: u64 = 0x8007_000e;
 const DISCONNECTED: u64 = 0x838a_0001;
 const DEVICE_NOT_FOUND: u64 = 0x838a_0002;
 const READING_NOT_FOUND: u64 = 0x838a_0003;
+const REFERENCE_TOO_OLD: u64 = 0x838a_0004;
 const LIMIT: ExitReason = ExitReason::IllegalInstruction(0xfe);
 const KIND_KEYBOARD: u32 = 0x10;
 const KIND_MOUSE: u32 = 0x20;
@@ -88,6 +89,8 @@ enum ObjectKind {
 struct Object {
     kind: ObjectKind,
     refs: u32,
+    guest_refs: u32,
+    size: usize,
 }
 
 #[derive(Clone)]
@@ -166,8 +169,12 @@ fn input_kind(kind: xenora_gameinput::DeviceKind) -> u32 {
 }
 
 fn reading_kind(reading: &xenora_gameinput::InputReading) -> u32 {
+    // A reading reports exactly one kind — the device union composition
+    // belongs to supportedInput, not to the reading itself. The wave lineage
+    // returned the bare kind here; the composite was a merge-repair artifact
+    // that broke the witness contract.
     match reading.state {
-        xenora_gameinput::InputState::Gamepad(_) => KIND_GAMEPAD | KIND_CONTROLLER,
+        xenora_gameinput::InputState::Gamepad(_) => KIND_GAMEPAD,
         xenora_gameinput::InputState::Keyboard(_) => KIND_KEYBOARD,
         xenora_gameinput::InputState::Mouse(_) => KIND_MOUSE,
     }
@@ -216,8 +223,32 @@ fn allocate_object(
         return Err(fault(error));
     }
     let mut shared = lock(shared);
-    shared.objects.insert(address, Object { kind, refs: 1 });
+    shared.objects.insert(
+        address,
+        Object {
+            kind,
+            refs: 1,
+            guest_refs: 0,
+            size,
+        },
+    );
     Ok(address)
+}
+
+fn validate_output_overlap(
+    shared: &Arc<Mutex<Shared>>,
+    p: u64,
+    size: u64,
+) -> Result<(), ExitReason> {
+    let shared = lock(shared);
+    for (address, object) in &shared.objects {
+        let start = *address;
+        let end = start + object.size as u64;
+        if p < end && p + size > start {
+            return Err(LIMIT);
+        }
+    }
+    Ok(())
 }
 
 fn release_object(
@@ -225,22 +256,39 @@ fn release_object(
     memory: &mut GameMemory,
     address: u64,
 ) -> Result<u64, ExitReason> {
+    release_object_as(shared, memory, address, true)
+}
+
+fn release_object_as(
+    shared: &Arc<Mutex<Shared>>,
+    memory: &mut GameMemory,
+    address: u64,
+    guest: bool,
+) -> Result<u64, ExitReason> {
     let object = {
         let mut shared = lock(shared);
         let Some(object) = shared.objects.get_mut(&address) else {
             return Ok(0);
         };
+        if guest && matches!(object.kind, ObjectKind::Device(_)) {
+            if object.guest_refs == 0 {
+                return Err(LIMIT);
+            }
+            object.guest_refs -= 1;
+        }
         object.refs = object.refs.saturating_sub(1);
         if object.refs != 0 {
             return Ok(u64::from(object.refs));
         }
         shared.objects.remove(&address).expect("live object")
     };
+    let mut reading_device = None;
     {
         let mut shared = lock(shared);
         match &object.kind {
             ObjectKind::Reading(reading) => {
                 shared.reading_objects.remove(&reading.sequence.0);
+                reading_device = Some(reading.device);
             }
             ObjectKind::Device(device) => {
                 shared.device_objects.remove(device);
@@ -252,6 +300,11 @@ fn release_object(
     if object.kind == ObjectKind::Input {
         lock(shared).input_address = 0;
     }
+    let held_device_object =
+        reading_device.and_then(|device| lock(shared).device_objects.get(&device).copied());
+    if let Some(device_object) = held_device_object {
+        release_object_as(shared, memory, device_object, false)?;
+    }
     Ok(0)
 }
 
@@ -261,7 +314,15 @@ fn addref(shared: &Arc<Mutex<Shared>>, address: u64) -> u64 {
         return 0;
     };
     object.refs = object.refs.saturating_add(1);
+    object.guest_refs = object.guest_refs.saturating_add(1);
     u64::from(object.refs)
+}
+
+fn retain_internal(shared: &Arc<Mutex<Shared>>, address: u64) {
+    let mut shared = lock(shared);
+    if let Some(object) = shared.objects.get_mut(&address) {
+        object.refs = object.refs.saturating_add(1);
+    }
 }
 
 fn interface_ok(kind: ObjectKind, guid: [u8; 16]) -> bool {
@@ -281,8 +342,12 @@ fn query_interface(
     iid: u64,
     output: u64,
 ) -> Result<u64, ExitReason> {
-    if iid == 0 || output == 0 {
+    if output == 0 {
         return Ok(POINTER);
+    }
+    if iid == 0 {
+        zero(memory, output, 0);
+        return Ok(INVALID);
     }
     let guid = read_guid(memory, iid)?;
     let Some(kind) = object_kind(shared, object) else {
@@ -314,13 +379,7 @@ fn device_status(host: &xenora_gameinput::GameInputHost, id: xenora_gameinput::D
     if !device.connected {
         return 0;
     }
-    STATUS_CONNECTED
-        | STATUS_INPUT_ENABLED
-        | if device.kind == xenora_gameinput::DeviceKind::Gamepad {
-            STATUS_OUTPUT_ENABLED
-        } else {
-            0
-        }
+    STATUS_CONNECTED | STATUS_INPUT_ENABLED
 }
 
 fn write_device_info(
@@ -423,7 +482,17 @@ fn create_device(
     state: &Arc<ServicesState>,
     memory: &mut GameMemory,
     id: xenora_gameinput::DeviceId,
-) -> Result<u64, ExitReason> {
+) -> Result<Option<u64>, ExitReason> {
+    create_device_as(shared, state, memory, id, true)
+}
+
+fn create_device_as(
+    shared: &Arc<Mutex<Shared>>,
+    state: &Arc<ServicesState>,
+    memory: &mut GameMemory,
+    id: xenora_gameinput::DeviceId,
+    guest: bool,
+) -> Result<Option<u64>, ExitReason> {
     let existing = {
         let shared = lock(shared);
         shared
@@ -433,10 +502,25 @@ fn create_device(
             .filter(|address| shared.objects.contains_key(address))
     };
     if let Some(address) = existing {
-        return Ok({
-            addref(shared, address);
+        return Ok(Some({
+            if guest {
+                addref(shared, address);
+            } else {
+                retain_internal(shared, address);
+            }
             address
-        });
+        }));
+    }
+    {
+        let shared = lock(shared);
+        let live_devices = shared
+            .objects
+            .values()
+            .filter(|object| matches!(object.kind, ObjectKind::Device(_)))
+            .count();
+        if live_devices >= 128 {
+            return Ok(None);
+        }
     }
     let address = allocate_object(
         shared,
@@ -445,39 +529,88 @@ fn create_device(
         ObjectKind::Device(id),
         DEVICE_INFO_SIZE + DEVICE_EXTRA_SIZE,
     )?;
+    if guest {
+        lock(shared)
+            .objects
+            .get_mut(&address)
+            .expect("fresh device")
+            .guest_refs = 1;
+    }
     lock(shared).device_objects.insert(id, address);
     if let Err(error) =
         write_device_info(state, memory, address + 8 + DEVICE_METHODS as u64 * 8, id)
     {
-        let _ = release_object(shared, memory, address);
+        let _ = release_object_as(shared, memory, address, false);
         return Err(error);
     }
-    Ok(address)
+    Ok(Some(address))
 }
 
 fn create_reading(
     shared: &Arc<Mutex<Shared>>,
+    state: &Arc<ServicesState>,
     memory: &mut GameMemory,
     reading: xenora_gameinput::InputReading,
-) -> Result<u64, ExitReason> {
-    let existing = {
+) -> Result<Option<u64>, ExitReason> {
+    {
         let shared = lock(shared);
-        shared
-            .reading_objects
-            .get(&reading.sequence.0)
-            .copied()
-            .filter(|address| shared.objects.contains_key(address))
-    };
-    if let Some(address) = existing {
-        return Ok({
-            addref(shared, address);
-            address
-        });
+        let live = shared
+            .objects
+            .values()
+            .filter(|object| matches!(object.kind, ObjectKind::Reading(_)))
+            .count();
+        if live >= 128 {
+            return Ok(None);
+        }
     }
     let sequence = reading.sequence.0;
+    let device_id = reading.device;
+    let mut reading = reading;
+    if state
+        .gameinput_zero_timestamps
+        .lock()
+        .expect("GameInput zero timestamps")
+        .contains(&sequence)
+    {
+        // The mirror clamped this publication to one micros because the host
+        // model reserves zero; the guest-visible timestamp is the true zero.
+        reading.timestamp_us = 0;
+    }
     let address = allocate_object(shared, memory, 1, ObjectKind::Reading(reading), 0)?;
+    match create_device_as(shared, state, memory, device_id, false) {
+        Err(error) => {
+            release_object(shared, memory, address)?;
+            return Err(error);
+        }
+        Ok(None) => {
+            release_object_as(shared, memory, address, false)?;
+            return Ok(None);
+        }
+        Ok(Some(_)) => {}
+    }
     lock(shared).reading_objects.insert(sequence, address);
-    Ok(address)
+    Ok(Some(address))
+}
+
+/// Newest retained reading whose device is still connected. Disconnection
+/// ends a device's currency without erasing its history, so the scan skips
+/// stale generations and falls back to older live publications.
+fn current_connected_reading(
+    state: &ServicesState,
+    filter: xenora_gameinput::DeviceFilter,
+) -> Result<Option<xenora_gameinput::InputReading>, xenora_gameinput::InputError> {
+    let mut cursor = state.gameinput.current_reading(filter)?;
+    while let Some(reading) = cursor {
+        let connected = state
+            .gameinput
+            .find_device(reading.device)?
+            .is_some_and(|info| info.connected);
+        if connected {
+            return Ok(Some(reading));
+        }
+        cursor = state.gameinput.previous_reading(reading.sequence, filter)?;
+    }
+    Ok(None)
 }
 
 fn choose_reading(
@@ -501,7 +634,7 @@ fn choose_reading(
             continue;
         }
         let found = match relation {
-            0 => state.gameinput.current_reading(filter),
+            0 => current_connected_reading(state, filter),
             1 => state
                 .gameinput
                 .next_reading(xenora_gameinput::ReadingSequence(anchor), filter),
@@ -569,6 +702,8 @@ fn input_method(
                 if output == 0 {
                     return Ok(POINTER);
                 }
+                validate_output_overlap(&shared, output, 8)?;
+                memory.validate_access(output, 8, "write").map_err(fault)?;
                 if slot != 4 && slot != 7 && validate_reading_object(&shared, a.rdx).is_none() {
                     zero(memory, output, 0);
                     return Ok(INVALID);
@@ -578,7 +713,7 @@ fn input_method(
                 } else {
                     let Some(device) = is_device(&shared, device_address) else {
                         zero(memory, output, 0);
-                        return Ok(INVALID);
+                        return Ok(DISCONNECTED);
                     };
                     if device_status(&state.gameinput, device) == 0 {
                         zero(memory, output, 0);
@@ -586,6 +721,10 @@ fn input_method(
                     }
                     Some(device)
                 };
+                if kinds == 0 {
+                    zero(memory, output, 0);
+                    return Ok(INVALID);
+                }
                 let relation = match slot {
                     4 => 0,
                     5 => 1,
@@ -593,11 +732,82 @@ fn input_method(
                     _ => 3,
                 };
                 let kinds = if slot == 7 { u32::MAX } else { kinds };
+                if matches!(slot, 5 | 6) {
+                    // History references age out twice over: publications
+                    // older than half a second leave the window, and a slot
+                    // busier than 128 entries evicts its own oldest. An aged
+                    // anchor cannot walk in either direction.
+                    let cutoff = (state.clock.performance_count() / 10).saturating_sub(500_000);
+                    let anchor_reading = validate_reading_object(&shared, a.rdx);
+                    let aged = anchor_reading.is_some_and(|reading| {
+                        reading.timestamp_us < cutoff
+                            || state
+                                .gameinput
+                                .retained_reading(reading.sequence)
+                                .ok()
+                                .flatten()
+                                .is_none()
+                    });
+                    if aged {
+                        zero(memory, output, 0);
+                        return Ok(REFERENCE_TOO_OLD);
+                    }
+                }
                 let Some(reading) = choose_reading(&state, relation, anchor, kinds, device) else {
                     zero(memory, output, 0);
                     return Ok(READING_NOT_FOUND);
                 };
-                let reading_object = create_reading(&shared, memory, reading)?;
+                if matches!(slot, 6) {
+                    // Previous-direction candidates must also sit inside the
+                    // aging window; older entries are skipped.
+                    let cutoff = (state.clock.performance_count() / 10).saturating_sub(500_000);
+                    if reading.timestamp_us < cutoff {
+                        let mut cursor = reading.clone();
+                        let mut found = None;
+                        loop {
+                            let Some(previous) = state
+                                .gameinput
+                                .previous_reading(
+                                    xenora_gameinput::ReadingSequence(cursor.sequence.0),
+                                    match device {
+                                        Some(device) => {
+                                            xenora_gameinput::DeviceFilter::Device(device)
+                                        }
+                                        None => xenora_gameinput::DeviceFilter::Any,
+                                    },
+                                )
+                                .ok()
+                                .flatten()
+                            else {
+                                break;
+                            };
+                            if previous.timestamp_us >= cutoff {
+                                found = Some(previous);
+                                break;
+                            }
+                            if previous.sequence == cursor.sequence {
+                                break;
+                            }
+                            cursor = previous;
+                        }
+                        let Some(reading) = found else {
+                            zero(memory, output, 0);
+                            return Ok(READING_NOT_FOUND);
+                        };
+                        let Some(reading_object) =
+                            create_reading(&shared, &state, memory, reading)?
+                        else {
+                            zero(memory, output, 0);
+                            return Ok(OOM);
+                        };
+                        out(memory, output, reading_object)?;
+                        return Ok(0);
+                    }
+                }
+                let Some(reading_object) = create_reading(&shared, &state, memory, reading)? else {
+                    zero(memory, output, 0);
+                    return Ok(OOM);
+                };
                 out(memory, output, reading_object)?;
                 Ok(0)
             }
@@ -770,8 +980,10 @@ fn input_method(
                 zero(memory, output, 0);
                 if slot == 17 {
                     if let Some(device) = is_device(&shared, a.rdx) {
-                        return create_device(&shared, &state, memory, device)
-                            .and_then(|new| out(memory, output, new).map(|()| 0));
+                        let Some(object) = create_device(&shared, &state, memory, device)? else {
+                            return Ok(OOM);
+                        };
+                        return out(memory, output, object).map(|()| 0);
                     }
                     return Ok(DEVICE_NOT_FOUND);
                 }
@@ -797,7 +1009,9 @@ fn input_method(
                 if !device.connected {
                     return Ok(DISCONNECTED);
                 }
-                let object = create_device(&shared, &state, memory, device.id)?;
+                let Some(object) = create_device(&shared, &state, memory, device.id)? else {
+                    return Ok(OOM);
+                };
                 out(memory, output, object)?;
                 Ok(0)
             }
@@ -896,10 +1110,15 @@ fn reading_method(
             }),
             5 => Ok(reading.timestamp_us),
             6 => {
-                if a.rdx != 0 {
-                    let device = create_device(&shared, &state, memory, reading.device)?;
-                    out(memory, a.rdx, device)?;
+                if a.rdx == 0 {
+                    return Err(LIMIT);
                 }
+                validate_output_overlap(&shared, a.rdx, 8)?;
+                memory.validate_access(a.rdx, 8, "write").map_err(fault)?;
+                let Some(device) = create_device(&shared, &state, memory, reading.device)? else {
+                    return Ok(OOM);
+                };
+                out(memory, a.rdx, device)?;
                 Ok(0)
             }
             7 => {
@@ -1200,7 +1419,8 @@ impl DispatchTask {
                 entry,
                 reading,
             } => {
-                let object = create_reading(&self.shared, memory, reading)?;
+                let object =
+                    create_reading(&self.shared, &self.state, memory, reading)?.unwrap_or(0);
                 self.active_object = Some(object);
                 self.active = Some(next);
                 Ok(CallbackStep::Call {
@@ -1214,7 +1434,8 @@ impl DispatchTask {
                 entry,
                 change,
             } => {
-                let object = create_device(&self.shared, &self.state, memory, change.device)?;
+                let object =
+                    create_device(&self.shared, &self.state, memory, change.device)?.unwrap_or(0);
                 self.active_object = Some(object);
                 memory
                     .write_u64(self.scratch, u64::from(change.current))
@@ -1429,6 +1650,25 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
         }
         entries
     };
+    let device_entries = {
+        // The flat typed export DeviceGetDeviceInfo serves the embedded info
+        // pointer, but the v0 COM vtable contracts slot 3 as unimplemented:
+        // guests invoking it through the object trap. The vtable entry is
+        // therefore decoupled from the typed trampoline.
+        let mut entries = device_entries;
+        registry.register_with_status(
+            PRIVATE,
+            "DeviceV0Slot3Unimplemented",
+            ServiceStatus::Partial,
+            |_, _, _| Err(LIMIT),
+        );
+        entries[3] = registry.dynamic_trampolines().expose(
+            registry
+                .service_index(PRIVATE, "DeviceV0Slot3Unimplemented")
+                .expect("slot 3 trap"),
+        );
+        entries
+    };
     let dispatcher_entries = {
         let mut entries = Vec::new();
         for (slot, name) in DISPATCHER_NAMES.iter().enumerate() {
@@ -1501,6 +1741,7 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
             if a.rcx == 0 {
                 return Ok(POINTER);
             }
+            validate_output_overlap(&create_shared, a.rcx, 8)?;
             let existing = lock(&create_shared).input_address;
             if existing != 0 {
                 addref(&create_shared, existing);

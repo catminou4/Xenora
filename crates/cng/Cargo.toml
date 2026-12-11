@@ -1,0 +1,10 @@
+[package]
+name = "xenora-cng"
+description = "Original bounded asymmetric and key format primitives for Xenora"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true

@@ -290,19 +290,9 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
         "XenoraDestroyComputeRootSignature",
         |graphics, _, [root]| graphics.destroy_compute_root_signature(handle(root)),
     );
-    let owner = Arc::clone(state);
-    register_compute(
-        registry,
-        state,
-        "XenoraDestroyDescriptorHeap",
-        move |graphics, _, [heap]| {
-            graphics.destroy_descriptor_heap(handle(heap))?;
-            if let Ok(mut registry) = heap_registry().lock() {
-                registry.remove(&(context_address(&owner), heap));
-            }
-            Ok(())
-        },
-    );
+    // XenoraDestroyDescriptorHeap is intentionally not registered here: the
+    // primary graphics registration owns it, validates the heap through
+    // named_heap and forgets it through the shared registry.
 }
 
 #[cfg(test)]

@@ -10,10 +10,19 @@ rust-version.workspace = true
 workspace = true
 
 [features]
+# Explicit authored CLI integration fixture.
+phoenix-v40-test-fixture = []
 # Runs the tests that need a native Metal device (scripts/test-gpu.sh); CI's virtual GPU lacks Apple family 7.
 gpu-tests = []
+# Opt-in host libxml2-backed XSD cache.
+native-xsd = []
 
 [dependencies]
+xenora-security = { path = "../security" }
+xenora-winrt = { path = "../winrt" }
+xenora-render2d = { path = "../render2d" }
+xenora-media = { path = "../media" }
+xenora-pdb = { path = "../pdb" }
 libc = "0.2"
 sha2 = "0.10"
 xenora-texture = { path = "../texture" }
@@ -22,17 +31,31 @@ xenora-shader = { path = "../shader" }
 xenora-frame = { path = "../frame" }
 xenora-xaudio2 = { path = "../xaudio2" }
 xenora-gameinput = { path = "../gameinput" }
+xenora-hid = { path = "../hid" }
 xenora-import-gen = { path = "../import-gen" }
 xenora-audio = { path = "../audio" }
+xenora-dsound = { path = "../dsound" }
 xenora-package-vfs = { path = "../package-vfs" }
 xenora-profile = { path = "../profile" }
 xenora-save = { path = "../save" }
 xenora-streaming = { path = "../streaming" }
+xenora-imaging = { path = "../imaging" }
+xenora-dxbc = { path = "../dxbc" }
+xenora-hlsl = { path = "../hlsl" }
+xenora-d3d9 = { path = "../d3d9" }
+xenora-tls = { path = "../tls" }
+xenora-cng = { path = "../cng" }
+xenora-compress = { path = "../compress" }
+xenora-cfb = { path = "../cfb" }
+xenora-rpc = { path = "../rpc" }
+xenora-nls = { path = "../nls" }
 sha1 = "0.10.6"
 md-5 = "0.10.6"
 digest = "0.10.7"
 hmac = "0.12.1"
 aes-gcm = "0.10"
+p256 = { version = "0.13.2", features = ["ecdsa"] }
+zeroize = "1.8"
 
 [dev-dependencies]
 xenora-metal = { path = "../metal" }

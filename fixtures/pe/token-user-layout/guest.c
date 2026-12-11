@@ -17,6 +17,7 @@ _Static_assert(sizeof(TokenUser) == 16 && offsetof(SidAndAttributes, attributes)
 
 __declspec(dllimport) Handle GetCurrentProcess(void);
 __declspec(dllimport) unsigned GetLastError(void);
+__declspec(dllimport) int CloseHandle(Handle);
 __declspec(dllimport) int OpenProcessToken(Handle, unsigned, Handle *);
 __declspec(dllimport) int GetTokenInformation(Handle, unsigned, void *, unsigned, unsigned *);
 __declspec(dllimport) void ExitProcess(unsigned);
@@ -69,6 +70,8 @@ static unsigned check(void) {
     for (unsigned i = 0; i < sizeof(output.bytes); ++i)
         if (output.bytes[i] != CANARY)
             return 18;
+    if (!CloseHandle(token) || CloseHandle(token) || GetLastError() != 6)
+        return 19;
     return 0;
 }
 

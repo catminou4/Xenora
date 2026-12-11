@@ -7,6 +7,7 @@ use crate::hresult::Error;
 
 const PCM_TAG: u16 = 1;
 const ADPCM_TAG: u16 = 2;
+const IMA_ADPCM_TAG: u16 = 0x11;
 const FLOAT_TAG: u16 = 3;
 const XMA_TAG: u16 = 0x165;
 const XMA2_TAG: u16 = 0x166;
@@ -42,6 +43,123 @@ pub enum SampleFormat {
         /// Decoded frames in each compressed block.
         samples_per_block: u16,
     },
+    /// XMA2 packetized compressed audio.
+    Xma2(Xma2Format),
+    /// IMA/DVI ADPCM, using the standard 89-step quantization table.
+    ImaAdpcm {
+        /// Decoded frames in each compressed block.
+        samples_per_block: u16,
+    },
+}
+
+/// XMA2WAVEFORMATEX metadata describing one complete data extent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Xma2Format {
+    /// Number of independently coded mono or stereo streams.
+    pub streams: u16,
+    /// Speaker position mask.
+    pub channel_mask: u32,
+    /// Total encoded sample frames per channel.
+    pub samples_encoded: u32,
+    /// Maximum bytes per encoded block.
+    pub bytes_per_block: u32,
+    /// First sample frame of the default play region.
+    pub play_begin: u32,
+    /// Length of the default play region.
+    pub play_length: u32,
+    /// First sample frame of the default loop region.
+    pub loop_begin: u32,
+    /// Length of the default loop region.
+    pub loop_length: u32,
+    /// Default repeat count (255 repeats indefinitely).
+    pub loop_count: u8,
+    /// XMA encoder version.
+    pub encoder_version: u8,
+    /// Number of blocks in the declared data extent.
+    pub block_count: u16,
+}
+
+impl Xma2Format {
+    fn validate(self, channels: u16, rate: u32) -> Result<(), Error> {
+        let maximum_bytes = u64::from(self.bytes_per_block) * u64::from(self.block_count);
+        if self.streams == 0
+            || usize::from(self.streams) > crate::xma::XMA_MAX_STREAMS
+            || self.streams > channels
+            || self.streams.saturating_mul(2) < channels
+            || (self.channel_mask != 0 && self.channel_mask.count_ones() != u32::from(channels))
+            || self.samples_encoded == 0
+            || self.bytes_per_block == 0
+            || !self
+                .bytes_per_block
+                .is_multiple_of(crate::xma::XMA_PACKET_BYTES as u32)
+            || self.block_count == 0
+            || maximum_bytes > u64::from(u32::MAX)
+            || self
+                .play_begin
+                .checked_add(self.play_length)
+                .is_none_or(|end| end > self.samples_encoded)
+            || self
+                .loop_begin
+                .checked_add(self.loop_length)
+                .is_none_or(|end| end > self.samples_encoded)
+            || (self.play_length == 0 && self.play_begin != 0)
+            || (self.loop_count != 0
+                && (self.loop_length == 0
+                    || self.loop_begin + self.loop_length <= self.play_begin
+                    || (self.play_length != 0
+                        && self.loop_begin + self.loop_length
+                            > self.play_begin + self.play_length)))
+        {
+            return Err(Error::InvalidArg(
+                "the XMA2 header has an invalid or unbounded extent",
+            ));
+        }
+        // A packet declares at most 63 frame starts. Reject an impossible
+        // nominal sample extent at voice creation as well as submission.
+        let maximum_samples = maximum_bytes / crate::xma::XMA_PACKET_BYTES as u64 * 63 * 512
+            / u64::from(self.streams);
+        if u64::from(self.samples_encoded) > maximum_samples {
+            return Err(Error::InvalidArg(
+                "XMA2 sample count exceeds the declared packet extent",
+            ));
+        }
+        if maximum_bytes > crate::xma::XMA_MAX_INPUT_BYTES as u64
+            || self.streams != channels.div_ceil(2)
+            || !matches!(channels, 1 | 2 | 4 | 6)
+            || !matches!(rate, 24_000 | 32_000 | 44_100 | 48_000)
+            || !matches!(self.encoder_version, 4)
+            || (self.channel_mask != 0
+                && !matches!(
+                    (channels, self.channel_mask),
+                    (1, 0x4) | (2, 0x3) | (4, 0x33) | (6, 0x3f | 0x60f)
+                ))
+        {
+            return Err(Error::NotImplemented(
+                "the XMA2 stream configuration is not modelled",
+            ));
+        }
+        Ok(())
+    }
+
+    fn frame_count(self, bytes: u32) -> Result<u32, Error> {
+        if bytes == 0
+            || !bytes.is_multiple_of(crate::xma::XMA_PACKET_BYTES as u32)
+            || bytes.div_ceil(self.bytes_per_block) != u32::from(self.block_count)
+            || bytes / (crate::xma::XMA_PACKET_BYTES as u32) < u32::from(self.streams)
+        {
+            return Err(Error::InvalidArg(
+                "XMA2 needs a complete packet-aligned data extent",
+            ));
+        }
+        let maximum_samples = u64::from(bytes / crate::xma::XMA_PACKET_BYTES as u32) * 63 * 512
+            / u64::from(self.streams);
+        if u64::from(self.samples_encoded) > maximum_samples {
+            return Err(Error::InvalidArg(
+                "XMA2 sample count exceeds the packet frame-count domain",
+            ));
+        }
+        Ok(self.samples_encoded)
+    }
 }
 
 /// The wave format of a source voice.
@@ -87,6 +205,7 @@ impl WaveFormat {
         }
         let extra = match tag {
             ADPCM_TAG => 32,
+            IMA_ADPCM_TAG => 2,
             XMA2_TAG => 34,
             EXTENSIBLE_TAG => 22,
             FLOAT_TAG => 0,
@@ -114,7 +233,7 @@ impl WaveFormat {
         }
         if !matches!(
             tag,
-            PCM_TAG | FLOAT_TAG | ADPCM_TAG | XMA2_TAG | EXTENSIBLE_TAG
+            PCM_TAG | FLOAT_TAG | ADPCM_TAG | IMA_ADPCM_TAG | XMA2_TAG | EXTENSIBLE_TAG
         ) {
             return Err(Error::NotImplemented("the wave format tag is not modelled"));
         }
@@ -126,7 +245,7 @@ impl WaveFormat {
         validate_common(channels, sample_rate)?;
 
         if tag == XMA2_TAG {
-            return reject_xma2(bytes, channels, block_align, bits);
+            return parse_xma2(bytes, channels, sample_rate, block_align, bits);
         }
         if tag == EXTENSIBLE_TAG {
             tag = extensible_subtype(bytes, channels, bits)?;
@@ -155,6 +274,13 @@ impl WaveFormat {
                 }
             }
             SampleFormat::MsAdpcm {
+                samples_per_block: read_u16(bytes, 18),
+            }
+        } else if tag == IMA_ADPCM_TAG {
+            if bits != 4 {
+                return Err(Error::InvalidArg("IMA ADPCM must use four bits per sample"));
+            }
+            SampleFormat::ImaAdpcm {
                 samples_per_block: read_u16(bytes, 18),
             }
         } else {
@@ -193,7 +319,10 @@ impl WaveFormat {
             block_align,
         };
         wave.validate()?;
-        if matches!(format, SampleFormat::MsAdpcm { .. }) {
+        if matches!(
+            format,
+            SampleFormat::MsAdpcm { .. } | SampleFormat::ImaAdpcm { .. }
+        ) {
             let expected = sample_rate * u32::from(block_align) / wave.frames_per_block();
             if average_bytes != expected {
                 return Err(Error::InvalidArg(
@@ -211,6 +340,10 @@ impl WaveFormat {
         let channels = u32::from(self.channels);
         let expected = match self.format {
             SampleFormat::Pcm16 => channels * 2,
+            SampleFormat::Xma2(metadata) => {
+                metadata.validate(self.channels, self.sample_rate)?;
+                channels * 2
+            }
             SampleFormat::Pcm24 => channels * 3,
             SampleFormat::Float32 => channels * 4,
             SampleFormat::MsAdpcm { samples_per_block } => {
@@ -230,6 +363,19 @@ impl WaveFormat {
                 }
                 7 * channels + nibbles / 2
             }
+            SampleFormat::ImaAdpcm { samples_per_block } => {
+                // Microsoft Multimedia Data Standards Update: each block holds
+                // a four-byte header per channel, then interleaved whole
+                // 32-bit words of eight nibbles per channel. The final word of
+                // a channel can carry unused padding nibbles.
+                if !(2..=8192).contains(&samples_per_block) {
+                    return Err(Error::InvalidArg(
+                        "IMA ADPCM block frame count must be between 2 and 8192",
+                    ));
+                }
+                let words = u32::from(samples_per_block - 1).div_ceil(8);
+                4 * channels + 4 * channels * words
+            }
         };
         if u32::from(self.block_align) != expected {
             return Err(Error::InvalidArg(
@@ -237,7 +383,10 @@ impl WaveFormat {
             ));
         }
         let supported = match self.format {
-            SampleFormat::MsAdpcm { .. } => matches!(self.channels, 1 | 2),
+            SampleFormat::MsAdpcm { .. } | SampleFormat::ImaAdpcm { .. } => {
+                matches!(self.channels, 1 | 2)
+            }
+            SampleFormat::Xma2(_) => matches!(self.channels, 1 | 2 | 4 | 6),
             _ => matches!(self.channels, 1 | 2 | 6),
         };
         if !supported {
@@ -251,7 +400,8 @@ impl WaveFormat {
     /// Decoded frames represented by one encoded block.
     pub const fn frames_per_block(&self) -> u32 {
         match self.format {
-            SampleFormat::MsAdpcm { samples_per_block } => samples_per_block as u32,
+            SampleFormat::MsAdpcm { samples_per_block }
+            | SampleFormat::ImaAdpcm { samples_per_block } => samples_per_block as u32,
             _ => 1,
         }
     }
@@ -260,12 +410,17 @@ impl WaveFormat {
     /// Linear encodings must contain complete frames.
     pub fn frame_count(&self, audio_bytes: u32) -> Result<u32, Error> {
         self.validate()?;
+        if let SampleFormat::Xma2(metadata) = self.format {
+            return metadata.frame_count(audio_bytes);
+        }
         let align = u32::from(self.block_align);
         let tail = audio_bytes % align;
-        if tail != 0
-            && (!matches!(self.format, SampleFormat::MsAdpcm { .. })
-                || tail < 7 * u32::from(self.channels))
-        {
+        let adpcm_header = match self.format {
+            SampleFormat::MsAdpcm { .. } => Some(7 * u32::from(self.channels)),
+            SampleFormat::ImaAdpcm { .. } => Some(4 * u32::from(self.channels)),
+            _ => None,
+        };
+        if tail != 0 && adpcm_header.is_none_or(|header| tail < header) {
             return Err(Error::InvalidArg("the final audio block is incomplete"));
         }
         audio_bytes
@@ -280,9 +435,15 @@ impl WaveFormat {
     /// must be finite. Only the input block is read, with no external state.
     pub fn decode_block(&self, bytes: &[u8]) -> Result<Vec<f32>, Error> {
         self.validate()?;
+        if matches!(self.format, SampleFormat::Xma2(_)) {
+            return Err(Error::InvalidCall(
+                "XMA2 requires a stateful packet decoder",
+            ));
+        }
         let max_size = usize::from(self.block_align);
         let min_size = match self.format {
             SampleFormat::MsAdpcm { .. } => 7 * usize::from(self.channels),
+            SampleFormat::ImaAdpcm { .. } => 4 * usize::from(self.channels),
             _ => max_size,
         };
         if !(min_size..=max_size).contains(&bytes.len()) {
@@ -292,6 +453,11 @@ impl WaveFormat {
         }
         match self.format {
             SampleFormat::MsAdpcm { samples_per_block } => decode_adpcm(
+                bytes,
+                usize::from(self.channels),
+                usize::from(samples_per_block),
+            ),
+            SampleFormat::ImaAdpcm { samples_per_block } => decode_ima_adpcm(
                 bytes,
                 usize::from(self.channels),
                 usize::from(samples_per_block),
@@ -337,7 +503,9 @@ impl WaveFormat {
                     }
                 })
                 .collect(),
-            SampleFormat::MsAdpcm { .. } => Err(Error::InvalidArg(
+            SampleFormat::MsAdpcm { .. }
+            | SampleFormat::ImaAdpcm { .. }
+            | SampleFormat::Xma2(_) => Err(Error::InvalidArg(
                 "linear audio decoding requires PCM or IEEE float",
             )),
         }
@@ -400,42 +568,39 @@ fn validate_common(channels: u16, sample_rate: u32) -> Result<(), Error> {
     Ok(())
 }
 
-/// Validate bounded XMA2 metadata without decoding or allocating audio.
-fn reject_xma2(bytes: &[u8], channels: u16, align: u16, bits: u16) -> Result<WaveFormat, Error> {
-    let streams = read_u16(bytes, 18);
-    let mask = read_u32(bytes, 20);
-    let samples = read_u32(bytes, 24);
-    let block_bytes = read_u32(bytes, 28);
-    let play_begin = read_u32(bytes, 32);
-    let play_length = read_u32(bytes, 36);
-    let loop_begin = read_u32(bytes, 40);
-    let loop_length = read_u32(bytes, 44);
-    let loop_count = bytes[48];
-    let block_count = read_u16(bytes, 50);
-    if streams == 0
-        || streams > channels
-        || streams.saturating_mul(2) < channels
-        || (mask != 0 && mask.count_ones() != u32::from(channels))
-        || bits != 16
-        || u32::from(align) != u32::from(channels) * 2
-        || samples == 0
-        || block_bytes == 0
-        || !block_bytes.is_multiple_of(2048)
-        || block_count == 0
-        || u64::from(block_bytes) * u64::from(block_count) > u64::from(u32::MAX)
-        || play_begin
-            .checked_add(play_length)
-            .is_none_or(|end| end > samples)
-        || loop_begin
-            .checked_add(loop_length)
-            .is_none_or(|end| end > samples)
-        || (loop_count != 0 && loop_length == 0)
-    {
+/// Parse the fixed 34-byte XMA2 extension to WAVEFORMATEX.
+fn parse_xma2(
+    bytes: &[u8],
+    channels: u16,
+    sample_rate: u32,
+    align: u16,
+    bits: u16,
+) -> Result<WaveFormat, Error> {
+    if bits != 16 {
         return Err(Error::InvalidArg(
-            "the XMA2 header has an invalid or unbounded extent",
+            "XMA2 must use a 16-bit decoded sample width",
         ));
     }
-    Err(Error::NotImplemented("XMA2 decoding is not implemented"))
+    let wave = WaveFormat {
+        format: SampleFormat::Xma2(Xma2Format {
+            streams: read_u16(bytes, 18),
+            channel_mask: read_u32(bytes, 20),
+            samples_encoded: read_u32(bytes, 24),
+            bytes_per_block: read_u32(bytes, 28),
+            play_begin: read_u32(bytes, 32),
+            play_length: read_u32(bytes, 36),
+            loop_begin: read_u32(bytes, 40),
+            loop_length: read_u32(bytes, 44),
+            loop_count: bytes[48],
+            encoder_version: bytes[49],
+            block_count: read_u16(bytes, 50),
+        }),
+        channels,
+        sample_rate,
+        block_align: align,
+    };
+    wave.validate()?;
+    Ok(wave)
 }
 
 #[derive(Clone, Copy, Default)]
@@ -498,6 +663,99 @@ fn decode_adpcm(bytes: &[u8], channels: usize, frames: usize) -> Result<Vec<f32>
         output.push(state[index % channels].decode(nibble));
     }
     output.resize(frames * channels, 0.0);
+    Ok(output)
+}
+
+// IMA/DVI ADPCM quantization steps, 89 entries. Microsoft Multimedia Data
+// Standards Update, April 15, 1994; IMA/DVI APIDIO446 reference algorithm.
+const IMA_STEPS: [i32; 89] = [
+    7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66,
+    73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449,
+    494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272,
+    2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493,
+    10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767,
+];
+
+/// Step index adjustments of the IMA/DVI nibble values.
+const IMA_INDEX: [i32; 16] = [-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8];
+
+#[derive(Clone, Copy)]
+struct ImaChannel {
+    predictor: i32,
+    index: i32,
+}
+
+impl ImaChannel {
+    fn decode(&mut self, nibble: u8) -> i32 {
+        let step = IMA_STEPS[self.index as usize];
+        let magnitude = usize::from(nibble & 7);
+        // diff = step/8 + step/4 * bit0 + step/2 * bit1 + step * bit2.
+        let mut diff = step / 8;
+        if magnitude & 1 != 0 {
+            diff += step / 4;
+        }
+        if magnitude & 2 != 0 {
+            diff += step / 2;
+        }
+        if magnitude & 4 != 0 {
+            diff += step;
+        }
+        if nibble & 8 != 0 {
+            self.predictor -= diff;
+        } else {
+            self.predictor += diff;
+        }
+        self.predictor = self.predictor.clamp(-32_768, 32_767);
+        self.index = (self.index + IMA_INDEX[usize::from(nibble)]).clamp(0, 88);
+        self.predictor
+    }
+}
+
+/// Decode one IMA/DVI ADPCM block. The block holds a four-byte header per
+/// channel (initial predictor, initial step index, one reserved byte), then
+/// whole 32-bit words interleaved across channels, eight nibbles per word,
+/// the low nibble first. A short terminal block is padded with silence.
+fn decode_ima_adpcm(bytes: &[u8], channels: usize, frames: usize) -> Result<Vec<f32>, Error> {
+    let mut state = [ImaChannel {
+        predictor: 0,
+        index: 0,
+    }; 2];
+    let mut per_channel: Vec<Vec<i32>> = Vec::with_capacity(channels);
+    for (channel, state) in state[..channels].iter_mut().enumerate() {
+        state.predictor = i32::from(read_i16(bytes, channel * 4));
+        let index = bytes[channel * 4 + 2];
+        if index > 88 {
+            return Err(Error::InvalidArg(
+                "the IMA ADPCM initial step index is out of range",
+            ));
+        }
+        state.index = i32::from(index);
+        per_channel.push(vec![state.predictor]);
+    }
+    // Data words proceed in rounds: every channel contributes one four-byte
+    // word per round in channel order, eight nibbles per word, low nibble
+    // first. Padding nibbles past the frame count of the block are ignored.
+    let mut position = 4 * channels;
+    while position + 4 * channels <= bytes.len() && per_channel[0].len() < frames {
+        for channel in 0..channels {
+            for word in 0..4 {
+                let byte = bytes[position + channel * 4 + word];
+                for nibble in [byte & 0xf, byte >> 4] {
+                    if per_channel[channel].len() < frames {
+                        let sample = state[channel].decode(nibble);
+                        per_channel[channel].push(sample);
+                    }
+                }
+            }
+        }
+        position += 4 * channels;
+    }
+    let mut output = Vec::with_capacity(frames * channels);
+    for frame in 0..frames {
+        for samples in &per_channel {
+            output.push(samples.get(frame).copied().unwrap_or(0) as f32 / 32_768.0);
+        }
+    }
     Ok(output)
 }
 

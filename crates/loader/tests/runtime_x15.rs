@@ -582,7 +582,11 @@ fn run_fixture_c(handler: xenora_loader::imports::ServiceHandler) {
     }
 
     let mut import_registry = ImportRegistry::new();
-    import_registry.register("xenora_fixture.dll", "RenderFrame", handler);
+    import_registry.register(
+        "xenora_fixture.dll",
+        "RenderFrame",
+        move |args, cpu, memory| handler(args, cpu, memory),
+    );
 
     let bound = import_registry
         .bind_imports(&pe, &pe_bytes, pref_base, &mut memory)
@@ -618,7 +622,7 @@ fn run_fixture_c(handler: xenora_loader::imports::ServiceHandler) {
 
 #[test]
 fn test_fixture_c_mock_render_service_dispatch() {
-    run_fixture_c(Box::new(|args, _, mem| {
+    run_fixture_c(Arc::new(|args, _, mem| {
         assert_eq!(
             mem.read_u64(args.get(0, mem).map_err(ExitReason::MemoryFault)?)
                 .map_err(ExitReason::MemoryFault)?,
@@ -637,7 +641,7 @@ fn test_fixture_c_service_to_metal_framebuffer() {
     use xenora_metal::NativeCompute;
     use xenora_shader::{Architecture, PIXEL_ENTRY_POINT, VERTEX_ENTRY_POINT, compile_graphics};
 
-    run_fixture_c(Box::new(|args, _, mem| {
+    run_fixture_c(Arc::new(|args, _, mem| {
         let mut bytes = [0; 48];
         let address = args.get(0, mem).map_err(ExitReason::MemoryFault)?;
         mem.read_bytes(address, &mut bytes)
@@ -2188,7 +2192,7 @@ fn test_guest_event_signaling_through_iat() {
     assert_eq!(wait(manual, 0), u32::MAX as u64);
     assert_eq!(error(), 6);
     assert_eq!(call(kernel, "CreateEventW", &[0, 0, 0, 1]), 0);
-    assert_eq!(error(), 50);
+    assert_eq!(error(), 998);
     let copy = call_service_fixture(
         &state,
         kernel,
@@ -2703,12 +2707,17 @@ fn test_virtual_allocation_release_through_iat() {
     assert_eq!(error, 0);
     assert!(memory.read_u32(address).is_err());
 
+    let (memory, address, error) = run([0, 0x1000, 0x3000, 0x40], None);
+    assert_ne!(address, 0);
+    assert_eq!(error, 0);
+    assert!(memory.fetch_instruction_byte(address).is_ok());
+
     for (args, expected_error) in [
         ([0, 0, 0x3000, 4], 87),
         ([0, u64::MAX, 0x3000, 4], 87),
         ([0, 65 * 1024 * 1024, 0x3000, 4], 8),
         ([0, 0x1000, 0x4000, 4], 87),
-        ([0, 0x1000, 0x3000, 0x40], 87),
+        ([0, 0x1000, 0x3000, 0x80], 87),
         ([IMAGE + 0x1000, 1, 0x3000, 4], 487),
     ] {
         let (_, value, error) = run(args, None);

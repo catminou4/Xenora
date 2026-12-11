@@ -193,14 +193,22 @@ impl ServicesState {
                 }
                 if let Some(device) = *slot {
                     let timestamp = self.clock.performance_count() / 10;
+                    let clamped = timestamp == 0;
                     let timestamp = timestamp.max(1);
                     // Duplicate neutral publications are valid timestamped snapshots;
                     // the host model itself enforces monotonicity per device.
-                    let _ = self.gameinput.publish_reading(
+                    if let Ok(sequence) = self.gameinput.publish_reading(
                         device,
                         timestamp,
                         InputState::Gamepad(gameinput_state(state)),
-                    );
+                    ) {
+                        if clamped {
+                            self.gameinput_zero_timestamps
+                                .lock()
+                                .expect("GameInput zero timestamps")
+                                .insert(sequence.0);
+                        }
+                    }
                 }
             }
             None => {
@@ -364,9 +372,12 @@ impl ServicesState {
         let changed = {
             let mut slots = self.xinput.lock().unwrap();
             let slot = &mut slots[index as usize];
-            let changed =
-                slot.connected != state.is_some() || state.is_some_and(|next| slot.state != next);
+            let transition = slot.connected != state.is_some();
+            let changed = transition || state.is_some_and(|next| slot.state != next);
             slot.set(state, vibration_supported, battery);
+            if transition {
+                super::winrt_system::gamepad_changed(self, index, state.is_some());
+            }
             changed
         };
         if changed {
@@ -798,7 +809,7 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
                 module,
                 ImportName::Ordinal(100),
                 ServiceStatus::Partial,
-                Box::new(move |args, _, memory| {
+                Arc::new(move |args, _, memory| {
                     Ok(u64::from(get_state(
                         &slots.xinput,
                         slots.xinput_input_enabled(),
@@ -811,6 +822,12 @@ pub(super) fn register(registry: &mut ImportRegistry, state: &Arc<ServicesState>
             )
             .expect("valid XInput ordinal 100 registration");
     }
+}
+
+/// WinRT reads the same process-local controller slots as XInput.
+pub(super) fn winrt_snapshots(state: &ServicesState) -> [Option<(u32, XInputControllerState)>; 4] {
+    let slots = state.xinput.lock().expect("controller slots");
+    std::array::from_fn(|index| slots[index].get())
 }
 
 #[cfg(test)]

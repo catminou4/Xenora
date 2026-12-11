@@ -878,6 +878,7 @@ pub(super) fn create_file(
             path: key,
             position: Arc::new(AtomicU64::new(0)),
             open_access: access,
+            no_buffering: false,
             access,
             share,
             overlapped,
@@ -923,6 +924,34 @@ pub(super) fn create_directory(objects: &ObjectState, path: &PackagePath) -> Res
         .overlay()?
         .create_directory(&join(&components))
         .map_err(|e| error_code(&e))
+}
+
+/// Creates every missing directory of a package path, one level at a time,
+/// answering whether the final directory did not exist before the call. A
+/// layered package mount can only create the deepest missing level at once, so
+/// the ancestors are created from the root downwards.
+pub(super) fn ensure_directory(objects: &ObjectState, path: &PackagePath) -> Result<bool, u32> {
+    let package = drive(objects)?;
+    let mut created = false;
+    for end in 1..=path.components.len() {
+        match package.lookup(&path.components[..end])? {
+            Found::Directory { .. } => continue,
+            Found::File { .. } => return Err(ALREADY_EXISTS),
+            Found::Missing { parent: None } => return Err(PATH_NOT_FOUND),
+            Found::Missing {
+                parent: Some(parent),
+            } => {
+                let mut components = parent;
+                components.push(path.components[end - 1].clone());
+                package
+                    .overlay()?
+                    .create_directory(&join(&components))
+                    .map_err(|e| error_code(&e))?;
+                created = true;
+            }
+        }
+    }
+    Ok(created)
 }
 
 /// The stored components of an existing file.

@@ -190,15 +190,87 @@ impl Runtime {
         let VoiceKind::Source(source) = &mut state.kind else {
             return Err(Error::InvalidCall("the voice is not a source voice"));
         };
-        let plan = desc.plan(&source.format)?;
-        if source.queue.len() >= XAUDIO2_MAX_QUEUED_BUFFERS as usize {
+        if source.queued_buffer_count() >= XAUDIO2_MAX_QUEUED_BUFFERS as usize {
             return Err(Error::InvalidCall("the buffer queue is full"));
+        }
+        let mut fragments = Vec::new();
+        let mut desc = *desc;
+        if let crate::SampleFormat::Xma2(metadata) = source.format.format {
+            if desc.audio_data == 0 {
+                return Err(Error::Pointer("the buffer audio address is null"));
+            }
+            if desc.flags & !crate::consts::XAUDIO2_END_OF_STREAM != 0
+                || desc.audio_bytes == 0
+                || !desc
+                    .audio_bytes
+                    .is_multiple_of(crate::xma::XMA_PACKET_BYTES as u32)
+                || desc
+                    .audio_data
+                    .checked_add(u64::from(desc.audio_bytes))
+                    .is_none()
+            {
+                return Err(Error::InvalidArg("invalid XMA2 fragment"));
+            }
+            if !source.pending_xma.is_empty()
+                && (desc.play_begin != 0
+                    || desc.play_length != 0
+                    || desc.loop_begin != 0
+                    || desc.loop_length != 0
+                    || desc.loop_count != 0)
+            {
+                return Err(Error::InvalidArg(
+                    "only the initial XMA2 fragment may specify a play or loop region",
+                ));
+            }
+            fragments = source.pending_xma.clone();
+            fragments.push(desc);
+            let total = fragments
+                .iter()
+                .try_fold(0u32, |sum, part| sum.checked_add(part.audio_bytes))
+                .ok_or(Error::InvalidArg("XMA2 fragment extent overflows"))?;
+            let maximum = metadata.bytes_per_block * u32::from(metadata.block_count);
+            let final_short = desc.flags & crate::consts::XAUDIO2_END_OF_STREAM != 0
+                && total.div_ceil(metadata.bytes_per_block) == u32::from(metadata.block_count);
+            let complete = total == maximum || final_short;
+            if total > maximum || (!complete && desc.flags != 0) {
+                return Err(Error::InvalidArg(
+                    "XMA2 fragment exceeds or prematurely ends its declared extent",
+                ));
+            }
+            // An EOS flag identifies shorter final blocks. Without it, more
+            // packet-aligned fragments may arrive before the extent is complete.
+            if !complete {
+                // Reject invalid initial regions immediately, even though
+                // the remaining packet addresses are not yet submitted.
+                let mut planned = fragments[0].with_format_defaults(&source.format)?;
+                planned.audio_bytes = maximum;
+                planned.plan(&source.format, fragments[0].audio_bytes)?;
+                if fragments.len() == XAUDIO2_MAX_QUEUED_BUFFERS as usize {
+                    return Err(Error::InvalidCall(
+                        "XMA2 extent needs more than the buffer queue limit",
+                    ));
+                }
+                source.pending_xma = fragments;
+                return Ok(());
+            }
+            let flags = desc.flags;
+            desc = fragments[0];
+            desc.flags = flags;
+            desc.audio_bytes = total;
+        }
+        let desc = desc.with_format_defaults(&source.format)?;
+        let first_range_bytes = fragments
+            .first()
+            .map_or(desc.audio_bytes, |part| part.audio_bytes);
+        let plan = desc.plan(&source.format, first_range_bytes)?;
+        if matches!(source.format.format, crate::SampleFormat::Xma2(_)) {
+            source.pending_xma.clear();
         }
         if source.queue.is_empty() {
             source.previous_frame = None;
         }
         source.queue.push_back(QueuedBuffer {
-            desc: *desc,
+            desc,
             play_end: plan.play_end,
             loop_begin: plan.loop_begin,
             loop_end: plan.loop_end,
@@ -206,6 +278,12 @@ impl Runtime {
             loops_done: 0,
             exit_loop: false,
             notified_start: false,
+            xma: std::cell::RefCell::new(None),
+            fragments: if fragments.len() > 1 {
+                fragments.into()
+            } else {
+                std::sync::Arc::from([])
+            },
         });
         Ok(())
     }
@@ -269,12 +347,21 @@ impl Runtime {
             source.previous_frame = None;
         }
         removed.reverse();
-        Ok(removed
-            .into_iter()
-            .map(|buffer| Event::BufferEnd {
-                context: buffer.desc.context,
-            })
-            .collect())
+        let mut events = Vec::new();
+        for buffer in removed {
+            events.extend(buffer.contexts().iter().map(|fragment| Event::BufferEnd {
+                context: fragment.context,
+            }));
+        }
+        events.extend(
+            source
+                .pending_xma
+                .drain(..)
+                .map(|fragment| Event::BufferEnd {
+                    context: fragment.context,
+                }),
+        );
+        Ok(events)
     }
 
     /// The state of a source voice.
@@ -290,10 +377,15 @@ impl Runtime {
             0 | XAUDIO2_VOICE_NOSAMPLESPLAYED => {}
             _ => return Err(Error::InvalidArg("unknown voice state flags")),
         }
-        let current_buffer_context = source.queue.front().map_or(0, |buffer| buffer.desc.context);
+        let current_buffer_context = source
+            .queue
+            .front()
+            .map(|buffer| buffer.desc.context)
+            .or_else(|| source.pending_xma.first().map(|part| part.context))
+            .unwrap_or(0);
         Ok(VoiceState {
             current_buffer_context,
-            buffers_queued: source.queue.len() as u32,
+            buffers_queued: source.queued_buffer_count() as u32,
             samples_played: if flags == XAUDIO2_VOICE_NOSAMPLESPLAYED {
                 0
             } else {
@@ -387,9 +479,14 @@ impl Runtime {
         if !(XAUDIO2_MIN_SAMPLE_RATE..=XAUDIO2_MAX_SAMPLE_RATE).contains(&sample_rate) {
             return Err(Error::InvalidArg("the source sample rate is out of range"));
         }
-        if !source.queue.is_empty() {
+        if source.queued_buffer_count() != 0 {
             return Err(Error::InvalidCall(
                 "the source sample rate cannot change while buffers are queued",
+            ));
+        }
+        if matches!(source.format.format, crate::SampleFormat::Xma2(_)) {
+            return Err(Error::NotImplemented(
+                "changing an XMA2 source sample rate is not modelled",
             ));
         }
         source.format.sample_rate = sample_rate;
@@ -409,6 +506,13 @@ impl Runtime {
         let VoiceKind::Source(source) = &mut state.kind else {
             return Err(Error::InvalidCall("the voice is not a source voice"));
         };
+        if frames != 0
+            && source.started
+            && !source.queue.is_empty()
+            && matches!(source.format.format, crate::SampleFormat::Xma2(_))
+        {
+            return Err(Error::InvalidCall("XMA2 playback requires a packet reader"));
+        }
         advance(source, frames)
     }
 
@@ -425,11 +529,17 @@ impl Runtime {
                 VoiceKind::Submix(_) => diagnostics.submix_voices += 1,
                 VoiceKind::Source(source) => {
                     diagnostics.source_voices += 1;
-                    diagnostics.queued_buffers += source.queue.len();
+                    diagnostics.queued_buffers += source.queued_buffer_count();
                     diagnostics.queued_bytes += source
                         .queue
                         .iter()
                         .map(|buffer| u64::from(buffer.desc.audio_bytes))
+                        .chain(
+                            source
+                                .pending_xma
+                                .iter()
+                                .map(|fragment| u64::from(fragment.audio_bytes)),
+                        )
                         .sum::<u64>();
                 }
             }

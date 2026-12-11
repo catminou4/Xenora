@@ -1638,11 +1638,18 @@ pub(crate) fn get_addr_info_w(
     let mut hint_family = 0;
     let mut socktype = 0;
     if hints != 0 {
-        hint_family = context.memory.read_u32(hints + 4).map_err(fault)?;
+        // A hint pointer near the top of the address space must fault here
+        // instead of overflowing the host addition.
+        let field = |offset| {
+            hints
+                .checked_add(offset)
+                .ok_or(ExitReason::MemoryFault(MemoryError::Overflow))
+        };
+        hint_family = context.memory.read_u32(field(4)?).map_err(fault)?;
         if ![0, 2, 23].contains(&hint_family) {
             return Ok(WSAEAFNOSUPPORT);
         }
-        socktype = context.memory.read_u32(hints + 8).map_err(fault)?;
+        socktype = context.memory.read_u32(field(8)?).map_err(fault)?;
         if socktype > 3 {
             return Ok(WSATYPE_NOT_FOUND);
         }

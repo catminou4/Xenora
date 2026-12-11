@@ -1,0 +1,10 @@
+[package]
+name = "xenora-pdb"
+description = "Clean-room bounded MSF 7.0 PDB parser: streams, symbols and source lines"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[lints]
+workspace = true

@@ -86,7 +86,9 @@ fn digest(bytes: &[u8]) -> [u8; 16] {
     }
     out
 }
-fn container(root: &RootSignature) -> Result<Vec<u8>, crate::root_signature_codec::RootError> {
+pub(super) fn container(
+    root: &RootSignature,
+) -> Result<Vec<u8>, crate::root_signature_codec::RootError> {
     let payload = root.encode_rts0()?;
     let size = 44 + payload.len();
     let mut data = Vec::with_capacity(size);
@@ -269,7 +271,37 @@ pub(super) fn register(registry: &mut ImportRegistry) {
                     }
                     None => Ok(OOM),
                 },
-                Err(_) => {
+                Err(error) => {
+                    // PHOENIX_GRAPHICS_BATCH_V3: bounded ABI evidence; preserve the HRESULT.
+                    if std::env::var_os("XENORA_ROOT_SIGNATURE_TRACE").is_some() {
+                        let word = |off: u64| a.rcx.checked_add(off).and_then(|p| m.read_u32(p).ok());
+                        let ptr = |off: u64| a.rcx.checked_add(off).and_then(|p| m.read_u64(p).ok());
+                        let version = word(0);
+                        let count = word(8);
+                        let params = ptr(16);
+                        eprintln!("[ROOT-V3] error={error:?} version={version:?} count={count:?} samplers={:?} flags={:?}",word(24),word(40));
+                        // PHOENIX_GRAPHICS_BATCH_V6: bounded public-layout sampler witness.
+                        if let (Some(n), Some(base)) = (word(24), ptr(32)) {
+                            if n <= 64 && base != 0 {
+                                for i in 0..n {
+                                    if let Some(at) = base.checked_add(u64::from(i) * 52) {
+                                        let fields: Option<Vec<u32>> = (0..13u64)
+                                            .map(|j| at.checked_add(j * 4).and_then(|p| m.read_u32(p).ok()))
+                                            .collect();
+                                        eprintln!("[ROOT-V6-SAMPLER] index={i} fields={fields:08x?}");
+                                    }
+                                }
+                            }
+                        }
+                        if let (Some(n),Some(base)) = (count,params) {
+                            for i in 0..n.min(8) {
+                                if let Some(p) = base.checked_add(u64::from(i)*32) {
+                                    let w = |off: u64| p.checked_add(off).and_then(|v| m.read_u32(v).ok());
+                                    eprintln!("[ROOT-V3] param={i} kind={:?} union0={:?} union1={:?} union2={:?} visibility={:?}",w(0),w(8),w(12),w(16),w(24));
+                                }
+                            }
+                        }
+                    }
                     if a.r8 != 0
                         && let Some(p) = allocate(
                             m,
@@ -343,6 +375,7 @@ mod tests {
     #[test]
     fn wave20_container_structure() {
         let root = RootSignature {
+            static_samplers: vec![],
             version: 1,
             flags: 0,
             parameters: vec![],

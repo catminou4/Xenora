@@ -43,6 +43,23 @@ pub(super) fn create_pipeline(
     args: &Win64Args,
     memory: &mut GuestMemory,
 ) -> Result<u64, ExitReason> {
+    create_pipeline_impl(state, args, memory, false)
+}
+
+pub(super) fn create_pipeline_ex(
+    state: &Arc<ServicesState>,
+    args: &Win64Args,
+    memory: &mut GuestMemory,
+) -> Result<u64, ExitReason> {
+    create_pipeline_impl(state, args, memory, true)
+}
+
+fn create_pipeline_impl(
+    state: &Arc<ServicesState>,
+    args: &Win64Args,
+    memory: &mut GuestMemory,
+    extended: bool,
+) -> Result<u64, ExitReason> {
     let device = args.get(0, memory).map_err(ExitReason::MemoryFault)?;
     let root = args.get(1, memory).map_err(ExitReason::MemoryFault)?;
     let vs = args.get(2, memory).map_err(ExitReason::MemoryFault)?;
@@ -63,7 +80,12 @@ pub(super) fn create_pipeline(
     {
         return Ok(invalid_arg());
     }
-    let mut config_bytes = [0; TranslatedPipelineConfig::BYTE_LENGTH];
+    let length = if extended {
+        TranslatedPipelineConfig::EXTENDED_BYTE_LENGTH
+    } else {
+        TranslatedPipelineConfig::BYTE_LENGTH
+    };
+    let mut config_bytes = vec![0; length];
     let mut vertex = vec![0; vs_len];
     let mut pixel = vec![0; ps_len];
     if memory.read_bytes(config, &mut config_bytes).is_err()
@@ -72,7 +94,12 @@ pub(super) fn create_pipeline(
     {
         return Ok(invalid_arg());
     }
-    let config = match TranslatedPipelineConfig::decode(&config_bytes) {
+    let decoded = if extended {
+        TranslatedPipelineConfig::decode_extended(&config_bytes)
+    } else {
+        TranslatedPipelineConfig::decode(&config_bytes)
+    };
+    let config = match decoded {
         Ok(config) => config,
         Err(error) => return Ok(binding_hresult(&error)),
     };
@@ -112,11 +139,11 @@ pub(super) fn set_render_targets(
     let list = args.get(0, memory).map_err(ExitReason::MemoryFault)?;
     let address = args.get(1, memory).map_err(ExitReason::MemoryFault)?;
     let count = args.get(2, memory).map_err(ExitReason::MemoryFault)? as u32 as usize;
-    if !(1..=4).contains(&count) || address == 0 || !address.is_multiple_of(8) {
+    if count > 4 || (count == 0) != (address == 0) || !address.is_multiple_of(8) {
         return Ok(invalid_arg());
     }
     let mut bytes = vec![0; count * 16];
-    if memory.read_bytes(address, &mut bytes).is_err() {
+    if count != 0 && memory.read_bytes(address, &mut bytes).is_err() {
         return Ok(invalid_arg());
     }
     let mut bindings = Vec::with_capacity(count);
@@ -246,6 +273,204 @@ pub(super) fn set_scissor_rect(
         memory,
         GraphicsError::InvalidCommandListHandle,
         |list| graphics.cmd_set_scissor_rect(list, left, top, right, bottom),
+    );
+    Ok(result.map_or_else(|error| binding_hresult(&error), |_| ok()))
+}
+
+/// `(list, positionOffset, attributeOffset, instanceAttributeOffset, stepRate)`.
+pub(super) fn set_input_layout(
+    state: &Arc<ServicesState>,
+    args: &Win64Args,
+    memory: &mut GuestMemory,
+) -> Result<u64, ExitReason> {
+    use crate::graphics::translated_mrt::TranslatedInputLayout;
+    let list = args.get(0, memory).map_err(ExitReason::MemoryFault)?;
+    let position_offset = args.get(1, memory).map_err(ExitReason::MemoryFault)? as u32 as usize;
+    let attribute_offset = args.get(2, memory).map_err(ExitReason::MemoryFault)? as u32 as usize;
+    let instance_attribute_offset =
+        args.get(3, memory).map_err(ExitReason::MemoryFault)? as u32 as usize;
+    let step = args.get(4, memory).map_err(ExitReason::MemoryFault)? as u32;
+    let mut graphics = lock_graphics(state)?;
+    let result = with_handle(
+        list,
+        memory,
+        GraphicsError::InvalidCommandListHandle,
+        |list| {
+            graphics.cmd_set_translated_input_layout(
+                list,
+                TranslatedInputLayout {
+                    position_offset,
+                    attribute_offset,
+                    instance_attribute_offset,
+                },
+                step,
+            )
+        },
+    );
+    Ok(result.map_or_else(|error| binding_hresult(&error), |_| ok()))
+}
+
+/// `(list, indexCount, instanceCount, startIndex, baseVertex, startInstance)`.
+pub(super) fn draw_indexed_instanced(
+    state: &Arc<ServicesState>,
+    args: &Win64Args,
+    memory: &mut GuestMemory,
+) -> Result<u64, ExitReason> {
+    let list = args.get(0, memory).map_err(ExitReason::MemoryFault)?;
+    let indices = args.get(1, memory).map_err(ExitReason::MemoryFault)? as u32;
+    let instances = args.get(2, memory).map_err(ExitReason::MemoryFault)? as u32;
+    let first = args.get(3, memory).map_err(ExitReason::MemoryFault)? as u32;
+    let base = args.get(4, memory).map_err(ExitReason::MemoryFault)? as i32;
+    let start = args.get(5, memory).map_err(ExitReason::MemoryFault)? as u32;
+    let mut graphics = lock_graphics(state)?;
+    let result = with_handle(
+        list,
+        memory,
+        GraphicsError::InvalidCommandListHandle,
+        |list| graphics.cmd_draw_indexed_instanced(list, indices, instances, first, base, start),
+    );
+    Ok(result.map_or_else(|error| binding_hresult(&error), |_| ok()))
+}
+
+/// `(device, byteStride, argumentType, outSignature)`. One 20-byte indexed record.
+pub(super) fn create_command_signature(
+    state: &Arc<ServicesState>,
+    args: &Win64Args,
+    memory: &mut GuestMemory,
+) -> Result<u64, ExitReason> {
+    let device = args.get(0, memory).map_err(ExitReason::MemoryFault)?;
+    let stride = args.get(1, memory).map_err(ExitReason::MemoryFault)? as u32;
+    let kind = args.get(2, memory).map_err(ExitReason::MemoryFault)? as u32;
+    let out = args.get(3, memory).map_err(ExitReason::MemoryFault)?;
+    if out == 0 || !writable_out(memory, out) {
+        return Ok(invalid_arg());
+    }
+    let mut graphics = lock_graphics(state)?;
+    match with_handle(
+        device,
+        memory,
+        GraphicsError::InvalidDeviceHandle,
+        |device| graphics.create_command_signature(device, stride, kind),
+    ) {
+        Ok(signature) => {
+            if memory.write_u64(out, signature.to_u64()).is_err() {
+                graphics
+                    .destroy_command_signature(signature)
+                    .expect("new signature has no references");
+                return Ok(invalid_arg());
+            }
+            Ok(ok())
+        }
+        Err(error) => Ok(binding_hresult(&error)),
+    }
+}
+
+/// `(list, signature, maxCount, argumentBuffer, argumentOffset, countBuffer, countOffset)`.
+pub(super) fn execute_indirect(
+    state: &Arc<ServicesState>,
+    args: &Win64Args,
+    memory: &mut GuestMemory,
+) -> Result<u64, ExitReason> {
+    let list = args.get(0, memory).map_err(ExitReason::MemoryFault)?;
+    let signature = args.get(1, memory).map_err(ExitReason::MemoryFault)?;
+    let max_count = args.get(2, memory).map_err(ExitReason::MemoryFault)? as u32;
+    let argument_buffer = args.get(3, memory).map_err(ExitReason::MemoryFault)?;
+    let argument_offset = args.get(4, memory).map_err(ExitReason::MemoryFault)?;
+    let count_buffer = args.get(5, memory).map_err(ExitReason::MemoryFault)?;
+    let count_offset = args.get(6, memory).map_err(ExitReason::MemoryFault)?;
+    if count_buffer == 0 && count_offset != 0 {
+        return Ok(invalid_arg());
+    }
+    let mut graphics = lock_graphics(state)?;
+    let result = with_handle(
+        list,
+        memory,
+        GraphicsError::InvalidCommandListHandle,
+        |list| {
+            with_handle(
+                signature,
+                memory,
+                GraphicsError::InvalidCommandSignatureHandle,
+                |signature| {
+                    with_handle(
+                        argument_buffer,
+                        memory,
+                        GraphicsError::InvalidResourceHandle,
+                        |arguments| {
+                            if count_buffer == 0 {
+                                graphics.cmd_execute_indirect(
+                                    list,
+                                    signature,
+                                    max_count,
+                                    arguments,
+                                    argument_offset,
+                                    None,
+                                )
+                            } else {
+                                with_handle(
+                                    count_buffer,
+                                    memory,
+                                    GraphicsError::InvalidResourceHandle,
+                                    |count| {
+                                        graphics.cmd_execute_indirect(
+                                            list,
+                                            signature,
+                                            max_count,
+                                            arguments,
+                                            argument_offset,
+                                            Some((count, count_offset)),
+                                        )
+                                    },
+                                )
+                            }
+                        },
+                    )
+                },
+            )
+        },
+    );
+    Ok(result.map_or_else(|error| binding_hresult(&error), |_| ok()))
+}
+
+pub(super) fn destroy_command_signature(
+    state: &Arc<ServicesState>,
+    args: &Win64Args,
+    memory: &mut GuestMemory,
+) -> Result<u64, ExitReason> {
+    let raw = args.get(0, memory).map_err(ExitReason::MemoryFault)?;
+    let mut graphics = lock_graphics(state)?;
+    let result = with_handle(
+        raw,
+        memory,
+        GraphicsError::InvalidCommandSignatureHandle,
+        |signature| graphics.destroy_command_signature(signature),
+    );
+    Ok(result.map_or_else(|error| binding_hresult(&error), |_| ok()))
+}
+
+/// `(list, resource, before, after)` records an existing resource transition.
+pub(super) fn resource_barrier(
+    state: &Arc<ServicesState>,
+    args: &Win64Args,
+    memory: &mut GuestMemory,
+) -> Result<u64, ExitReason> {
+    let list = args.get(0, memory).map_err(ExitReason::MemoryFault)?;
+    let resource = args.get(1, memory).map_err(ExitReason::MemoryFault)?;
+    let before = ResourceStates(args.get(2, memory).map_err(ExitReason::MemoryFault)? as u32);
+    let after = ResourceStates(args.get(3, memory).map_err(ExitReason::MemoryFault)? as u32);
+    let mut graphics = lock_graphics(state)?;
+    let result = with_handle(
+        list,
+        memory,
+        GraphicsError::InvalidCommandListHandle,
+        |list| {
+            with_handle(
+                resource,
+                memory,
+                GraphicsError::InvalidResourceHandle,
+                |resource| graphics.cmd_resource_barrier_strict(list, resource, before, after),
+            )
+        },
     );
     Ok(result.map_or_else(|error| binding_hresult(&error), |_| ok()))
 }
