@@ -28,18 +28,29 @@ These counts are derived from the implemented path and exact buffer sizes, not f
 
 ## Concurrent batch checkpoint
 
-The `submission_batching_benchmark` release test was run three times on the untouched baseline and three times on the final local patch. The baseline encoded eight independent dispatches in encoder order with seven buffer-barrier commands. The final patch requests `MTLDispatchTypeConcurrent` and encodes no barriers for that independent shape. The benchmark verifies every output before using the sample.
+The `submission_batching_benchmark` release test was run five times on the untouched baseline and five times on the final local patch, alternating order. The baseline encoded eight independent dispatches in encoder order with seven buffer-barrier commands. The final patch requests `MTLDispatchTypeConcurrent` and encodes no barriers for that independent shape. The benchmark verifies every output before using the sample.
 
 | Metric | Baseline medians (µs) | Final medians (µs) | Pair ratios final/baseline |
 | --- | --- | --- | --- |
-| batch GPU time | 264.813 / 263.854 / 259.417 | 37.833 / 37.521 / 37.604 | 0.143 / 0.142 / 0.145 |
-| batch host time | 482.854 / 488.938 / 472.708 | 243.209 / 249.374 / 263.041 | 0.504 / 0.510 / 0.556 |
-| batch encode time | 6.458 / 6.500 / 6.875 | 5.917 / 5.500 / 5.708 | 0.916 / 0.846 / 0.830 |
-| batch commit time | 4.021 / 4.125 / 4.167 | 3.397 / 3.542 / 3.770 | 0.845 / 0.859 / 0.905 |
+| batch GPU time | 264.81 / 263.85 / 259.42 / 264.54 / 264.48 | 37.83 / 37.52 / 37.60 / 37.75 / 37.50 | 0.143 / 0.142 / 0.145 / 0.143 / 0.142 |
+| batch host time | 482.85 / 488.94 / 472.71 / 476.27 / 491.75 | 243.21 / 249.37 / 263.04 / 271.38 / 266.69 | 0.504 / 0.510 / 0.556 / 0.570 / 0.542 |
+| individual GPU time (control) | 314.04 / 300.12 / 674.79 / 299.94 / 300.88 | 300.50 / 299.62 / 299.77 / 299.67 / 299.69 | 0.957 / 0.998 / 0.444 / 0.999 / 0.996 |
+| batch encode time | 6.46 / 6.50 / 6.88 / 5.62 / 7.50 | 5.92 / 5.50 / 5.71 / 7.94 / 7.17 | 0.916 / 0.846 / 0.830 / 1.411 / 0.956 |
+| batch commit time | 4.02 / 4.12 / 4.17 / 3.52 / 4.50 | 3.40 / 3.54 / 3.77 / 5.92 / 4.54 | 0.845 / 0.859 / 0.905 / 1.680 / 1.009 |
 
-This is a strong directional result even though the machine was loaded: batch GPU time was consistently about 14% of baseline in all three pairs. It is still not protocol-clean acceptance evidence because the idle-machine rule was violated. The GPU-time reduction is attributed to concurrent independent dispatch plus removal of independent-boundary barriers; direct output initialization does not execute on the GPU. Host-time reduction is combined evidence and cannot be attributed to one change. An intermediate serial-encoder experiment that only removed independent barriers was noisy and did not explain the large GPU-time reduction, so the concurrent encoder is the important batch change.
+Batch GPU time was consistently about 14% of baseline in all five pairs (median ratio 0.143). The internal control strengthens the attribution: individual (unbatched) dispatch GPU time in the same binaries and same load shows median ratio 0.996 — unchanged, as expected, because that path is not batch-encoded. Encode/commit timings are microsecond-scale noise with regressing pairs (1.411/1.680 worst); no encode/commit improvement is claimed. It is still not protocol-clean acceptance evidence because the idle-machine rule was violated, but the effect size (~7x) dwarfs the observed noise and the control rules out a machine-wide timing artifact. Host-time reduction is combined evidence and cannot be attributed to one change. An intermediate serial-encoder experiment that only removed independent barriers was noisy and did not explain the large GPU-time reduction, so the concurrent encoder is the important batch change.
 
 Correctness controls distinguish hazard shapes: independent slots report zero barriers, adjacent shared slots report one barrier, and a non-adjacent shared-slot test verifies that the later reader observes the earlier writer's value. Review caught and corrected the barrier placement so it is encoded before a reuse dispatch. All eight focused batch tests passed after the concurrent-encoder change. Final-diff broad `native_compute` validation passed 169 tests with 0 failures, 4 ignored and only the inherited intermittent render-fence test filtered out; that excluded test is not counted as passed.
+
+## Workload shape analysis
+
+The batch fixture is real compute work, not a dispatch-overhead artifact: each of the 8 commands processes 256 words through 200 rounds of ALU mixing. The numbers are internally consistent with the execution model:
+
+- individual control: 8 sequential synchronous dispatches sum to ~300 µs GPU (~37.5 µs each);
+- baseline batch: ~264 µs — eight serialized dispatches in one command buffer, matching 8 x ~33-37 µs;
+- final batch: ~37.5 µs — approximately one dispatch duration, i.e. all eight overlapped.
+
+Each dispatch is small (256 threads in a few threadgroups), so a single dispatch cannot saturate an M1 Max GPU and overlap scales almost perfectly. This is exactly the workload shape where concurrent batch dispatch helps: many small independent kernels. Batches of large GPU-saturating grids would see little benefit because the hardware is already occupied; the optimization does not make such workloads slower either (the hardware scheduler simply cannot overlap what does not fit). Honest scope: the claim is for batch workloads whose individual dispatches underutilize the GPU, which is the shape the batch API exists for.
 
 ## Required follow-up
 

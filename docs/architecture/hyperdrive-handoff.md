@@ -64,6 +64,7 @@ The host was heavily loaded and therefore did not satisfy the idle-machine bench
 - `python3 scripts/audit/status.py --check`: passed.
 - `cargo test --locked -p xenora-semantic-review`: failed in `review::compares_and_runtime_branches_reject_outside_the_contract` (`unwrap_err` saw `Ok([3, 3])`). The identical failure was reproduced on the untouched baseline (`artifacts/hyperdrive/semantic-baseline-targeted.log`), so it is inherited and unrelated to this patch, but it still means the repository gate is red.
 - `python3 scripts/audit/runtime_inventory.py --check`: failed because existing Bink service registrations are not reflected in the committed generated inventory; the campaign does not touch loader services. The same stale inventory was reproduced on the untouched baseline (`artifacts/hyperdrive/runtime-inventory-baseline.log`), so it is inherited, but the repository gate remains red.
+- `cargo test --locked --workspace` (fail-fast default): 258 passed, 1 failed, 21 ignored across 53 suites before stopping at `phoenix_v80_clear_only::clear_only_back_buffer_can_be_presented_without_a_draw` (guest exit 18 vs expected 0, graphics backend=none). The identical failure was reproduced on the untouched baseline (`artifacts/hyperdrive/workspace-v80-baseline.log`), so it is inherited V80-area work-in-progress, unrelated to the Metal compute diff. A `--no-fail-fast` run is queued for complete suite coverage.
 - `scripts/audit/claims.sh` and `scripts/audit/dependencies.sh`: passed.
 - Final-diff ARM64 release build: passed (`artifacts/hyperdrive/release-final-concurrent.log`); `file`/`lipo` report arm64 only and `otool -L` lists Apple system frameworks/libraries only (`artifacts/hyperdrive/release-architecture-final.txt`).
 
@@ -78,3 +79,40 @@ The host was heavily loaded and therefore did not satisfy the idle-machine bench
 ## Final sync before draft PR
 
 Upstream remained `02bda27dce0fdb2810fbefd6066c3c2d885ff2ea` at every fetch, including the final pre-push check; `git rev-list --left-right --count` reported `0 0`. The campaign diff is therefore exactly comparable to the recorded baseline.
+
+## Render-fence flake root-cause note (for the fence owner, not fixed here)
+
+The inherited intermittent abort in `render_fence::queue_waits_only_see_enqueued_values` has a precise mechanical cause visible in the code: `crates/metal/src/render_parts/fence.rs` commits the private event command buffers in the schedule/wait setup (lines ~73 and ~132) but registers the completion handler later, inside `finish()` (line ~207). The current Metal validation runtime asserts `Completed handler provided after commit call` — handler registration after `commit()` is rejected whenever the command buffer has already advanced far enough, which is timing-dependent and therefore load-sensitive. That explains the intermittent reproduction on both baseline and campaign trees. The correct fix belongs to the fence owner: register the completion handler before `commit()` at the event-command creation site (or use `waitUntilCompleted`/`MTLSharedEvent` notification), not at wait time. HYPERDRIVE does not touch this file.
+
+## Independent reviewer guide
+
+Reviewers should not trust the implementer's conclusions. Everything needed to re-derive expectations independently:
+
+**Spec inputs (verify in the SDK yourself, `xcrun --show-sdk-path`):**
+
+1. `Metal.framework/Headers/MTLCommandBuffer.h` — `computeCommandEncoderWithDispatchType:` documented as optionally concurrent with serial equivalence on unsupported devices; `MTLDispatchTypeSerial` executes dispatches in order, `Concurrent` in parallel.
+2. `Metal.framework/Headers/MTLComputeCommandEncoder.h` — `memoryBarrierWithScope:` ensures prior dispatches in the encoder complete before subsequent ones **and is ignored on serial encoders**. Consequence: on a serial encoder, barrier count cannot affect execution overlap; correctness there comes from serial order itself.
+
+**Correctness invariants to re-derive:**
+
+- Batch API contract: each kernel may read only its input buffer and may access only its assigned output slot; input and output objects are distinct checked-out pool buffers within a batch (verify in `submit_batch.rs` allocation order).
+- Therefore the only possible cross-command hazard inside one concurrent encoder is reuse of the same output slot. The implementation must encode a barrier before every reuse, including non-adjacent reuse — verify the `seen_slots` bitset logic and that the barrier is encoded *before* the reuse dispatch, not after.
+- Pool safety: `acquire_filled` may only write into storage that is idle and owned by the checkout — verify idle buffers enter the pool only from terminal completions (`SubmissionEntry::retire`) and that in-flight commands retain their own references.
+- Fallback safety: on devices without concurrent dispatch support the encoder is serial; serial order plus (ignored) barriers still yields correct ordering. No correctness depends on concurrent support existing.
+
+**Negative controls to re-run:**
+
+```
+cargo test --locked -p xenora-metal --features gpu-tests batch_ --test native_compute
+cargo test --locked -p xenora-metal --features gpu-tests compute_buffer_pool --test native_compute
+```
+
+Expected: independent slots report `last_batch_barriers() == 0`; adjacent and non-adjacent shared slots report exactly 1 barrier and exact outputs; reused zeroed storage reads as re-zeroed, reused batch storage as re-poisoned (`0xA5A5A5A5` in unwritten lanes).
+
+**Performance re-verification (idle machine only):**
+
+```
+cargo test --locked --release -p xenora-metal --features gpu-tests submission_batching_benchmark --test native_compute -- --ignored --nocapture
+```
+
+Run baseline (`02bda27d`) and head alternately at least five times each. Compare `batch_gpu_us` medians and use `individual_gpu_us` as the internal control (expected ratio ≈1.0).
