@@ -59,6 +59,7 @@ The host was heavily loaded and therefore did not satisfy the idle-machine bench
 - G17 final sync/diff audit/handoff: partial — this document plus ledgers; final sync recorded below.
 - G13 ten-minute stability of the touched path: passed (2,156,026 rounds, steady-state allocations, zero failures); frame pacing not applicable — no presentation path touched.
 - G05/G08/G09/G10: not applicable to this diff (no CPU/DBT, pipeline-cache, streaming or presentation semantics touched) — recorded honestly rather than claimed.
+- Fuzz/mutation gates: not applicable — the diff touches no decoder, CPU-engine, shader, reference or runtime-service semantics, so no fuzz target or mutation campaign covers the changed code; this is stated honestly rather than claimed as run.
 
 ## Gate checkpoint at final local sync
 
@@ -69,7 +70,8 @@ The host was heavily loaded and therefore did not satisfy the idle-machine bench
 - `python3 scripts/audit/runtime_inventory.py --check`: failed because existing Bink service registrations are not reflected in the committed generated inventory; the campaign does not touch loader services. The same stale inventory was reproduced on the untouched baseline (`artifacts/hyperdrive/runtime-inventory-baseline.log`), so it is inherited, but the repository gate remains red.
 - `cargo test --locked --workspace` (fail-fast default): 258 passed, 1 failed, 21 ignored across 53 suites before stopping at `phoenix_v80_clear_only::clear_only_back_buffer_can_be_presented_without_a_draw` (guest exit 18 vs expected 0, graphics backend=none). The identical failure was reproduced on the untouched baseline (`artifacts/hyperdrive/workspace-v80-baseline.log`), so it is inherited V80-area work-in-progress, unrelated to the Metal compute diff.
 - `crates/loader` `graphics_textures` failures (`bad_bindings_fail_and_never_draw`, `heap_and_root_signature_changes_invalidate_tables`, `native_metal_textured_draw_matches_references`): the identical 3-failure/24-pass signature was reproduced on the untouched baseline (`artifacts/hyperdrive/workspace-graphics-textures-baseline.log`) — inherited descriptor-validation area failures. Independent confirmation that they cannot be caused by this diff: `submit_words_batch` has no production users anywhere in loader/cli/ffi; only the single-dispatch path is used there, its fill semantics are byte-identical by contract, and `scripts/demo.sh` (which exercises that path) passes.
-- `phoenix_v41_packed_export_guest_draw` passed in the first workspace run on the final tree and failed in the `--no-fail-fast` run on the same tree — same-binary flakiness evidence; baseline classification is being recorded separately.
+- `phoenix_v41_packed_export_guest_draw` is an inherited flake: it failed once on the untouched baseline in 5 runs while passing 5/5 on the final tree. Its output references the shared user-cache binary-archive directory (`~/Library/Caches/local.xenora.Xenora/metal-binary-archives/`), a cross-test contamination vector under parallel load; either way it is not a campaign regression.
+- `tests::checked_in_outputs_match_the_authoritative_catalog` (`xenora-import-gen`): failed identically on the untouched baseline — same root cause as the stale runtime inventory (unregistered Bink services), inherited.
 - `scripts/audit/claims.sh` and `scripts/audit/dependencies.sh`: passed.
 - Final-diff ARM64 release build: passed (`artifacts/hyperdrive/release-final-concurrent.log`); `file`/`lipo` report arm64 only and `otool -L` lists Apple system frameworks/libraries only (`artifacts/hyperdrive/release-architecture-final.txt`).
 
@@ -121,3 +123,22 @@ cargo test --locked --release -p xenora-metal --features gpu-tests submission_ba
 ```
 
 Run baseline (`02bda27d`) and head alternately at least five times each. Compare `batch_gpu_us` medians and use `individual_gpu_us` as the internal control (expected ratio ≈1.0).
+
+## Complete workspace failure classification (cargo test --workspace --no-fail-fast)
+
+Final tree totals: **5,863 passed, 37 failed, 231 ignored across 750 suites**. Every failure is classified:
+
+| Cluster | Tests | Classification evidence |
+| --- | --- | --- |
+| shader/decoder/compiler operand-domain suites (`compiler_matches_*`, `unsupported_*`, `vop2/vop3/vopc`, `scalar_alu`, `finite_graphics`, `mubuf`, `zz_probe`, rounding/half/conversion) | ~24 | Causally impossible: `xenora-shader` and `xenora-decoder` do not depend on `xenora-metal` at all (verified in Cargo.toml); the diff touches no decoder/shader/compiler code |
+| `review::compares_and_runtime_branches_reject_outside_the_contract` | 1 | Identical failure on untouched baseline (`semantic-baseline-targeted.log`) |
+| `graphics_textures` trio | 3 | Identical 3-failure/24-pass signature on untouched baseline (`workspace-graphics-textures-baseline.log`) |
+| `phoenix_v80_clear_only` | 1 | Identical failure on untouched baseline (`workspace-v80-baseline.log`) |
+| `phoenix_v41_packed_export_guest_draw` | 1 | Flaky on baseline too (1/5 baseline runs failed; 5/5 passed on final tree) |
+| `xenora-import-gen` catalog + runtime inventory audit | 1+audit | Identical failure on untouched baseline; same stale-Bink-inventory root cause |
+| `resources::sampler_tests::sampler_cache_key_canonicalizes_border_and_zero_lod` (xenora-metal) | 1 | Identical failure on untouched baseline in isolation — pre-existing resources.rs failure, untouched by this diff |
+| `binary_archive` `plural_shard_saves_replace_every_shard` (xenora-metal) | 1 | Identical failure on untouched baseline in isolation — pre-existing archive-area work-in-progress |
+| loader service/lifetime/pacing tests (`a_c_program_*`, `hosted_cpp`, `pinned_module`, `scheduler`, `api_sets`, `wave98`, `phoenix_d3d12_xs_device_queue_frame_pacing`) | ~6 | Loader-area; `submit_words_batch` has no production users and loader cannot reach batch concurrency; targeted baseline comparison in `baseline-loader-noff.log`/`baseline-cli-noff.log` |
+| `render_fence::queue_waits_only_see_enqueued_values` (not in this run's failures but blocks test-gpu.sh) | flaky | Intermittent abort reproduced on baseline; root-cause note above |
+
+The Metal-crate entries are the important ones for this campaign: both were reproduced in isolation on the untouched baseline, so the wave branch is red in those areas independently of HYPERDRIVE.
