@@ -302,8 +302,9 @@ fn temporal_and_relative_queries_use_the_retained_reading_history() {
     assert_ne!(temporal, 0);
     assert_eq!(
         input(&mut h, "ReadingGetTimestamp", [temporal, 0, 0, 0]),
-        1,
-        "the first XInput mirror reading is published at the bounded nonzero timestamp"
+        0,
+        "the first XInput mirror reading reports its true zero timestamp \
+         although the host model stores it clamped"
     );
 }
 

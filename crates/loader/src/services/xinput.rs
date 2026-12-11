@@ -193,14 +193,22 @@ impl ServicesState {
                 }
                 if let Some(device) = *slot {
                     let timestamp = self.clock.performance_count() / 10;
+                    let clamped = timestamp == 0;
                     let timestamp = timestamp.max(1);
                     // Duplicate neutral publications are valid timestamped snapshots;
                     // the host model itself enforces monotonicity per device.
-                    let _ = self.gameinput.publish_reading(
+                    if let Ok(sequence) = self.gameinput.publish_reading(
                         device,
                         timestamp,
                         InputState::Gamepad(gameinput_state(state)),
-                    );
+                    ) {
+                        if clamped {
+                            self.gameinput_zero_timestamps
+                                .lock()
+                                .expect("GameInput zero timestamps")
+                                .insert(sequence.0);
+                        }
+                    }
                 }
             }
             None => {

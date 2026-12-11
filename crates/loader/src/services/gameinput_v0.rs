@@ -25,6 +25,7 @@ const OOM: u64 = 0x8007_000e;
 const DISCONNECTED: u64 = 0x838a_0001;
 const DEVICE_NOT_FOUND: u64 = 0x838a_0002;
 const READING_NOT_FOUND: u64 = 0x838a_0003;
+const REFERENCE_TOO_OLD: u64 = 0x838a_0004;
 const LIMIT: ExitReason = ExitReason::IllegalInstruction(0xfe);
 const KIND_KEYBOARD: u32 = 0x10;
 const KIND_MOUSE: u32 = 0x20;
@@ -564,6 +565,17 @@ fn create_reading(
     }
     let sequence = reading.sequence.0;
     let device_id = reading.device;
+    let mut reading = reading;
+    if state
+        .gameinput_zero_timestamps
+        .lock()
+        .expect("GameInput zero timestamps")
+        .contains(&sequence)
+    {
+        // The mirror clamped this publication to one micros because the host
+        // model reserves zero; the guest-visible timestamp is the true zero.
+        reading.timestamp_us = 0;
+    }
     let address = allocate_object(shared, memory, 1, ObjectKind::Reading(reading), 0)?;
     match create_device_as(shared, state, memory, device_id, false) {
         Err(error) => {
@@ -578,6 +590,27 @@ fn create_reading(
     }
     lock(shared).reading_objects.insert(sequence, address);
     Ok(Some(address))
+}
+
+/// Newest retained reading whose device is still connected. Disconnection
+/// ends a device's currency without erasing its history, so the scan skips
+/// stale generations and falls back to older live publications.
+fn current_connected_reading(
+    state: &ServicesState,
+    filter: xenora_gameinput::DeviceFilter,
+) -> Result<Option<xenora_gameinput::InputReading>, xenora_gameinput::InputError> {
+    let mut cursor = state.gameinput.current_reading(filter)?;
+    while let Some(reading) = cursor {
+        let connected = state
+            .gameinput
+            .find_device(reading.device)?
+            .is_some_and(|info| info.connected);
+        if connected {
+            return Ok(Some(reading));
+        }
+        cursor = state.gameinput.previous_reading(reading.sequence, filter)?;
+    }
+    Ok(None)
 }
 
 fn choose_reading(
@@ -601,7 +634,7 @@ fn choose_reading(
             continue;
         }
         let found = match relation {
-            0 => state.gameinput.current_reading(filter),
+            0 => current_connected_reading(state, filter),
             1 => state
                 .gameinput
                 .next_reading(xenora_gameinput::ReadingSequence(anchor), filter),
@@ -699,10 +732,78 @@ fn input_method(
                     _ => 3,
                 };
                 let kinds = if slot == 7 { u32::MAX } else { kinds };
+                if matches!(slot, 5 | 6) {
+                    // History references age out twice over: publications
+                    // older than half a second leave the window, and a slot
+                    // busier than 128 entries evicts its own oldest. An aged
+                    // anchor cannot walk in either direction.
+                    let cutoff = (state.clock.performance_count() / 10).saturating_sub(500_000);
+                    let anchor_reading = validate_reading_object(&shared, a.rdx);
+                    let aged = anchor_reading.is_some_and(|reading| {
+                        reading.timestamp_us < cutoff
+                            || state
+                                .gameinput
+                                .retained_reading(reading.sequence)
+                                .ok()
+                                .flatten()
+                                .is_none()
+                    });
+                    if aged {
+                        zero(memory, output, 0);
+                        return Ok(REFERENCE_TOO_OLD);
+                    }
+                }
                 let Some(reading) = choose_reading(&state, relation, anchor, kinds, device) else {
                     zero(memory, output, 0);
                     return Ok(READING_NOT_FOUND);
                 };
+                if matches!(slot, 6) {
+                    // Previous-direction candidates must also sit inside the
+                    // aging window; older entries are skipped.
+                    let cutoff = (state.clock.performance_count() / 10).saturating_sub(500_000);
+                    if reading.timestamp_us < cutoff {
+                        let mut cursor = reading.clone();
+                        let mut found = None;
+                        loop {
+                            let Some(previous) = state
+                                .gameinput
+                                .previous_reading(
+                                    xenora_gameinput::ReadingSequence(cursor.sequence.0),
+                                    match device {
+                                        Some(device) => {
+                                            xenora_gameinput::DeviceFilter::Device(device)
+                                        }
+                                        None => xenora_gameinput::DeviceFilter::Any,
+                                    },
+                                )
+                                .ok()
+                                .flatten()
+                            else {
+                                break;
+                            };
+                            if previous.timestamp_us >= cutoff {
+                                found = Some(previous);
+                                break;
+                            }
+                            if previous.sequence == cursor.sequence {
+                                break;
+                            }
+                            cursor = previous;
+                        }
+                        let Some(reading) = found else {
+                            zero(memory, output, 0);
+                            return Ok(READING_NOT_FOUND);
+                        };
+                        let Some(reading_object) =
+                            create_reading(&shared, &state, memory, reading)?
+                        else {
+                            zero(memory, output, 0);
+                            return Ok(OOM);
+                        };
+                        out(memory, output, reading_object)?;
+                        return Ok(0);
+                    }
+                }
                 let Some(reading_object) = create_reading(&shared, &state, memory, reading)? else {
                     zero(memory, output, 0);
                     return Ok(OOM);

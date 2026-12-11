@@ -660,6 +660,25 @@ impl GameInputHost {
         while state.readings.len() > MAX_READINGS {
             state.readings.pop_front();
         }
+        // Per-device retention is bounded independently of the global cap:
+        // a busy slot evicts only its own oldest publications.
+        const MAX_READINGS_PER_DEVICE: usize = 128;
+        while state
+            .readings
+            .iter()
+            .filter(|reading| reading.device == device)
+            .count()
+            > MAX_READINGS_PER_DEVICE
+        {
+            let Some(oldest) = state
+                .readings
+                .iter()
+                .position(|reading| reading.device == device)
+            else {
+                break;
+            };
+            state.readings.remove(oldest);
+        }
         state
             .devices
             .get_mut(&device)
@@ -678,6 +697,17 @@ impl GameInputHost {
                 .get(&reading.device)
                 .is_some_and(|record| record.info.kind == kind),
         }
+    }
+
+    /// Returns the retained reading with this exact sequence, if aging and
+    /// per-device eviction have not dropped it yet.
+    pub fn retained_reading(&self, sequence: ReadingSequence) -> Result<Option<InputReading>> {
+        Ok(self
+            .state()?
+            .readings
+            .iter()
+            .find(|reading| reading.sequence == sequence)
+            .cloned())
     }
 
     /// Returns the newest retained matching reading, if one exists.

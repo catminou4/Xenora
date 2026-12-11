@@ -927,6 +927,11 @@ pub struct ServicesState {
     /// guest v0 ABI. The four XInput slots mirror into it through stable IDs.
     pub(crate) gameinput: xenora_gameinput::GameInputHost,
     gameinput_xinput: Mutex<[Option<xenora_gameinput::DeviceId>; 4]>,
+    /// Reading sequences whose true publication timestamp is zero micros. The
+    /// host model reserves timestamp zero, so the XInput mirror publishes those
+    /// snapshots at one micros and records them here; the v0 service reports
+    /// and ages them at their true zero timestamp.
+    pub(crate) gameinput_zero_timestamps: Mutex<BTreeSet<u64>>,
     gameinput_virtual: Mutex<GameInputVirtual>,
     hid: Mutex<hid::HidState>,
     dinput8: Mutex<dinput8::Shared>,
@@ -1254,6 +1259,7 @@ impl ServicesState {
             xinput_enabled: AtomicBool::new(true),
             gameinput: xenora_gameinput::GameInputHost::new(),
             gameinput_xinput: Mutex::default(),
+            gameinput_zero_timestamps: Mutex::default(),
             gameinput_virtual: Mutex::default(),
             hid: Mutex::default(),
             dinput8: Mutex::default(),
