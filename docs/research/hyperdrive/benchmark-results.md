@@ -52,6 +52,10 @@ The batch fixture is real compute work, not a dispatch-overhead artifact: each o
 
 Each dispatch is small (256 threads in a few threadgroups), so a single dispatch cannot saturate an M1 Max GPU and overlap scales almost perfectly. This is exactly the workload shape where concurrent batch dispatch helps: many small independent kernels. Batches of large GPU-saturating grids would see little benefit because the hardware is already occupied; the optimization does not make such workloads slower either (the hardware scheduler simply cannot overlap what does not fit). Honest scope: the claim is for batch workloads whose individual dispatches underutilize the GPU, which is the shape the batch API exists for.
 
+## Peak memory comparison
+
+Three alternating `/usr/bin/time -lp` pairs of the batch benchmark process: baseline peak RSS 15.9/16.3/16.0 MB, final 16.0/15.9/16.3 MB — ranges overlap exactly, no memory regression. This is the expected result: pool bounds, allocation sizes and readback vectors are unchanged; the optimization removes a transient initialization copy, which is invisible at process-RSS granularity for these small fixtures. Retained-memory growth is bounded by construction (`MAX_POOLED_BUFFERS`/`MAX_POOLED_BUFFER_BYTES` unchanged) and the 10-minute soak confirms steady-state allocations. The logical reduction is in memory *traffic* (bytes written/read), not retained bytes.
+
 ## Stability soak
 
 A time-boxed release-mode soak of the concurrent batch path ran 600 seconds: 2,156,026 mixed independent/shared-slot batch rounds with exact-output assertions on every round. The buffer pool reached steady state after warm-up (5 allocations, 36 idle bytes) and never grew; zero rounds failed. Raw log: `artifacts/hyperdrive/soak-10min.log`. This is stability evidence, not throughput evidence — no per-round timing is claimed from the loaded host.

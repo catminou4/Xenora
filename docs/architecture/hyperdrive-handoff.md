@@ -57,6 +57,7 @@ The host was heavily loaded and therefore did not satisfy the idle-machine bench
 - G15 native ARM64 release: passed on the final diff.
 - G16 independent reviews: not completed — requires the two independent reviewers after the draft PR opens.
 - G17 final sync/diff audit/handoff: partial — this document plus ledgers; final sync recorded below.
+- G12 memory/cache retention: passed by construction plus measurement — pool bounds unchanged, peak RSS pairs overlap exactly (15.9-16.3 MB both trees), soak confirms steady-state allocations; the improvement is in memory traffic, not retained bytes.
 - G13 ten-minute stability of the touched path: passed (2,156,026 rounds, steady-state allocations, zero failures); frame pacing not applicable — no presentation path touched.
 - G05/G08/G09/G10: not applicable to this diff (no CPU/DBT, pipeline-cache, streaming or presentation semantics touched) — recorded honestly rather than claimed.
 - Fuzz/mutation gates: not applicable — the diff touches no decoder, CPU-engine, shader, reference or runtime-service semantics, so no fuzz target or mutation campaign covers the changed code; this is stated honestly rather than claimed as run.
