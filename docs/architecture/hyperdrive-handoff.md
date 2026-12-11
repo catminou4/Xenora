@@ -79,7 +79,7 @@ The host was heavily loaded and therefore did not satisfy the idle-machine bench
 ## Next actions
 
 1. ~~Obtain explicit permission before any commit or push~~ — permission granted; draft PR #3113 opened and verified.
-2. Optional: reconfirm on a zero-load machine if one ever becomes available; ten pairs across load 4-24 with flat internal control already establish the effect. Low-load alloc-stage reconfirmation for the memory-movement half remains open.
+2. Optional: reconfirm on a zero-load machine if one ever becomes available. Low-load reconfirmation is now complete for both halves: batch GPU median 0.143 with control exactly 1.000; alloc-stage medians 0.777/0.833 with the byte-identical readback path establishing the 1.05 noise floor.
 3. Triage the inherited intermittent render-fence completion-handler abort independently of this campaign diff; `addCompletedHandler` after commit is invalid per Metal and the fence implementation needs its own owner-driven fix.
 4. Keep the readback-vector experiment reverted unless a future idle measurement proves a separate benefit that justifies its unsafe surface.
 5. Obtain the two independent reviews required by the repository before marking the PR ready.

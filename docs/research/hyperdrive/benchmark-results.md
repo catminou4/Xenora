@@ -12,13 +12,13 @@ Three alternating baseline/after process pairs, five measured repetitions per fi
 
 | Metric | Size | Median after/baseline ratio | Interpretation |
 | --- | ---: | ---: | --- |
-| allocation stage | 1024 words | 0.863 | exploratory reduction; noisy small-size range 0.556-1.101 across 15 fixture/pair measurements |
-| allocation stage | 4096 words | 0.866 | exploratory reduction; all 15 fixture/pair measurements improved, range 0.796-0.966 |
+| allocation stage | 1024 words | high-load 0.863; **low-load 0.777** (range 0.565-0.857, 10/10 improved) | consistent targeted-stage reduction |
+| allocation stage | 4096 words | high-load 0.866; **low-load 0.833** (range 0.775-0.900, 10/10 improved) | consistent targeted-stage reduction |
 | whole synchronous dispatch host time | 1024 words | 1.093 | dominated by queue wait and contaminated by load; no host-time claim |
 | whole synchronous dispatch host time | 4096 words | 1.096 | dominated by queue wait and contaminated by load; no host-time claim |
-| readback stage | 1024/4096 words | 1.101/1.111 | inconsistent with the intended reduction under noise; requires idle remeasurement |
+| readback stage | high-load 1.101/1.111; low-load 4096w 1.053 | byte-identical code in both trees after the revert — this ratio IS the noise floor, not a regression |
 
-At 4096 words the allocation-stage reduction is consistent in direction for every fixture in every pair (15/15 below 1.0), matching the size-scaling expectation of the `2N` logical traffic elimination; at 1024 words fixed per-dispatch noise dominates more. A separate five-pair whole-process `/usr/bin/time -lp` comparison had a median instruction-count ratio of 0.9982 (range 0.9903-1.0022). That is consistent with the targeted copies being a small fraction of the complete correctness-gated benchmark process; it is not a performance claim.
+The low-load confirmation (2 additional pairs, load ~4) sharpened the result: every fixture/pair measurement improved at both sizes, and the byte-identical readback path measured ratio 1.053 in the same runs — that is the residual noise floor for identical code, while the alloc-stage effect at 0.78-0.83 sits far outside it. At 4096 words the earlier high-load set was already uniformly directional (15/15 below 1.0), matching the size-scaling expectation of the `2N` logical traffic elimination. A separate five-pair whole-process `/usr/bin/time -lp` comparison had a median instruction-count ratio of 0.9982 (range 0.9903-1.0022). That is consistent with the targeted copies being a small fraction of the complete correctness-gated benchmark process; it is not a performance claim.
 
 Correctness: every timed fixture reported `benchmarked`. Focused zero/poison buffer-reuse controls passed, and the complete `native_compute` GPU test target passed 170 tests with 0 failures and 4 ignored.
 
@@ -76,4 +76,4 @@ A time-boxed release-mode soak of the concurrent batch path ran 600 seconds: 2,1
 
 ## Required follow-up
 
-Optional final polish: a zero-load exclusivity run (if the machine ever becomes fully idle) and the memory-movement alloc-stage reconfirmation at low load. Ten paired batch measurements across load 4-24 with a flat internal control already establish the batch GPU effect; the remaining uncertainty is procedural, not statistical. The readback-vector experiment has been reverted: its noisy readback medians regressed, zeroed vector backing may already exploit zero-page/calloc behavior, and its additional unsafe surface was not justified without a measured benefit. Only direct output initialization and hazard-aware batch barriers remain in the implementation diff.
+Optional final polish: a zero-load exclusivity run if the machine ever becomes fully idle. The evidence now stands at ten paired batch measurements across load 4-24 (flat internal control, median 0.143) plus low-load alloc-stage confirmation with the byte-identical readback path establishing the noise floor at 1.05 — both effects sit far outside their respective noise. Remaining uncertainty is procedural, not statistical. The readback-vector experiment has been reverted: its noisy readback medians regressed, zeroed vector backing may already exploit zero-page/calloc behavior, and its additional unsafe surface was not justified without a measured benefit. Only direct output initialization and hazard-aware batch barriers remain in the implementation diff.
