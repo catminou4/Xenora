@@ -12,13 +12,13 @@ Three alternating baseline/after process pairs, five measured repetitions per fi
 
 | Metric | Size | Median after/baseline ratio | Interpretation |
 | --- | ---: | ---: | --- |
-| allocation stage | 1024 words | 0.863 | exploratory reduction in the targeted stage |
-| allocation stage | 4096 words | 0.866 | exploratory reduction in the targeted stage |
+| allocation stage | 1024 words | 0.863 | exploratory reduction; noisy small-size range 0.556-1.101 across 15 fixture/pair measurements |
+| allocation stage | 4096 words | 0.866 | exploratory reduction; all 15 fixture/pair measurements improved, range 0.796-0.966 |
 | whole synchronous dispatch host time | 1024 words | 1.093 | dominated by queue wait and contaminated by load; no host-time claim |
 | whole synchronous dispatch host time | 4096 words | 1.096 | dominated by queue wait and contaminated by load; no host-time claim |
 | readback stage | 1024/4096 words | 1.101/1.111 | inconsistent with the intended reduction under noise; requires idle remeasurement |
 
-A separate five-pair whole-process `/usr/bin/time -lp` comparison had a median instruction-count ratio of 0.9982 (range 0.9903-1.0022). That is consistent with the targeted copies being a small fraction of the complete correctness-gated benchmark process; it is not a performance claim.
+At 4096 words the allocation-stage reduction is consistent in direction for every fixture in every pair (15/15 below 1.0), matching the size-scaling expectation of the `2N` logical traffic elimination; at 1024 words fixed per-dispatch noise dominates more. A separate five-pair whole-process `/usr/bin/time -lp` comparison had a median instruction-count ratio of 0.9982 (range 0.9903-1.0022). That is consistent with the targeted copies being a small fraction of the complete correctness-gated benchmark process; it is not a performance claim.
 
 Correctness: every timed fixture reported `benchmarked`. Focused zero/poison buffer-reuse controls passed, and the complete `native_compute` GPU test target passed 170 tests with 0 failures and 4 ignored.
 
@@ -51,6 +51,10 @@ The batch fixture is real compute work, not a dispatch-overhead artifact: each o
 - final batch: ~37.5 µs — approximately one dispatch duration, i.e. all eight overlapped.
 
 Each dispatch is small (256 threads in a few threadgroups), so a single dispatch cannot saturate an M1 Max GPU and overlap scales almost perfectly. This is exactly the workload shape where concurrent batch dispatch helps: many small independent kernels. Batches of large GPU-saturating grids would see little benefit because the hardware is already occupied; the optimization does not make such workloads slower either (the hardware scheduler simply cannot overlap what does not fit). Honest scope: the claim is for batch workloads whose individual dispatches underutilize the GPU, which is the shape the batch API exists for.
+
+## Stability soak
+
+A time-boxed release-mode soak of the concurrent batch path ran 600 seconds: 2,156,026 mixed independent/shared-slot batch rounds with exact-output assertions on every round. The buffer pool reached steady state after warm-up (5 allocations, 36 idle bytes) and never grew; zero rounds failed. Raw log: `artifacts/hyperdrive/soak-10min.log`. This is stability evidence, not throughput evidence — no per-round timing is claimed from the loaded host.
 
 ## Required follow-up
 

@@ -36,6 +36,8 @@ Issue #2434 already carries a broad catminou4 hazard-tracker claim. This campaig
 - Final-diff broad `native_compute` validation excluding only the inherited flaky fence test: 169 passed, 0 failed, 4 ignored, 1 filtered out. The excluded `render_fence::queue_waits_only_see_enqueued_values` intermittently aborts in Metal with `Completed handler provided after commit call`; the same intermittent abort was reproduced on the untouched baseline, so it is classified as inherited rather than a regression. It is not counted as passed.
 - Benchmark harness correctness: every timed fixture reported `benchmarked`.
 - `git diff --check`: clean.
+- Batch stability soak (G13 for the touched path): 600 s release-mode run, **2,156,026 batch rounds**, exact-output assertions every round, buffer pool steady-state at 5 allocations / 36 idle bytes after warm-up, zero failures (`artifacts/hyperdrive/soak-10min.log`). A 100/100-iteration hazard-control stress run also passed (`artifacts/hyperdrive/stress-batch-hazard.txt`).
+- `scripts/demo.sh`: passed.
 - `scripts/test-gpu.sh`: blocked at its first stage by the inherited render-fence flake. Every test before `render_fence::queue_waits_only_see_enqueued_values` passed, including all presentation and compute-batch tests; the script then aborted with the Metal completion-handler assertion already reproduced on the untouched baseline, so remaining stages never ran (`artifacts/hyperdrive/test-gpu-final.log`).
 
 ## Evidence limitation
@@ -55,7 +57,8 @@ The host was heavily loaded and therefore did not satisfy the idle-machine bench
 - G15 native ARM64 release: passed on the final diff.
 - G16 independent reviews: not completed — requires the two independent reviewers after the draft PR opens.
 - G17 final sync/diff audit/handoff: partial — this document plus ledgers; final sync recorded below.
-- G05/G08/G09/G10/G13: not applicable to this diff (no CPU/DBT, pipeline-cache, streaming or presentation semantics touched) or not run (10-minute stability) — recorded honestly rather than claimed.
+- G13 ten-minute stability of the touched path: passed (2,156,026 rounds, steady-state allocations, zero failures); frame pacing not applicable — no presentation path touched.
+- G05/G08/G09/G10: not applicable to this diff (no CPU/DBT, pipeline-cache, streaming or presentation semantics touched) — recorded honestly rather than claimed.
 
 ## Gate checkpoint at final local sync
 
@@ -64,7 +67,9 @@ The host was heavily loaded and therefore did not satisfy the idle-machine bench
 - `python3 scripts/audit/status.py --check`: passed.
 - `cargo test --locked -p xenora-semantic-review`: failed in `review::compares_and_runtime_branches_reject_outside_the_contract` (`unwrap_err` saw `Ok([3, 3])`). The identical failure was reproduced on the untouched baseline (`artifacts/hyperdrive/semantic-baseline-targeted.log`), so it is inherited and unrelated to this patch, but it still means the repository gate is red.
 - `python3 scripts/audit/runtime_inventory.py --check`: failed because existing Bink service registrations are not reflected in the committed generated inventory; the campaign does not touch loader services. The same stale inventory was reproduced on the untouched baseline (`artifacts/hyperdrive/runtime-inventory-baseline.log`), so it is inherited, but the repository gate remains red.
-- `cargo test --locked --workspace` (fail-fast default): 258 passed, 1 failed, 21 ignored across 53 suites before stopping at `phoenix_v80_clear_only::clear_only_back_buffer_can_be_presented_without_a_draw` (guest exit 18 vs expected 0, graphics backend=none). The identical failure was reproduced on the untouched baseline (`artifacts/hyperdrive/workspace-v80-baseline.log`), so it is inherited V80-area work-in-progress, unrelated to the Metal compute diff. A `--no-fail-fast` run is queued for complete suite coverage.
+- `cargo test --locked --workspace` (fail-fast default): 258 passed, 1 failed, 21 ignored across 53 suites before stopping at `phoenix_v80_clear_only::clear_only_back_buffer_can_be_presented_without_a_draw` (guest exit 18 vs expected 0, graphics backend=none). The identical failure was reproduced on the untouched baseline (`artifacts/hyperdrive/workspace-v80-baseline.log`), so it is inherited V80-area work-in-progress, unrelated to the Metal compute diff.
+- `crates/loader` `graphics_textures` failures (`bad_bindings_fail_and_never_draw`, `heap_and_root_signature_changes_invalidate_tables`, `native_metal_textured_draw_matches_references`): the identical 3-failure/24-pass signature was reproduced on the untouched baseline (`artifacts/hyperdrive/workspace-graphics-textures-baseline.log`) — inherited descriptor-validation area failures. Independent confirmation that they cannot be caused by this diff: `submit_words_batch` has no production users anywhere in loader/cli/ffi; only the single-dispatch path is used there, its fill semantics are byte-identical by contract, and `scripts/demo.sh` (which exercises that path) passes.
+- `phoenix_v41_packed_export_guest_draw` passed in the first workspace run on the final tree and failed in the `--no-fail-fast` run on the same tree — same-binary flakiness evidence; baseline classification is being recorded separately.
 - `scripts/audit/claims.sh` and `scripts/audit/dependencies.sh`: passed.
 - Final-diff ARM64 release build: passed (`artifacts/hyperdrive/release-final-concurrent.log`); `file`/`lipo` report arm64 only and `otool -L` lists Apple system frameworks/libraries only (`artifacts/hyperdrive/release-architecture-final.txt`).
 
