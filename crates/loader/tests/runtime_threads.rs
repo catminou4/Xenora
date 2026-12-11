@@ -272,6 +272,26 @@ fn run_with(main: &str, quantum: usize, budget: usize) -> Run {
     }
 }
 
+fn run_parallel_with(main: &str, quantum: usize, budget: usize, workers: usize) -> Run {
+    let mut guest = guest(main);
+    let report = Scheduler::new(Arc::clone(&guest.state), quantum)
+        .run_parallel(
+            &guest.engine,
+            &mut guest.memory,
+            &guest.cpu,
+            budget,
+            workers,
+        )
+        .unwrap();
+    Run {
+        report,
+        memory: guest.memory,
+        clock: guest.clock,
+        metrics: guest.engine.metrics,
+        state: guest.state,
+    }
+}
+
 fn run(main: &str) -> Run {
     run_with(main, DEFAULT_QUANTUM, BUDGET)
 }
@@ -588,6 +608,18 @@ fn thread_creation_is_bounded_and_validated() {
 #[test]
 fn a_deadlock_is_reported_with_its_threads() {
     let run = run("main_deadlock");
+    assert_eq!(
+        run.report.outcome,
+        Outcome::Deadlock {
+            blocked: vec![MAIN_ID, MAIN_ID + 4],
+            suspended: vec![]
+        }
+    );
+}
+
+#[test]
+fn parallel_workers_report_the_same_deadlock_with_its_threads() {
+    let run = run_parallel_with("main_deadlock", 64, BUDGET, 4);
     assert_eq!(
         run.report.outcome,
         Outcome::Deadlock {
