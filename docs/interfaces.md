@@ -3336,8 +3336,8 @@ cores. Runtime services remain serialized by their existing state locks. This
 is therefore a correctness-oriented memory model, not a page-granular or
 lock-free guest-memory model, and no throughput improvement is promised.
 
-Current parallel limitations are explicit: audio pumping is not integrated
-into native idle dispatch; affinity migration is synchronized at slice boundaries rather than realtime preemption; and the instruction budget is an opt-in
+Current parallel limitations are explicit: audio pumping is driven by worker-loop
+deadlines rather than inside native idle dispatch itself; affinity migration is synchronized at slice boundaries rather than realtime preemption; and the instruction budget is an opt-in
 scheduling ceiling rather than the cooperative scheduler's exact deterministic
 cutoff. Workloads that rely on self-modifying executable memory must use the
 cooperative scheduler. Timed and event waits use
