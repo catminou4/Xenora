@@ -272,6 +272,8 @@ impl fmt::Display for VectorSource {
         match self {
             Self::Register(register) => write!(formatter, "v{register}"),
             Self::Scalar(VCC_LO) => formatter.write_str("vcc_lo"),
+            Self::Scalar(126) => formatter.write_str("exec_lo"),
+            Self::Scalar(127) => formatter.write_str("exec_hi"),
             Self::Scalar(register) => write!(formatter, "s{register}"),
             Self::Immediate(value) => write!(formatter, "0x{value:x}"),
             Self::Dpp(source) => write!(formatter, "{source}"),

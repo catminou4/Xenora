@@ -408,7 +408,8 @@ fn rejections() -> Vec<(String, Vec<u8>, usize)> {
         code.extend(setup);
         code.push(vop1(op, 2, LITERAL));
         all.push((format!("{name} missing literal"), words(&code), offset));
-        for src0 in 107..=254 {
+        // 107, 124-127, 128-208 and 240-248 are legal Table 20 VOP1 sources.
+        for src0 in (209..=239).chain([249, 250, 251, 252, 253, 254]) {
             let mut alu = vec![vop1(op, 2, src0)];
             alu.extend(extension(src0));
             let code = program(&setup, &alu, &[], 2);
@@ -429,7 +430,7 @@ fn rejections() -> Vec<(String, Vec<u8>, usize)> {
     all
 }
 
-const REJECTIONS: usize = 4 * (1 + 148 + 2);
+const REJECTIONS: usize = 4 * (1 + 37 + 2);
 
 /// Programs both interpreters refuse at run time at the ALU word: a refused
 /// input in one lane, or as a literal. The compiler cannot see lane data.

@@ -3767,7 +3767,7 @@ llvm = "three-way passed"
 
 [[instruction]]
 form = "v_not_b32_e32"
-encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo, inline integer or literal SRC0; bitwise complement"
+encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo, vcc_hi, m0, exec_lo/exec_hi, NULL, inline constant or literal SRC0; bitwise complement"
 representation = "`7E046F01`"
 lowering = "per-thread unary integer operation with a lane merge under partial EXEC"
 reference = "implemented"
@@ -3779,7 +3779,7 @@ llvm = "three-way passed"
 
 [[instruction]]
 form = "v_bfrev_b32_e32"
-encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo, inline integer or literal SRC0; reverse bit order"
+encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo, vcc_hi, m0, exec_lo/exec_hi, NULL, inline constant or literal SRC0; reverse bit order"
 representation = "`7E067101`"
 lowering = "per-thread unary integer operation with a lane merge under partial EXEC"
 reference = "implemented"
@@ -3791,7 +3791,7 @@ llvm = "three-way passed"
 
 [[instruction]]
 form = "v_ffbh_u32_e32"
-encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo, inline integer or literal SRC0; count leading zeros, or -1 for zero"
+encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo, vcc_hi, m0, exec_lo/exec_hi, NULL, inline constant or literal SRC0; count leading zeros, or -1 for zero"
 representation = "`7E087302`"
 lowering = "per-thread unary integer operation with a lane merge under partial EXEC"
 reference = "implemented"
@@ -3803,7 +3803,7 @@ llvm = "three-way passed"
 
 [[instruction]]
 form = "v_ffbl_b32_e32"
-encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo, inline integer or literal SRC0; count trailing zeros, or -1 for zero"
+encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo, vcc_hi, m0, exec_lo/exec_hi, NULL, inline constant or literal SRC0; count trailing zeros, or -1 for zero"
 representation = "`7E0A7501`"
 lowering = "per-thread unary integer operation with a lane merge under partial EXEC"
 reference = "implemented"
@@ -3815,7 +3815,7 @@ llvm = "three-way passed"
 
 [[instruction]]
 form = "v_ffbh_i32_e32"
-encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo, inline integer or literal SRC0; count leading sign bits, or -1 if all bits match"
+encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo, vcc_hi, m0, exec_lo/exec_hi, NULL, inline constant or literal SRC0; count leading sign bits, or -1 if all bits match"
 representation = "`7E0C7702`"
 lowering = "per-thread unary integer operation with a lane merge under partial EXEC"
 reference = "implemented"
@@ -4031,7 +4031,7 @@ llvm = "three-way passed"
 
 [[instruction]]
 form = "v_cvt_f32_f16_e32"
-encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo or literal SRC0 holding binary16 in the low 16 bits; D = (float)S0.f16 exact, binary16 denormals accepted (guide 12.8)"
+encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo, vcc_hi, m0, exec_lo/exec_hi, NULL, inline constant or literal SRC0 holding binary16 in the low 16 bits; D = (float)S0.f16 exact, binary16 denormals accepted (guide 12.8)"
 representation = "`7E041701`"
 lowering = "per-thread integer conversion of the binary16 exponent and significand to binary32 bits, with a lane merge under partial EXEC"
 reference = "implemented"
@@ -4043,7 +4043,7 @@ llvm = "three-way passed"
 
 [[instruction]]
 form = "v_cvt_f16_f32_e32"
-encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo or literal SRC0; D.f16 = flt32_to_flt16(S0.f) with round-to-nearest-even and binary16 denormals created (guide 12.8 and 6.4); the 16-bit result is zero-extended in VDST"
+encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo, vcc_hi, m0, exec_lo/exec_hi, NULL, inline constant or literal SRC0; D.f16 = flt32_to_flt16(S0.f) with round-to-nearest-even and binary16 denormals created (guide 12.8 and 6.4); the 16-bit result is zero-extended in VDST"
 representation = "`7E041501`"
 lowering = "per-thread integer rounding of the binary32 significand to binary16, with a lane merge under partial EXEC"
 reference = "implemented"
@@ -4055,7 +4055,7 @@ llvm = "three-way passed"
 
 [[instruction]]
 form = "v_cvt_f16_u16_e32"
-encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo, inline integer or literal SRC0 read as an unsigned 16-bit integer; D.f16 rounded to nearest even; the 16-bit result is zero-extended in VDST"
+encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo, vcc_hi, m0, exec_lo/exec_hi, NULL, inline constant or literal SRC0 read as an unsigned 16-bit integer; D.f16 rounded to nearest even; the 16-bit result is zero-extended in VDST"
 representation = "`7E04A101`"
 lowering = "per-thread integer rounding of the 16-bit magnitude to binary16, with a lane merge under partial EXEC"
 reference = "implemented"
@@ -4067,7 +4067,7 @@ llvm = "three-way passed"
 
 [[instruction]]
 form = "v_cvt_f16_i16_e32"
-encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo, inline integer or literal SRC0 read as a signed 16-bit integer; D.f16 rounded to nearest even; the 16-bit result is zero-extended in VDST"
+encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo, vcc_hi, m0, exec_lo/exec_hi, NULL, inline constant or literal SRC0 read as a signed 16-bit integer; D.f16 rounded to nearest even; the 16-bit result is zero-extended in VDST"
 representation = "`7E04A301`"
 lowering = "per-thread integer rounding of the 16-bit magnitude to binary16 with the sign preserved, with a lane merge under partial EXEC"
 reference = "implemented"
@@ -4079,7 +4079,7 @@ llvm = "three-way passed"
 
 [[instruction]]
 form = "v_cvt_u16_f16_e32"
-encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo or literal SRC0 holding binary16 in the low 16 bits; D.u16 = flt16_to_uint16(S0.f16) with truncation, saturation and accepted FP16 denormals (guide 12.8); the 16-bit result is zero-extended in VDST"
+encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo, vcc_hi, m0, exec_lo/exec_hi, NULL, inline constant or literal SRC0 holding binary16 in the low 16 bits; D.u16 = flt16_to_uint16(S0.f16) with truncation, saturation and accepted FP16 denormals (guide 12.8); the 16-bit result is zero-extended in VDST"
 representation = "`7E04A501`"
 lowering = "per-thread integer decode of the binary16 exponent and significand, truncation toward zero and saturation to 0..65535, with a lane merge under partial EXEC"
 reference = "implemented"
@@ -4091,7 +4091,7 @@ llvm = "three-way passed"
 
 [[instruction]]
 form = "v_cvt_i16_f16_e32"
-encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo or literal SRC0 holding binary16 in the low 16 bits; D.i16 = flt16_to_int16(S0.f16) with truncation, saturation and accepted FP16 denormals (guide 12.8); the 16-bit result is zero-extended in VDST"
+encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo, vcc_hi, m0, exec_lo/exec_hi, NULL, inline constant or literal SRC0 holding binary16 in the low 16 bits; D.i16 = flt16_to_int16(S0.f16) with truncation, saturation and accepted FP16 denormals (guide 12.8); the 16-bit result is zero-extended in VDST"
 representation = "`7E04A701`"
 lowering = "per-thread integer decode of the binary16 exponent and significand, truncation toward zero with the sign preserved and saturation to -32768..32767, with a lane merge under partial EXEC"
 reference = "implemented"
@@ -4103,7 +4103,7 @@ llvm = "three-way passed"
 
 [[instruction]]
 form = "v_cvt_u32_f32_e32"
-encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo or literal binary32 SRC0; D.u = (unsigned)S0.f with truncation, saturation of out-of-range values and infinity, and NaN converted to zero (guide 12.8, printed page 138)"
+encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo, vcc_hi, m0, exec_lo/exec_hi, NULL, inline constant or literal binary32 SRC0; D.u = (unsigned)S0.f with truncation, saturation of out-of-range values and infinity, and NaN converted to zero (guide 12.8, printed page 138)"
 representation = "`7E040F01`"
 lowering = "per-thread integer decode of the binary32 exponent and significand, truncation toward zero and saturation to 0..4294967295, with a lane merge under partial EXEC"
 reference = "implemented"
@@ -4115,7 +4115,7 @@ llvm = "three-way passed"
 
 [[instruction]]
 form = "v_cvt_i32_f32_e32"
-encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo or literal binary32 SRC0; D.i = (int)S0.f with truncation, saturation of out-of-range values and infinity, and NaN converted to zero (guide 12.8, printed page 138)"
+encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo, vcc_hi, m0, exec_lo/exec_hi, NULL, inline constant or literal binary32 SRC0; D.i = (int)S0.f with truncation, saturation of out-of-range values and infinity, and NaN converted to zero (guide 12.8, printed page 138)"
 representation = "`7E041101`"
 lowering = "per-thread integer decode of the binary32 exponent and significand, truncation toward zero with the sign preserved and saturation to -2147483648..2147483647, with a lane merge under partial EXEC"
 reference = "implemented"
@@ -4127,7 +4127,7 @@ llvm = "three-way passed"
 
 [[instruction]]
 form = "v_cvt_off_f32_i4_e32"
-encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo, inline integer or literal SRC0 read as a signed 4-bit value in S0[3:0]; D.f = the guide's exact table from -0.5 to +0.4375 in steps of 0.0625 (guide 12.8, printed pages 139 and 148)"
+encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo, vcc_hi, m0, exec_lo/exec_hi, NULL, inline constant or literal SRC0 read as a signed 4-bit value in S0[3:0]; D.f = the guide's exact table from -0.5 to +0.4375 in steps of 0.0625 (guide 12.8, printed pages 139 and 148)"
 representation = "`7E041D01`"
 lowering = "per-thread exact binary32 constant selected by the signed low nibble, with a lane merge under partial EXEC"
 reference = "implemented"
@@ -4139,7 +4139,7 @@ llvm = "three-way passed"
 
 [[instruction]]
 form = "v_trunc_f16_e32"
-encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo or literal binary16 SRC0; D.f16 = trunc(S0.f16) toward zero on the pinned round and denormal modes (guide 12.8, printed page 148); the 16-bit result is zero-extended in VDST"
+encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo, vcc_hi, m0, exec_lo/exec_hi, NULL, inline constant or literal binary16 SRC0; D.f16 = trunc(S0.f16) toward zero on the pinned round and denormal modes (guide 12.8, printed page 148); the 16-bit result is zero-extended in VDST"
 representation = "`7E04BB01`"
 lowering = "per-thread integer rounding of the binary16 fields toward zero, with a lane merge under partial EXEC"
 reference = "implemented"
@@ -4151,7 +4151,7 @@ llvm = "three-way passed"
 
 [[instruction]]
 form = "v_floor_f16_e32"
-encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo or literal binary16 SRC0; D.f16 = floor(S0.f16) toward -infinity (guide 12.8, printed page 148); the 16-bit result is zero-extended in VDST"
+encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo, vcc_hi, m0, exec_lo/exec_hi, NULL, inline constant or literal binary16 SRC0; D.f16 = floor(S0.f16) toward -infinity (guide 12.8, printed page 148); the 16-bit result is zero-extended in VDST"
 representation = "`7E04B701`"
 lowering = "per-thread integer rounding of the binary16 fields toward -infinity, with a lane merge under partial EXEC"
 reference = "implemented"
@@ -4163,7 +4163,7 @@ llvm = "three-way passed"
 
 [[instruction]]
 form = "v_ceil_f16_e32"
-encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo or literal binary16 SRC0; D.f16 = ceil(S0.f16) toward +infinity (guide 12.8, printed page 148); the 16-bit result is zero-extended in VDST"
+encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo, vcc_hi, m0, exec_lo/exec_hi, NULL, inline constant or literal binary16 SRC0; D.f16 = ceil(S0.f16) toward +infinity (guide 12.8, printed page 148); the 16-bit result is zero-extended in VDST"
 representation = "`7E04B901`"
 lowering = "per-thread integer rounding of the binary16 fields toward +infinity, with a lane merge under partial EXEC"
 reference = "implemented"
@@ -4175,7 +4175,7 @@ llvm = "three-way passed"
 
 [[instruction]]
 form = "v_rndne_f16_e32"
-encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo or literal binary16 SRC0; D.f16 = round-to-nearest-even integral value (guide 12.8, printed page 148); the 16-bit result is zero-extended in VDST"
+encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo, vcc_hi, m0, exec_lo/exec_hi, NULL, inline constant or literal binary16 SRC0; D.f16 = round-to-nearest-even integral value (guide 12.8, printed page 148); the 16-bit result is zero-extended in VDST"
 representation = "`7E04BD01`"
 lowering = "per-thread integer round-to-nearest-even of the binary16 fields with sign-preserving zero, with a lane merge under partial EXEC"
 reference = "implemented"
@@ -4187,7 +4187,7 @@ llvm = "three-way passed"
 
 [[instruction]]
 form = "v_sat_pk_u8_i16_e32"
-encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo, inline integer or literal SRC0 read as two packed signed 16-bit lanes; D.u32 = {16'b0, sat8(S0[31:16]), sat8(S0[15:0])} (guide 12.8, printed page 149); the 16-bit packed result is zero-extended in VDST"
+encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo, vcc_hi, m0, exec_lo/exec_hi, NULL, inline constant or literal SRC0 read as two packed signed 16-bit lanes; D.u32 = {16'b0, sat8(S0[31:16]), sat8(S0[15:0])} (guide 12.8, printed page 149); the 16-bit packed result is zero-extended in VDST"
 representation = "`7E04C501`"
 lowering = "per-thread signed saturation of each packed 16-bit lane to [-128, 127] and byte packing, with a lane merge under partial EXEC"
 reference = "implemented"
@@ -4199,7 +4199,7 @@ llvm = "three-way passed"
 
 [[instruction]]
 form = "v_fract_f16_e32"
-encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo or literal binary16 SRC0; D.f16 = S0.f16 + -floor(S0.f16) with the DX fractional rule, denormals accepted (guide 12.8, printed page 149); the 16-bit result is zero-extended in VDST"
+encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo, vcc_hi, m0, exec_lo/exec_hi, NULL, inline constant or literal binary16 SRC0; D.f16 = S0.f16 + -floor(S0.f16) with the DX fractional rule, denormals accepted (guide 12.8, printed page 149); the 16-bit result is zero-extended in VDST"
 representation = "`7E04BF01`"
 lowering = "per-thread exact binary16 residual rounded once, with a lane merge under partial EXEC"
 reference = "implemented"
@@ -4211,7 +4211,7 @@ llvm = "three-way passed"
 
 [[instruction]]
 form = "v_frexp_mant_f16_e32"
-encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo or literal binary16 SRC0; D.f16 = Mantissa(S0.f16) normalized into (-1,-0.5] union [0.5,1), infinities pass through (guide 12.8, printed page 148); the 16-bit result is zero-extended in VDST"
+encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo, vcc_hi, m0, exec_lo/exec_hi, NULL, inline constant or literal binary16 SRC0; D.f16 = Mantissa(S0.f16) normalized into (-1,-0.5] union [0.5,1), infinities pass through (guide 12.8, printed page 148); the 16-bit result is zero-extended in VDST"
 representation = "`7E04B301`"
 lowering = "per-thread normalization of the binary16 significand, with a lane merge under partial EXEC"
 reference = "implemented"
@@ -4223,7 +4223,7 @@ llvm = "three-way passed"
 
 [[instruction]]
 form = "v_frexp_exp_i16_f16_e32"
-encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo or literal binary16 SRC0; D.i16 = TwosComplement(Exponent(S0.f16) - 15 + 1), zero for zero, infinity and NaN (guide 12.8, printed page 148); the 16-bit result is zero-extended in VDST"
+encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo, vcc_hi, m0, exec_lo/exec_hi, NULL, inline constant or literal binary16 SRC0; D.i16 = TwosComplement(Exponent(S0.f16) - 15 + 1), zero for zero, infinity and NaN (guide 12.8, printed page 148); the 16-bit result is zero-extended in VDST"
 representation = "`7E04B501`"
 lowering = "per-thread normalized binary16 exponent in two's-complement 16-bit form, with a lane merge under partial EXEC"
 reference = "implemented"
@@ -4235,7 +4235,7 @@ llvm = "three-way passed"
 
 [[instruction]]
 form = "v_fract_f32_e32"
-encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo or literal binary32 SRC0; D.f = S0.f + -floor(S0.f) with the DX fractional rule, denormals accepted (guide 12.8, printed page 148)"
+encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo, vcc_hi, m0, exec_lo/exec_hi, NULL, inline constant or literal binary32 SRC0; D.f = S0.f + -floor(S0.f) with the DX fractional rule, denormals accepted (guide 12.8, printed page 148)"
 representation = "`7E044101`"
 lowering = "per-thread exact binary32 residual rounded once, with a lane merge under partial EXEC"
 reference = "implemented"
@@ -4247,7 +4247,7 @@ llvm = "three-way passed"
 
 [[instruction]]
 form = "v_frexp_mant_f32_e32"
-encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo or literal binary32 SRC0; D.f = Mantissa(S0.f) normalized into (-1,-0.5] union [0.5,1), infinities pass through (guide 12.8, printed page 148)"
+encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo, vcc_hi, m0, exec_lo/exec_hi, NULL, inline constant or literal binary32 SRC0; D.f = Mantissa(S0.f) normalized into (-1,-0.5] union [0.5,1), infinities pass through (guide 12.8, printed page 148)"
 representation = "`7E048101`"
 lowering = "per-thread normalization of the binary32 significand, with a lane merge under partial EXEC"
 reference = "implemented"
@@ -4259,7 +4259,7 @@ llvm = "three-way passed"
 
 [[instruction]]
 form = "v_frexp_exp_i32_f32_e32"
-encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo or literal binary32 SRC0; D.i = TwosComplement(Exponent(S0.f) - 127 + 1), zero for zero, infinity and NaN (guide 12.8, printed page 148)"
+encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo, vcc_hi, m0, exec_lo/exec_hi, NULL, inline constant or literal binary32 SRC0; D.i = TwosComplement(Exponent(S0.f) - 127 + 1), zero for zero, infinity and NaN (guide 12.8, printed page 148)"
 representation = "`7E047F01`"
 lowering = "per-thread normalized binary32 exponent in two's-complement 32-bit form, with a lane merge under partial EXEC"
 reference = "implemented"
@@ -4535,7 +4535,7 @@ llvm = "three-way passed"
 
 [[instruction]]
 form = "v_trunc_f32_e32"
-encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo or literal SRC0 (no integer inline constant); binary32 round toward zero to an integral value; MODE pinned to input denormals allowed; NaN inputs unsupported: refused by the reference, and the MSL passes NaN bits through, so a signalling NaN is not quieted as MODE.IEEE = 1 would"
+encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo, vcc_hi, m0, exec_lo/exec_hi, NULL, inline constant or literal SRC0 (no integer inline constant); binary32 round toward zero to an integral value; MODE pinned to input denormals allowed; NaN inputs unsupported: refused by the reference, and the MSL passes NaN bits through, so a signalling NaN is not quieted as MODE.IEEE = 1 would"
 representation = "`7E044301`"
 lowering = "per-thread unary integer operation on the binary32 bits with a lane merge under partial EXEC"
 reference = "implemented"
@@ -4547,7 +4547,7 @@ llvm = "three-way passed"
 
 [[instruction]]
 form = "v_ceil_f32_e32"
-encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo or literal SRC0 (no integer inline constant); binary32 round toward +infinity to an integral value; MODE pinned to input denormals allowed; NaN inputs unsupported: refused by the reference, and the MSL passes NaN bits through, so a signalling NaN is not quieted as MODE.IEEE = 1 would"
+encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo, vcc_hi, m0, exec_lo/exec_hi, NULL, inline constant or literal SRC0 (no integer inline constant); binary32 round toward +infinity to an integral value; MODE pinned to input denormals allowed; NaN inputs unsupported: refused by the reference, and the MSL passes NaN bits through, so a signalling NaN is not quieted as MODE.IEEE = 1 would"
 representation = "`7E064501`"
 lowering = "per-thread unary integer operation on the binary32 bits with a lane merge under partial EXEC"
 reference = "implemented"
@@ -4559,7 +4559,7 @@ llvm = "three-way passed"
 
 [[instruction]]
 form = "v_rndne_f32_e32"
-encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo or literal SRC0 (no integer inline constant); binary32 round to nearest, ties to even to an integral value; MODE pinned to input denormals allowed; a negative input of magnitude at most 0.5 gives -0 (round-to-nearest-even keeps the sign); NaN inputs unsupported: refused by the reference, and the MSL passes NaN bits through, so a signalling NaN is not quieted as MODE.IEEE = 1 would"
+encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo, vcc_hi, m0, exec_lo/exec_hi, NULL, inline constant or literal SRC0 (no integer inline constant); binary32 round to nearest, ties to even to an integral value; MODE pinned to input denormals allowed; a negative input of magnitude at most 0.5 gives -0 (round-to-nearest-even keeps the sign); NaN inputs unsupported: refused by the reference, and the MSL passes NaN bits through, so a signalling NaN is not quieted as MODE.IEEE = 1 would"
 representation = "`7E084701`"
 lowering = "per-thread unary integer operation on the binary32 bits with a lane merge under partial EXEC"
 reference = "implemented"
@@ -4571,7 +4571,7 @@ llvm = "three-way passed"
 
 [[instruction]]
 form = "v_floor_f32_e32"
-encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo or literal SRC0 (no integer inline constant); binary32 round toward -infinity to an integral value; MODE pinned to input denormals allowed; NaN inputs unsupported: refused by the reference, and the MSL passes NaN bits through, so a signalling NaN is not quieted as MODE.IEEE = 1 would"
+encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo, vcc_hi, m0, exec_lo/exec_hi, NULL, inline constant or literal SRC0 (no integer inline constant); binary32 round toward -infinity to an integral value; MODE pinned to input denormals allowed; NaN inputs unsupported: refused by the reference, and the MSL passes NaN bits through, so a signalling NaN is not quieted as MODE.IEEE = 1 would"
 representation = "`7E084901`"
 lowering = "per-thread unary integer operation on the binary32 bits with a lane merge under partial EXEC"
 reference = "implemented"
@@ -4583,7 +4583,7 @@ llvm = "three-way passed"
 
 [[instruction]]
 form = "v_cvt_f32_i32_e32"
-encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo, inline integer or literal SRC0; D = (float)S0.i, rounded to nearest even above 2^24 (MODE.FP_ROUND pinned to nearest even)"
+encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo, vcc_hi, m0, exec_lo/exec_hi, NULL, inline constant or literal SRC0; D = (float)S0.i, rounded to nearest even above 2^24 (MODE.FP_ROUND pinned to nearest even)"
 representation = "`7E040B01`"
 lowering = "per-thread integer bit operations producing the binary32 bits, with a lane merge under partial EXEC"
 reference = "implemented"
@@ -4595,7 +4595,7 @@ llvm = "three-way passed"
 
 [[instruction]]
 form = "v_cvt_f32_u32_e32"
-encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo, inline integer or literal SRC0; D = (float)S0.u, rounded to nearest even above 2^24 (MODE.FP_ROUND pinned to nearest even)"
+encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo, vcc_hi, m0, exec_lo/exec_hi, NULL, inline constant or literal SRC0; D = (float)S0.u, rounded to nearest even above 2^24 (MODE.FP_ROUND pinned to nearest even)"
 representation = "`7E040D01`"
 lowering = "per-thread integer bit operations producing the binary32 bits, with a lane merge under partial EXEC"
 reference = "implemented"
@@ -4607,7 +4607,7 @@ llvm = "three-way passed"
 
 [[instruction]]
 form = "v_cvt_f32_ubyte0_e32"
-encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo, inline integer or literal SRC0; D = (float)S0.u[7:0], exact"
+encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo, vcc_hi, m0, exec_lo/exec_hi, NULL, inline constant or literal SRC0; D = (float)S0.u[7:0], exact"
 representation = "`7E042301`"
 lowering = "per-thread integer bit operations producing the binary32 bits, with a lane merge under partial EXEC"
 reference = "implemented"
@@ -4619,7 +4619,7 @@ llvm = "three-way passed"
 
 [[instruction]]
 form = "v_cvt_f32_ubyte1_e32"
-encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo, inline integer or literal SRC0; D = (float)S0.u[15:8], exact"
+encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo, vcc_hi, m0, exec_lo/exec_hi, NULL, inline constant or literal SRC0; D = (float)S0.u[15:8], exact"
 representation = "`7E042501`"
 lowering = "per-thread integer bit operations producing the binary32 bits, with a lane merge under partial EXEC"
 reference = "implemented"
@@ -4631,7 +4631,7 @@ llvm = "three-way passed"
 
 [[instruction]]
 form = "v_cvt_f32_ubyte2_e32"
-encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo, inline integer or literal SRC0; D = (float)S0.u[23:16], exact"
+encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo, vcc_hi, m0, exec_lo/exec_hi, NULL, inline constant or literal SRC0; D = (float)S0.u[23:16], exact"
 representation = "`7E042701`"
 lowering = "per-thread integer bit operations producing the binary32 bits, with a lane merge under partial EXEC"
 reference = "implemented"
@@ -4643,7 +4643,7 @@ llvm = "three-way passed"
 
 [[instruction]]
 form = "v_cvt_f32_ubyte3_e32"
-encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo, inline integer or literal SRC0; D = (float)S0.u[31:24], exact"
+encoding = "VOP1, Wave32; VGPR VDST with VGPR, normal SGPR, vcc_lo, vcc_hi, m0, exec_lo/exec_hi, NULL, inline constant or literal SRC0; D = (float)S0.u[31:24], exact"
 representation = "`7E042901`"
 lowering = "per-thread integer bit operations producing the binary32 bits, with a lane merge under partial EXEC"
 reference = "implemented"

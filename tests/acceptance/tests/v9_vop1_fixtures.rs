@@ -586,6 +586,31 @@ fn operand_sources_expected(data: &[u32]) -> Vec<u32> {
     vec![0xb702_0984; data.len()]
 }
 
+/// `vop1-source-classes.s`: EXEC_LO (126) is the live `0xaaaaaaaa` mask, so an
+/// odd active lane complements it to `0x55555555`; an even lane does not run
+/// the instruction and keeps the zero written before the mask. EXEC_HI (127)
+/// reads zero in wave32, so its complement is `0xffffffff`. Inline integer 64
+/// is `0x40`: trunc gives `+0.0`, and as a binary16 source it widens to 2^-18,
+/// whose binary32 exponent field is 109 (0x6d), so the bits are `0x36800000`.
+/// The inline floats `+1.0` (`0x3f800000`) and `+0.5` (`0x3f000000`) give
+/// `0xc07fffff` from NOT and 2 from the bit scan. Their XOR is `0x09000002`,
+/// plus `0x55555555` in odd lanes.
+fn source_classes_expected(data: &[u32]) -> Vec<u32> {
+    (0..data.len())
+        .map(|lane| {
+            if lane % 2 == 1 {
+                0x5c55_5557
+            } else {
+                0x0900_0002
+            }
+        })
+        .collect()
+}
+
+fn source_classes_input(len: usize) -> Vec<u32> {
+    vec![0; len]
+}
+
 struct Case {
     name: &'static str,
     forms: &'static [&'static str],
@@ -671,6 +696,14 @@ fn cases() -> Vec<Case> {
             input: operand_input,
             expected: operand_sources_expected,
             bytes: include_bytes!("../../../fixtures/rdna2/vop1-operand-sources.bin"),
+        },
+        Case {
+            name: "vop1-source-classes",
+            forms: &["v_not_b32", "v_trunc_f32", "v_cvt_f32_f16", "v_ffbh_u32"],
+            len: 64,
+            input: source_classes_input,
+            expected: source_classes_expected,
+            bytes: include_bytes!("../../../fixtures/rdna2/vop1-source-classes.bin"),
         },
         Case {
             name: "vop1-f16-conversions",

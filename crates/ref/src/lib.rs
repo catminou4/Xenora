@@ -4624,10 +4624,6 @@ pub fn decode(code: &[u8]) -> Result<Vec<DecodedInstruction>, ReferenceError> {
             {
                 let kind = VectorUnary::from_opcode((packed >> 1) | ((upper & 1) << 7)).unwrap();
                 let dst = (upper >> 1) | ((tag & 1) << 7);
-                let selector = u16::from(*lo) | (u16::from(packed & 1) << 8);
-                if kind.is_float() && (128..=208).contains(&selector) {
-                    return Err(error(offset, "integer inline constant as binary32 source"));
-                }
                 let (src0, length) = decode_vop1_source(kind, *lo, *packed, tail, offset)?;
                 (Op::VectorUnary(kind, dst, src0), length)
             }
@@ -5321,15 +5317,16 @@ fn decode_vop1_source(
     offset: usize,
 ) -> Result<(CompareSource, usize), ReferenceError> {
     let selector = u16::from(lo) | (u16::from(packed & 1) << 8);
-    if kind.is_float()
-        && let Some(bits) = vop1_inline_float(kind.reads_half_source(), selector)
-    {
+    if let Some(bits) = vop1_inline_float(kind.reads_half_source(), selector) {
         return Ok((CompareSource::Immediate(bits), 4));
     }
     Ok(match selector {
         107 => (CompareSource::Scalar(VCC_HI as u8), 4),
         124 => (CompareSource::Scalar(M0 as u8), 4),
         125 => (CompareSource::Immediate(0), 4),
+        // EXEC_LO reads the wave mask; EXEC_HI has no lanes in wave32.
+        126 => (CompareSource::Scalar(EXEC_LO as u8), 4),
+        127 => (CompareSource::Immediate(0), 4),
         _ => decode_vector_source(lo, packed, tail, offset, "unsupported VOP1 source")?,
     })
 }

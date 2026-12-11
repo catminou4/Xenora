@@ -559,18 +559,12 @@ fn unsupported_half_rounding_encodings_are_refused() {
         assert_rejected(&program(&alu), offset, &label);
         count += 1;
     };
-    for selector in [128u32, 160, 192, 208] {
-        for op in [89u32, 90, 91, 92, 93, 94, 95] {
-            reject(
-                format!("inline selector {selector} for opcode {op}"),
-                vop1(op, 2, selector),
-            );
-        }
-    }
-    for selector in [107u32, 124, 125, 126, 127, 240, 247, 254] {
+    // Table 20 selectors 107, 124-127, 128-208 and 240-248 are legal VOP1
+    // sources; only reserved selector 254 stays outside the source space.
+    for selector in [254u32] {
         for op in [89u32, 90, 91, 92, 93, 94, 95, 98] {
             reject(
-                format!("special selector {selector} for opcode {op}"),
+                format!("reserved selector {selector} for opcode {op}"),
                 vop1(op, 2, selector),
             );
         }
@@ -581,7 +575,7 @@ fn unsupported_half_rounding_encodings_are_refused() {
             vop1(op, 2, vgpr(1)),
         );
     }
-    assert_eq!(count, 4 * 7 + 8 * 8 + 11);
+    assert_eq!(count, 8 + 11);
     eprintln!("vop1_half_rounding: {count} controlled rejections");
 }
 

@@ -214,10 +214,10 @@ const COUNTS: [(&str, usize); 17] = [
     ("swap no vcc or scc write", 5),
 ];
 /// Per one-source form: a missing literal and every SRC0 selector outside the
-/// supported subset (107-127 and 209-254, with the SDWA and DPP extension
-/// dword where one belongs); for V_SWAP_B32 every selector 0-255; and for
-/// all six a read of and a write to a VGPR with a load outstanding.
-const REJECTIONS: usize = 5 * (1 + 21 + 46) + 256 + 2 + 6 * 2;
+/// supported subset (107-124, 209-239 and 249-254, with the SDWA and DPP
+/// extension dword where one belongs); for V_SWAP_B32 every selector 0-255;
+/// and for all six a read of and a write to a VGPR with a load outstanding.
+const REJECTIONS: usize = 5 * (1 + 18 + 31 + 6) + 256 + 2 + 6 * 2;
 
 const LITERAL: u32 = 255;
 const VCC_LO: u32 = 106;
@@ -658,10 +658,11 @@ fn rejections() -> Vec<(String, Vec<u8>, usize)> {
         code.push(vop1(op, 2, LITERAL));
         all.push((format!("{name} missing literal"), words(&code), offset));
         // Outside the accepted subset (project policy, not a guide limit):
-        // VCC_HI, TTMPs, M0, NULL, EXEC, the reserved and float inline
-        // selectors, DPP8, VCCZ, EXECZ, SCC, SDWA, DPP16 and 254 (LDS direct
-        // in Table 20, reserved in Table 77).
-        for src0 in (107..=127).chain(209..=254) {
+        // VCC_HI and M0 with no known value, the reserved, aperture, DPP8,
+        // VCCZ, EXECZ, SCC, SDWA and DPP16 selectors and 254 (LDS direct in
+        // Table 20, reserved in Table 77). NULL, EXEC_LO, EXEC_HI and the
+        // inline floats 240-248 are legal; the all-ones default mask is known.
+        for src0 in (107..=124).chain(209..=239).chain(249..=254) {
             let mut alu = vec![vop1(op, 2, src0)];
             alu.extend(extension(src0));
             let code = program(&setup, &alu, &[], 2);

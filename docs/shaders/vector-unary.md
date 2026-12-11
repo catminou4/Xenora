@@ -14,9 +14,18 @@ the encoding in section 13.3.2, and the execution mask (EXEC) in section 3.3.
 | `v_swap_b32` | Exchange the old values of two vector general-purpose registers (VGPRs). A register swapped with itself keeps its value. |
 
 The unary forms accept a VGPR, scalar register `s0`–`s105`, `vcc_lo` (the low
-half of the vector condition code), `vcc_hi`, `m0`, NULL (which reads zero),
-inline integer `-16`–`64`, or a literal word as SRC0. `vcc_hi` and `m0` must
-hold a known value at translation, which a preceding `s_mov_b32` establishes.
+half of the vector condition code), `vcc_hi`, `m0`, `exec_lo`, `exec_hi`,
+NULL (which reads zero), inline integer `-16`–`64`, one of the nine inline
+floats 240-248, or a literal word as SRC0. These are the VALU input classes of
+guide section 6.2.1, read from Table 20: `exec_lo` (126) is the wave's live
+mask value, and `exec_hi` (127) reads zero under the pinned Wave32 contract.
+`vcc_hi`, `m0` and `exec_lo` must hold a known value at translation, which a
+preceding `s_mov_b32` establishes; a runtime-dependent EXEC mask is refused.
+Inline constants read as the exact 32-bit value the selector names: `64` is
+`0x40` and `-16` is `0xffff_fff0`, while the inline floats read their binary32
+patterns (`0x3f80_0000` for `+1.0`). The special selectors 235-239 (shared and
+private apertures, POPS) and 251-253 (VCCZ, EXECZ, SCC) are not VALU inputs,
+so they are recorded as illegal encodings with the guide 6.2.1 citation.
 TTMP0-15 are privileged trap-handler temporaries (guide Table 20) and are
 rejected. Swap requires a VGPR as SRC0 because it writes both operands; every
 other SRC0 selector is an illegal encoding for that form and is rejected with
@@ -54,17 +63,23 @@ the pseudocode in guide section 12.8 (page 140 of the 30 November 2020 guide).
 | `v_rndne_f32_e32` | Round to nearest, ties to even. |
 | `v_floor_f32_e32` | Round toward -infinity. |
 
-SRC0 is a VGPR, `s0`–`s105`, `vcc_lo`, `vcc_hi`, `m0`, NULL, a literal word,
-or one of the nine inline floats 240-248 (`+0.5`, `-0.5`, `+1.0`, `-1.0`,
-`+2.0`, `-2.0`, `+4.0`, `-4.0` and `1/(2*pi)`; guide Table 20). Integer inline
-constants are refused, because the guide does not say whether a float operation
-reads them as integer bits or as converted values. TTMP0-15 are privileged and
-rejected. EXEC, VCC and SCC behave as for the integer forms.
+SRC0 is a VGPR, `s0`–`s105`, `vcc_lo`, `vcc_hi`, `m0`, `exec_lo`, `exec_hi`,
+NULL, a literal word, one of the nine inline floats 240-248 (`+0.5`, `-0.5`,
+`+1.0`, `-1.0`, `+2.0`, `-2.0`, `+4.0`, `-4.0` and `1/(2*pi)`; guide Table 20),
+or the inline integers 128-208. An inline integer is read as the named 32-bit
+value, so `64` is the subnormal bit pattern `0x40`: `v_trunc_f32` gives `+0.0`
+and the binary16-source forms read `0x0040`, which widens to 2^-18. TTMP0-15
+are privileged and rejected; the special selectors 235-239 and 251-253 are
+illegal VOP1 encodings (guide 6.2.1). EXEC, VCC and SCC behave as for the
+integer forms.
 
 The acceptance fixture `vop1-operand-sources.s` reads `vcc_hi`, `m0` and NULL
 and folds the inline float selectors through the four rounding forms, the
 fractional part and the two half conversions; its expected word is derived by
-hand from Table 20.
+hand from Table 20. The fixture `vop1-source-classes.s` reads `exec_lo` under a
+partial mask and `exec_hi`, reads an inline integer as a binary32 and as a
+binary16 source, and reads inline floats as integer sources; every expected
+lane word is derived by hand from Table 20 and section 12.8.
 
 The results depend on the MODE register (guide sections 3.5 and 6.4) in two
 ways, and Xenora does not model MODE writes:
@@ -74,9 +89,12 @@ ways, and Xenora does not model MODE writes:
   so `v_floor_f32` of the smallest negative subnormal gives -1.0. Under input
   flushing (modes 0 and 2) it would give -0, which is outside the contract.
   Results are integers or signed zeros, so output flushing changes nothing.
-- NaN inputs. The pseudocode has no NaN case, and MODE.IEEE and
-  MODE.DX10_CLAMP change NaN results. NaN inputs are an unsupported operand
-  variant (`src_nan`). The CPU interpreters refuse every quiet or signalling
+- NaN inputs. The pseudocode has no NaN case, and guide section 3.5 makes the
+  result depend on MODE.IEEE and MODE.DX10_CLAMP: MODE.IEEE = 1 quiets a
+  signalling NaN and MODE.DX10_CLAMP = 0 turns a NaN input into zero for the
+  conversion forms. Xenora does not model MODE writes, so no single lowering
+  is correct for both settings. NaN inputs are therefore the one remaining
+  unsupported operand variant (`src_nan`), blocked on the MODE decision. The CPU interpreters refuse every quiet or signalling
   NaN input. The Metal kernel passes a NaN's bits through unchanged, so a
   signalling NaN (for example `0x7f800001`) stays signalling, where hardware
   with MODE.IEEE = 1 presumably quiets it. That result is not verified.

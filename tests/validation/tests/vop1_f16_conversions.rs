@@ -539,21 +539,13 @@ fn unsupported_half_conversion_encodings_are_refused() {
         assert_rejected(&program(&setup, &alu), offset, &label);
         count += 1;
     };
-    // Integer and float inline constants are outside the narrowed float source
-    // domain of the two binary16/binary32 conversion forms.
-    for selector in [128u32, 160, 192, 208] {
-        for op in [10u32, 11, 82, 83] {
-            reject(
-                format!("inline selector {selector} for opcode {op}"),
-                vop1(op, 2, selector),
-            );
-        }
-    }
-    // Special and reserved selectors are refused for every form.
-    for selector in [107u32, 124, 125, 126, 127, 240, 247, 254] {
+    // Table 20 selectors 107, 124-127, 128-208 and 240-248 are legal VOP1
+    // sources and are exercised by the acceptance fixture; only the reserved
+    // selector 254 stays outside the source space for every form.
+    for selector in [254u32] {
         for op in [10u32, 11, 80, 81, 82, 83] {
             reject(
-                format!("special selector {selector} for opcode {op}"),
+                format!("reserved selector {selector} for opcode {op}"),
                 vop1(op, 2, selector),
             );
         }
@@ -565,7 +557,7 @@ fn unsupported_half_conversion_encodings_are_refused() {
             vop1(op, 2, vgpr(1)),
         );
     }
-    assert_eq!(count, 4 * 4 + 8 * 6 + 9);
+    assert_eq!(count, 6 + 9);
     eprintln!("vop1_f16_conversions: {count} controlled rejections");
 }
 

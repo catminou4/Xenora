@@ -27,11 +27,15 @@ the same way as the binary32 forms: a VGPR, a normal SGPR (0-105), `vcc_lo`
 the float-source forms, one of the inline floats 240-248. A binary16 source
 reads the binary16 pattern of the inline constant (0x3800 for `+0.5`,
 0x3118 for `1/(2*pi)`, guide Table 20); a binary32 source reads the binary32
-pattern. Integer inline constants are refused for the two binary16/binary32
-conversions because the guide does not say how a float operation reads them.
+pattern. Inline integers 128-208 read as the named 32-bit value: for a
+binary16 source the low half is the pattern (64 is `0x0040`, which widens to
+2^-18), and for a binary32 source it is the raw bit pattern (64 is the
+subnormal `0x40`, which converts to +0.0). `exec_lo` (126) and `exec_hi` (127)
+are legal VALU sources (guide 6.2.1); `exec_hi` reads zero under Wave32.
 TTMP0-15 are privileged trap-handler temporaries and are rejected; the
-exec and special selectors stay unsupported. The integer-to-half forms accept
-inline integers and literals and read the low 16 bits of the source.
+special selectors 235-239 and 251-253 are illegal VOP1 encodings with the
+6.2.1 citation. The integer-to-half forms accept inline integers and literals
+and read the low 16 bits of the source.
 
 The 16-bit destination forms write the binary16 result into the low 16 bits of
 the destination VGPR. The guide does not state what happens to the upper 16

@@ -30,13 +30,13 @@ acceptance remain outside the verified count. All results concern synthetic fixt
 | SOPK | 27 | 17 | 16 | 17 | 17 | 17 | 17 | 17 | 5 |
 | SOPP | 36 | 8 | 8 | 8 | 8 | 8 | 4 | 4 | 0 |
 | VINTRP | 3 | 0 | 0 | 2 | 2 | 2 | 0 | 0 | 0 |
-| VOP1 | 81 | 39 | 38 | 39 | 39 | 39 | 39 | 39 | 5 |
+| VOP1 | 81 | 39 | 38 | 39 | 39 | 39 | 39 | 39 | 1 |
 | VOP2 | 47 | 37 | 37 | 37 | 37 | 37 | 7 | 7 | 12 |
 | VOP3 | 416 | 150 | 150 | 150 | 150 | 150 | 84 | 84 | 21 |
 | VOP3P | 29 | 25 | 25 | 25 | 25 | 25 | 20 | 20 | 14 |
 | VOP3SDST | 10 | 3 | 3 | 3 | 3 | 3 | 3 | 3 | 10 |
 | VOPC | 190 | 44 | 60 | 65 | 65 | 65 | 60 | 60 | 10 |
-| **Total** | 1465 | 523 | 492 | 550 | 550 | 550 | 371 | 365 | 109 |
+| **Total** | 1465 | 523 | 492 | 550 | 550 | 550 | 371 | 365 | 105 |
 
 ## Unsupported operand variants
 
@@ -77,15 +77,15 @@ The table counts distinct variant names per family across registry operand rules
 | SOPP | `sopp_branch` | None listed |
 | SOPP | `sopp_end` | None listed |
 | SOPP | `sopp_wait` | None listed |
-| VOP1 | `vop1_f32` | `src_exec`, `src_inline`, `src_nan`, `src_special` |
-| VOP1 | `vop1_half_from_f32` | `src_exec`, `src_inline`, `src_nan`, `src_special` |
-| VOP1 | `vop1_half_from_int` | `src_exec`, `src_float_inline`, `src_special` |
-| VOP1 | `vop1_half_round` | `src_exec`, `src_inline`, `src_nan`, `src_special` |
-| VOP1 | `vop1_half_to_f32` | `src_exec`, `src_inline`, `src_nan`, `src_special` |
-| VOP1 | `vop1_half_to_int` | `src_exec`, `src_inline`, `src_nan`, `src_special` |
-| VOP1 | `vop1_packed_sat` | `src_exec`, `src_float_inline`, `src_special` |
+| VOP1 | `vop1_f32` | `src_nan` |
+| VOP1 | `vop1_half_from_f32` | `src_nan` |
+| VOP1 | `vop1_half_from_int` | None listed |
+| VOP1 | `vop1_half_round` | `src_nan` |
+| VOP1 | `vop1_half_to_f32` | `src_nan` |
+| VOP1 | `vop1_half_to_int` | `src_nan` |
+| VOP1 | `vop1_packed_sat` | None listed |
 | VOP1 | `vop1_swap` | None listed |
-| VOP1 | `vop1_vgpr` | `src_exec`, `src_float_inline`, `src_special` |
+| VOP1 | `vop1_vgpr` | None listed |
 | VOP2 | `vop2_f16` | `src_exec`, `src_float_inline`, `src_inline`, `src_m0`, `src_nan`, `src_null`, `src_special`, `src_ttmp`, `src_vcc_hi` |
 | VOP2 | `vop2_f32` | `src_exec`, `src_float_inline`, `src_inline`, `src_m0`, `src_nan`, `src_null`, `src_special`, `src_ttmp`, `src_vcc_hi` |
 | VOP2 | `vop2_f32_legacy` | `src_exec`, `src_float_inline`, `src_inline`, `src_m0`, `src_null`, `src_special`, `src_ttmp`, `src_vcc_hi` |
@@ -121,12 +121,19 @@ rejected at decode with the cited rule, not counted as unsupported.
 
 | Family | Operand rule | Variant | Citation |
 | --- | --- | --- | --- |
+| VOP1 | `vop1_f32` | `src_special` | guide 6.2.1: VALU inputs are VGPR, SGPR, inline constants, literal, LDS direct, M0 and EXEC; the 235-239 aperture/POPS and 251-253 VCCZ/EXECZ/SCC encodings are not VALU inputs |
 | VOP1 | `vop1_f32` | `src_ttmp` | guide 6.2 Table 20: TTMP0-15 are privileged trap-handler temps |
+| VOP1 | `vop1_half_from_f32` | `src_special` | guide 6.2.1: VALU inputs are VGPR, SGPR, inline constants, literal, LDS direct, M0 and EXEC; the 235-239 aperture/POPS and 251-253 VCCZ/EXECZ/SCC encodings are not VALU inputs |
 | VOP1 | `vop1_half_from_f32` | `src_ttmp` | guide 6.2 Table 20: TTMP0-15 are privileged trap-handler temps |
+| VOP1 | `vop1_half_from_int` | `src_special` | guide 6.2.1: VALU inputs are VGPR, SGPR, inline constants, literal, LDS direct, M0 and EXEC; the 235-239 aperture/POPS and 251-253 VCCZ/EXECZ/SCC encodings are not VALU inputs |
 | VOP1 | `vop1_half_from_int` | `src_ttmp` | guide 6.2 Table 20: TTMP0-15 are privileged trap-handler temps |
+| VOP1 | `vop1_half_round` | `src_special` | guide 6.2.1: VALU inputs are VGPR, SGPR, inline constants, literal, LDS direct, M0 and EXEC; the 235-239 aperture/POPS and 251-253 VCCZ/EXECZ/SCC encodings are not VALU inputs |
 | VOP1 | `vop1_half_round` | `src_ttmp` | guide 6.2 Table 20: TTMP0-15 are privileged trap-handler temps |
+| VOP1 | `vop1_half_to_f32` | `src_special` | guide 6.2.1: VALU inputs are VGPR, SGPR, inline constants, literal, LDS direct, M0 and EXEC; the 235-239 aperture/POPS and 251-253 VCCZ/EXECZ/SCC encodings are not VALU inputs |
 | VOP1 | `vop1_half_to_f32` | `src_ttmp` | guide 6.2 Table 20: TTMP0-15 are privileged trap-handler temps |
+| VOP1 | `vop1_half_to_int` | `src_special` | guide 6.2.1: VALU inputs are VGPR, SGPR, inline constants, literal, LDS direct, M0 and EXEC; the 235-239 aperture/POPS and 251-253 VCCZ/EXECZ/SCC encodings are not VALU inputs |
 | VOP1 | `vop1_half_to_int` | `src_ttmp` | guide 6.2 Table 20: TTMP0-15 are privileged trap-handler temps |
+| VOP1 | `vop1_packed_sat` | `src_special` | guide 6.2.1: VALU inputs are VGPR, SGPR, inline constants, literal, LDS direct, M0 and EXEC; the 235-239 aperture/POPS and 251-253 VCCZ/EXECZ/SCC encodings are not VALU inputs |
 | VOP1 | `vop1_packed_sat` | `src_ttmp` | guide 6.2 Table 20: TTMP0-15 are privileged trap-handler temps |
 | VOP1 | `vop1_swap` | `src_exec` | guide 12.8 p.149: V_SWAP_B32 writes S0, so SRC0 must be a VGPR |
 | VOP1 | `vop1_swap` | `src_float_inline` | guide 12.8 p.149: V_SWAP_B32 writes S0, so SRC0 must be a VGPR |
@@ -138,4 +145,5 @@ rejected at decode with the cited rule, not counted as unsupported.
 | VOP1 | `vop1_swap` | `src_special` | guide 12.8 p.149: V_SWAP_B32 writes S0, so SRC0 must be a VGPR |
 | VOP1 | `vop1_swap` | `src_ttmp` | guide 12.8 p.149: V_SWAP_B32 writes S0, so SRC0 must be a VGPR |
 | VOP1 | `vop1_swap` | `src_vcc` | guide 12.8 p.149: V_SWAP_B32 writes S0, so SRC0 must be a VGPR |
+| VOP1 | `vop1_vgpr` | `src_special` | guide 6.2.1: VALU inputs are VGPR, SGPR, inline constants, literal, LDS direct, M0 and EXEC; the 235-239 aperture/POPS and 251-253 VCCZ/EXECZ/SCC encodings are not VALU inputs |
 | VOP1 | `vop1_vgpr` | `src_ttmp` | guide 6.2 Table 20: TTMP0-15 are privileged trap-handler temps |

@@ -364,9 +364,9 @@ const COUNTS: [(&str, usize); 6] = [
 ];
 
 /// Programs the decoders refuse at the ALU word: a missing literal, every
-/// selector outside the subset (107-127 and 209-254, including the float
-/// inline constants, with the SDWA and DPP extension dword where one
-/// belongs), and a read and a write of a VGPR with a load outstanding.
+/// selector outside the Table 20 source space (209-239, the SDWA and DPP
+/// extensions 249-250 with their dword, and 251-254), and a read and a write
+/// of a VGPR with a load outstanding.
 fn rejections() -> Vec<(String, Vec<u8>, usize)> {
     let setup = vmov(3, 7);
     let offset = alu_offset(&setup);
@@ -383,7 +383,7 @@ fn rejections() -> Vec<(String, Vec<u8>, usize)> {
         code.extend(setup);
         code.push(vop1(op, 2, LITERAL));
         all.push((format!("{name} missing literal"), words(&code), offset));
-        for src0 in (107..=127).chain(209..=254) {
+        for src0 in (209..=239).chain(249..=254) {
             let mut alu = vec![vop1(op, 2, src0)];
             alu.extend(extension(src0));
             let code = program(&setup, &alu, &[], 2);
@@ -404,7 +404,7 @@ fn rejections() -> Vec<(String, Vec<u8>, usize)> {
     all
 }
 
-const REJECTIONS: usize = 6 * (1 + 21 + 46 + 2);
+const REJECTIONS: usize = 6 * (1 + 37 + 2);
 
 fn assert_rejected_at(label: &str, code: &[u8], offset: usize, input: &[u32]) {
     match xenora_ref::execute(code, input) {

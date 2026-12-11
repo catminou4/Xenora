@@ -1208,28 +1208,6 @@ fn decode_gfx1030(bytes: &[u8], offset: usize) -> Result<(Instruction, u8), Deco
     // AMD RDNA 2 ISA guide 13.3.2: VDST occupies bits 17–24 and SRC0 bits 0–8.
     if let Some(op) = VectorUnaryOp::from_word(first) {
         let dst = (first >> 17) as u8;
-        // The guide does not define how a binary32 rounding form reads an
-        // integer inline constant (selectors 128-208), so they are refused.
-        match op.semantics().operands {
-            OperandRule::Vop1F32 if matches!(first & 0x1ff, 128..=208) => {
-                return Err(unsupported(
-                    op.assembly_name(),
-                    "expected a VGPR, normal SGPR, vcc_lo or literal binary32 source",
-                ));
-            }
-            OperandRule::Vop1HalfToF32
-            | OperandRule::Vop1HalfFromF32
-            | OperandRule::Vop1HalfToInt
-            | OperandRule::Vop1HalfRound
-                if matches!(first & 0x1ff, 128..=208) =>
-            {
-                return Err(unsupported(
-                    op.assembly_name(),
-                    "expected a VGPR, normal SGPR, vcc_lo or literal binary16 source",
-                ));
-            }
-            _ => {}
-        }
         let (src, len) = vop1_unary_src0(op, first, bytes)?;
         return Ok((Instruction::VectorUnary { op, dst, src }, len));
     }
@@ -2163,6 +2141,8 @@ fn vector_compare(
 const VCC_HI: u32 = 107;
 const M0: u32 = 124;
 const NULL_SOURCE: u32 = 125;
+const EXEC_LO_SOURCE: u32 = 126;
+const EXEC_HI_SOURCE: u32 = 127;
 
 /// The SRC0 of a VOP1 unary form. On top of the generic vector sources it
 /// carries the classes Table 20 gives for VOP1 alone: `vcc_hi`, `m0`, `null`
@@ -2180,6 +2160,9 @@ fn vop1_unary_src0(
         VCC_HI => Ok((VectorSource::Scalar(VCC_HI as u8), 4)),
         M0 => Ok((VectorSource::Scalar(M0 as u8), 4)),
         NULL_SOURCE => Ok((VectorSource::Immediate(0), 4)),
+        // EXEC_LO reads the wave mask; EXEC_HI has no lanes in wave32.
+        EXEC_LO_SOURCE => Ok((VectorSource::Scalar(EXEC_LO_SOURCE as u8), 4)),
+        EXEC_HI_SOURCE => Ok((VectorSource::Immediate(0), 4)),
         _ => vector_src0(first, bytes, op.assembly_name()),
     }
 }
@@ -2188,13 +2171,12 @@ fn vop1_unary_src0(
 /// pattern when the form reads a binary32 source, the binary16 pattern when
 /// the form reads a binary16 source. Integer-source rules reject them.
 fn vop1_inline_float(rule: OperandRule, selector: u32) -> Option<u32> {
-    let half = match rule {
-        OperandRule::Vop1F32 | OperandRule::Vop1HalfFromF32 => false,
-        OperandRule::Vop1HalfToF32 | OperandRule::Vop1HalfToInt | OperandRule::Vop1HalfRound => {
-            true
-        }
-        _ => return None,
-    };
+    // A binary16 source uses the binary16 pattern; every other rule, including
+    // an integer-source rule, reads the 32-bit value the selector names.
+    let half = matches!(
+        rule,
+        OperandRule::Vop1HalfToF32 | OperandRule::Vop1HalfToInt | OperandRule::Vop1HalfRound
+    );
     let single = match selector {
         240 => 0x3f00_0000, // +0.5
         241 => 0xbf00_0000, // -0.5

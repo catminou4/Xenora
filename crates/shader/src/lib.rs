@@ -4943,6 +4943,12 @@ fn lift(decoded: &[DecodedInstruction], code_len: usize) -> Result<Vec<(usize, O
                         }
                     }
                 }
+                VectorSource::Scalar(register) if usize::from(register) == EXEC_LO => {
+                    if exec_runtime.is_some() {
+                        return Err(error("EXEC_LO source needs a statically known exec mask"));
+                    }
+                    constant(operations, facts, offset, exec)
+                }
                 VectorSource::Scalar(register) => read_uniform(register, operations, facts)?,
                 VectorSource::Immediate(bits) => constant(operations, facts, offset, bits),
                 VectorSource::Dpp(_) => {
