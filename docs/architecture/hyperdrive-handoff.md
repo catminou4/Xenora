@@ -1,6 +1,8 @@
 # HYPERDRIVE handoff checkpoint
 
-Status: local implementation checkpoint, not a completed campaign and not ready for review.
+Status: draft PR open, not ready for review.
+
+Draft PR: https://github.com/ranveersoni98/Xenora/pull/3113 — base `fix/wave101-109-recovery`, head `catminou4:feat/hyperdrive-native-efficiency`, verified open and draft with both campaign commits (`93b35ade9`, `6a7e94aaa`).
 
 ## Scope completed locally
 
@@ -67,7 +69,7 @@ The host was heavily loaded and therefore did not satisfy the idle-machine bench
 
 ## Next actions
 
-1. Obtain explicit permission before any commit or push; create the single draft PR only after that permission.
+1. ~~Obtain explicit permission before any commit or push~~ — permission granted; draft PR #3113 opened and verified.
 2. Rebenchmark the final two-part diff on an idle machine and isolate the concurrent-batch experiment from memory movement.
 3. Triage the inherited intermittent render-fence completion-handler abort independently of this campaign diff; `addCompletedHandler` after commit is invalid per Metal and the fence implementation needs its own owner-driven fix.
 4. Keep the readback-vector experiment reverted unless a future idle measurement proves a separate benefit that justifies its unsafe surface.
