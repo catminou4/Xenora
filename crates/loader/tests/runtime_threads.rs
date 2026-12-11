@@ -630,6 +630,18 @@ fn parallel_workers_report_the_same_deadlock_with_its_threads() {
 }
 
 #[test]
+fn parallel_workers_report_suspended_only_quiescence() {
+    let run = run_parallel_with("main_suspend", 64, BUDGET, 4);
+    assert_eq!(
+        run.report.outcome,
+        Outcome::Deadlock {
+            blocked: vec![],
+            suspended: vec![MAIN_ID]
+        }
+    );
+}
+
+#[test]
 fn a_mutex_owned_by_an_ended_thread_is_reported_abandoned_once() {
     let run = run("main_abandoned").halted();
     // WAIT_ABANDONED_0 + 1, released, then an ordinary acquisition.
