@@ -39,6 +39,8 @@ const TP_CALLBACK_PRIORITY_NORMAL: u32 = 1;
 const TP_WAIT_TARGET_TIMER: u8 = 1;
 const TP_WAIT_TARGET_IO: u8 = 2;
 const TP_WAIT_TARGET_WAIT: u8 = 3;
+const TP_WAIT_TARGET_LEGACY_QUEUE: u8 = 4;
+const TP_WAIT_TARGET_LEGACY_TIMER: u8 = 5;
 
 #[derive(Clone, Copy, Debug)]
 struct Environment {
@@ -2023,6 +2025,14 @@ pub(super) fn wait_ready(
         Some((TP_WAIT_TARGET_WAIT, wait)) => {
             wait_object_drain_ready(&tp, state, teb, wait, deadline, now)
         }
+        Some((kind, object))
+            if matches!(
+                kind,
+                TP_WAIT_TARGET_LEGACY_QUEUE | TP_WAIT_TARGET_LEGACY_TIMER
+            ) =>
+        {
+            legacy_delete_ready(&tp, (kind, object), now)
+        }
         _ => true,
     }
 }
@@ -2656,13 +2666,82 @@ fn clear_legacy_poll(state: &ServicesState, teb: u64) {
         .remove(&teb);
 }
 
-fn block_legacy_poll(state: &ServicesState, teb: u64) -> Result<bool, ExitReason> {
-    let deadline = Some(
-        state
-            .clock
-            .performance_count()
-            .saturating_add(TICKS_PER_MILLI),
-    );
+/// A remaining pending legacy timer entry is outstanding work: deletion
+/// cancels future entries before publishing the wait. Treating it as ready is
+/// what lets the waiter reach the cooperative boundary that pumps that matured
+/// callback. Running work is not ready until completion publishes its edge.
+fn legacy_timer_delete_ready(tp: &ThreadpoolState, target: u64, now: u64) -> bool {
+    let Some(timer) = tp.legacy_timers.get(&target) else {
+        return true;
+    };
+    timer.deletion_complete
+        || (timer.running == 0 && timer.pending == 0)
+        || (timer.pending > 0 && timer.due.is_some_and(|due| due <= now))
+}
+
+fn legacy_queue_delete_ready(tp: &ThreadpoolState, target: u64, now: u64) -> bool {
+    let Some(queue) = tp.legacy_queues.get(&target) else {
+        return true;
+    };
+    queue.deletion_complete
+        || !tp.legacy_queue_busy(target)
+        || tp.legacy_timers.values().any(|timer| {
+            timer.queue == target && timer.pending > 0 && timer.due.is_some_and(|due| due <= now)
+        })
+}
+
+fn legacy_delete_ready(tp: &ThreadpoolState, target: (u8, u64), now: u64) -> bool {
+    match target {
+        (TP_WAIT_TARGET_LEGACY_QUEUE, queue) => legacy_queue_delete_ready(tp, queue, now),
+        (TP_WAIT_TARGET_LEGACY_TIMER, timer) => legacy_timer_delete_ready(tp, timer, now),
+        _ => true,
+    }
+}
+
+/// Completion state that lets the deletion service itself make progress.
+/// Unlike pumpable matured work, this is the only state safe to retry
+/// synchronously after publication.
+fn legacy_delete_settled(tp: &ThreadpoolState, target: (u8, u64)) -> bool {
+    match target {
+        (TP_WAIT_TARGET_LEGACY_QUEUE, queue) => {
+            !tp.legacy_queues.contains_key(&queue) || !tp.legacy_queue_busy(queue)
+        }
+        (TP_WAIT_TARGET_LEGACY_TIMER, timer) => tp.legacy_timers.get(&timer).is_none_or(|timer| {
+            timer.deletion_complete || (timer.running == 0 && timer.pending == 0)
+        }),
+        _ => true,
+    }
+}
+
+fn legacy_delete_deadline(tp: &ThreadpoolState, target: (u8, u64)) -> Option<u64> {
+    match target {
+        (TP_WAIT_TARGET_LEGACY_QUEUE, queue) => tp
+            .legacy_timers
+            .values()
+            .filter(|timer| timer.queue == queue && timer.pending > 0)
+            .filter_map(|timer| timer.due)
+            .min(),
+        (TP_WAIT_TARGET_LEGACY_TIMER, timer) => tp
+            .legacy_timers
+            .get(&timer)
+            .filter(|timer| timer.pending > 0)
+            .and_then(|timer| timer.due),
+        _ => None,
+    }
+}
+
+/// Publish a legacy deletion wait. The deadline is the retained outstanding
+/// callback's own due time, not a fixed one-millisecond poll; running-only
+/// waits have no deadline and rely on the exact completion signal.
+fn block_legacy_poll(
+    state: &ServicesState,
+    teb: u64,
+    target: (u8, u64),
+) -> Result<bool, ExitReason> {
+    let deadline = {
+        let tp = state.threadpool().lock().expect("threadpool state");
+        legacy_delete_deadline(&tp, target)
+    };
     state
         .threads
         .lock()
@@ -2672,10 +2751,23 @@ fn block_legacy_poll(state: &ServicesState, teb: u64) -> Result<bool, ExitReason
             teb,
             super::threads::Pending::Threadpool {
                 deadline,
-                target: None,
+                target: Some(target),
             },
         );
-    Err(ExitReason::GuestBlocked)
+    let settled = {
+        let tp = state.threadpool().lock().expect("threadpool state");
+        legacy_delete_settled(&tp, target)
+    };
+    if !settled {
+        return Err(ExitReason::GuestBlocked);
+    }
+    state
+        .threads
+        .lock()
+        .expect("guest thread table")
+        .waits
+        .remove(&teb);
+    Ok(true)
 }
 
 pub(crate) fn create_timer_queue_service(
@@ -2833,7 +2925,10 @@ pub(crate) fn delete_timer_queue_ex_service(
     };
     match action {
         Action::Success => Ok(true),
-        Action::Block => block_legacy_poll(state, teb),
+        Action::Block => {
+            block_legacy_poll(state, teb, (TP_WAIT_TARGET_LEGACY_QUEUE, queue))?;
+            delete_timer_queue_ex_service(state, teb, queue, event)
+        }
         Action::Signal(event) => {
             event.signal(&state.hooks);
             Ok(true)
@@ -2965,7 +3060,10 @@ pub(crate) fn delete_timer_queue_timer_service(
     match action {
         Action::Success => Ok(true),
         Action::IoPending => state.fail(teb, super::async_io::ERROR_IO_PENDING, false),
-        Action::Block => block_legacy_poll(state, teb),
+        Action::Block => {
+            block_legacy_poll(state, teb, (TP_WAIT_TARGET_LEGACY_TIMER, timer))?;
+            delete_timer_queue_timer_service(state, teb, queue, timer, event)
+        }
         Action::Signal(event) => {
             event.signal(&state.hooks);
             Ok(true)
@@ -3591,20 +3689,134 @@ mod tests {
     }
 
     #[test]
+    fn legacy_timer_delete_target_distinguishes_running_pumpable_and_complete_work() {
+        let state = test_state();
+        let timer = running_legacy_timer(&state, 0);
+        assert!(!wait_ready(
+            &state,
+            7,
+            Some((TP_WAIT_TARGET_LEGACY_TIMER, timer)),
+            None
+        ));
+        {
+            let mut tp = state.threadpool().lock().expect("threadpool state");
+            let object = tp.legacy_timers.get_mut(&timer).unwrap();
+            object.deletion_wait = true;
+        }
+        finish_legacy_timer(&state, timer);
+        assert!(wait_ready(
+            &state,
+            7,
+            Some((TP_WAIT_TARGET_LEGACY_TIMER, timer)),
+            None
+        ));
+
+        let pending = {
+            let mut tp = state.threadpool().lock().expect("threadpool state");
+            tp.create_legacy_timer(0, 0x1000, 0x2000, 0, 0)
+                .expect("legacy timer capacity")
+        };
+        assert!(wait_ready(
+            &state,
+            7,
+            Some((TP_WAIT_TARGET_LEGACY_TIMER, pending)),
+            None
+        ));
+    }
+
+    #[test]
+    fn legacy_queue_delete_target_distinguishes_running_pumpable_and_idle_work() {
+        let state = test_state();
+        let queue = {
+            let mut tp = state.threadpool().lock().expect("threadpool state");
+            tp.create_legacy_queue().expect("legacy queue capacity")
+        };
+        let running = running_legacy_timer(&state, queue);
+        assert!(!wait_ready(
+            &state,
+            7,
+            Some((TP_WAIT_TARGET_LEGACY_QUEUE, queue)),
+            None
+        ));
+        finish_legacy_timer(&state, running);
+        assert!(wait_ready(
+            &state,
+            7,
+            Some((TP_WAIT_TARGET_LEGACY_QUEUE, queue)),
+            None
+        ));
+
+        let pending = {
+            let mut tp = state.threadpool().lock().expect("threadpool state");
+            tp.create_legacy_timer(queue, 0x1000, 0x2000, 0, 0)
+                .expect("legacy timer capacity")
+        };
+        assert!(wait_ready(
+            &state,
+            7,
+            Some((TP_WAIT_TARGET_LEGACY_QUEUE, queue)),
+            None
+        ));
+        {
+            let mut tp = state.threadpool().lock().expect("threadpool state");
+            assert!(tp.pop_first_legacy_timer(0).is_some());
+        }
+        assert!(!wait_ready(
+            &state,
+            7,
+            Some((TP_WAIT_TARGET_LEGACY_QUEUE, queue)),
+            None
+        ));
+        finish_legacy_timer(&state, pending);
+    }
+
+    #[test]
+    fn matured_legacy_timer_deletion_publishes_exact_target_and_own_deadline() {
+        let state = test_state();
+        let timer = {
+            let mut tp = state.threadpool().lock().expect("threadpool state");
+            tp.create_legacy_timer(0, 0x1000, 0x2000, 0, 0)
+                .expect("legacy timer capacity")
+        };
+
+        let blocked = delete_timer_queue_timer_service(&state, 7, 0, timer, u64::MAX);
+        assert!(matches!(blocked, Err(ExitReason::GuestBlocked)));
+        {
+            let table = state.threads.lock().expect("guest thread table");
+            assert!(matches!(
+                table.waits.get(&7),
+                Some(super::super::threads::Pending::Threadpool {
+                    deadline: Some(0),
+                    target: Some((TP_WAIT_TARGET_LEGACY_TIMER, _))
+                })
+            ));
+        }
+
+        {
+            let mut tp = state.threadpool().lock().expect("threadpool state");
+            assert!(tp.pop_first_legacy_timer(0).is_some());
+        }
+        finish_legacy_timer(&state, timer);
+        assert!(delete_timer_queue_timer_service(&state, 7, 0, timer, u64::MAX).unwrap());
+    }
+
+    #[test]
     fn synchronous_timer_deletion_waits_for_a_running_callback() {
         let state = test_state();
         let timer = running_legacy_timer(&state, 0);
 
         let blocked = delete_timer_queue_timer_service(&state, 7, 0, timer, u64::MAX);
         assert!(matches!(blocked, Err(ExitReason::GuestBlocked)));
-        assert!(
-            state
-                .threads
-                .lock()
-                .expect("guest thread table")
-                .waits
-                .contains_key(&7)
-        );
+        {
+            let table = state.threads.lock().expect("guest thread table");
+            assert!(matches!(
+                table.waits.get(&7),
+                Some(super::super::threads::Pending::Threadpool {
+                    deadline: None,
+                    target: Some((TP_WAIT_TARGET_LEGACY_TIMER, _))
+                })
+            ));
+        }
 
         finish_legacy_timer(&state, timer);
         assert!(delete_timer_queue_timer_service(&state, 7, 0, timer, u64::MAX).unwrap());
@@ -3656,6 +3868,16 @@ mod tests {
 
         let blocked = delete_timer_queue_ex_service(&state, 7, queue, u64::MAX);
         assert!(matches!(blocked, Err(ExitReason::GuestBlocked)));
+        {
+            let table = state.threads.lock().expect("guest thread table");
+            assert!(matches!(
+                table.waits.get(&7),
+                Some(super::super::threads::Pending::Threadpool {
+                    deadline: None,
+                    target: Some((TP_WAIT_TARGET_LEGACY_QUEUE, _))
+                })
+            ));
+        }
         finish_legacy_timer(&state, timer);
 
         assert!(delete_timer_queue_ex_service(&state, 7, queue, u64::MAX).unwrap());
