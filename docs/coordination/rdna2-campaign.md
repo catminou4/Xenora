@@ -191,3 +191,4 @@ raw gate output under ignored `artifacts/`.
 | 2026-11-25 17:59 GMT | `c76e974f14c5807ce71ed50da9808b59e4c40d2c` | Kickoff. Reviewed main and the open PRs, including #511. |
 | 2026-11-25 18:03 GMT | `c76e974f14c5807ce71ed50da9808b59e4c40d2c` | Before the roadmap PR. Main unchanged. The focused CPU and native Metal baseline ran on this commit. |
 | 2026-11-25 18:21 GMT | `c76e974f14c5807ce71ed50da9808b59e4c40d2c` | #536 is open on top of #511. Its focused suite passed on M2 Max, including 2,120 cases in 2,116 Metal programs with validation. Main coverage is unchanged. |
+| 2026-12-11 07:50 GMT | `2aaa5642a` | Vague 1 lot 2: the new `v9_vop2_fixtures` suite verifies 29 VOP2 forms on the CPU reference and on native Metal (M1 Max, API and shader validation). Metal-verified 336 to 365, Reference-verified 342 to 371, VOP2 7 to 36 of 37 decoded. Decoder-supported stays 550 and unsupported operand variants stay 116. |
