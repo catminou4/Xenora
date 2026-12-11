@@ -23,7 +23,7 @@
 //! `the_vop1_fixtures_match_the_hand_derived_output` is the headless CPU case;
 //! `the_vop1_fixtures_match_on_native_metal` is the ignored Metal case.
 
-use xenora_shader::{compile, Architecture, ENTRY_POINT};
+use xenora_shader::{Architecture, ENTRY_POINT, compile};
 
 /// Exact widening of a binary16 normal, subnormal, zero or infinity.
 fn f16_to_f64(half: u16) -> f64 {
@@ -568,6 +568,22 @@ fn f16_conversions_expected(data: &[u32]) -> Vec<u32> {
         .collect()
 }
 
+/// The lane input is not read by `vop1-operand-sources.s`, which folds only
+/// operand-selector results.
+fn operand_input(len: usize) -> Vec<u32> {
+    vec![0; len]
+}
+
+/// `vop1-operand-sources.s`, derived from guide Table 20 and section 12.8:
+/// `~0x00ff00ff` (vcc_hi) = 0xff00ff00, `brev(0xdeadbeef)` (m0) = 0xf77db57b,
+/// `~0` (NULL) = 0xffffffff, trunc(0.5) = 0, ceil(-0.5) = 0x80000000,
+/// floor(1.0) = 0x3f800000, rndne(-1.0) = 0xbf800000, fract(2.0) = 0,
+/// cvt_f32_f16(4.0) = 0x40800000, cvt_f16_f32(1.0) = 0x3c00 and
+/// trunc_f16(-0.5) = -0.0h = 0x8000. Their XOR is 0xb7020984.
+fn operand_sources_expected(data: &[u32]) -> Vec<u32> {
+    vec![0xb702_0984; data.len()]
+}
+
 struct Case {
     name: &'static str,
     forms: &'static [&'static str],
@@ -634,6 +650,25 @@ fn cases() -> Vec<Case> {
             input: half_input,
             expected: half_rounding_expected,
             bytes: include_bytes!("../../../fixtures/rdna2/vop1-half-rounding-cover.bin"),
+        },
+        Case {
+            name: "vop1-operand-sources",
+            forms: &[
+                "v_not_b32",
+                "v_bfrev_b32",
+                "v_trunc_f32",
+                "v_ceil_f32",
+                "v_floor_f32",
+                "v_rndne_f32",
+                "v_fract_f32",
+                "v_cvt_f32_f16",
+                "v_cvt_f16_f32",
+                "v_trunc_f16",
+            ],
+            len: 64,
+            input: operand_input,
+            expected: operand_sources_expected,
+            bytes: include_bytes!("../../../fixtures/rdna2/vop1-operand-sources.bin"),
         },
         Case {
             name: "vop1-f16-conversions",
