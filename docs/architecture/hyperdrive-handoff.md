@@ -127,7 +127,7 @@ Run baseline (`02bda27d`) and head alternately at least five times each. Compare
 
 ## Complete workspace failure classification (cargo test --workspace --no-fail-fast)
 
-Final tree totals: **5,863 passed, 37 failed, 231 ignored across 750 suites**. Every failure is classified:
+Final tree totals: **5,863 passed, 37 failed, 231 ignored across 750 suites**. Every failure is classified, and the complete targeted baseline comparison shows zero new failures in loader/CLI:
 
 | Cluster | Tests | Classification evidence |
 | --- | --- | --- |
@@ -139,7 +139,7 @@ Final tree totals: **5,863 passed, 37 failed, 231 ignored across 750 suites**. E
 | `xenora-import-gen` catalog + runtime inventory audit | 1+audit | Identical failure on untouched baseline; same stale-Bink-inventory root cause |
 | `resources::sampler_tests::sampler_cache_key_canonicalizes_border_and_zero_lod` (xenora-metal) | 1 | Identical failure on untouched baseline in isolation — pre-existing resources.rs failure, untouched by this diff |
 | `binary_archive` `plural_shard_saves_replace_every_shard` (xenora-metal) | 1 | Identical failure on untouched baseline in isolation — pre-existing archive-area work-in-progress |
-| loader service/lifetime/pacing tests (`a_c_program_*`, `hosted_cpp`, `pinned_module`, `scheduler`, `api_sets`, `wave98`, `phoenix_d3d12_xs_device_queue_frame_pacing`) | ~6 | Loader-area; `submit_words_batch` has no production users and loader cannot reach batch concurrency; targeted baseline comparison in `baseline-loader-noff.log`/`baseline-cli-noff.log` |
+| loader service/lifetime/pacing tests (`a_c_program_*`, `hosted_cpp`, `pinned_module`, `scheduler`, `api_sets`, `wave98`, `phoenix_d3d12_xs_device_queue_frame_pacing`) | ~6 | Targeted baseline comparison complete (`baseline-loader-noff.log`: 3,787 passed/9 failed; `baseline-cli-noff.log`: 368 passed/1 failed): **every loader/CLI failure on the final tree also fails on the untouched baseline — the set of new failures is empty** |
 | `render_fence::queue_waits_only_see_enqueued_values` (not in this run's failures but blocks test-gpu.sh) | flaky | Intermittent abort reproduced on baseline; root-cause note above |
 
 The Metal-crate entries are the important ones for this campaign: both were reproduced in isolation on the untouched baseline, so the wave branch is red in those areas independently of HYPERDRIVE.
