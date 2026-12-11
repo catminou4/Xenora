@@ -1,8 +1,8 @@
 # HYPERDRIVE handoff checkpoint
 
-Status: draft PR open, not ready for review.
+Status: PR open and marked ready for review at the contributor's explicit instruction; independent reviews and the inherited render-fence gate remain unresolved and are honestly disclosed in the PR body.
 
-Draft PR: https://github.com/ranveersoni98/Xenora/pull/3113 — base `fix/wave101-109-recovery`, head `catminou4:feat/hyperdrive-native-efficiency`, verified open and draft; implementation commits `93b35ade9`/`0568c796f` plus evidence/documentation commits through `108a3dae1`.
+PR: https://github.com/ranveersoni98/Xenora/pull/3113 — base `fix/wave101-109-recovery`, head `catminou4:feat/hyperdrive-native-efficiency`, verified open and ready-for-review (undrafted on contributor instruction, with blockers still disclosed); implementation commits `93b35ade9`/`0568c796f` plus evidence/documentation commits through `108a3dae1`.
 
 ## Scope completed locally
 
@@ -46,7 +46,7 @@ The host was heavily loaded and therefore did not satisfy the idle-machine bench
 
 ## Gate status
 
-- G00 ownership/base: passed for draft delivery — correct base SHA recorded, ownership/overlap documented, draft PR #3113 open and verified (base/head/draft state).
+- G00 ownership/base: passed — correct base SHA recorded, ownership/overlap documented, PR #3113 open and verified (base/head state; ready-for-review on explicit contributor instruction).
 - G01 sync ledger: passed for the campaign window — repeated fetches recorded in `artifacts/hyperdrive/sync-ledger.tsv`; upstream never moved, so no integration or re-baselining was needed.
 - G02 Apple research: completed for the current compute scope, with SDK availability notes.
 - G03 LARP research: completed as prioritized/non-exhaustive coverage; limitations recorded.
