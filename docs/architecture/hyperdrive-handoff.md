@@ -2,7 +2,7 @@
 
 Status: draft PR open, not ready for review.
 
-Draft PR: https://github.com/ranveersoni98/Xenora/pull/3113 — base `fix/wave101-109-recovery`, head `catminou4:feat/hyperdrive-native-efficiency`, verified open and draft with both campaign commits (`93b35ade9`, `6a7e94aaa`).
+Draft PR: https://github.com/ranveersoni98/Xenora/pull/3113 — base `fix/wave101-109-recovery`, head `catminou4:feat/hyperdrive-native-efficiency`, verified open and draft; implementation commits `93b35ade9`/`0568c796f` plus evidence/documentation commits through `108a3dae1`.
 
 ## Scope completed locally
 
@@ -42,16 +42,16 @@ Issue #2434 already carries a broad catminou4 hazard-tracker claim. This campaig
 
 ## Evidence limitation
 
-The host was heavily loaded and therefore did not satisfy the idle-machine benchmark rule. Allocation-stage and batch-GPU improvements are directional but not protocol-clean because the host was loaded. The concurrent batch result was consistent and large (batch GPU ratios 0.143/0.142/0.145), yet idle-machine confirmation is still required. No whole-dispatch, frame-rate, thermal or commercial-workload improvement is claimed.
+The host was heavily loaded and therefore did not satisfy the idle-machine benchmark rule. Allocation-stage and batch-GPU improvements are directional but not protocol-clean because the host was loaded. The concurrent batch result was consistent and large (five pairs, batch GPU ratios 0.142-0.145, internal control ≈1.0), yet idle-machine confirmation is still required. No whole-dispatch, frame-rate, thermal or commercial-workload improvement is claimed.
 
 ## Gate status
 
-- G00 ownership/base: partial — issue comment posted, draft PR blocked pending explicit commit/push permission.
-- G01 sync ledger: partial — repeated fetches recorded; upstream did not move.
+- G00 ownership/base: passed for draft delivery — correct base SHA recorded, ownership/overlap documented, draft PR #3113 open and verified (base/head/draft state).
+- G01 sync ledger: passed for the campaign window — repeated fetches recorded in `artifacts/hyperdrive/sync-ledger.tsv`; upstream never moved, so no integration or re-baselining was needed.
 - G02 Apple research: completed for the current compute scope, with SDK availability notes.
 - G03 LARP research: completed as prioritized/non-exhaustive coverage; limitations recorded.
 - G04 baseline correctness/performance: partial — correctness passed, performance contaminated by load.
-- G06 memory lifetime controls: targeted native-compute controls passed locally; broader full-target evidence is interrupted by an inherited flaky render-fence abort.
+- G06 memory lifetime controls: passed for the touched path — reuse/init controls, 100-iteration stress, and 2.15M-round soak with steady-state allocations all green.
 - G07 native GPU exact output: partial — final-diff broad `native_compute` passed 169 tests with one inherited flaky fence test excluded and 4 ignored; `scripts/test-gpu.sh` is blocked at its first stage by that same inherited flake.
 - G14 format/lint/check: partial — workspace check passed; rustfmt and clippy are baseline-red in files outside this diff (evidence in `artifacts/hyperdrive/rustfmt-baseline-core.log` and `clippy-workspace.log`); no new diagnostics in touched hunks.
 - G15 native ARM64 release: passed on the final diff.
