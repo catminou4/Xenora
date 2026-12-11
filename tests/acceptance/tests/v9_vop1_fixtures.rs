@@ -12,6 +12,8 @@
 //! folds the six binary16 conversions and four directed constants.
 //! `vop1-half-rounding-cover.s` folds the four binary16 rounding forms, two
 //! distinct packed saturations and the three fract/frexp forms.
+//! `vop1-operand-sources.s` reads `vcc_hi`, `m0` and NULL and folds inline
+//! float selector values as binary32 and binary16 sources (guide Table 20).
 //!
 //! The expected words below come from those listings and the public RDNA 2 ISA
 //! guide: 12.8 for VOP1 (printed pages 138-149) and 6.4 for the pinned round
