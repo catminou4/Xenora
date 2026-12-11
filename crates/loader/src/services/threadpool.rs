@@ -41,6 +41,7 @@ const TP_WAIT_TARGET_IO: u8 = 2;
 const TP_WAIT_TARGET_WAIT: u8 = 3;
 const TP_WAIT_TARGET_LEGACY_QUEUE: u8 = 4;
 const TP_WAIT_TARGET_LEGACY_TIMER: u8 = 5;
+const TP_WAIT_TARGET_CLEANUP_GROUP: u8 = 6;
 
 #[derive(Clone, Copy, Debug)]
 struct Environment {
@@ -1449,6 +1450,78 @@ fn cleanup_group_busy(tp: &ThreadpoolState, group: u64) -> bool {
         })
 }
 
+/// Whether one armed wait-object member can be selected by the cooperative
+/// pump right now. This mirrors `pop_first_wait`, including its treatment of
+/// inaccessible handles as not yet pumpable rather than as completion.
+fn wait_callback_pending_ready(
+    state: &ServicesState,
+    teb: u64,
+    wait: &WaitObject,
+    now: u64,
+) -> bool {
+    if wait.pending == 0 {
+        return false;
+    }
+    let Some(handle) = wait.wait_handle else {
+        return false;
+    };
+    let Some(ready) = super::events::peek_wait_handle_ready(state, teb, handle) else {
+        return false;
+    };
+    ready
+        || wait
+            .timeout_deadline
+            .is_some_and(|deadline| deadline <= now)
+}
+
+/// Pending cleanup-group work that a cooperative service boundary can pump
+/// immediately. Running work is deliberately absent here: it becomes visible
+/// through its completion edge instead of a polling retry.
+fn cleanup_group_pumpable(
+    tp: &ThreadpoolState,
+    state: &ServicesState,
+    teb: u64,
+    group: u64,
+    now: u64,
+) -> bool {
+    tp.simple_queue
+        .iter()
+        .any(|simple| simple.environment.cleanup_group == group)
+        || tp
+            .works
+            .values()
+            .any(|work| work.environment.cleanup_group == group && work.pending > 0)
+        || tp.timers.values().any(|timer| {
+            timer.environment.cleanup_group == group
+                && timer.pending > 0
+                && timer.due.is_some_and(|due| due <= now)
+        })
+        || tp
+            .ios
+            .values()
+            .any(|io| io.environment.cleanup_group == group && io.pending > 0)
+        || tp.waits.values().any(|wait| {
+            wait.environment.cleanup_group == group
+                && wait_callback_pending_ready(state, teb, wait, now)
+        })
+}
+
+fn cleanup_group_close_ready(
+    tp: &ThreadpoolState,
+    state: &ServicesState,
+    teb: u64,
+    group: u64,
+    now: u64,
+) -> bool {
+    !tp.cleanup_groups.contains_key(&group)
+        || !cleanup_group_busy(tp, group)
+        || cleanup_group_pumpable(tp, state, teb, group, now)
+}
+
+fn cleanup_group_close_settled(tp: &ThreadpoolState, group: u64) -> bool {
+    !tp.cleanup_groups.contains_key(&group) || !cleanup_group_busy(tp, group)
+}
+
 fn read_environment(
     memory: &GuestMemory,
     pcbe: u64,
@@ -2025,6 +2098,9 @@ pub(super) fn wait_ready(
         Some((TP_WAIT_TARGET_WAIT, wait)) => {
             wait_object_drain_ready(&tp, state, teb, wait, deadline, now)
         }
+        Some((TP_WAIT_TARGET_CLEANUP_GROUP, group)) => {
+            cleanup_group_close_ready(&tp, state, teb, group, now)
+        }
         Some((kind, object))
             if matches!(
                 kind,
@@ -2258,11 +2334,20 @@ impl CallbackTask for CleanupTask {
     }
 }
 
-/// Earliest deadline belonging specifically to one cleanup group. A close
-/// operation also polls once per guest millisecond so completion of callbacks
-/// already running on another guest thread is observed even when no timer or
-/// wait deadline remains armed.
-fn cleanup_group_deadline(tp: &ThreadpoolState, group: u64) -> Option<u64> {
+/// Exact timed retry belonging specifically to one cleanup group. Already
+/// pumpable work retries at the current tick; future timer and wait-timeout
+/// work uses its own deadline. Running-only work has no deadline and relies on
+/// the exact completion signal rather than a fixed polling interval.
+fn cleanup_group_close_deadline(
+    tp: &ThreadpoolState,
+    state: &ServicesState,
+    teb: u64,
+    group: u64,
+    now: u64,
+) -> Option<u64> {
+    if cleanup_group_pumpable(tp, state, teb, group, now) {
+        return Some(now);
+    }
     let timer = tp
         .timers
         .values()
@@ -2278,9 +2363,60 @@ fn cleanup_group_deadline(tp: &ThreadpoolState, group: u64) -> Option<u64> {
     timer.into_iter().chain(wait).min()
 }
 
+fn block_cleanup_group_close(
+    state: &Arc<ServicesState>,
+    group: u64,
+    teb: u64,
+) -> Result<bool, ExitReason> {
+    let now = state.clock.performance_count();
+    let deadline = {
+        let tp = state.threadpool().lock().expect("threadpool state");
+        cleanup_group_close_deadline(&tp, state, teb, group, now)
+    };
+    state
+        .threads
+        .lock()
+        .expect("guest thread table")
+        .waits
+        .insert(
+            teb,
+            super::threads::Pending::Threadpool {
+                deadline,
+                target: Some((TP_WAIT_TARGET_CLEANUP_GROUP, group)),
+            },
+        );
+    let recheck_now = state.clock.performance_count();
+    let (settled, pumpable) = {
+        let tp = state.threadpool().lock().expect("threadpool state");
+        (
+            cleanup_group_close_settled(&tp, group),
+            cleanup_group_pumpable(&tp, state, teb, group, recheck_now),
+        )
+    };
+    if settled {
+        state
+            .threads
+            .lock()
+            .expect("guest thread table")
+            .waits
+            .remove(&teb);
+        return Ok(true);
+    }
+    if pumpable {
+        let mut table = state.threads.lock().expect("guest thread table");
+        if let Some(super::threads::Pending::Threadpool { deadline, .. }) =
+            table.waits.get_mut(&teb)
+            && deadline.is_none_or(|deadline| deadline > recheck_now)
+        {
+            *deadline = Some(recheck_now);
+        }
+    }
+    Err(ExitReason::GuestBlocked)
+}
+
 enum CloseMembersAction {
     Complete,
-    Block { deadline: Option<u64> },
+    Block,
     CancelCallbacks(VecDeque<(u64, u64)>),
 }
 
@@ -2295,7 +2431,7 @@ fn start_close_cleanup_group_members(
         return Ok(CallbackStart::Return(0));
     }
     // This service is retried with RIP still on its trampoline. Consume the
-    // previous poll registration before deciding whether the group is now idle.
+    // previous wait registration before deciding whether the group is now idle.
     state
         .threads
         .lock()
@@ -2318,9 +2454,7 @@ fn start_close_cleanup_group_members(
                 tp.cleanup_cancellations.insert(group, calls.into());
             }
             if cleanup_group_busy(&tp, group) {
-                CloseMembersAction::Block {
-                    deadline: cleanup_group_deadline(&tp, group),
-                }
+                CloseMembersAction::Block
             } else {
                 let calls = tp.cleanup_cancellations.remove(&group).unwrap_or_default();
                 if calls.is_empty() {
@@ -2334,22 +2468,9 @@ fn start_close_cleanup_group_members(
     };
     match action {
         CloseMembersAction::Complete => Ok(CallbackStart::Return(0)),
-        CloseMembersAction::Block { deadline } => {
-            let now = state.clock.performance_count();
-            let deadline = deadline.or_else(|| Some(now.saturating_add(TICKS_PER_MILLI)));
-            state
-                .threads
-                .lock()
-                .expect("guest thread table")
-                .waits
-                .insert(
-                    teb,
-                    super::threads::Pending::Threadpool {
-                        deadline,
-                        target: None,
-                    },
-                );
-            Err(ExitReason::GuestBlocked)
+        CloseMembersAction::Block => {
+            block_cleanup_group_close(state, group, teb)?;
+            start_close_cleanup_group_members(state, group, cancel, cleanup_context, teb)
         }
         CloseMembersAction::CancelCallbacks(mut calls) => {
             let Some((callback, object_context)) = calls.pop_front() else {
@@ -3448,6 +3569,19 @@ mod tests {
         tp.finish_legacy_timer(id, 0);
     }
 
+    fn cleanup_test_state() -> (Arc<ServicesState>, Arc<MockClock>) {
+        let clock = Arc::new(MockClock::new(0));
+        let state = Arc::new(ServicesState::new(clock.clone()));
+        (state, clock)
+    }
+
+    fn cleanup_environment(group: u64) -> Environment {
+        Environment {
+            cleanup_group: group,
+            ..Environment::default()
+        }
+    }
+
     #[test]
     fn wait_wait_target_tracks_object_readiness_timeout_and_mutation() {
         let state = test_state();
@@ -3684,6 +3818,182 @@ mod tests {
             &state,
             7,
             Some((TP_WAIT_TARGET_TIMER, timer)),
+            None
+        ));
+    }
+
+    #[test]
+    fn cleanup_group_close_target_waits_exactly_for_running_work() {
+        let (state, _clock) = cleanup_test_state();
+        let (group, work) = {
+            let mut tp = state.threadpool().lock().expect("threadpool state");
+            let group = tp.create_cleanup_group().expect("cleanup group capacity");
+            let work = tp
+                .create_work(0x1000, 0x2000, cleanup_environment(group))
+                .expect("work capacity");
+            assert!(tp.submit_work(work, 1));
+            assert!(tp.pop_first_work().is_some());
+            (group, work)
+        };
+
+        let blocked = start_close_cleanup_group_members(&state, group, false, 0, 7);
+        assert!(matches!(blocked, Err(ExitReason::GuestBlocked)));
+        {
+            let table = state.threads.lock().expect("guest thread table");
+            assert!(matches!(
+                table.waits.get(&7),
+                Some(super::super::threads::Pending::Threadpool {
+                    deadline: None,
+                    target: Some((TP_WAIT_TARGET_CLEANUP_GROUP, _))
+                })
+            ));
+        }
+        assert!(!wait_ready(
+            &state,
+            7,
+            Some((TP_WAIT_TARGET_CLEANUP_GROUP, group)),
+            None
+        ));
+        {
+            let mut tp = state.threadpool().lock().expect("threadpool state");
+            tp.finish_work(work);
+        }
+        assert!(wait_ready(
+            &state,
+            7,
+            Some((TP_WAIT_TARGET_CLEANUP_GROUP, group)),
+            None
+        ));
+        assert!(matches!(
+            start_close_cleanup_group_members(&state, group, false, 0, 7).unwrap(),
+            CallbackStart::Return(0)
+        ));
+        {
+            let tp = state.threadpool().lock().expect("threadpool state");
+            assert!(tp.cleanup_groups.contains_key(&group));
+            assert!(!tp.cleanup_groups[&group].closing);
+            assert!(!tp.works.contains_key(&work));
+        }
+    }
+
+    #[test]
+    fn cleanup_group_close_uses_immediate_retry_only_for_pumpable_work() {
+        let (state, _clock) = cleanup_test_state();
+        let group = {
+            let mut tp = state.threadpool().lock().expect("threadpool state");
+            let group = tp.create_cleanup_group().expect("cleanup group capacity");
+            assert!(tp.queue_simple(0x1000, 0x2000, cleanup_environment(group)));
+            group
+        };
+
+        let blocked = start_close_cleanup_group_members(&state, group, false, 0, 7);
+        assert!(matches!(blocked, Err(ExitReason::GuestBlocked)));
+        {
+            let table = state.threads.lock().expect("guest thread table");
+            assert!(matches!(
+                table.waits.get(&7),
+                Some(super::super::threads::Pending::Threadpool {
+                    deadline: Some(0),
+                    target: Some((TP_WAIT_TARGET_CLEANUP_GROUP, _))
+                })
+            ));
+        }
+        assert!(wait_ready(
+            &state,
+            7,
+            Some((TP_WAIT_TARGET_CLEANUP_GROUP, group)),
+            Some(0)
+        ));
+    }
+
+    #[test]
+    fn cleanup_group_close_preserves_exact_timer_deadline() {
+        let (state, clock) = cleanup_test_state();
+        let group = {
+            let mut tp = state.threadpool().lock().expect("threadpool state");
+            let group = tp.create_cleanup_group().expect("cleanup group capacity");
+            let timer = tp
+                .create_timer(0x1000, 0x2000, cleanup_environment(group))
+                .expect("timer capacity");
+            assert_eq!(
+                tp.set_timer(timer, Some(5 * TICKS_PER_MILLI), 0),
+                Some(false)
+            );
+            group
+        };
+
+        let blocked = start_close_cleanup_group_members(&state, group, false, 0, 7);
+        assert!(matches!(blocked, Err(ExitReason::GuestBlocked)));
+        {
+            let table = state.threads.lock().expect("guest thread table");
+            assert!(matches!(
+                table.waits.get(&7),
+                Some(super::super::threads::Pending::Threadpool {
+                    deadline: Some(deadline),
+                    target: Some((TP_WAIT_TARGET_CLEANUP_GROUP, _))
+                }) if *deadline == 5 * TICKS_PER_MILLI
+            ));
+        }
+        assert!(!wait_ready(
+            &state,
+            7,
+            Some((TP_WAIT_TARGET_CLEANUP_GROUP, group)),
+            Some(5 * TICKS_PER_MILLI)
+        ));
+        clock.advance(5 * TICKS_PER_MILLI);
+        assert!(wait_ready(
+            &state,
+            7,
+            Some((TP_WAIT_TARGET_CLEANUP_GROUP, group)),
+            Some(5 * TICKS_PER_MILLI)
+        ));
+    }
+
+    #[test]
+    fn cleanup_group_close_tracks_wait_object_readiness() {
+        let (state, _clock) = cleanup_test_state();
+        let event = super::super::events::create_runtime_event(&state, 7).unwrap();
+        let group = {
+            let mut tp = state.threadpool().lock().expect("threadpool state");
+            let group = tp.create_cleanup_group().expect("cleanup group capacity");
+            let wait = tp
+                .create_wait(0x1000, 0x2000, cleanup_environment(group))
+                .expect("wait capacity");
+            assert_eq!(tp.set_wait(wait, event, None), Some(false));
+            group
+        };
+
+        let blocked = start_close_cleanup_group_members(&state, group, false, 0, 7);
+        assert!(matches!(blocked, Err(ExitReason::GuestBlocked)));
+        {
+            let table = state.threads.lock().expect("guest thread table");
+            assert!(matches!(
+                table.waits.get(&7),
+                Some(super::super::threads::Pending::Threadpool {
+                    deadline: None,
+                    target: Some((TP_WAIT_TARGET_CLEANUP_GROUP, _))
+                })
+            ));
+        }
+        assert!(!wait_ready(
+            &state,
+            7,
+            Some((TP_WAIT_TARGET_CLEANUP_GROUP, group)),
+            None
+        ));
+        let resolved = super::super::events::resolve_event_handle(&state, event).unwrap();
+        assert!(resolved.signal(&state.hooks));
+        assert!(wait_ready(
+            &state,
+            7,
+            Some((TP_WAIT_TARGET_CLEANUP_GROUP, group)),
+            None
+        ));
+        assert!(resolved.reset());
+        assert!(!wait_ready(
+            &state,
+            7,
+            Some((TP_WAIT_TARGET_CLEANUP_GROUP, group)),
             None
         ));
     }
