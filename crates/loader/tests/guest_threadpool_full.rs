@@ -10,6 +10,7 @@ use xenora_loader::module_store::ProvisionedModuleStore;
 use xenora_loader::services::{MockClock, ServicesState, register_standard_services};
 use xenora_loader::startup::{
     StartupLayout, run_synthetic_startup_interpreted_scheduled, run_synthetic_startup_scheduled,
+    run_synthetic_startup_scheduled_parallel,
 };
 
 const IMAGE: &[u8] = include_bytes!("../../../fixtures/pe/threadpool-full/threadpool_full.exe");
@@ -83,6 +84,23 @@ fn threadpool_environment_finalizers_and_cleanup_run_in_the_interpreter() {
         Arc::clone(&state),
         BUDGET,
         64,
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!(result.execution.exit_reason, ExitReason::ProcessExit(0));
+}
+
+#[test]
+fn threadpool_environment_finalizers_and_cleanup_run_with_four_parallel_workers() {
+    let (state, registry) = state_with_modules();
+    let result = run_synthetic_startup_scheduled_parallel(
+        IMAGE,
+        layout(),
+        registry,
+        Arc::clone(&state),
+        BUDGET,
+        64,
+        4,
         |_| {},
     )
     .unwrap();
