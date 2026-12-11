@@ -3319,11 +3319,11 @@ status.
 
 `Scheduler::run_parallel` and `run_synthetic_startup_scheduled_parallel` are
 experimental opt-in entry points; `xenora run --parallel-workers <1..=64>`
-selects them for a single executable. The deterministic cooperative scheduler
-described above remains the default and is unchanged. Parallel mode is not
-schedule-deterministic: ready-thread order, wait retry timing and the aggregate
-instruction cutoff may differ between runs. Package startup does not yet accept
-the option.
+selects them for a single executable and for its packaged modules. The
+deterministic cooperative scheduler described above remains the default and is
+unchanged. Parallel mode is not schedule-deterministic: ready-thread order,
+wait retry timing and the aggregate instruction cutoff may differ between
+runs.
 
 The first integration uses one bounded native lease per guest thread and one
 worker-local DBT engine and JIT arena per native worker; immutable translations
@@ -3345,7 +3345,9 @@ host deadlines plus a monotonic service-signal generation, but their ordering
 remains a deliberate conservative integration boundary rather than a formally
 verified realtime synchronizer. Signaled object, condition-variable, address,
 deadline and APC waits are retried selectively from authoritative service
-state; less-cheaply classified wait families still use conservative retries.
+state. Current Win32 service wait families carry typed targets, while internal
+threadpool/audio pump maturity still uses conservative retry probes because a
+cooperative callback may be injectable on any unsuspended guest thread.
 
 Native direct block linking and indirect-branch prediction are disabled in
 worker engines, so every block boundary re-enters the dispatcher and validates
