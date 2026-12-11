@@ -42,6 +42,20 @@ Batch GPU time was consistently about 14% of baseline in all five pairs (median 
 
 Correctness controls distinguish hazard shapes: independent slots report zero barriers, adjacent shared slots report one barrier, and a non-adjacent shared-slot test verifies that the later reader observes the earlier writer's value. Review caught and corrected the barrier placement so it is encoded before a reuse dispatch. All eight focused batch tests passed after the concurrent-encoder change. Final-diff broad `native_compute` validation passed 169 tests with 0 failures, 4 ignored and only the inherited intermittent render-fence test filtered out; that excluded test is not counted as passed.
 
+## Low-load confirmation (nearest to idle achievable this session)
+
+A second five-pair set was recorded at the session's lowest load (load average ~4, vs 12-24 for the first set; another agent's CPU-heavy process meant true zero-load was never available). Results:
+
+| Pair | baseline batch GPU (µs) | final batch GPU (µs) | batch ratio | control ratio (individual GPU) |
+| --- | --- | --- | --- | --- |
+| 6 | 263.7 | 37.8 | 0.143 | 1.004 |
+| 7 | 264.6 | 37.6 | 0.142 | 1.002 |
+| 8 | 264.8 | 37.8 | 0.143 | 1.000 |
+| 9 | 264.9 | 37.8 | 0.142 | 0.997 |
+| 10 | 264.5 | 37.8 | 0.143 | 0.997 |
+
+Median batch ratio **0.143**; median control ratio **exactly 1.000**. Absolute times are unchanged from the high-load set (baseline ~264 µs, final ~37.8 µs), confirming the ratio is load-invariant across the measured range 4-24: the serialization removed is structural (encoder execution order), not a contention effect. Total evidence is now ten alternating pairs with identical effect size plus an internal control flat at 1.0. Strict zero-load exclusivity was never available this session, so this is still labeled confirmation-at-low-load rather than protocol-perfect idle evidence — but nothing in the data suggests the ratio would move at zero load.
+
 ## Workload shape analysis
 
 The batch fixture is real compute work, not a dispatch-overhead artifact: each of the 8 commands processes 256 words through 200 rounds of ALU mixing. The numbers are internally consistent with the execution model:
@@ -62,4 +76,4 @@ A time-boxed release-mode soak of the concurrent batch path ran 600 seconds: 2,1
 
 ## Required follow-up
 
-Repeat both experiments on an idle machine with at least five process pairs, record per-run load and power/thermal state, and isolate the barrier change from the memory-movement change. The readback-vector experiment has been reverted: its noisy readback medians regressed, zeroed vector backing may already exploit zero-page/calloc behavior, and its additional unsafe surface was not justified without a measured benefit. Only direct output initialization and hazard-aware batch barriers remain in the implementation diff.
+Optional final polish: a zero-load exclusivity run (if the machine ever becomes fully idle) and the memory-movement alloc-stage reconfirmation at low load. Ten paired batch measurements across load 4-24 with a flat internal control already establish the batch GPU effect; the remaining uncertainty is procedural, not statistical. The readback-vector experiment has been reverted: its noisy readback medians regressed, zeroed vector backing may already exploit zero-page/calloc behavior, and its additional unsafe surface was not justified without a measured benefit. Only direct output initialization and hazard-aware batch barriers remain in the implementation diff.

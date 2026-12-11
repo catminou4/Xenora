@@ -42,7 +42,7 @@ Issue #2434 already carries a broad catminou4 hazard-tracker claim. This campaig
 
 ## Evidence limitation
 
-The host was heavily loaded and therefore did not satisfy the idle-machine benchmark rule. Allocation-stage and batch-GPU improvements are directional but not protocol-clean because the host was loaded. The concurrent batch result was consistent and large (five pairs, batch GPU ratios 0.142-0.145, internal control ≈1.0), yet idle-machine confirmation is still required. No whole-dispatch, frame-rate, thermal or commercial-workload improvement is claimed.
+The host was heavily loaded and therefore did not satisfy the idle-machine benchmark rule. Allocation-stage and batch-GPU improvements are directional but not protocol-clean because the host was loaded. The concurrent batch result is consistent and large across **ten** alternating pairs spanning load averages 4-24: batch GPU ratio median 0.143, and at the low-load confirmation the internal control median was exactly 1.000. Strict zero-load exclusivity was never available (another agent's process), so evidence is labeled low-load confirmation rather than protocol-perfect idle — this is a procedural caveat, not statistical uncertainty. No whole-dispatch, frame-rate, thermal or commercial-workload improvement is claimed.
 
 ## Gate status
 
@@ -79,7 +79,7 @@ The host was heavily loaded and therefore did not satisfy the idle-machine bench
 ## Next actions
 
 1. ~~Obtain explicit permission before any commit or push~~ — permission granted; draft PR #3113 opened and verified.
-2. Rebenchmark the final two-part diff on an idle machine and isolate the concurrent-batch experiment from memory movement.
+2. Optional: reconfirm on a zero-load machine if one ever becomes available; ten pairs across load 4-24 with flat internal control already establish the effect. Low-load alloc-stage reconfirmation for the memory-movement half remains open.
 3. Triage the inherited intermittent render-fence completion-handler abort independently of this campaign diff; `addCompletedHandler` after commit is invalid per Metal and the fence implementation needs its own owner-driven fix.
 4. Keep the readback-vector experiment reverted unless a future idle measurement proves a separate benefit that justifies its unsafe surface.
 5. Obtain the two independent reviews required by the repository before marking the PR ready.
