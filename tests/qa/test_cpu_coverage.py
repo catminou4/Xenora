@@ -210,7 +210,7 @@ class CpuCoverage(unittest.TestCase):
         self.assertIn("Op::Paddb", report.dbt_symbols)
         self.assertIn("Op::Popcnt", report.dbt_symbols)
         self.assertIn("Op::Ptest", report.dbt_symbols)
-        self.assertNotIn("Op::Div", report.dbt_symbols)
+        self.assertIn("Op::Div", report.dbt_symbols)
         self.assertNotIn("emit_fault_guard", report.dbt_symbols)
         self.assertNotIn("execute_helper", report.dbt_symbols)
         payload = json.loads(dumps_report(report))
