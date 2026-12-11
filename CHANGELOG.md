@@ -6,6 +6,8 @@ exact revision and known limitations.
 
 ## [Unreleased]
 
+- HYPERDRIVE local checkpoint: changed native compute output setup to initialize repeated-byte output buffers directly in idle shared Metal storage and use concurrent compute dispatch for batch submission and encode batch barriers only when an output slot is reused. Poison/zero initialization, in-flight lifetime, shared-slot ordering and exact-output behavior are preserved. Focused native compute controls pass locally; paired timing on a heavily loaded Apple M1 Max is exploratory and requires idle remeasurement before a performance claim.
+
 - Kept initial package images alive through package detach while retaining worker-thread notifications, and cleaned up package-owned catalog and TLS state after shutdown.
 
 - Fixed a barrier test fixture to map the guest memory containing its input record before writing it.
